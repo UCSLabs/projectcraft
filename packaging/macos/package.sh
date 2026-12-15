@@ -113,23 +113,37 @@ if [ "$SKIP_BUILD" = 0 ]; then
   done
 elif [ -z "$EXPLICIT_BUILD_SHA" ]; then
   recorded_sha=""
+  present_count=0
+  missing_count=0
+  missing_list=""
   for t in "${TARGETS[@]}"; do
     stamp_file="$CARGO_TARGET_DIR/$t/release/.projectcraft-build-sha"
+    stamp_sha=""
     if [ -f "$stamp_file" ]; then
       stamp_sha="$(tr -d '[:space:]' <"$stamp_file")"
+    fi
+    if [ -n "$stamp_sha" ]; then
       if [ -n "$recorded_sha" ] && [ "$stamp_sha" != "$recorded_sha" ]; then
         echo "error: target binaries have mismatched build SHAs ('$recorded_sha' vs '$stamp_sha'); rebuild without --skip-build" >&2
         exit 1
       fi
       recorded_sha="$stamp_sha"
+      present_count=$((present_count + 1))
     elif [ -n "${GITHUB_ACTIONS:-}" ]; then
-      echo "error: --skip-build requires $stamp_file or explicit PROJECTCRAFT_BUILD_SHA in GitHub Actions" >&2
+      echo "error: --skip-build requires a non-empty $stamp_file or explicit PROJECTCRAFT_BUILD_SHA in GitHub Actions" >&2
       exit 1
     else
-      warn "--skip-build: missing $stamp_file; stamping checkout SHA $PROJECTCRAFT_BUILD_SHA"
+      missing_count=$((missing_count + 1))
+      missing_list="${missing_list:+$missing_list }$t"
     fi
   done
-  if [ -n "$recorded_sha" ]; then
+  if [ "$missing_count" -gt 0 ]; then
+    if [ "$present_count" -gt 0 ]; then
+      echo "error: --skip-build found missing or empty build SHA stamp(s) for [$missing_list] while another target recorded '$recorded_sha'; rebuild without --skip-build or set PROJECTCRAFT_BUILD_SHA" >&2
+      exit 1
+    fi
+    warn "--skip-build: missing or empty build SHA stamp file(s) for [$missing_list]; using checkout SHA $PROJECTCRAFT_BUILD_SHA for Info.plist without creating stamp files"
+  elif [ -n "$recorded_sha" ]; then
     PROJECTCRAFT_BUILD_SHA="$recorded_sha"
     case "$PROJECTCRAFT_BUILD_SHA" in
       *[!0-9A-Za-z._+-]*)

@@ -45,8 +45,11 @@ export DIST
 
 if [ -z "${PROJECTCRAFT_BUILD_SHA:-}" ]; then
   PROJECTCRAFT_BUILD_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
-  if [ "$PROJECTCRAFT_BUILD_SHA" != "unknown" ] && ! git -C "$ROOT" diff-index --quiet HEAD -- 2>/dev/null; then
-    PROJECTCRAFT_BUILD_SHA="${PROJECTCRAFT_BUILD_SHA}-dirty"
+  if [ "$PROJECTCRAFT_BUILD_SHA" != "unknown" ]; then
+    if ! git -C "$ROOT" diff-index --quiet HEAD -- 2>/dev/null \
+      || [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=normal 2>/dev/null || true)" ]; then
+      PROJECTCRAFT_BUILD_SHA="${PROJECTCRAFT_BUILD_SHA}-dirty"
+    fi
   fi
 fi
 export PROJECTCRAFT_BUILD_SHA
@@ -60,6 +63,7 @@ case "${CARGO_TARGET_DIR:-}" in
 esac
 export CARGO_TARGET_DIR
 
+# Reverse-DNS bundle identifier matching https://github.com/UCSLabs/projectcraft in Cargo.toml.
 APP_ID="io.github.ucslabs.projectcraft"
 export APP_ID
 
