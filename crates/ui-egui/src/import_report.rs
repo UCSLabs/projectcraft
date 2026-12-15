@@ -41,11 +41,11 @@ impl App {
             i18n::wrapped_label(ui, &intro, |r| r);
             ui.add_space(6.0);
             if report.lines.is_empty() {
-                i18n::label(ui, "Everything in the file was imported.");
+                i18n::wrapped_label(ui, tl_logical!("Everything in the file was imported."), |r| r);
             } else {
-                i18n::rich_label(
+                i18n::wrapped_label(
                     ui,
-                    "Parts of the file converted, dropped or not imported yet, and tasks whose dates differ from the file's:",
+                    tl_logical!("Parts of the file converted, dropped or not imported yet, and tasks whose dates differ from the file's:"),
                     |r| r.color(t.text_dim),
                 );
                 ui.add_space(4.0);

@@ -263,12 +263,9 @@ fn has_valid_sfnt_structure(bytes: &[u8]) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn is_valid_font_bytes(bytes: &[u8]) -> bool {
-    if !has_valid_sfnt_structure(bytes) {
-        return false;
-    }
+fn probe_font_data(data: &std::sync::Arc<egui::FontData>) -> bool {
     let mut defs = egui::FontDefinitions::empty();
-    defs.font_data.insert("hebrew-probe".to_owned(), std::sync::Arc::new(egui::FontData::from_owned(bytes.to_vec())));
+    defs.font_data.insert("hebrew-probe".to_owned(), std::sync::Arc::clone(data));
     // Parse through epaint's loader so truncated/corrupt faces are skipped rather than panicking
     // during FontDefinitions initialization.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -277,18 +274,31 @@ fn is_valid_font_bytes(bytes: &[u8]) -> bool {
     .is_ok()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn read_valid_font(path: &std::path::Path) -> Option<egui::FontData> {
-    let bytes = std::fs::read(path).ok()?;
-    if !is_valid_font_bytes(&bytes) {
-        eprintln!("note: skipping invalid Hebrew fallback font file: {}", path.display());
-        return None;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn is_valid_font_bytes(bytes: &[u8]) -> bool {
+    if !has_valid_sfnt_structure(bytes) {
+        return false;
     }
-    Some(egui::FontData::from_owned(bytes))
+    probe_font_data(&std::sync::Arc::new(egui::FontData::from_owned(bytes.to_vec())))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn hebrew_font_data_from(env_dirs: &[Option<String>], candidates: &[&str]) -> Option<egui::FontData> {
+fn read_valid_font(path: &std::path::Path) -> Option<std::sync::Arc<egui::FontData>> {
+    let bytes = std::fs::read(path).ok()?;
+    if !has_valid_sfnt_structure(&bytes) {
+        eprintln!("note: skipping invalid Hebrew fallback font file: {}", path.display());
+        return None;
+    }
+    let data = std::sync::Arc::new(egui::FontData::from_owned(bytes));
+    if !probe_font_data(&data) {
+        eprintln!("note: skipping invalid Hebrew fallback font file: {}", path.display());
+        return None;
+    }
+    Some(data)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn hebrew_font_data_from(env_dirs: &[Option<String>], candidates: &[&str]) -> Option<std::sync::Arc<egui::FontData>> {
     for dir in env_dirs.iter().flatten() {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {
@@ -304,46 +314,51 @@ fn hebrew_font_data_from(env_dirs: &[Option<String>], candidates: &[&str]) -> Op
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn hebrew_font_data() -> Option<egui::FontData> {
-    #[cfg(target_os = "macos")]
-    const CANDIDATES: &[&str] = &[
-        "/System/Library/Fonts/SFHebrew.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        "/Library/Fonts/Arial Unicode.ttf",
-    ];
-    #[cfg(all(unix, not(target_os = "macos")))]
-    const CANDIDATES: &[&str] = &[
-        "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansHebrew[wdth,wght].ttf",
-        "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
-        "/usr/share/fonts/noto/NotoSansHebrew[wdth,wght].ttf",
-        "/usr/share/fonts/opentype/noto/NotoSansHebrew-Regular.ttf",
-        "/usr/local/share/fonts/noto/NotoSansHebrew-Regular.ttf",
-        "/usr/local/share/fonts/noto/NotoSansHebrew[wdth,wght].ttf",
-        "/run/current-system/sw/share/fonts/truetype/NotoSansHebrew-Regular.ttf",
-        "/run/current-system/sw/share/fonts/noto/NotoSansHebrew-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-        "/usr/share/fonts/TTF/FreeSans.ttf",
-        "/usr/share/fonts/gnu-free/FreeSans.ttf",
-        "/usr/local/share/fonts/freefont-ttf/FreeSans.ttf",
-    ];
-    #[cfg(windows)]
-    const CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\tahoma.ttf"];
-    #[cfg(not(any(unix, windows)))]
-    const CANDIDATES: &[&str] = &[];
+fn hebrew_font_data() -> Option<std::sync::Arc<egui::FontData>> {
+    static CACHED: std::sync::OnceLock<Option<std::sync::Arc<egui::FontData>>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            const CANDIDATES: &[&str] = &[
+                "/System/Library/Fonts/SFHebrew.ttf",
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+                "/Library/Fonts/Arial Unicode.ttf",
+            ];
+            #[cfg(all(unix, not(target_os = "macos")))]
+            const CANDIDATES: &[&str] = &[
+                "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSansHebrew[wdth,wght].ttf",
+                "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSansHebrew[wdth,wght].ttf",
+                "/usr/share/fonts/opentype/noto/NotoSansHebrew-Regular.ttf",
+                "/usr/local/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+                "/usr/local/share/fonts/noto/NotoSansHebrew[wdth,wght].ttf",
+                "/run/current-system/sw/share/fonts/truetype/NotoSansHebrew-Regular.ttf",
+                "/run/current-system/sw/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+                "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+                "/usr/share/fonts/TTF/FreeSans.ttf",
+                "/usr/share/fonts/gnu-free/FreeSans.ttf",
+                "/usr/local/share/fonts/freefont-ttf/FreeSans.ttf",
+            ];
+            #[cfg(windows)]
+            const CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\tahoma.ttf"];
+            #[cfg(not(any(unix, windows)))]
+            const CANDIDATES: &[&str] = &[];
 
-    let env_dirs = [std::env::var("PROJECTCRAFT_FONT_DIR").ok(), std::env::var("CRAFT_FONTS_DIR").ok()];
-    hebrew_font_data_from(&env_dirs, CANDIDATES)
+            let env_dirs = [std::env::var("PROJECTCRAFT_FONT_DIR").ok(), std::env::var("CRAFT_FONTS_DIR").ok()];
+            hebrew_font_data_from(&env_dirs, CANDIDATES)
+        })
+        .clone()
 }
 
 #[cfg(target_arch = "wasm32")]
-fn hebrew_font_data() -> Option<egui::FontData> {
+fn hebrew_font_data() -> Option<std::sync::Arc<egui::FontData>> {
     None
 }
 
-fn apply_hebrew_fallback(fonts: &mut egui::FontDefinitions, font_data: egui::FontData) {
-    fonts.font_data.insert("hebrew_fallback".to_owned(), std::sync::Arc::new(font_data));
+fn apply_hebrew_fallback(fonts: &mut egui::FontDefinitions, font_data: std::sync::Arc<egui::FontData>) {
+    fonts.font_data.insert("hebrew_fallback".to_owned(), font_data);
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         if let Some(list) = fonts.families.get_mut(&family) {
             list.push("hebrew_fallback".to_owned());
@@ -427,7 +442,7 @@ mod tests {
     #[test]
     fn hebrew_fallback_registers_in_proportional_and_monospace_families() {
         let mut fonts = egui::FontDefinitions::default();
-        apply_hebrew_fallback(&mut fonts, egui::FontData::from_static(&[]));
+        apply_hebrew_fallback(&mut fonts, std::sync::Arc::new(egui::FontData::from_static(&[])));
         assert!(fonts.font_data.contains_key("hebrew_fallback"));
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             let list = fonts.families.get(&family).expect("family present");

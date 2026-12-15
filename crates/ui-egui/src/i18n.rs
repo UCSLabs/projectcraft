@@ -34,13 +34,19 @@ impl Lang {
         }
     }
 
-    /// Display name of the language in itself.
+    /// Display name of the language in itself (logical order, for AccessKit and comparisons).
     pub const fn name(self) -> &'static str {
         match self {
             Lang::English => "English",
             Lang::Pseudo => "Pseudo",
             Lang::Hebrew => "עברית",
         }
+    }
+
+    /// Display name of the language in visual order for egui 0.36 (preserves single-word RTL
+    /// stretches for harfrust shaping and reorders multi-run RTL names).
+    pub fn name_visual(self) -> String {
+        if self.is_rtl() { visual_rtl(self.name()) } else { self.name().to_owned() }
     }
 
     /// Whether this language reads right-to-left.
@@ -380,9 +386,22 @@ pub fn heading(ui: &mut egui::Ui, key: &str) -> egui::Response {
     a11y_label(ui.heading(t(key)), egui::WidgetType::Label, t_logical(key))
 }
 
-/// Translated checkbox keeping logical text in AccessKit.
+/// Heading from already-formatted visual and logical strings, keeping logical text in AccessKit.
+pub fn heading_text(ui: &mut egui::Ui, visual: &str, logical: &str) -> egui::Response {
+    a11y_label(ui.heading(visual), egui::WidgetType::Label, logical)
+}
+
+/// Translated checkbox keeping logical text and post-click checked state in AccessKit.
 pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, key: &str) -> egui::Response {
-    a11y_label(ui.checkbox(checked, t(key)), egui::WidgetType::Checkbox, t_logical(key))
+    let r = ui.checkbox(checked, t(key));
+    a11y_label_selected(r, egui::WidgetType::Checkbox, *checked, t_logical(key))
+}
+
+/// Translated checkbox with explicit enabled state, keeping logical text and post-click checked
+/// state in AccessKit.
+pub fn enabled_checkbox(ui: &mut egui::Ui, enabled: bool, checked: &mut bool, key: &str) -> egui::Response {
+    let r = ui.add_enabled(enabled, egui::Checkbox::new(checked, t(key)));
+    a11y_label_selected(r, egui::WidgetType::Checkbox, *checked, t_logical(key))
 }
 
 /// Translated radio button keeping logical text in AccessKit.
@@ -395,16 +414,20 @@ pub fn selectable_label(ui: &mut egui::Ui, selected: bool, key: &str) -> egui::R
     a11y_label_selected(ui.selectable_label(selected, t(key)), egui::WidgetType::SelectableLabel, selected, t_logical(key))
 }
 
-/// Translated selectable value keeping logical text in AccessKit.
+/// Translated selectable value keeping logical text and post-click selection state in AccessKit.
 pub fn selectable_value<V: PartialEq>(ui: &mut egui::Ui, current_val: &mut V, selected: V, key: &str) -> egui::Response {
-    let is_selected = *current_val == selected;
-    a11y_label_selected(ui.selectable_value(current_val, selected, t(key)), egui::WidgetType::SelectableLabel, is_selected, t_logical(key))
+    let was_selected = *current_val == selected;
+    let r = ui.selectable_value(current_val, selected, t(key));
+    let is_selected = was_selected || r.clicked();
+    a11y_label_selected(r, egui::WidgetType::SelectableLabel, is_selected, t_logical(key))
 }
 
-/// Translated radio value keeping logical text in AccessKit.
+/// Translated radio value keeping logical text and post-click selection state in AccessKit.
 pub fn radio_value<V: PartialEq>(ui: &mut egui::Ui, current_val: &mut V, selected: V, key: &str) -> egui::Response {
-    let is_selected = *current_val == selected;
-    a11y_label_selected(ui.radio_value(current_val, selected, t(key)), egui::WidgetType::RadioButton, is_selected, t_logical(key))
+    let was_selected = *current_val == selected;
+    let r = ui.radio_value(current_val, selected, t(key));
+    let is_selected = was_selected || r.clicked();
+    a11y_label_selected(r, egui::WidgetType::RadioButton, is_selected, t_logical(key))
 }
 
 /// Translated menu button keeping logical text in AccessKit (`submenu` appends `" ⏵"` to match egui's submenu label).
@@ -638,6 +661,7 @@ mod tests {
                 "i18n::sized_label(",
                 "i18n::heading(",
                 "i18n::checkbox(",
+                "i18n::enabled_checkbox(",
                 "i18n::radio(",
                 "i18n::selectable_label(",
                 "i18n::selectable_value(",
@@ -797,6 +821,13 @@ mod tests {
             "Currency symbol",
             "Decimal places",
             "in amounts",
+            // `import_report.rs` grid headers
+            "Result",
+            "Feature",
+            "Where",
+            "Why",
+            // `lib.rs` fixed column
+            "ID",
             // Model enum display strings: ResourceType, AccrueAt, TaskType, UnitsFormat, Yes/No, Outcome
             "End",
             "Prorated",
@@ -855,6 +886,13 @@ mod tests {
             }
         }
         assert_eq!(t_logical_for(Lang::Hebrew, "Cancel"), "ביטול");
+        assert_ne!(
+            t_logical_for(Lang::Hebrew, "Discard"),
+            t_logical_for(Lang::Hebrew, "Cancel"),
+            "destructive recovery Discard must stay distinct from Cancel"
+        );
+        assert_eq!(Lang::Hebrew.name(), "עברית");
+        assert_eq!(Lang::Hebrew.name_visual(), visual_rtl("עברית"));
         assert_eq!(t_logical_for(Lang::Hebrew, "Undo"), "ביטול פעולה");
         assert_eq!(logical_of_for(Lang::Hebrew, t_for(Lang::Hebrew, "Cancel")), "ביטול");
         assert_eq!(logical_of_for(Lang::Hebrew, t_for(Lang::Hebrew, "Undo")), "ביטול פעולה");
@@ -960,40 +998,203 @@ mod tests {
         assert!(err_lines.last().unwrap().contains("7.5)."), "last row should keep closing example: {err_lines:?}");
     }
 
+    fn extract_paren_call_args(rest: &str) -> Option<&str> {
+        let mut depth = 1usize;
+        let mut in_str = false;
+        let mut esc = false;
+        for (idx, ch) in rest.char_indices() {
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+            } else {
+                match ch {
+                    '"' => in_str = true,
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(&rest[..idx]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    fn strip_line_comments(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        for line in src.lines() {
+            let mut in_str = false;
+            let mut esc = false;
+            let mut cut = line.len();
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if in_str {
+                    if esc {
+                        esc = false;
+                    } else if b == b'\\' {
+                        esc = true;
+                    } else if b == b'"' {
+                        in_str = false;
+                    }
+                } else if b == b'"' {
+                    in_str = true;
+                } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                    cut = i;
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&line[..cut]);
+            out.push('\n');
+        }
+        out
+    }
+
+    fn contains_ident(haystack: &str, ident: &str) -> bool {
+        let mut rest = haystack;
+        while let Some(at) = rest.find(ident) {
+            let before = rest[..at].chars().next_back();
+            let after = rest[at + ident.len()..].chars().next();
+            let ok_before = !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            let ok_after = !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+            if ok_before && ok_after {
+                return true;
+            }
+            rest = &rest[at + ident.len()..];
+        }
+        false
+    }
+
     #[test]
     fn no_bare_visual_tl_widgets_bypass_logical_a11y_helpers() {
         let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = Vec::new();
         collect_rs_files(&src_dir, &mut files);
         let forbidden = [
-            "ui.button(tl!(",
-            "ui.small_button(tl!(",
-            "ui.label(tl!(",
-            "ui.heading(tl!(",
-            "ui.menu_button(tl!(",
+            "ui.button(",
+            "ui.small_button(",
+            "ui.label(",
+            "ui.heading(",
+            "ui.menu_button(",
             "ui.checkbox(",
-            "egui::Button::new(tl!(",
-            "RichText::new(tl!(",
+            "ui.radio(",
+            "ui.radio_value(",
+            "ui.selectable_label(",
+            "ui.selectable_value(",
+            "ui.add_sized(",
+            "egui::Button::new(",
+            "egui::Checkbox::new(",
+            "egui::Label::new(",
+            "Label::new(",
+            "RichText::new(",
         ];
         for path in files {
             if path.file_name().and_then(|n| n.to_str()) == Some("i18n.rs") {
                 continue;
             }
-            let text = std::fs::read_to_string(&path).unwrap();
-            for (idx, line) in text.lines().enumerate() {
-                if !line.contains("tl!(") {
-                    continue;
+            let raw = std::fs::read_to_string(&path).unwrap();
+            let text = strip_line_comments(&raw);
+            // Collect any local variable hoisted directly from `tl!(...)` (`let name = tl!(...`)
+            // together with its declaration byte offset and enclosing function end offset so we
+            // only flag uses of that hoisted binding, not unrelated variables in other functions.
+            let mut hoisted: Vec<(String, usize, usize)> = Vec::new();
+            let mut line_offset = 0usize;
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if let Some(after_let) = trimmed.strip_prefix("let ")
+                    && let Some((lhs, rhs)) = after_let.split_once('=')
+                    && rhs.trim_start().starts_with("tl!(")
+                {
+                    let name = lhs.trim().trim_start_matches("mut ").split(':').next().unwrap_or("").trim();
+                    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        let scope_end = text[line_offset + line.len()..]
+                            .find("\n    fn ")
+                            .or_else(|| text[line_offset + line.len()..].find("\nfn "))
+                            .map_or(text.len(), |rel| line_offset + line.len() + rel);
+                        hoisted.push((name.to_owned(), line_offset + line.len(), scope_end));
+                    }
                 }
-                for pat in forbidden {
+                line_offset += line.len() + 1;
+            }
+            for pat in forbidden {
+                let mut rest = text.as_str();
+                let mut offset = 0usize;
+                while let Some(at) = rest.find(pat) {
+                    let prev = text[..offset + at].chars().next_back();
+                    let call_start = offset + at + pat.len();
+                    rest = &text[call_start..];
+                    offset = call_start;
+                    if matches!(prev, Some(c) if c.is_ascii_alphanumeric() || c == '_') {
+                        continue;
+                    }
+                    let Some(args) = extract_paren_call_args(rest) else {
+                        continue;
+                    };
+                    let line_no = text[..call_start].bytes().filter(|&b| b == b'\n').count() + 1;
                     assert!(
-                        !line.contains(pat),
-                        "{}:{}: use i18n logical-a11y widget helpers instead of bare `{pat}`: {}",
+                        !args.contains("tl!("),
+                        "{}:{}: use i18n logical-a11y widget helpers instead of bare `{pat}` with `tl!(...)`: {}",
                         path.display(),
-                        idx + 1,
-                        line.trim()
+                        line_no,
+                        args.trim()
                     );
+                    for (var, decl_end, scope_end) in &hoisted {
+                        if call_start >= *decl_end && call_start < *scope_end {
+                            assert!(
+                                !contains_ident(args, var),
+                                "{}:{}: use i18n logical-a11y widget helpers instead of bare `{pat}` with hoisted `tl!` variable `{var}`",
+                                path.display(),
+                                line_no
+                            );
+                        }
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn checkbox_and_value_helpers_preserve_accesskit_selected_state() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut checked_on = true;
+        let mut checked_off = false;
+        let mut val = 1u8;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                checkbox(ui, &mut checked_on, "Autosave");
+                enabled_checkbox(ui, false, &mut checked_off, "ID");
+                selectable_value(ui, &mut val, 1, "Percentage");
+                selectable_value(ui, &mut val, 2, "Decimal");
+                radio_value(ui, &mut val, 1, "Yes");
+                radio_value(ui, &mut val, 2, "No");
+            });
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit update");
+        let find_node = |label: &str| {
+            update
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .map(|(_, node)| node)
+                .unwrap_or_else(|| panic!("missing AccessKit node for {label:?}"))
+        };
+        assert_eq!(find_node("Autosave").toggled(), Some(egui::accesskit::Toggled::True));
+        assert_eq!(find_node("ID").toggled(), Some(egui::accesskit::Toggled::False));
+        assert_eq!(find_node("Percentage").toggled(), Some(egui::accesskit::Toggled::True));
+        assert_eq!(find_node("Decimal").toggled(), Some(egui::accesskit::Toggled::False));
+        assert_eq!(find_node("Yes").toggled(), Some(egui::accesskit::Toggled::True));
+        assert_eq!(find_node("No").toggled(), Some(egui::accesskit::Toggled::False));
     }
 }

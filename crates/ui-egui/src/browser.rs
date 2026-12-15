@@ -283,11 +283,19 @@ impl App {
 
 /// The browser's contents; `Some` once it closes (`Some(None)`: cancelled).
 fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>> {
-    ui.heading(match b.request {
-        FileRequest::Open => tl!("Open").to_owned(),
-        FileRequest::SaveAs => tl!("Save As").to_owned(),
-        FileRequest::Export(f) => i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]),
-    });
+    match b.request {
+        FileRequest::Open => {
+            i18n::heading(ui, "Open");
+        }
+        FileRequest::SaveAs => {
+            i18n::heading(ui, "Save As");
+        }
+        FileRequest::Export(f) => {
+            let visual = i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]);
+            let logical = i18n::fmt_logical(tl_logical!("Export as {format}"), &[("format", f.name())]);
+            i18n::heading_text(ui, &visual, &logical);
+        }
+    }
     if b.unavailable {
         crate::i18n::wrapped_label(
             ui,
@@ -405,12 +413,11 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
     let enter = !location_done && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         cancel |= i18n::button(ui, "Cancel").clicked();
-        let ok_key = match b.request {
-            FileRequest::Open => "Open",
-            FileRequest::SaveAs => "Save",
-            FileRequest::Export(_) => "Export",
+        let r = match b.request {
+            FileRequest::Open => i18n::primary_button(ui, "Open", t),
+            FileRequest::SaveAs => i18n::primary_button(ui, "Save", t),
+            FileRequest::Export(_) => i18n::primary_button(ui, "Export", t),
         };
-        let r = i18n::primary_button(ui, ok_key, t);
         pick |= r.clicked() || enter;
     });
     if cancel {

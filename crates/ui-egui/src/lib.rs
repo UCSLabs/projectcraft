@@ -556,18 +556,28 @@ impl App {
             });
         });
         egui::Panel::bottom("status").show(ui, |ui| {
-            let text = match &self.session.schedule {
-                Err(e) => i18n::fmt(tl!("Can't schedule: {error}"), &[("error", &e.to_string())]),
-                Ok(s) if self.status.is_empty() => {
-                    let p = &self.session.project;
-                    i18n::fmt(
-                        tl!("Start {start} · Finish {finish} · Cost {cost}"),
-                        &[("start", &p.start.to_string()), ("finish", &s.finish.to_string()), ("cost", &p.currency.format(p.total_cost()))],
+            let (visual, logical) = match &self.session.schedule {
+                Err(e) => {
+                    let err = e.to_string();
+                    (
+                        i18n::fmt(tl!("Can't schedule: {error}"), &[("error", &err)]),
+                        i18n::fmt_logical(tl_logical!("Can't schedule: {error}"), &[("error", &err)]),
                     )
                 }
-                Ok(_) => self.status.clone(),
+                Ok(s) if self.status.is_empty() => {
+                    let p = &self.session.project;
+                    let start = p.start.to_string();
+                    let finish = s.finish.to_string();
+                    let cost = p.currency.format(p.total_cost());
+                    let args = [("start", start.as_str()), ("finish", finish.as_str()), ("cost", cost.as_str())];
+                    (
+                        i18n::fmt(tl!("Start {start} · Finish {finish} · Cost {cost}"), &args),
+                        i18n::fmt_logical(tl_logical!("Start {start} · Finish {finish} · Cost {cost}"), &args),
+                    )
+                }
+                Ok(_) => (self.status.clone(), i18n::logical_of(&self.status).to_owned()),
             };
-            ui.label(text);
+            i18n::a11y_label(ui.label(visual), egui::WidgetType::Label, &logical);
         });
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::both().show(ui, |ui| match self.view {
@@ -892,7 +902,9 @@ impl App {
                     if lang == i18n::Lang::Pseudo || (lang == i18n::Lang::Hebrew && !hebrew_ok) {
                         continue;
                     }
-                    if ui.radio(active == lang, lang.name()).clicked() {
+                    let r = ui.radio(active == lang, lang.name_visual());
+                    let selected = active == lang || r.clicked();
+                    if i18n::a11y_label_selected(r, egui::WidgetType::RadioButton, selected, lang.name()).clicked() {
                         self.set_language(lang);
                         ui.close();
                     }
@@ -925,8 +937,8 @@ impl App {
             i18n::rich_label(ui, "The task sheet's columns; saved with the project", |r| r.color(t.text_dim));
             ui.add_space(8.0);
             for always in ["ID", "Task Name"] {
-                i18n::a11y_label(ui.add_enabled(false, egui::Checkbox::new(&mut true, tl!(always))), egui::WidgetType::Checkbox, tl_logical!(always))
-                    .on_disabled_hover_text(tl!("Always shown"));
+                let mut always_on = true;
+                i18n::enabled_checkbox(ui, false, &mut always_on, always).on_disabled_hover_text(tl!("Always shown"));
             }
             for c in Column::ALL {
                 let mut on = current.contains(c);

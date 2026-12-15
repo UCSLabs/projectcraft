@@ -184,12 +184,8 @@ impl App {
             // A Fixed Work task is always effort-driven.
             let fixed_work = form.task_type == TaskType::FixedWork;
             let mut on = form.effort_driven || fixed_work;
-            crate::i18n::a11y_label(
-                ui.add_enabled(!fixed_work, egui::Checkbox::new(&mut on, tl!("New tasks are effort driven"))),
-                egui::WidgetType::Checkbox,
-                tl_logical!("New tasks are effort driven"),
-            )
-            .on_disabled_hover_text(tl!("Fixed Work tasks are always effort driven"));
+            crate::i18n::enabled_checkbox(ui, !fixed_work, &mut on, "New tasks are effort driven")
+                .on_disabled_hover_text(tl!("Fixed Work tasks are always effort driven"));
             if !fixed_work {
                 form.effort_driven = on;
             }

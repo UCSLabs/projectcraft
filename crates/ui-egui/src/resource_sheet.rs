@@ -197,12 +197,12 @@ impl App {
         let tasks: std::collections::BTreeSet<_> = p.assignments.iter().filter(|a| ids.contains(&a.resource)).map(|a| a.task).collect();
         let count = tasks.len().to_string();
         let text = match ids.len() {
-            1 => crate::i18n::fmt(
-                tl!("{name} is assigned to {count} task(s). Deleting it removes those assignments."),
+            1 => crate::i18n::fmt_logical(
+                tl_logical!("{name} is assigned to {count} task(s). Deleting it removes those assignments."),
                 &[("name", &first.name), ("count", &count)],
             ),
-            n => crate::i18n::fmt(
-                tl!("The {n} resources selected are assigned to {count} task(s). Deleting them removes those assignments."),
+            n => crate::i18n::fmt_logical(
+                tl_logical!("The {n} resources selected are assigned to {count} task(s). Deleting them removes those assignments."),
                 &[("n", &n.to_string()), ("count", &count)],
             ),
         };
@@ -212,7 +212,7 @@ impl App {
             ui.set_width(420.0);
             crate::i18n::heading(ui, "Delete Resource");
             ui.add_space(6.0);
-            ui.label(text);
+            crate::i18n::wrapped_label(ui, &text, |r| r);
             crate::i18n::rich_label(ui, "You can undo this.", |r| r.color(t.text_dim));
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -260,11 +260,11 @@ impl App {
             ui.set_width(420.0);
             crate::i18n::heading(ui, "Change Resource Type");
             ui.add_space(6.0);
-            let text = crate::i18n::fmt(
-                tl!("{name} is assigned to {count} task(s). Making it a {type} resource removes those assignments."),
-                &[("name", &r.name), ("count", &count.to_string()), ("type", tl!(&new))],
+            let text = crate::i18n::fmt_logical(
+                tl_logical!("{name} is assigned to {count} task(s). Making it a {type} resource removes those assignments."),
+                &[("name", &r.name), ("count", &count.to_string()), ("type", tl_logical!(&new))],
             );
-            ui.label(text);
+            crate::i18n::wrapped_label(ui, &text, |r| r);
             crate::i18n::rich_label(ui, "You can undo this.", |r| r.color(t.text_dim));
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
