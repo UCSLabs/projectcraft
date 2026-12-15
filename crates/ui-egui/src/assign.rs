@@ -186,25 +186,34 @@ impl App {
             .collect();
         let modal = egui::Modal::new(egui::Id::new("assign_resources")).show(ctx, |ui| {
             ui.set_width(600.0);
-            ui.heading(tl!("Assign Resources"));
+            crate::i18n::heading(ui, "Assign Resources");
             if selected > 1 {
                 let count = selected.to_string();
-                ui.label(crate::i18n::fmt(tl!("{count} tasks selected: Assign and Remove act on all of them."), &[("count", &count)]));
-                ui.label(RichText::new(crate::i18n::fmt(tl!("Units and work shown are for {name}."), &[("name", &task.name)])).color(t.text_dim));
+                let line =
+                    crate::i18n::fmt_logical(tl_logical!("{count} tasks selected: Assign and Remove act on all of them."), &[("count", &count)]);
+                crate::i18n::wrapped_label(ui, &line, |r| r);
+                let sub = crate::i18n::fmt_logical(tl_logical!("Units and work shown are for {name}."), &[("name", &task.name)]);
+                crate::i18n::wrapped_label(ui, &sub, |r| r.color(t.text_dim));
             } else {
-                ui.label(RichText::new(crate::i18n::fmt(tl!("Task: {name}"), &[("name", &task.name)])).color(t.text_dim));
+                let sub = crate::i18n::fmt_logical(tl_logical!("Task: {name}"), &[("name", &task.name)]);
+                crate::i18n::wrapped_label(ui, &sub, |r| r.color(t.text_dim));
             }
             ui.add_space(10.0);
             if rows.is_empty() {
-                ui.label(
-                    RichText::new(tl!("No resources yet. Add them in the Resource Sheet, or type a name in the Resource Names column."))
-                        .color(t.text_dim),
+                crate::i18n::wrapped_label(
+                    ui,
+                    tl_logical!("No resources yet. Add them in the Resource Sheet, or type a name in the Resource Names column."),
+                    |r| r.color(t.text_dim),
                 );
             }
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 egui::Grid::new("assign_rows").striped(true).num_columns(6).spacing([12.0, 4.0]).show(ui, |ui| {
                     for h in ["", "Resource Name", "Type", "Units", "Work", ""] {
-                        ui.label(RichText::new(tl!(h)).strong());
+                        if h.is_empty() {
+                            ui.label("");
+                        } else {
+                            crate::i18n::rich_label(ui, h, |r| r.strong());
+                        }
                     }
                     ui.end_row();
                     for id in &rows {
@@ -231,7 +240,7 @@ impl App {
                         if let Some(rate) = rate_text(&p, r) {
                             name.on_hover_text(crate::i18n::fmt(tl!("Standard rate: {rate}"), &[("rate", &rate)]));
                         }
-                        ui.label(RichText::new(tl!(r.kind.name())).color(t.text_dim));
+                        crate::i18n::rich_label(ui, r.kind.name(), |r| r.color(t.text_dim));
                         let text = form.units.entry(*id).or_default();
                         let hint = default_hint(&p, *id);
                         let edit = ui.add(egui::TextEdit::singleline(text).hint_text(hint).desired_width(110.0).min_size(egui::vec2(110.0, 0.0)));
@@ -246,21 +255,21 @@ impl App {
                                     params["units"] = json!(typed);
                                     command = Some(("assignment.setUnits", params));
                                 }
-                                if ui.button(tl!("Remove")).clicked() {
+                                if crate::i18n::button(ui, "Remove").clicked() {
                                     command = Some(("assignment.remove", form.target(*id)));
                                 }
                             }
                             // On none or some: Assign gives it to the rest, Remove (when some
                             // have it) takes it off them.
                             None => {
-                                if ui.button(tl!("Assign")).clicked() || entered {
+                                if crate::i18n::button(ui, "Assign").clicked() || entered {
                                     let mut params = form.target(*id);
                                     if !typed.is_empty() {
                                         params["units"] = json!(typed);
                                     }
                                     command = Some(("assignment.add", params));
                                 }
-                                if count > 0 && ui.button(tl!("Remove")).clicked() {
+                                if count > 0 && crate::i18n::button(ui, "Remove").clicked() {
                                     command = Some(("assignment.remove", form.target(*id)));
                                 }
                             }
@@ -272,21 +281,23 @@ impl App {
             ui.add_space(6.0);
             let decimal = p.options.units_format == UnitsFormat::Decimal;
             let hint = match (p.resources.iter().any(|r| r.kind == ResourceType::Material), decimal) {
-                (true, false) => tl!("Units: a percentage for people and equipment (50%); for materials a quantity (5 tons) or a rate (2 tons/d)."),
-                (true, true) => {
-                    tl!("Units: a decimal for people and equipment (0.5, or 50%); for materials a quantity (5 tons) or a rate (2 tons/d).")
+                (true, false) => {
+                    tl_logical!("Units: a percentage for people and equipment (50%); for materials a quantity (5 tons) or a rate (2 tons/d).")
                 }
-                (false, false) => tl!("Units: the share of each resource's working time (50% is half its day)."),
-                (false, true) => tl!("Units: the share of each resource's working time (0.5 is half its day; 50% works too)."),
+                (true, true) => {
+                    tl_logical!("Units: a decimal for people and equipment (0.5, or 50%); for materials a quantity (5 tons) or a rate (2 tons/d).")
+                }
+                (false, false) => tl_logical!("Units: the share of each resource's working time (50% is half its day)."),
+                (false, true) => tl_logical!("Units: the share of each resource's working time (0.5 is half its day; 50% works too)."),
             };
-            ui.label(RichText::new(hint).color(t.text_dim));
+            crate::i18n::wrapped_label(ui, hint, |r| r.color(t.text_dim));
             if !error.is_empty() {
                 ui.add_space(6.0);
                 ui.label(RichText::new(error.as_str()).color(t.warning));
             }
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(tl!("Close")).clicked() {
+                if crate::i18n::button(ui, "Close").clicked() {
                     close = true;
                 }
             });

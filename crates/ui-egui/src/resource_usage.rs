@@ -70,7 +70,7 @@ impl App {
         let p = &self.session.project;
         if p.resources.is_empty() {
             ui.add_space(12.0);
-            ui.label(RichText::new(tl!("No resources yet. Add them in the Resource Sheet.")).color(t.text_dim));
+            crate::i18n::rich_label(ui, "No resources yet. Add them in the Resource Sheet.", |r| r.color(t.text_dim));
             return;
         }
         let usage = self.session.usage();
@@ -82,10 +82,10 @@ impl App {
         let finish = self.session.schedule.as_ref().map_or(p.start, |s| s.finish);
         let chart_w = timescale::chart_width(scale, finish, ui.clip_rect().width());
         egui::Grid::new("resource_usage").striped(true).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {
-            ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
-            ui.add_sized([NAME_W, ROW_H], egui::Label::new(RichText::new(tl!("Resource Name")).strong()));
+            crate::i18n::sized_label(ui, [ID_W, ROW_H], "ID", |r| r.strong());
+            crate::i18n::sized_label(ui, [NAME_W, ROW_H], "Resource Name", |r| r.strong());
             let (rect, r) = ui.allocate_exact_size(Vec2::new(WORK_W, ROW_H), Sense::hover());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, tl!("Work")));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, tl_logical!("Work")));
             let font = egui::TextStyle::Body.resolve(ui.style());
             ui.painter().text(
                 rect.right_center() - Vec2::new(6.0, 0.0),

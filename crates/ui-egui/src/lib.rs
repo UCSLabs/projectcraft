@@ -25,6 +25,15 @@ macro_rules! tl {
     };
 }
 
+/// An English UI string in the current interface language in logical text order
+/// ([`i18n::t_logical`]), for [`i18n::wrapped_label`] and [`i18n::fmt_logical`].
+#[macro_export]
+macro_rules! tl_logical {
+    ($s:expr) => {
+        $crate::i18n::t_logical($s)
+    };
+}
+
 pub mod i18n;
 pub mod theme;
 pub mod timescale;
@@ -136,17 +145,24 @@ fn shown_cell(sheet: &SheetText, row: usize, field: Field) -> (String, bool) {
     }
 }
 
-/// Typed Effort Driven text: yes or no (or the start of either, or true, false, 1, 0), any case.
+/// Typed Effort Driven text: yes or no (or the start of either, or true, false, 1, 0, כן, לא), any case.
 fn typed_yes_no(text: &str) -> Option<bool> {
     let t = text.trim().to_lowercase();
     match t.as_str() {
         "" => None,
-        "true" | "1" => Some(true),
-        "false" | "0" => Some(false),
+        "true" | "1" | "כן" => Some(true),
+        "false" | "0" | "לא" => Some(false),
         _ if "yes".starts_with(&t) => Some(true),
         _ if "no".starts_with(&t) => Some(false),
         _ => None,
     }
+}
+
+/// Typed task type text: English names/prefixes (`TaskType::from_name`), Hebrew logical catalog
+/// labels, or visually reordered Hebrew labels pre-filled from [`shown_cell`].
+fn typed_task_type(text: &str) -> Option<TaskType> {
+    let logical = i18n::logical_of_for(i18n::Lang::Hebrew, text.trim());
+    TaskType::ALL.into_iter().find(|ty| i18n::t_logical_for(i18n::Lang::Hebrew, ty.name()) == logical).or_else(|| TaskType::from_name(text).ok())
 }
 
 /// The command a typed Start or Finish issues: Start No Earlier Than or Finish No Earlier Than
@@ -278,6 +294,7 @@ pub struct App {
     /// Recently opened or saved files, newest first (the shell loads and persists it).
     pub recent: Vec<std::path::PathBuf>,
     recent_changed: bool,
+    language_changed: bool,
     /// A dialog for the shell to show.
     file_request: Option<FileRequest>,
     /// The unsaved-changes prompt, and what follows it.
@@ -343,6 +360,7 @@ impl App {
             saved,
             recent: Vec::new(),
             recent_changed: false,
+            language_changed: false,
             file_request: None,
             prompt: None,
             after_save: None,
@@ -367,6 +385,17 @@ impl App {
     /// The status bar's message, if any (the last error, or what Open or Save did).
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    /// Switches the active interface language and marks it for the shell to persist.
+    pub fn set_language(&mut self, lang: i18n::Lang) {
+        i18n::set_current(lang);
+        self.language_changed = true;
+    }
+
+    /// Returns the newly chosen language if the user changed it since the last call.
+    pub fn take_language_changed(&mut self) -> Option<i18n::Lang> {
+        std::mem::take(&mut self.language_changed).then(i18n::current)
     }
 
     /// Runs a command; an error goes to the status bar. True when it ran.
@@ -427,6 +456,11 @@ impl App {
             theme::apply(&ctx, self.appearance);
             self.themed = Some(self.appearance);
         }
+        if i18n::current() == i18n::Lang::Hebrew && !theme::hebrew_font_available(&ctx) {
+            // Fall back to English for this session without marking `language_changed` so the
+            // user's saved or locale-derived Hebrew preference is not overwritten.
+            i18n::set_current(i18n::Lang::English);
+        }
         self.file_keys(&ctx);
         let (undo, redo) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::COMMAND, Key::Z), i.consume_key(egui::Modifiers::COMMAND, Key::Y)));
         let (zoom_in, zoom_out) = ctx.input_mut(|i| {
@@ -473,11 +507,11 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 self.file_menu(ui);
-                ui.menu_button(tl!("Project"), |ui| {
-                    if ui.button(tl!("Change Working Time…")).clicked() {
+                i18n::menu_button(ui, "Project", false, |ui| {
+                    if i18n::button(ui, "Change Working Time…").clicked() {
                         self.open_change_working_time();
                     }
-                    if ui.button(tl!("Options…")).clicked() {
+                    if i18n::button(ui, "Options…").clicked() {
                         self.open_project_options();
                     }
                 });
@@ -487,32 +521,31 @@ impl App {
                 ui.heading(&self.session.project.name);
                 ui.separator();
                 if self.view == View::ResourceSheet {
-                    if ui.button(tl!("New Resource")).clicked() {
+                    if i18n::button(ui, "New Resource").clicked() {
                         self.insert_resource();
                     }
                 } else {
-                    if ui.button(tl!("New Task")).clicked() {
+                    if i18n::button(ui, "New Task").clicked() {
                         self.run("task.add", json!({}));
                     }
                     let can = self.sel.cursor.is_some();
-                    if ui
-                        .add_enabled(can, egui::Button::new(tl!("Assign Resources…")))
+                    if i18n::add_button(ui, can, "Assign Resources…", None)
                         .on_hover_text(tl!("Assign resources to the selected tasks (Alt+F10)"))
                         .clicked()
                     {
                         self.open_assign_resources();
                     }
                 }
-                if ui.add_enabled(self.session.can_undo(), egui::Button::new(tl!("Undo"))).clicked() {
+                if i18n::add_button(ui, self.session.can_undo(), "Undo", None).clicked() {
                     self.run("edit.undo", json!({}));
                 }
-                if ui.add_enabled(self.session.can_redo(), egui::Button::new(tl!("Redo"))).clicked() {
+                if i18n::add_button(ui, self.session.can_redo(), "Redo", None).clicked() {
                     self.run("edit.redo", json!({}));
                 }
-                if ui.button(tl!("Open")).clicked() {
+                if i18n::button(ui, "Open").clicked() {
                     self.request(files::Then::Open(None));
                 }
-                if ui.button(tl!("Save")).clicked() {
+                if i18n::button(ui, "Save").clicked() {
                     self.save();
                 }
                 // Zoom belongs to a view with a timescale.
@@ -523,18 +556,28 @@ impl App {
             });
         });
         egui::Panel::bottom("status").show(ui, |ui| {
-            let text = match &self.session.schedule {
-                Err(e) => i18n::fmt(tl!("Can't schedule: {error}"), &[("error", &e.to_string())]),
-                Ok(s) if self.status.is_empty() => {
-                    let p = &self.session.project;
-                    i18n::fmt(
-                        tl!("Start {start} · Finish {finish} · Cost {cost}"),
-                        &[("start", &p.start.to_string()), ("finish", &s.finish.to_string()), ("cost", &p.currency.format(p.total_cost()))],
+            let (visual, logical) = match &self.session.schedule {
+                Err(e) => {
+                    let err = e.to_string();
+                    (
+                        i18n::fmt(tl!("Can't schedule: {error}"), &[("error", &err)]),
+                        i18n::fmt_logical(tl_logical!("Can't schedule: {error}"), &[("error", &err)]),
                     )
                 }
-                Ok(_) => self.status.clone(),
+                Ok(s) if self.status.is_empty() => {
+                    let p = &self.session.project;
+                    let start = p.start.to_string();
+                    let finish = s.finish.to_string();
+                    let cost = p.currency.format(p.total_cost());
+                    let args = [("start", start.as_str()), ("finish", finish.as_str()), ("cost", cost.as_str())];
+                    (
+                        i18n::fmt(tl!("Start {start} · Finish {finish} · Cost {cost}"), &args),
+                        i18n::fmt_logical(tl_logical!("Start {start} · Finish {finish} · Cost {cost}"), &args),
+                    )
+                }
+                Ok(_) => (self.status.clone(), i18n::logical_of(&self.status).to_owned()),
             };
-            ui.label(text);
+            i18n::a11y_label(ui.label(visual), egui::WidgetType::Label, &logical);
         });
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::both().show(ui, |ui| match self.view {
@@ -755,11 +798,11 @@ impl App {
             Field::Work => {
                 self.run("task.setWork", json!({"id": id.0, "work": text.trim()}));
             }
-            Field::Type => match TaskType::from_name(&text) {
-                Ok(ty) => {
+            Field::Type => match typed_task_type(&text) {
+                Some(ty) => {
                     self.run("task.setType", json!({"id": id.0, "type": ty.name()}));
                 }
-                Err(_) => self.status = tl!("Type Fixed Units, Fixed Duration or Fixed Work.").to_owned(),
+                None => self.status = tl!("Type Fixed Units, Fixed Duration or Fixed Work.").to_owned(),
             },
             Field::EffortDriven => match typed_yes_no(&text) {
                 Some(on) => {
@@ -785,20 +828,19 @@ impl App {
     /// overallocated (the status bar says what it did); Clear Leveling takes the delays away.
     /// Each is one undo step.
     fn resource_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(tl!("Resource"), |ui| {
+        i18n::menu_button(ui, "Resource", false, |ui| {
             let can = self.view == View::GanttChart && self.sel.cursor.is_some();
-            if ui.add_enabled(can, egui::Button::new(tl!("Assign Resources…")).shortcut_text("Alt+F10")).clicked() {
+            if i18n::add_button(ui, can, "Assign Resources…", Some("Alt+F10")).clicked() {
                 self.open_assign_resources();
                 ui.close();
             }
             ui.separator();
-            if ui.button(tl!("Level All")).on_hover_text(tl!("Delay tasks until no resource is overallocated, day by day")).clicked() {
+            if i18n::button(ui, "Level All").on_hover_text(tl!("Delay tasks until no resource is overallocated, day by day")).clicked() {
                 self.level_all();
                 ui.close();
             }
             let levelled = self.session.project.tasks.iter().any(|t| t.leveling_delay > 0);
-            let clear = egui::Button::new(tl!("Clear Leveling"));
-            if ui.add_enabled(levelled, clear).on_hover_text(tl!("Take away every levelling delay")).clicked() {
+            if i18n::add_button(ui, levelled, "Clear Leveling", None).on_hover_text(tl!("Take away every levelling delay")).clicked() {
                 self.run("project.clearLeveling", json!({}));
                 ui.close();
             }
@@ -814,24 +856,27 @@ impl App {
 
     /// View: the timescale presets and zoom.
     fn view_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(tl!("View"), |ui| {
+        i18n::menu_button(ui, "View", false, |ui| {
             for (view, label) in [(View::GanttChart, "Gantt Chart"), (View::ResourceSheet, "Resource Sheet"), (View::ResourceUsage, "Resource Usage")]
             {
-                if ui.radio(self.view == view, tl!(label)).clicked() {
+                if i18n::radio(ui, self.view == view, label).clicked() {
                     self.set_view(view);
                     ui.close();
                 }
             }
-            let columns = egui::Button::new(tl!("Columns…"));
-            if ui.add_enabled(self.view == View::GanttChart, columns).on_hover_text(tl!("Show or hide the task sheet's columns")).clicked() {
+            if i18n::add_button(ui, self.view == View::GanttChart, "Columns…", None)
+                .on_hover_text(tl!("Show or hide the task sheet's columns"))
+                .clicked()
+            {
                 self.open_columns();
                 ui.close();
             }
             ui.separator();
-            ui.label(RichText::new(tl!("Timescale")).color(Tokens::get(ui.ctx()).text_dim));
+            let dim = Tokens::get(ui.ctx()).text_dim;
+            i18n::rich_label(ui, "Timescale", |r| r.color(dim));
             let current = timescale::Preset::of(self.timescale_w());
             for preset in timescale::Preset::ALL {
-                if ui.radio(current == preset, tl!(preset.label())).clicked() {
+                if i18n::radio(ui, current == preset, preset.label()).clicked() {
                     self.set_timescale(preset);
                     ui.close();
                 }
@@ -843,12 +888,28 @@ impl App {
             };
             let (in_keys, out_keys) = (shortcut(Key::Equals, "="), shortcut(Key::Minus, "-"));
             let (w, timed) = (self.timescale_w(), self.view != View::ResourceSheet);
-            if ui.add_enabled(timed && w < timescale::MAX_DAY_W, egui::Button::new(tl!("Zoom In")).shortcut_text(in_keys)).clicked() {
+            if i18n::add_button(ui, timed && w < timescale::MAX_DAY_W, "Zoom In", Some(&in_keys)).clicked() {
                 self.zoom(true);
             }
-            if ui.add_enabled(timed && w > timescale::MIN_DAY_W, egui::Button::new(tl!("Zoom Out")).shortcut_text(out_keys)).clicked() {
+            if i18n::add_button(ui, timed && w > timescale::MIN_DAY_W, "Zoom Out", Some(&out_keys)).clicked() {
                 self.zoom(false);
             }
+            ui.separator();
+            i18n::menu_button(ui, "Language", true, |ui| {
+                let active = i18n::current();
+                let hebrew_ok = theme::hebrew_font_available(ui.ctx());
+                for lang in i18n::Lang::ALL {
+                    if lang == i18n::Lang::Pseudo || (lang == i18n::Lang::Hebrew && !hebrew_ok) {
+                        continue;
+                    }
+                    let r = ui.radio(active == lang, lang.name_visual());
+                    let selected = active == lang || r.clicked();
+                    if i18n::a11y_label_selected(r, egui::WidgetType::RadioButton, selected, lang.name()).clicked() {
+                        self.set_language(lang);
+                        ui.close();
+                    }
+                }
+            });
         });
     }
 
@@ -872,24 +933,25 @@ impl App {
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("columns")).show(ctx, |ui| {
             ui.set_width(260.0);
-            ui.heading(tl!("Columns"));
-            ui.label(RichText::new(tl!("The task sheet's columns; saved with the project")).color(t.text_dim));
+            i18n::heading(ui, "Columns");
+            i18n::rich_label(ui, "The task sheet's columns; saved with the project", |r| r.color(t.text_dim));
             ui.add_space(8.0);
             for always in ["ID", "Task Name"] {
-                ui.add_enabled(false, egui::Checkbox::new(&mut true, tl!(always))).on_disabled_hover_text(tl!("Always shown"));
+                let mut always_on = true;
+                i18n::enabled_checkbox(ui, false, &mut always_on, always).on_disabled_hover_text(tl!("Always shown"));
             }
             for c in Column::ALL {
                 let mut on = current.contains(c);
-                if ui.checkbox(&mut on, tl!(c.name())).changed() {
+                if i18n::checkbox(ui, &mut on, c.name()).changed() {
                     chosen = Some(current.with(c, on));
                 }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(current != Columns::all(), egui::Button::new(tl!("Show All"))).clicked() {
+                if i18n::add_button(ui, current != Columns::all(), "Show All", None).clicked() {
                     chosen = Some(Columns::all());
                 }
-                if ui.button(tl!("Close")).clicked() {
+                if i18n::button(ui, "Close").clicked() {
                     close = true;
                 }
             });
@@ -909,18 +971,24 @@ impl App {
     /// The toolbar's zoom control: out, the preset showing, in.
     fn zoom_control(&mut self, ui: &mut egui::Ui) {
         let w = self.timescale_w();
-        if ui.add_enabled(w > timescale::MIN_DAY_W, egui::Button::new("−")).on_hover_text(tl!("Zoom Out")).clicked() {
+        if i18n::a11y_label(ui.add_enabled(w > timescale::MIN_DAY_W, egui::Button::new("−")), egui::WidgetType::Button, tl_logical!("Zoom Out"))
+            .on_hover_text(tl!("Zoom Out"))
+            .clicked()
+        {
             self.zoom(false);
         }
         let current = timescale::Preset::of(w);
         egui::ComboBox::from_id_salt("timescale").selected_text(tl!(current.label())).width(72.0).show_ui(ui, |ui| {
             for preset in timescale::Preset::ALL {
-                if ui.selectable_label(current == preset, tl!(preset.label())).clicked() {
+                if i18n::selectable_label(ui, current == preset, preset.label()).clicked() {
                     self.set_timescale(preset);
                 }
             }
         });
-        if ui.add_enabled(w < timescale::MAX_DAY_W, egui::Button::new("+")).on_hover_text(tl!("Zoom In")).clicked() {
+        if i18n::a11y_label(ui.add_enabled(w < timescale::MAX_DAY_W, egui::Button::new("+")), egui::WidgetType::Button, tl_logical!("Zoom In"))
+            .on_hover_text(tl!("Zoom In"))
+            .clicked()
+        {
             self.zoom(true);
         }
     }
@@ -964,15 +1032,15 @@ impl App {
         let (mut add, mut close) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("change_working_time")).show(ctx, |ui| {
             ui.set_width(520.0);
-            ui.heading(tl!("Change Working Time"));
+            i18n::heading(ui, "Change Working Time");
             ui.horizontal(|ui| {
-                let label = ui.label(tl!("For calendar"));
+                let label = i18n::label(ui, "For calendar");
                 let shown = picked.map_or_else(|| tl!("Project calendar").to_owned(), |r| r.name.clone());
                 egui::ComboBox::from_id_salt("working_time_calendar")
                     .selected_text(shown)
                     .width(220.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut form.resource, None, tl!("Project calendar"));
+                        i18n::selectable_value(ui, &mut form.resource, None, "Project calendar");
                         // Listed only while open, and only the rows in view drawn: a plan may
                         // have thousands of people.
                         let people: Vec<(ResourceId, &str)> =
@@ -988,15 +1056,15 @@ impl App {
                     .labelled_by(label.id);
             });
             if form.resource.is_some() {
-                ui.label(RichText::new(tl!("Based on the project calendar: only what differs is its own.")).color(t.text_dim));
+                i18n::wrapped_label(ui, tl_logical!("Based on the project calendar: only what differs is its own."), |r| r.color(t.text_dim));
             }
             ui.add_space(10.0);
 
-            ui.label(RichText::new(tl!("Working days")).strong());
+            i18n::rich_label(ui, "Working days", |r| r.strong());
             let mut working = set_working;
             ui.horizontal(|ui| {
                 for (w, name) in working.iter_mut().zip(WEEKDAYS) {
-                    ui.checkbox(w, tl!(name));
+                    i18n::checkbox(ui, w, name);
                 }
             });
             if working != set_working {
@@ -1006,29 +1074,29 @@ impl App {
             ui.add_space(10.0);
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tl!("Working times for")).strong());
+                i18n::rich_label(ui, "Working times for", |r| r.strong());
                 let shown = DAY_NAMES.get(form.day).copied().unwrap_or("");
                 egui::ComboBox::from_id_salt("working_times_day").selected_text(tl!(shown)).show_ui(ui, |ui| {
                     for (i, name) in DAY_NAMES.iter().enumerate() {
-                        ui.selectable_value(&mut form.day, i, tl!(name));
+                        i18n::selectable_value(ui, &mut form.day, i, name);
                     }
                 });
                 if let Some(c) = &own {
                     let mine = c.week.get(form.day).is_some_and(Option::is_some);
-                    ui.label(RichText::new(if mine { tl!("its own") } else { tl!("as the project calendar") }).color(t.text_dim));
+                    i18n::rich_label(ui, if mine { "its own" } else { "as the project calendar" }, |r| r.color(t.text_dim));
                 }
             });
             if form.rows.is_empty() {
-                ui.label(RichText::new(tl!("Non-working: add working times to work this day.")).color(t.text_dim));
+                i18n::rich_label(ui, "Non-working: add working times to work this day.", |r| r.color(t.text_dim));
             }
             let mut remove = None;
             for (i, (from, to)) in form.rows.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(tl!("From"));
+                    i18n::label(ui, "From");
                     ui.add(egui::TextEdit::singleline(from).hint_text("8:00").desired_width(56.0));
-                    ui.label(tl!("To"));
+                    i18n::label(ui, "To");
                     ui.add(egui::TextEdit::singleline(to).hint_text("12:00").desired_width(56.0));
-                    if ui.small_button(tl!("Delete")).on_hover_text(tl!("Delete these working times")).clicked() {
+                    if i18n::small_button(ui, "Delete").on_hover_text(tl!("Delete these working times")).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -1037,10 +1105,10 @@ impl App {
                 form.rows.remove(i);
             }
             ui.horizontal(|ui| {
-                if ui.add_enabled(form.rows.len() < MAX_WORKING_TIMES, egui::Button::new(tl!("Add Times"))).clicked() {
+                if i18n::add_button(ui, form.rows.len() < MAX_WORKING_TIMES, "Add Times", None).clicked() {
                     form.rows.push((String::new(), String::new()));
                 }
-                if ui.button(tl!("Apply")).clicked() {
+                if i18n::button(ui, "Apply").clicked() {
                     match typed_times(&form.rows) {
                         Ok(times) => {
                             let weekday = WEEKDAYS.get(form.day).copied().unwrap_or("Mon");
@@ -1050,22 +1118,24 @@ impl App {
                     }
                 }
                 let mine = own.as_ref().is_some_and(|c| c.week.get(form.day).is_some_and(Option::is_some));
-                if mine && ui.button(tl!("Use Project Times")).on_hover_text(tl!("This weekday follows the project calendar again")).clicked() {
+                if mine && i18n::button(ui, "Use Project Times").on_hover_text(tl!("This weekday follows the project calendar again")).clicked() {
                     let weekday = WEEKDAYS.get(form.day).copied().unwrap_or("Mon");
                     commands.push(("calendar.setWorkingTimes", on(json!({"weekday": weekday, "fromProject": true}))));
                 }
             });
             ui.add_space(10.0);
 
-            ui.label(RichText::new(tl!("Exceptions")).strong());
+            i18n::rich_label(ui, "Exceptions", |r| r.strong());
             // A resource lists its own; the project calendar's apply to it too. Only the rows in
             // view are drawn.
             if own.is_some() {
-                ui.label(RichText::new(tl!("The project calendar's exceptions apply too, except on a day with one of its own.")).color(t.text_dim));
+                i18n::wrapped_label(ui, tl_logical!("The project calendar's exceptions apply too, except on a day with one of its own."), |r| {
+                    r.color(t.text_dim)
+                });
             }
             let count = own.map_or(base.exceptions.len(), |c| c.exceptions.len());
             if count == 0 {
-                ui.label(RichText::new(tl!("None: every day follows its weekday.")).color(t.text_dim));
+                i18n::rich_label(ui, "None: every day follows its weekday.", |r| r.color(t.text_dim));
             } else {
                 let row_h = ui.spacing().interact_size.y;
                 egui::ScrollArea::vertical().max_height(180.0).show_rows(ui, row_h, count, |ui, range| {
@@ -1078,10 +1148,10 @@ impl App {
                         for (date, set) in &rows {
                             ui.label(date.to_string());
                             let weekday = WEEKDAYS.get(usize::from(date.weekday())).copied().unwrap_or("");
-                            ui.label(RichText::new(tl!(weekday)).color(t.text_dim));
-                            ui.label(if set.is_empty() { tl!("Non-working") } else { tl!("Working") });
+                            i18n::rich_label(ui, weekday, |r| r.color(t.text_dim));
+                            i18n::label(ui, if set.is_empty() { "Non-working" } else { "Working" });
                             ui.label(RichText::new(times_text(set)).color(t.text_dim));
-                            if ui.small_button(tl!("Remove")).clicked() {
+                            if i18n::small_button(ui, "Remove").clicked() {
                                 commands.push(("calendar.removeException", on(json!({"date": date.to_string()}))));
                             }
                             ui.end_row();
@@ -1091,13 +1161,13 @@ impl App {
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let label = ui.label(tl!("Date"));
+                let label = i18n::label(ui, "Date");
                 let r = ui.add(egui::TextEdit::singleline(&mut form.date).hint_text(tl!("YYYY-MM-DD")).desired_width(96.0)).labelled_by(label.id);
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                ui.radio_value(&mut form.working, false, tl!("Non-working"));
-                ui.radio_value(&mut form.working, true, tl!("Working"));
+                i18n::radio_value(ui, &mut form.working, false, "Non-working");
+                i18n::radio_value(ui, &mut form.working, true, "Working");
                 let typed = !form.date.trim().is_empty();
-                if (ui.add_enabled(typed, egui::Button::new(tl!("Add Exception"))).clicked() || enter) && typed {
+                if (i18n::add_button(ui, typed, "Add Exception", None).clicked() || enter) && typed {
                     let mut params = json!({"date": form.date.trim(), "working": form.working});
                     let row = [(form.from.clone(), form.to.clone())];
                     match typed_times(if form.working { &row[..] } else { &[] }) {
@@ -1113,12 +1183,12 @@ impl App {
             });
             if form.working {
                 ui.horizontal(|ui| {
-                    ui.label(tl!("Exception hours"));
-                    ui.label(tl!("From"));
+                    i18n::label(ui, "Exception hours");
+                    i18n::label(ui, "From");
                     ui.add(egui::TextEdit::singleline(&mut form.from).hint_text("9:00").desired_width(56.0));
-                    ui.label(tl!("To"));
+                    i18n::label(ui, "To");
                     ui.add(egui::TextEdit::singleline(&mut form.to).hint_text("13:00").desired_width(56.0));
-                    ui.label(RichText::new(tl!("Blank: the default hours")).color(t.text_dim));
+                    i18n::rich_label(ui, "Blank: the default hours", |r| r.color(t.text_dim));
                 });
             }
 
@@ -1128,7 +1198,7 @@ impl App {
             }
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(tl!("Close")).clicked() {
+                if i18n::button(ui, "Close").clicked() {
                     close = true;
                 }
             });
@@ -1175,7 +1245,7 @@ impl App {
         egui::Grid::new("sheet").with_row_color(row_colour).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {
             // The unnamed column after ID holds indicators, as Project's Indicators column.
             // ID and the indicators are narrow, fixed-width columns.
-            ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
+            i18n::sized_label(ui, [ID_W, ROW_H], "ID", |r| r.strong());
             ui.add_sized([IND_W, ROW_H], egui::Label::new(""));
             let fields = shown_fields(&self.session.project.columns);
             for &field in &fields {
@@ -1184,12 +1254,12 @@ impl App {
                     // Over the amounts, on the right as they are.
                     let text = tl!(h);
                     let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, tl_logical!(h)));
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let colour = ui.visuals().strong_text_color();
                     ui.painter().with_clip_rect(rect).text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, text, font, colour);
                 } else {
-                    ui.label(RichText::new(tl!(h)).strong());
+                    i18n::rich_label(ui, h, |r| r.strong());
                 }
             }
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
@@ -2246,5 +2316,33 @@ mod tests {
         assert_eq!(h.state().cell_text(TaskId(5), Field::LevelingDelay).as_deref(), Some("2d"));
         h.state_mut().commit(TaskId(5), Field::LevelingDelay, "".into());
         assert_eq!(h.state().session.project.task(TaskId(5)).unwrap().leveling_delay, 0);
+    }
+
+    #[test]
+    fn explicit_english_selection_marks_language_for_persistence() {
+        let mut app = App::new(projectcraft_engine::sample(), None);
+        assert_eq!(app.take_language_changed(), None);
+        app.set_language(i18n::Lang::English);
+        assert_eq!(app.take_language_changed(), Some(i18n::Lang::English));
+    }
+
+    #[test]
+    fn typed_yes_no_and_task_type_accept_hebrew_and_english_inputs() {
+        assert_eq!(typed_yes_no("כן"), Some(true));
+        assert_eq!(typed_yes_no("לא"), Some(false));
+        assert_eq!(typed_yes_no("yes"), Some(true));
+        assert_eq!(typed_yes_no("no"), Some(false));
+        assert_eq!(typed_yes_no("1"), Some(true));
+        assert_eq!(typed_yes_no("0"), Some(false));
+        assert_eq!(typed_yes_no("maybe"), None);
+
+        assert_eq!(typed_task_type("יחידות קבועות"), Some(TaskType::FixedUnits));
+        assert_eq!(typed_task_type("משך קבוע"), Some(TaskType::FixedDuration));
+        assert_eq!(typed_task_type("עבודה קבועה"), Some(TaskType::FixedWork));
+        assert_eq!(typed_task_type(i18n::t_for(i18n::Lang::Hebrew, "Fixed Units")), Some(TaskType::FixedUnits));
+        assert_eq!(typed_task_type(i18n::t_for(i18n::Lang::Hebrew, "Fixed Duration")), Some(TaskType::FixedDuration));
+        assert_eq!(typed_task_type(i18n::t_for(i18n::Lang::Hebrew, "Fixed Work")), Some(TaskType::FixedWork));
+        assert_eq!(typed_task_type("Fixed Work"), Some(TaskType::FixedWork));
+        assert_eq!(typed_task_type("Fixed Cost"), None);
     }
 }

@@ -318,17 +318,18 @@ impl App {
             self.path.as_deref().and_then(Path::file_name).map_or_else(|| self.session.project.name.clone(), |n| n.to_string_lossy().into_owned());
         let mut answer = None;
         egui::Modal::new(egui::Id::new("unsaved-changes")).show(ctx, |ui| {
-            ui.heading(tl!("Save changes?"));
-            ui.label(i18n::fmt(tl!("Do you want to save the changes you made to {name}?"), &[("name", &name)]));
+            i18n::heading(ui, "Save changes?");
+            let prompt_logical = i18n::fmt_logical(tl_logical!("Do you want to save the changes you made to {name}?"), &[("name", &name)]);
+            i18n::wrapped_label(ui, &prompt_logical, |r| r);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(tl!("Save")).clicked() {
+                if i18n::button(ui, "Save").clicked() {
                     answer = Some(Answer::Save);
                 }
-                if ui.button(tl!("Don't Save")).clicked() {
+                if i18n::button(ui, "Don't Save").clicked() {
                     answer = Some(Answer::Discard);
                 }
-                if ui.button(tl!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if i18n::button(ui, "Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     answer = Some(Answer::Cancel);
                 }
             });
@@ -366,12 +367,13 @@ impl App {
 
     /// The File menu: Open, Open Recent, Save, Save As.
     pub(crate) fn file_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(tl!("File"), |ui| {
-            if ui.add(egui::Button::new(tl!("Open…")).shortcut_text(ui.ctx().format_shortcut(&OPEN))).clicked() {
+        i18n::menu_button(ui, "File", false, |ui| {
+            let open_key = ui.ctx().format_shortcut(&OPEN);
+            if i18n::add_button(ui, true, "Open…", Some(&open_key)).clicked() {
                 self.request(Then::Open(None));
             }
             ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
-                ui.menu_button(tl!("Open Recent"), |ui| {
+                i18n::menu_button(ui, "Open Recent", true, |ui| {
                     let mut chosen = None;
                     for p in &self.recent {
                         let label = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -385,16 +387,22 @@ impl App {
                 });
             });
             ui.separator();
-            if ui.add(egui::Button::new(tl!("Save")).shortcut_text(ui.ctx().format_shortcut(&SAVE))).clicked() {
+            let save_key = ui.ctx().format_shortcut(&SAVE);
+            if i18n::add_button(ui, true, "Save", Some(&save_key)).clicked() {
                 self.save();
             }
-            if ui.add(egui::Button::new(tl!("Save As…")).shortcut_text(ui.ctx().format_shortcut(&SAVE_AS))).clicked() {
+            let save_as_key = ui.ctx().format_shortcut(&SAVE_AS);
+            if i18n::add_button(ui, true, "Save As…", Some(&save_as_key)).clicked() {
                 self.file_request = Some(FileRequest::SaveAs);
             }
-            ui.menu_button(tl!("Export"), |ui| {
+            i18n::menu_button(ui, "Export", true, |ui| {
                 for format in Format::EXPORTS {
                     let label = i18n::fmt(tl!("{format}…"), &[("format", format.name())]);
-                    if ui.button(label).on_hover_text(tl!("Write a copy for another program; the project stays as it is")).clicked() {
+                    let logical = i18n::fmt_logical(tl_logical!("{format}…"), &[("format", format.name())]);
+                    if i18n::a11y_label(ui.button(label), egui::WidgetType::Button, &logical)
+                        .on_hover_text(tl!("Write a copy for another program; the project stays as it is"))
+                        .clicked()
+                    {
                         self.file_request = Some(FileRequest::Export(format));
                     }
                 }
