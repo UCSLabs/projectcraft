@@ -46,3 +46,15 @@ Before every commit: `cargo xtask ci` (fmt, clippy -D warnings, tests, the relea
 `ROADMAP.md` holds the milestones and the progress log. When work lands, update it and bump each touched doc's status line and revision history.
 
 Specs, plans, ADRs and the glossary are private: they live in plan/ (gitignored) and are never committed, nor quoted in commit messages, PR bodies, issues or release notes beyond a task id. ROADMAP.md shows the overall direction; each contributor keeps their own specs privately for clean-room work. Public docs say what the program does, not how the next step will be built.
+
+## Session start — fast-forward first
+
+Before reading or editing code in a repo at the start of every session, sync it so you work on
+the latest version:
+
+1. `git fetch --prune`
+2. If the current branch has an upstream: `git pull --ff-only`.
+3. If the pull refuses (dirty tree, diverged history, no upstream, detached HEAD): **stop and
+   tell Martin** — never merge, rebase, stash, reset or discard to force it.
+
+Report the result in one line (e.g. "main fast-forwarded 3 commits" / "already up to date").
