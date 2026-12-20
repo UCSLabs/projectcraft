@@ -130,7 +130,11 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
 /// with `schedule`'s dates and tracking values where there is one. [`export`] as CSV writes the
 /// Entry table's.
 pub fn export_csv(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
-    Export::new(Format::Csv, project, csv_export::export_columns(project, schedule, columns), csv_loss::losses(project, columns))
+    let text = csv_export::export_columns(project, schedule, columns);
+    // The check imports the CSV back: a written column counts only where its value returns.
+    let back = import(Format::Csv, text.as_bytes()).ok();
+    let losses = csv_loss::losses(project, columns, back.as_ref().map(|i| &i.project));
+    Export::new(Format::Csv, project, text, losses)
 }
 
 /// Why a file couldn't be imported at all. Nothing is imported when one of these is returned.

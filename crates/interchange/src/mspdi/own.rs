@@ -38,20 +38,24 @@ pub(crate) fn project_entries(saved: &[(u8, Date)], columns: &Columns, units: Un
     parts
 }
 
-/// Each task's value of the field: its mark (`marks`, a task each), then as many of the
-/// project's `entries` as fit, first tasks first; `None` when empty.
-pub(crate) fn values(marks: &[Option<bool>], entries: Vec<String>) -> Vec<Option<String>> {
-    let mut entries = entries.into_iter().peekable();
+/// Each task's value of the field: its mark (`marks`, a task each), then each of the project's
+/// `entries` that still fits, first tasks first, so one that doesn't fit holds back no other;
+/// `None` when empty. What fits on no task is left out (the export check reports it).
+pub(crate) fn values(marks: &[Option<bool>], mut entries: Vec<String>) -> Vec<Option<String>> {
     marks
         .iter()
         .map(|mark| {
             let mut v = mark.map(|m| format!("milestone={}", if m { "yes" } else { "no" })).unwrap_or_default();
-            while let Some(e) = entries.next_if(|e| v.len() + 2 + e.len() <= MAX_LEN) {
-                if !v.is_empty() {
-                    v.push_str("; ");
+            entries.retain(|e| {
+                let fits = v.len() + 2 + e.len() <= MAX_LEN;
+                if fits {
+                    if !v.is_empty() {
+                        v.push_str("; ");
+                    }
+                    v.push_str(e);
                 }
-                v.push_str(&e);
-            }
+                !fits
+            });
             (!v.is_empty()).then_some(v)
         })
         .collect()
@@ -131,5 +135,15 @@ mod tests {
         assert_eq!(got.iter().flat_map(|o| o.saved.clone()).collect::<Vec<_>>(), saved);
         assert_eq!(got.iter().find_map(|o| o.columns.clone()), Some(Columns::all()));
         assert_eq!(got.iter().find_map(|o| o.units), Some(UnitsFormat::Decimal));
+    }
+
+    /// One task with every slot saved has no room for every column shown: that entry is left out
+    /// (the export check reports it), and the units format after it still rides.
+    #[test]
+    fn an_entry_that_fits_nowhere_holds_back_no_other() {
+        let saved: Vec<(u8, Date)> = (0..BASELINE_SLOTS).map(|s| (s, Date::from_ymd(2026, 1, 5).unwrap())).collect();
+        let v = values(&[None], project_entries(&saved, &Columns::all(), UnitsFormat::Decimal));
+        let own = parse(v[0].as_deref().unwrap());
+        assert_eq!((own.saved, own.columns, own.units), (saved, None, Some(UnitsFormat::Decimal)));
     }
 }

@@ -74,3 +74,39 @@ fn lines_name_the_tasks_and_are_losses() {
     assert!(links.place.starts_with("ID "), "{}", links.place);
     assert!(e.report.lines.iter().all(|l| l.outcome == projectcraft_interchange::Outcome::Dropped));
 }
+
+/// A column that is written doesn't always carry its field: Baseline Finish holds a date and no
+/// time, an unknown currency symbol makes a cost unreadable, Start is empty without a schedule,
+/// and Actual and Remaining Duration rebuild a duration. Each line is there exactly when the
+/// import lost it, with and without a schedule.
+#[test]
+fn written_columns_report_what_they_do_not_carry_exactly() {
+    use projectcraft_interchange::model::{self, Baseline, Currency, Moment, Outline};
+    let (_, mut p) = fixtures().remove(3);
+    let leaf = p.tasks.len() - 1;
+    let day = Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 8 * 60 };
+    let noon = Moment { minute: 12 * 60, ..day };
+    p.tasks[leaf].baselines = vec![Baseline { slot: 0, start: day, finish: noon, duration: 240, work: 0, cost: 0 }];
+    p.tasks[leaf].fixed_cost = 1250;
+    p.currency = Currency::new("USD", Some("US$"), None).unwrap();
+    let s = model::schedule(&p).unwrap();
+    let outline = Outline::of(&p);
+    for schedule in [None, Some(&s)] {
+        for table in Table::ALL {
+            let e = export_csv(&p, schedule, &table.columns(&p));
+            let back = import(Format::Csv, e.text.as_bytes()).unwrap().project;
+            let pairs = || p.tasks.iter().zip(&back.tasks).enumerate();
+            let lost = [
+                ("Durations", pairs().any(|(r, (a, b))| !outline.is_summary(r) && a.duration != b.duration)),
+                ("Baselines", pairs().any(|(_, (a, b))| a.baselines != b.baselines)),
+                ("Fixed cost", pairs().any(|(_, (a, b))| a.fixed_cost != b.fixed_cost)),
+                ("Project start", back.start != p.start),
+                ("Currency", back.currency != p.currency),
+            ];
+            for (feature, lost) in lost {
+                let reported = e.report.lines.iter().any(|l| l.feature == feature);
+                assert_eq!(reported, lost, "{table:?} schedule {} {feature}:\n{}", schedule.is_some(), e.report.text());
+            }
+        }
+    }
+}

@@ -137,11 +137,23 @@ impl App {
         if !(save || close || modal.should_close()) {
             return;
         }
-        if let Some(ReportDialog { kind: ReportKind::Confirm(format, path), .. }) = self.report_dialog.take() {
-            if save {
-                self.write_export(format, path);
-            } else {
+        if let Some(ReportDialog { file, report, kind: ReportKind::Confirm(format, path) }) = self.report_dialog.take() {
+            if !save {
                 self.status = tl!("Export cancelled: nothing written").to_owned();
+                return;
+            }
+            // The project can change under the dialog (Undo and Redo still run): what is
+            // written must be what the report shown says, so check again and ask again if not.
+            if !self.run("file.exportCheck", serde_json::json!({"format": format.code(), "path": path.display().to_string()})) {
+                self.status = i18n::fmt(tl!("Couldn't export: {error}"), &[("error", &self.status)]);
+                return;
+            }
+            match self.session.export_report().filter(|r| r.has_loss() && **r != report).cloned() {
+                Some(now) => {
+                    self.status = tl!("The project changed: check the export report again").to_owned();
+                    self.report_dialog = Some(ReportDialog { file, report: now, kind: ReportKind::Confirm(format, path) });
+                }
+                None => self.write_export(format, path),
             }
         }
     }
@@ -289,6 +301,27 @@ mod tests {
         assert!(csv.exists(), "Save Anyway writes it");
         assert!(h.state().shown_report().is_none());
         assert!(h.state().status().contains("Exported a copy"), "{}", h.state().status());
+    }
+
+    /// The project changes while the dialog asks (as Undo or Redo would): Save Anyway asks again
+    /// with the new report instead of writing a file the report shown doesn't describe.
+    #[test]
+    fn a_change_under_the_dialog_asks_again() {
+        let d = dir("changed");
+        let csv = d.join("Office move.csv");
+        let mut h = sample();
+        h.state_mut().file_picked(FileRequest::Export(Format::Csv), Some(csv.clone()));
+        h.run_steps(3);
+        assert!(h.query_by_label("Priority").is_none());
+        h.state_mut().session.project.tasks[1].priority = 900;
+        h.get_by_label("Save Anyway").click();
+        h.run_steps(3);
+        assert!(!csv.exists(), "nothing written for a report not shown");
+        h.get_by_label("Priority");
+        assert!(h.state().status().contains("changed"), "{}", h.state().status());
+        h.get_by_label("Save Anyway").click();
+        h.run_steps(3);
+        assert!(csv.exists(), "Save Anyway on the new report writes it");
     }
 
     /// An export that loses nothing writes with no dialog; its changes open from the status line.

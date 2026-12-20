@@ -6,17 +6,23 @@
 //! Never written to a CSV: constraints, the calendar, the options, the status date, resources no
 //! task uses, resource details (rates, cost per use, max units, group, calendar), baselines other
 //! than Baseline (and its dates only with the Baseline Start and Baseline Finish columns), and
-//! assignments' baselines. The rest is lost only when its column isn't written.
+//! assignments' baselines. The rest is lost when its column isn't written, or when the column
+//! doesn't carry it exactly: the CSV is imported back and a written column counts only for the
+//! tasks whose value comes back the same (Baseline Finish holds no time, a currency symbol the
+//! import doesn't know makes amounts unreadable, Start is empty without a schedule).
 
 use std::collections::HashSet;
 
-use crate::model::{Calendar, Column, Options, Outline, Project, Resource, TaskType};
+use crate::model::{Calendar, Column, Options, Outline, Project, Resource, Task, TaskType};
 use crate::mspdi::{named_list, rows_named};
 use crate::table::{SheetColumn, TrackingColumn};
 use crate::{Outcome, ReportLine};
 
-/// The lines of what a CSV of `columns` (after ID and Task Name) drops from `p`.
-pub(crate) fn losses(p: &Project, columns: &[SheetColumn]) -> Vec<ReportLine> {
+/// The lines of what a CSV of `columns` (after ID and Task Name) drops from `p`; `back` is that
+/// CSV imported again (`None` when it can't be: then no written column counts).
+pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project>) -> Vec<ReportLine> {
+    let back = back.filter(|b| b.tasks.len() == p.tasks.len());
+    let same = |r: usize, f: &dyn Fn(&Task) -> bool| back.and_then(|b| b.tasks.get(r)).is_some_and(f);
     let has = |c: Column| columns.contains(&SheetColumn::Entry(c));
     let has_t = |c: TrackingColumn| columns.contains(&SheetColumn::Tracking(c));
     let outline = Outline::of(p);
@@ -24,12 +30,14 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn]) -> Vec<ReportLine> {
     let assigned: HashSet<_> = p.assignments.iter().map(|a| a.task).collect();
     let progress = has_t(TrackingColumn::ActualStart) && has_t(TrackingColumn::ActualFinish) && has_t(TrackingColumn::ActualDuration);
     let baseline = has_t(TrackingColumn::BaselineStart) && has_t(TrackingColumn::BaselineFinish);
+    // Without a Duration column the import adds Actual and Remaining Duration.
+    let durations = has(Column::Duration) || (has_t(TrackingColumn::ActualDuration) && has_t(TrackingColumn::RemainingDuration));
     let day = p.minutes_per_day();
     let o = p.options;
 
-    type Holds<'a> = Box<dyn Fn(usize, &crate::model::Task) -> bool + 'a>;
+    type Holds<'a> = Box<dyn Fn(usize, &Task) -> bool + 'a>;
     let tasks: [(&str, bool, Holds, &str); 12] = [
-        ("Durations", has(Column::Duration), Box::new(|r, t| leaf(r) && t.duration != day), "no Duration column; the tasks import as 1 day"),
+        ("Durations", durations, Box::new(|r, t| leaf(r) && t.duration != day), "no Duration column; the tasks import as 1 day"),
         ("Links", has(Column::Predecessors), Box::new(|_, t| !t.preds.is_empty()), "no Predecessors column; the tasks import unlinked"),
         (
             "Assignments",
@@ -68,18 +76,42 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn]) -> Vec<ReportLine> {
         ("Milestone mark", has_t(TrackingColumn::Milestone), Box::new(|_, t| t.milestone.is_some()), "no Milestone column"),
     ];
     let mut lines = Vec::new();
-    for (feature, carried, holds, why) in tasks {
-        if !carried {
-            let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(r, t)| holds(*r, t)).map(|(r, _)| r).collect();
-            if !rows.is_empty() {
-                lines.push(line(feature, &rows_named(&p.tasks, &rows), why));
-            }
+    // What each written column carries, to compare with what comes back.
+    let part: [fn(&Task) -> String; 12] = [
+        |t| t.duration.to_string(),
+        |t| format!("{:?}", t.preds),
+        |_| String::new(),
+        |_| String::new(),
+        |t| format!("{:?}", t.deadline),
+        |t| t.fixed_cost.to_string(),
+        |t| format!("{:?}", t.task_type),
+        |t| t.effort_driven.to_string(),
+        |t| t.priority.to_string(),
+        |t| t.leveling_delay.to_string(),
+        |t| format!("{:?}", (t.actual_start, t.actual_finish, t.actual_duration)),
+        |t| format!("{:?}", t.milestone),
+    ];
+    for ((feature, carried, holds, why), part) in tasks.into_iter().zip(part) {
+        let rows: Vec<usize> =
+            p.tasks.iter().enumerate().filter(|(r, t)| holds(*r, t) && !(carried && same(*r, &|b| part(b) == part(t)))).map(|(r, _)| r).collect();
+        if !rows.is_empty() {
+            let why = if carried { "the CSV doesn't carry it exactly: it imports otherwise" } else { why };
+            lines.push(line(feature, &rows_named(&p.tasks, &rows), why));
         }
     }
-    let rows: Vec<usize> =
-        p.tasks.iter().enumerate().filter(|(_, t)| t.baselines.iter().any(|b| !(baseline && b.slot == 0))).map(|(r, _)| r).collect();
+    let rows: Vec<usize> = p
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(r, t)| t.baselines.iter().any(|b| !(baseline && b.slot == 0 && same(*r, &|u| u.baselines.first() == Some(b)))))
+        .map(|(r, _)| r)
+        .collect();
     if !rows.is_empty() {
-        let why = if baseline { "a CSV holds Baseline only; Baseline 1 to 10 are left out" } else { "only the Variance table holds Baseline" };
+        let why = if baseline {
+            "a CSV holds Baseline only, its dates without times; Baseline 1 to 10 are left out"
+        } else {
+            "only the Variance table holds Baseline"
+        };
         lines.push(line("Baselines", &rows_named(&p.tasks, &rows), why));
     }
     if p.assignments.iter().any(|a| !a.baselines.is_empty()) {
@@ -106,14 +138,18 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn]) -> Vec<ReportLine> {
         }
     }
     let project: [(&str, bool, &str); 5] = [
-        ("Project start", !has(Column::Start) && !p.tasks.is_empty(), "no Start column; the import starts the project on its own date"),
+        (
+            "Project start",
+            !p.tasks.is_empty() && back.is_none_or(|b| b.start != p.start),
+            "a CSV has no project start; the import takes the earliest Start written",
+        ),
         ("Calendar", p.calendar != Calendar::default(), "a CSV has no calendar; the import uses the standard one"),
         ("Options", p.options != Options::default(), "a CSV has no project options (hours per day, defaults)"),
         ("Status date", p.status_date.is_some(), "a CSV has no project fields"),
         (
             "Currency",
-            p.currency != Default::default() && !has(Column::FixedCost) && !has(Column::Cost),
-            "no Cost or Fixed Cost column to show its symbol",
+            p.currency != Default::default() && back.is_none_or(|b| b.currency != p.currency),
+            "the import knows a currency only by a known symbol in a Cost or Fixed Cost column",
         ),
     ];
     for (feature, holds, why) in project {

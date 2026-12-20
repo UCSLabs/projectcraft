@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::model::{Columns, Options, Outline, Project, Units};
+use crate::model::{AssignmentWork, Columns, Options, Outline, Project, Units, assignment_work};
 use crate::mspdi::rows_named;
 use crate::{Format, Outcome, ReportLine};
 
@@ -80,7 +80,13 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     }
     let mut rated = Vec::new();
     for (a, l) in b.assignments.iter_mut().zip(&p.assignments) {
-        if matches!(l.units, Units::Rate { .. }) && matches!(a.units, Units::Fixed(_)) && a.work == l.work {
+        // The file holds the quantity used over the task: converted only when it is that whole
+        // quantity, not one the import clipped.
+        let over_task = p.task(l.task).ok().map(|t| assignment_work(l, t.duration, &p.options));
+        if matches!(l.units, Units::Rate { .. })
+            && matches!(a.units, Units::Fixed(q) if over_task == Some(AssignmentWork::Quantity(q)))
+            && a.work == l.work
+        {
             a.units = l.units;
             rated.extend(p.tasks.iter().position(|t| t.id == l.task));
         }
@@ -227,7 +233,10 @@ mod tests {
         p.assignments[0].units = Units::Rate { quantity: 200, per: crate::model::DurationUnit::Days };
         let mut b = p.clone();
         b.assignments[0].units = Units::Fixed(400);
-        assert_eq!(checked(&p, b), ["Converted | Material rates | ID 2 Walls"]);
+        assert_eq!(checked(&p, b.clone()), ["Converted | Material rates | ID 2 Walls"]);
+        // A quantity the import clipped is a change, not the rate written another way.
+        b.assignments[0].units = Units::Fixed(399);
+        assert_eq!(checked(&p, b), ["Changed on export | assignments.units | 1 assignment"]);
     }
 
     #[test]
