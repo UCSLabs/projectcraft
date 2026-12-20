@@ -1516,6 +1516,7 @@ const COMMANDS: &[CommandSpec] = &[
                 json!({
                     "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends"},
                     "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml or .csv); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
+                    "table": {"type": "string", "enum": ["Entry", "Tracking", "Variance"], "description": "csv only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; Tracking: Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost, Actual Work; Variance: Start, Finish, Baseline Start, Baseline Finish, Start Variance, Finish Variance, Work Variance, Cost Variance"},
                 }),
                 &["format", "path"],
             )

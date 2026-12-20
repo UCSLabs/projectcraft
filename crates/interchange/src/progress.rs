@@ -143,12 +143,12 @@ pub(crate) fn apply(p: &mut Project, file: &[FileProgress], duration_given: &[bo
                 }
                 a.clamp(0, dur)
             }
-            // Half up, to the minute, as a typed % is; dur ≤ MAX_MINUTES, so no overflow.
-            (None, Some(pc), _) => (dur * pc * 2 + 100) / 200,
+            (None, Some(pc), _) => done_of(dur, pc),
             (None, None, Some(left)) if given => dur.saturating_sub(left.max(0)).clamp(0, dur),
             _ => 0,
         };
-        let complete = actual_finish.is_some() || percent == Some(100) || (dur > 0 && done == dur);
+        // The durations are trusted over a % that rounds up to 100.
+        let complete = actual_finish.is_some() || (f.actual_duration.is_none() && percent == Some(100)) || (dur > 0 && done == dur);
         let started = actual_start.is_some() || done > 0 || complete;
         t.actual_start = actual_start;
         t.actual_finish = actual_finish.filter(|_| actual_start.is_some());
@@ -185,6 +185,12 @@ pub(crate) fn apply(p: &mut Project, file: &[FileProgress], duration_given: &[bo
         }
     }
     notes
+}
+
+/// The working minutes done of `dur` at `pc` % (0 to 100): half up, to the minute, as a typed %
+/// is; `dur` ≤ `MAX_MINUTES`, so no overflow.
+pub(crate) fn done_of(dur: i64, pc: i64) -> i64 {
+    (dur.saturating_mul(pc).saturating_mul(2).saturating_add(100)) / 200
 }
 
 /// Gives the rows in `needs` the scheduled start (never after an actual finish given) and, for a
