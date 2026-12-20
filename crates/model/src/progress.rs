@@ -20,8 +20,9 @@
 //! 4. **Remaining duration**: the duration becomes actual + remaining; none left on a started
 //!    task completes it.
 //! 5. **Actual finish**: starts the task at its scheduled start if it has no actual start; the
-//!    duration becomes the project calendar's working time from the actual start to the actual
-//!    finish (the scheduled finish matches the actual finish), all of it done.
+//!    duration becomes the working time from the actual start to the actual finish on the
+//!    calendar the task is scheduled on (its resources', else the project's), so the scheduled
+//!    finish matches the actual finish; all of it done.
 //!
 //! So a typed actual start is never replaced by the scheduled one, an exact duration wins over a
 //! %, and an actual finish wins over everything.
@@ -270,12 +271,30 @@ impl Project {
             return Err(ModelError::Invalid("the actual finish is before the actual start".into()));
         }
         let unit: DurationUnit = t.duration_unit;
-        let dur = check_minutes(count_to(&self.calendar, self.start, f).saturating_sub(count_to(&self.calendar, self.start, start)).max(0))?;
+        let dur = check_minutes(self.working_time_of(id, start, f)?)?;
         self.task_mut(id)?.actual_duration = 0;
         self.set_duration(id, dur, unit)?;
         let t = self.task_mut(id)?;
         (t.actual_duration, t.actual_finish) = (dur, Some(f));
         Ok(())
+    }
+
+    /// Working minutes of task `id` from `a` to `b` on the calendars the scheduler works it on:
+    /// each work assignment's resource calendar, else the project calendar. With several, the
+    /// fewest: the duration whose last assignment finishes at `b`.
+    fn working_time_of(&self, id: TaskId, a: Moment, b: Moment) -> Result<i64, ModelError> {
+        let span = |c: &crate::Calendar| count_to(c, self.start, b).saturating_sub(count_to(c, self.start, a)).max(0);
+        let mut fewest: Option<i64> = None;
+        for x in self.assignments.iter().filter(|x| x.task == id && crate::schedule::works(x)) {
+            // A resource left with no working weekday is worked on the project calendar.
+            let n = if self.resource(x.resource)?.calendar.works_a_weekday(&self.calendar) {
+                span(&self.resource_calendar(x.resource)?)
+            } else {
+                span(&self.calendar)
+            };
+            fewest = Some(fewest.map_or(n, |f| f.min(n)));
+        }
+        Ok(fewest.unwrap_or_else(|| span(&self.calendar)))
     }
 
     /// The task's dates as the plan schedules now.

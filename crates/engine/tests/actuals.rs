@@ -155,6 +155,28 @@ fn a_task_on_a_resource_calendar_is_pinned_too() {
     assert_eq!(worked, (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
 }
 
+/// Ann is on leave Wednesday 7. Her task started Tuesday 6 and finished Thursday 8, 17:00: on her
+/// calendar that is 2 days, not the 3 the project calendar counts, and the task's dates stay
+/// those actual dates. Bob, on the project calendar, works all 3 days of a task with the same
+/// actuals.
+#[test]
+fn an_actual_finish_counts_the_duration_on_the_tasks_resource_calendar() {
+    let mut s = plan(&[("Build", 5, ""), ("Paint", 5, "")]);
+    run(&mut s, "resource.add", json!({"name": "Ann"}));
+    run(&mut s, "resource.add", json!({"name": "Bob"}));
+    run(&mut s, "task.setResourceNames", json!({"id": 1, "text": "Ann"}));
+    run(&mut s, "task.setResourceNames", json!({"id": 2, "text": "Bob"}));
+    run(&mut s, "calendar.addException", json!({"date": "2026-01-07", "resource": 1}));
+    for id in [1, 2] {
+        run(&mut s, "task.setProgress", json!({"id": id, "actualStart": "2026-01-06", "actualFinish": "2026-01-08 17:00"}));
+    }
+    let p = &s.project;
+    assert_eq!(p.task(TaskId(1)).unwrap().duration, 2 * D);
+    assert_eq!(p.task(TaskId(2)).unwrap().duration, 3 * D);
+    assert_eq!(span(&s, 1), (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
+    assert_eq!(span(&s, 2), (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
+}
+
 /// A summary rolls up a pinned subtask; a marked milestone with duration takes any %; a task
 /// pinned past its deadline misses it.
 #[test]

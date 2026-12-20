@@ -938,7 +938,7 @@ fn own_calendars(p: &Project) -> HashMap<ResourceId, &crate::ResourceCalendar> {
 
 /// Whether an assignment is worked on its resource's calendar when it has one: it does work (one
 /// at 0% holds nothing, as for the task's duration).
-fn works(a: &crate::Assignment) -> bool {
+pub(crate) fn works(a: &crate::Assignment) -> bool {
     matches!(a.units, Units::Work(_)) && a.work > 0 && a.duration > 0
 }
 
