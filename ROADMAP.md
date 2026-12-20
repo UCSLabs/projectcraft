@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (M3: milestone mark) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (M3: Entry, Tracking and Variance tables) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -151,6 +151,7 @@ Import gaps, until later work closes them (each is a line in the import report):
 | 2026-12-20 | M3: calculated tracking values in the schedule output: a summary's % complete from its subtasks' actual durations over their durations (so longer tasks weigh more; 100% only when every one is complete), with its actual and remaining duration; each assignment's actual work from its task's share done, and its actual cost by the resource's Accrue At (Prorated: the actual work at its rates; Start: all of it once the task starts; End: none until it is complete), a cost per use once the task starts and a task's fixed cost with its share done; remaining work and cost are what is left; all rolled up to summaries and the project, each assignment rounded once to the penny. Start, finish, duration, work and cost variance against Baseline, blank without one, never a misleading zero. Never stored; worked examples to the penny. The Tracking and Variance columns, CLI and CSV follow (#128) |
 | 2026-12-20 | M3: Update Project: `project.update` sets % complete for the whole project or the selected tasks (a summary stands for its subtasks) as scheduled through the end of the status date: a task finishing by then is complete at its scheduled dates, one spanning it has the working time up to it done, one starting after it is left alone, and progress already entered is never lowered; no task moves. Refused with a clear message when no status date is set. One undo step, none when nothing changes. Worked examples and a hostile-params baseline. The dialog follows (#129) |
 | 2026-12-20 | M3: milestone mark: `task.setMilestone` (yes, no or auto) marks a task with duration as a milestone or shows a task with none as a task; auto is a milestone when its duration is 0. The mark is kept when the duration changes, only changes how the task is shown (a marked task schedules as the task it is and takes any % complete), and is refused on a summary. The schedule output flags each milestone. One undo step; worked examples and a hostile-params baseline. The diamond, Milestone column and Microsoft Project XML and CSV follow (#130) |
+| 2026-12-20 | M3: task sheet tables: View › Table switches the sheet between Entry (the project's own columns, which Columns… chooses), Tracking (Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost, Actual Work, Milestone) and Variance (Start, Finish, Baseline Start, Baseline Finish, and start, finish, work and cost variance, blank without a baseline); the table is view state, not saved. Typing an actual date, % complete, actual or remaining duration runs `task.setProgress` (one undo step; a summary's are rolled up and read-only; a % outside 0–100 says why and changes nothing); typing Yes, No or Auto in the Milestone cell, or choosing it in Task Information (Project › Task Information…, Shift+F2), runs `task.setMilestone`. Dates not set show NA (#125, #130) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -206,3 +207,4 @@ Import gaps, until later work closes them (each is a line in the import report):
 | 2026-12-20 | minor | M3: summary progress, actual and remaining work and cost, variance (part of #128) |
 | 2026-12-20 | minor | M3: Update Project (part of #129) |
 | 2026-12-20 | minor | M3: milestone mark (part of #130) |
+| 2026-12-20 | minor | M3: Entry, Tracking and Variance tables, milestone mark in the sheet and Task Information (part of #125, #130) |

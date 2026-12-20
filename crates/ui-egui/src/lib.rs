@@ -11,8 +11,8 @@
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::model::{
-    Column, Columns, MAX_WORKING_TIMES, Outline, ResourceId, ResourceType, SheetText, TaskId, TaskType, WorkingTime, check_working_times, clock,
-    parse_clock,
+    Column, Columns, MAX_WORKING_TIMES, Outline, Project, ResourceId, ResourceType, Schedule, SheetText, TaskId, TaskType, WorkingTime,
+    check_working_times, clock, parse_clock,
 };
 use projectcraft_engine::{Session, WEEKDAYS, time::Date};
 use serde_json::{Value, json};
@@ -40,6 +40,7 @@ mod recovery;
 mod resource_sheet;
 mod resource_usage;
 mod selection;
+mod tracking;
 pub use recovery::{AUTOSAVE_EVERY, RECOVERY_EVERY, UNTITLED_RECOVERY, recovery_path};
 use selection::Selection;
 
@@ -65,10 +66,28 @@ enum Field {
     Priority,
     /// Working time its start is put off by; Level All sets it.
     LevelingDelay,
+    // The Tracking table's ([`tracking::Table`]): typed, each is one `task.setProgress`; a
+    // summary's are rolled up, and Actual Cost and Actual Work are always worked out.
+    ActualStart,
+    ActualFinish,
+    PercentComplete,
+    ActualDuration,
+    RemainingDuration,
+    ActualCost,
+    ActualWork,
+    /// Yes or No, as shown; typed Yes, No or Auto sets the mark (`task.setMilestone`).
+    Milestone,
+    // The Variance table's: Baseline (slot 0) and current less it, read-only.
+    BaselineStart,
+    BaselineFinish,
+    StartVariance,
+    FinishVariance,
+    WorkVariance,
+    CostVariance,
 }
 
 /// The columns, left to right: each field, its heading and its width.
-const COLUMNS: [(Field, &str, f32); 14] = [
+const COLUMNS: [(Field, &str, f32); 28] = [
     (Field::Name, "Task Name", NAME_W),
     (Field::Duration, "Duration", 60.0),
     (Field::Work, "Work", 60.0),
@@ -83,6 +102,20 @@ const COLUMNS: [(Field, &str, f32); 14] = [
     (Field::EffortDriven, "Effort Driven", 90.0),
     (Field::Priority, "Priority", 60.0),
     (Field::LevelingDelay, "Leveling Delay", 100.0),
+    (Field::ActualStart, "Actual Start", 90.0),
+    (Field::ActualFinish, "Actual Finish", 90.0),
+    (Field::PercentComplete, "% Complete", 84.0),
+    (Field::ActualDuration, "Actual Duration", 110.0),
+    (Field::RemainingDuration, "Remaining Duration", 136.0),
+    (Field::ActualCost, "Actual Cost", 90.0),
+    (Field::ActualWork, "Actual Work", 90.0),
+    (Field::Milestone, "Milestone", 76.0),
+    (Field::BaselineStart, "Baseline Start", 104.0),
+    (Field::BaselineFinish, "Baseline Finish", 110.0),
+    (Field::StartVariance, "Start Variance", 104.0),
+    (Field::FinishVariance, "Finish Variance", 110.0),
+    (Field::WorkVariance, "Work Variance", 104.0),
+    (Field::CostVariance, "Cost Variance", 104.0),
 ];
 
 impl Field {
@@ -114,20 +147,25 @@ impl Field {
     fn column(self) -> (&'static str, f32) {
         COLUMNS.iter().find(|c| c.0 == self).map_or(("", 80.0), |c| (c.1, c.2))
     }
+
+    /// An amount of money: shown on the right, so the digits line up.
+    fn amount(self) -> bool {
+        matches!(self, Field::Cost | Field::FixedCost | Field::ActualCost | Field::CostVariance)
+    }
 }
 
-/// The columns the sheet shows, left to right: Task Name, then the project's columns. The cursor
-/// moves across these.
+/// The Entry table's columns, left to right: Task Name, then the project's columns.
 fn shown_fields(columns: &Columns) -> Vec<Field> {
     std::iter::once(Field::Name).chain(columns.shown().iter().map(|c| Field::of(*c))).collect()
 }
 
 /// A cell of a row (0-based) as the sheet shows it, from the project's own sheet text
 /// ([`SheetText`], which a CSV export writes too) in the interface language, and whether it can be
-/// typed in.
-fn shown_cell(sheet: &SheetText, row: usize, field: Field) -> (String, bool) {
+/// typed in. The tracking columns come from the project and `schedule` ([`tracking::cell`]).
+fn shown_cell(sheet: &SheetText, project: &Project, schedule: Option<&Schedule>, row: usize, field: Field) -> (String, bool) {
     match field.hideable() {
-        None => (sheet.name(row).to_owned(), true),
+        None if field == Field::Name => (sheet.name(row).to_owned(), true),
+        None => tracking::cell(sheet, project, schedule, row, field),
         Some(c) => {
             let text = sheet.cell(row, c);
             let text = if matches!(c, Column::Type | Column::EffortDriven) { tl!(text.as_str()).to_owned() } else { text };
@@ -313,6 +351,10 @@ pub struct App {
     unsaved_import: bool,
     /// The import report, while it shows: the imported file's name and the report.
     import_report: Option<(String, projectcraft_engine::interchange::ImportReport)>,
+    /// The task sheet's table: view state, not saved and not undone.
+    table: tracking::Table,
+    /// Task Information, while it is open.
+    info: Option<tracking::InfoForm>,
 }
 
 const ROW_H: f32 = 22.0;
@@ -361,6 +403,8 @@ impl App {
             columns_open: false,
             unsaved_import: false,
             import_report: None,
+            table: tracking::Table::default(),
+            info: None,
         }
     }
 
@@ -445,6 +489,10 @@ impl App {
         if redo {
             self.run("edit.redo", json!({}));
         }
+        // Shift+F2: Task Information, as in Microsoft Project.
+        if self.view == View::GanttChart && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)) {
+            self.open_task_information();
+        }
         // Alt+F10: Assign Resources, as in Microsoft Project.
         if self.view == View::GanttChart && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F10)) {
             self.open_assign_resources();
@@ -461,7 +509,7 @@ impl App {
             self.resources.editing = None;
         }
         // Undo, redo or a file opened can hide the focused column.
-        let fields = shown_fields(&self.session.project.columns);
+        let fields = self.fields();
         if !fields.contains(&self.field) {
             self.field = Field::Name;
         }
@@ -479,6 +527,12 @@ impl App {
                     }
                     if ui.button(tl!("Options…")).clicked() {
                         self.open_project_options();
+                    }
+                    ui.separator();
+                    let can = self.view == View::GanttChart && self.sel.cursor.is_some();
+                    if ui.add_enabled(can, egui::Button::new(tl!("Task Information…")).shortcut_text("Shift+F2")).clicked() {
+                        self.open_task_information();
+                        ui.close();
                     }
                 });
                 self.view_menu(ui);
@@ -551,6 +605,7 @@ impl App {
         self.delete_resources_prompt(&ctx);
         self.unsaved_prompt(&ctx);
         self.import_report_dialog(&ctx);
+        self.task_information(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
         self.update_title(&ctx);
@@ -569,6 +624,7 @@ impl App {
             || self.resources.delete.is_some()
             || self.browser.is_some()
             || self.import_report.is_some()
+            || self.info.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -598,7 +654,7 @@ impl App {
             self.sel.step(&order, k.rows, k.extend);
         }
         if k.cols != 0 {
-            let fields = shown_fields(&self.session.project.columns);
+            let fields = self.fields();
             let at = fields.iter().position(|f| *f == self.field).unwrap_or(0);
             self.field = fields.get(at.saturating_add_signed(k.cols)).copied().unwrap_or(self.field);
             if self.sel.cursor.is_none() {
@@ -707,7 +763,7 @@ impl App {
         let p = &self.session.project;
         let row = p.tasks.iter().position(|t| t.id == id)?;
         let sheet = SheetText::new(p, self.session.schedule.as_ref().ok());
-        let (text, editable) = shown_cell(&sheet, row, field);
+        let (text, editable) = shown_cell(&sheet, p, self.session.schedule.as_ref().ok(), row, field);
         editable.then_some(text)
     }
 
@@ -778,6 +834,7 @@ impl App {
                 let text = if text.trim().is_empty() { "0" } else { text.trim() };
                 self.run("task.setLevelingDelay", json!({"id": id.0, "delay": text}));
             }
+            _ => self.commit_tracking(id, field, &text),
         }
     }
 
@@ -822,8 +879,17 @@ impl App {
                     ui.close();
                 }
             }
+            ui.separator();
+            ui.label(RichText::new(tl!("Table")).color(Tokens::get(ui.ctx()).text_dim));
+            for table in tracking::Table::ALL {
+                if ui.add_enabled(self.view == View::GanttChart, egui::RadioButton::new(self.table == table, tl!(table.label()))).clicked() {
+                    self.set_table(table);
+                    ui.close();
+                }
+            }
             let columns = egui::Button::new(tl!("Columns…"));
-            if ui.add_enabled(self.view == View::GanttChart, columns).on_hover_text(tl!("Show or hide the task sheet's columns")).clicked() {
+            let entry = self.view == View::GanttChart && self.table == tracking::Table::Entry;
+            if ui.add_enabled(entry, columns).on_hover_text(tl!("Show or hide the Entry table's columns")).clicked() {
                 self.open_columns();
                 ui.close();
             }
@@ -1183,10 +1249,10 @@ impl App {
             // ID and the indicators are narrow, fixed-width columns.
             ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
             ui.add_sized([IND_W, ROW_H], egui::Label::new(""));
-            let fields = shown_fields(&self.session.project.columns);
+            let fields = self.fields();
             for &field in &fields {
                 let (h, width) = field.column();
-                if matches!(field, Field::Cost | Field::FixedCost) {
+                if field.amount() {
                     // Over the amounts, on the right as they are.
                     let text = tl!(h);
                     let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
@@ -1204,8 +1270,9 @@ impl App {
             let outline = Outline::of(&self.session.project);
             // Every row's cells, read in one pass over the project: what a CSV export writes too.
             let cells: Vec<Vec<(String, bool)>> = {
-                let sheet = SheetText::new(&self.session.project, self.session.schedule.as_ref().ok());
-                (0..order.len()).map(|i| fields.iter().map(|&f| shown_cell(&sheet, i, f)).collect()).collect()
+                let (p, s) = (&self.session.project, self.session.schedule.as_ref().ok());
+                let sheet = SheetText::new(p, s);
+                (0..order.len()).map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect()
             };
             let overallocated = self.session.usage().map(|u| u.overallocated_tasks()).unwrap_or_default();
             // The ID column is the row number; commands get Unique IDs.
@@ -1308,7 +1375,7 @@ impl App {
         let font = egui::TextStyle::Body.resolve(ui.style());
         // Amounts sit on the right, so their digits line up.
         let painter = ui.painter().with_clip_rect(rect);
-        if matches!(field, Field::Cost | Field::FixedCost) {
+        if field.amount() {
             painter.text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, value, font, colour);
         } else {
             painter.text(rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, value, font, colour);
@@ -1323,7 +1390,9 @@ impl App {
                 r.on_hover_text(tl!("A summary task is scheduled as Fixed Duration and is never effort-driven"))
             }
             Field::LevelingDelay if !editable => r.on_hover_text(tl!("Levelling delays a summary task's subtasks, never the summary")),
-            _ if !editable => r.on_hover_text(tl!("A summary task's duration is rolled up from its subtasks")),
+            _ if !editable => {
+                r.on_hover_text(tracking::read_only_reason(field).unwrap_or(tl!("A summary task's duration is rolled up from its subtasks")))
+            }
             _ => r,
         };
         self.take_click(ui, &r, id, Some(field));
@@ -1491,6 +1560,7 @@ mod tests {
             ("resource_usage.rs", include_str!("resource_usage.rs")),
             ("options.rs", include_str!("options.rs")),
             ("assign.rs", include_str!("assign.rs")),
+            ("tracking.rs", include_str!("tracking.rs")),
         ] {
             let code = src.split("#[cfg(test)]").next().unwrap_or(src);
             for needle in ["Color32", "from_rgb", "from_gray", "from_black_alpha", "from_white_alpha"] {
@@ -2252,5 +2322,96 @@ mod tests {
         assert_eq!(h.state().cell_text(TaskId(5), Field::LevelingDelay).as_deref(), Some("2d"));
         h.state_mut().commit(TaskId(5), Field::LevelingDelay, "".into());
         assert_eq!(h.state().session.project.task(TaskId(5)).unwrap().leveling_delay, 0);
+    }
+
+    /// A cell's text as the sheet shows it, editable or not.
+    fn shown(h: &Harness<'static, App>, id: u32, field: Field) -> String {
+        let (p, s) = (&h.state().session.project, h.state().session.schedule.as_ref().ok());
+        let row = p.row_of(TaskId(id)).unwrap() - 1;
+        shown_cell(&SheetText::new(p, s), p, s, row, field).0
+    }
+
+    /// View ▸ Table switches the sheet between Entry, Tracking and Variance; Columns… is the
+    /// Entry table's. The variances are blank until a baseline is saved.
+    #[test]
+    fn the_table_switcher_shows_each_table_s_columns() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.query_by_label("Predecessors").is_some() && h.query_by_label("Actual Start").is_none());
+        click(&mut h, "View", Modifiers::NONE);
+        click(&mut h, "Tracking", Modifiers::NONE);
+        assert_eq!(h.state().table(), tracking::Table::Tracking);
+        for heading in
+            ["Actual Start", "Actual Finish", "% Complete", "Actual Duration", "Remaining Duration", "Actual Cost", "Actual Work", "Milestone"]
+        {
+            assert!(h.query_by_label(heading).is_some(), "{heading}");
+        }
+        assert!(h.query_by_label("Predecessors").is_none());
+        assert_eq!(shown(&h, 2, Field::ActualStart), "NA");
+        assert_eq!(shown(&h, 2, Field::PercentComplete), "0%");
+        assert_eq!(shown(&h, 8, Field::Milestone), "Yes");
+        click(&mut h, "View", Modifiers::NONE);
+        {
+            use egui_kittest::kittest::NodeT;
+            assert!(h.get_by_label("Columns…").accesskit_node().is_disabled(), "Columns… is the Entry table's");
+        }
+        click(&mut h, "Variance", Modifiers::NONE);
+        for heading in ["Start", "Finish", "Baseline Start", "Baseline Finish", "Start Variance", "Finish Variance", "Work Variance", "Cost Variance"]
+        {
+            assert!(h.query_by_label(heading).is_some(), "{heading}");
+        }
+        assert_eq!(shown(&h, 2, Field::BaselineStart), "NA");
+        assert_eq!(shown(&h, 2, Field::StartVariance), "", "blank without a baseline");
+        h.state_mut().run("baseline.set", json!({"slot": 0}));
+        h.state_mut().run("task.setDuration", json!({"id": 2, "duration": 5}));
+        h.run_steps(3);
+        assert_eq!(shown(&h, 2, Field::BaselineStart), "2026-11-04");
+        assert_eq!(shown(&h, 2, Field::StartVariance), "0d");
+        assert_eq!(shown(&h, 2, Field::FinishVariance), "2d");
+        assert_eq!(shown(&h, 2, Field::WorkVariance), "16h");
+        click(&mut h, "View", Modifiers::NONE);
+        click(&mut h, "Entry", Modifiers::NONE);
+        assert!(h.query_by_label("Predecessors").is_some());
+    }
+
+    /// Typing in the Tracking table runs `task.setProgress` (one undo step); a bad % says why and
+    /// changes nothing. The Milestone cell and Task Information set the mark.
+    #[test]
+    fn typing_progress_and_the_milestone_mark() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().set_table(tracking::Table::Tracking);
+        h.run_steps(3);
+        click(&mut h, "Order furniture", Modifiers::NONE);
+        for _ in 0..3 {
+            key(&mut h, Modifiers::NONE, Key::ArrowRight);
+        }
+        assert_eq!(h.state().field, Field::PercentComplete);
+        typed(&mut h, "50");
+        key(&mut h, Modifiers::NONE, Key::Enter);
+        let t = h.state().session.project.task(TaskId(3)).unwrap().clone();
+        assert!(t.actual_start.is_some() && t.actual_duration > 0, "50% starts it");
+        assert_eq!(shown(&h, 3, Field::PercentComplete), "50%");
+        assert_eq!(shown(&h, 3, Field::ActualStart), "2026-11-04");
+        let before = h.state().session.project.clone();
+        h.state_mut().commit(TaskId(3), Field::PercentComplete, "150".into());
+        assert_eq!(h.state().status(), "Type a % complete from 0 to 100.");
+        assert_eq!(h.state().session.project, before);
+        h.state_mut().commit(TaskId(3), Field::RemainingDuration, "2d".into());
+        assert_eq!(shown(&h, 3, Field::RemainingDuration), "2d");
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(h.state().session.project.task(TaskId(3)).unwrap().actual_start, None, "each entry one undo step");
+
+        h.state_mut().commit(TaskId(7), Field::Milestone, "yes".into());
+        assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().milestone, Some(true));
+        assert_eq!(shown(&h, 7, Field::Milestone), "Yes");
+        click(&mut h, "Move day", Modifiers::NONE);
+        key(&mut h, Modifiers::SHIFT, Key::F2);
+        assert!(h.query_by_label("Task Information").is_some());
+        click(&mut h, "No: shown as a task, even with no duration", Modifiers::NONE);
+        assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().milestone, Some(false));
+        click(&mut h, "Automatic: a milestone when its duration is 0", Modifiers::NONE);
+        assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().milestone, None);
+        click(&mut h, "Close", Modifiers::NONE);
+        assert!(h.state().info.is_none());
     }
 }
