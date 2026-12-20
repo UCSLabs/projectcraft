@@ -8,6 +8,8 @@
 //! - a project without a name imports as "Imported project": Converted;
 //! - an assignment's duration is worked out again from its work and units, and can be a minute
 //!   off when its work was rounded to the minute: Converted;
+//! - a material used at a rate (2 tons/day) is written as the quantity used over the task, as
+//!   the schema has no field for a rate: Converted;
 //! - a resource weekday with the project's own times reads back as following the project: same
 //!   time, so no line;
 //! - a Milestone mark that says what the duration does already reads back as unset (no line);
@@ -20,7 +22,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::model::{Columns, Options, Outline, Project};
+use crate::model::{Columns, Options, Outline, Project, Units};
 use crate::mspdi::rows_named;
 use crate::{Format, Outcome, ReportLine};
 
@@ -74,6 +76,18 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
             &crate::mspdi::plural(minute, "assignment"),
             "worked out again from work and units, a minute from what the project held",
         ));
+    }
+    let mut rated = Vec::new();
+    for (a, l) in b.assignments.iter_mut().zip(&p.assignments) {
+        if matches!(l.units, Units::Rate { .. }) && matches!(a.units, Units::Fixed(_)) && a.work == l.work {
+            a.units = l.units;
+            rated.extend(p.tasks.iter().position(|t| t.id == l.task));
+        }
+    }
+    if !rated.is_empty() {
+        rated.sort_unstable();
+        rated.dedup();
+        lines.push(line(Outcome::Converted, "Material rates", &rows_named(&p.tasks, &rated), "written as the quantity used over the task"));
     }
     for (r, l) in b.resources.iter_mut().zip(&p.resources) {
         for (i, (day, want)) in r.calendar.week.iter_mut().zip(&l.calendar.week).enumerate() {
@@ -203,6 +217,15 @@ mod tests {
         assert_eq!(checked(&p, b.clone()), ["Converted | Assignment durations | 1 assignment"]);
         b.assignments[0].duration += 1;
         assert_eq!(checked(&p, b), ["Changed on export | assignments.duration | 1 assignment"]);
+    }
+
+    #[test]
+    fn a_material_rate_is_converted_to_its_quantity() {
+        let mut p = plan();
+        p.assignments[0].units = Units::Rate { quantity: 200, per: crate::model::DurationUnit::Days };
+        let mut b = p.clone();
+        b.assignments[0].units = Units::Fixed(400);
+        assert_eq!(checked(&p, b), ["Converted | Material rates | ID 2 Walls"]);
     }
 
     #[test]

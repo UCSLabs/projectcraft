@@ -1,27 +1,42 @@
 //! Exporting the open project to other programs' files (`file.export`): a copy, written
 //! atomically, that never changes the project, never takes an undo step, and is never written
-//! over a `.projectcraft` file (so never over the open project's own).
+//! over a `.projectcraft` file (so never over the open project's own). Each export, and the
+//! export check (`file.exportCheck`, which writes nothing), leaves its report of what the file
+//! loses or changes on the session ([`Session::export_report`]).
 
 use std::io::Write as _;
 use std::path::Path;
 
 use serde_json::Value;
 
-use crate::interchange::{self, Format, Table};
+use crate::interchange::{self, Export, Format, Report, Table};
 use crate::{CmdError, Session};
 
 impl Session {
     /// The project as a file in `format`, with the schedule's dates when it has one.
     pub fn export(&self, format: Format) -> Result<String, CmdError> {
-        interchange::export(format, &self.project, self.schedule.as_ref().ok()).map(|e| e.text).map_err(|e| CmdError::Io(e.to_string()))
+        self.exported(format, None).map(|e| e.text)
+    }
+
+    /// The project as a file in `format` (a CSV of `table`'s columns; Entry when `None`) and the
+    /// report of what the file loses or changes. Nothing is written.
+    pub fn exported(&self, format: Format, table: Option<Table>) -> Result<Export, CmdError> {
+        let schedule = self.schedule.as_ref().ok();
+        match table {
+            None => interchange::export(format, &self.project, schedule).map_err(|e| CmdError::Io(e.to_string())),
+            Some(_) if format != Format::Csv => Err(CmdError::Params("a table is chosen for a CSV export only".into())),
+            Some(t) => Ok(interchange::export_csv(&self.project, schedule, &t.columns(&self.project))),
+        }
     }
 
     /// Writes the project to `path` in `format`, atomically: the file there is always the
     /// previous one or this export, never half of either. Refused unless the name has the
     /// format's extension (`.xml`, `.csv`), so an export never lands on a `.projectcraft` project.
-    pub fn export_to(&self, path: &Path, format: Format) -> Result<(), CmdError> {
-        let text = self.export(format)?;
-        write_export(path, format, &text)
+    /// Returns the export's report.
+    pub fn export_to(&self, path: &Path, format: Format) -> Result<Report, CmdError> {
+        let e = self.exported(format, None)?;
+        write_export(path, format, &e.text)?;
+        Ok(e.report)
     }
 
     /// The task sheet as a CSV of `table`'s columns (Entry: the shown columns, as [`Self::export`]).
@@ -29,26 +44,35 @@ impl Session {
         interchange::export_csv(&self.project, self.schedule.as_ref().ok(), &table.columns(&self.project)).text
     }
 
-    /// `file.export`: writes a copy; the project, its undo history and its schedule stay as they are.
-    pub(crate) fn export_command(&self, params: &Value) -> Result<(), CmdError> {
+    /// The report of the last `file.export` or `file.exportCheck`, until the next one.
+    pub fn export_report(&self) -> Option<&Report> {
+        self.export_report.as_ref()
+    }
+
+    /// `file.export` (`write`) and `file.exportCheck`: the report on the session; the export
+    /// writes a copy, and the project, its undo history and its schedule stay as they are.
+    pub(crate) fn export_command(&mut self, params: &Value, write: bool) -> Result<(), CmdError> {
         let code = crate::str_param(params, "format")?;
         let format = Format::from_code(code)
             .filter(|f| f.exports())
             .ok_or_else(|| CmdError::Params(format!("ProjectCraft can't export `{}`", code.chars().take(20).collect::<String>())))?;
         let path = Path::new(crate::str_param(params, "path")?);
-        match params.get("table").filter(|t| !t.is_null()) {
-            None => self.export_to(path, format),
+        let table = match params.get("table").filter(|t| !t.is_null()) {
+            None => None,
             Some(t) => {
                 let name = t.as_str().ok_or_else(|| CmdError::Params("`table` is Entry, Tracking or Variance".into()))?;
-                let table = Table::from_name(name).ok_or_else(|| {
+                Some(Table::from_name(name).ok_or_else(|| {
                     CmdError::Params(format!("no table `{}`: Entry, Tracking or Variance", name.chars().take(20).collect::<String>()))
-                })?;
-                if format != Format::Csv {
-                    return Err(CmdError::Params("a table is chosen for a CSV export only".into()));
-                }
-                write_export(path, format, &self.export_table(table))
+                })?)
             }
+        };
+        check_export_path(path, format)?;
+        let e = self.exported(format, table)?;
+        if write {
+            write_export(path, format, &e.text)?;
         }
+        self.export_report = Some(e.report);
+        Ok(())
     }
 }
 
@@ -129,6 +153,39 @@ mod tests {
         // Written again over the old copy, atomically.
         s.run("file.export", &json!({"format": "mspdi", "path": path.to_str().unwrap()})).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), s.export(Format::Mspdi).unwrap());
+    }
+
+    #[test]
+    fn file_export_check_reports_and_writes_nothing() {
+        let mut s = crate::sample();
+        let before = s.project.clone();
+        let path = dir().join("Check.csv");
+        let _ = std::fs::remove_file(&path);
+        let params = json!({"format": "csv", "path": path.to_str().unwrap(), "table": "Tracking"});
+        s.run("file.exportCheck", &params).unwrap();
+        assert!(!path.exists(), "the check writes nothing");
+        assert_eq!(s.project, before);
+        let report = s.export_report().unwrap().clone();
+        assert_eq!(report.direction, crate::interchange::Direction::Export);
+        assert!(report.has_loss() && report.lines.iter().any(|l| l.feature == "Links"), "{}", report.text());
+        assert!(s.run("edit.undo", &json!({})).is_err() || s.project == before, "no undo step");
+        // The export gives the same report with the file.
+        s.run("file.export", &params).unwrap();
+        assert!(path.exists());
+        assert_eq!(s.export_report(), Some(&report));
+        // A refused name is refused by the check too, before anything is reported.
+        let bad = json!({"format": "csv", "path": dir().join("plan.projectcraft").to_str().unwrap()});
+        assert!(s.run("file.exportCheck", &bad).is_err());
+        assert_eq!(crate::Session::effect(&s, "file.exportCheck", &bad), Some(crate::Effect::Read));
+    }
+
+    #[test]
+    fn the_sample_s_xml_export_has_only_changes() {
+        let mut s = crate::sample();
+        let path = dir().join("Sample check.xml");
+        s.run("file.exportCheck", &json!({"format": "mspdi", "path": path.to_str().unwrap()})).unwrap();
+        let report = s.export_report().unwrap();
+        assert!(!report.has_loss(), "{}", report.text());
     }
 
     #[test]

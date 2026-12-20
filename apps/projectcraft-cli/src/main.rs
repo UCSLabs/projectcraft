@@ -15,10 +15,12 @@ usage:
   projectcraft-cli schedule SOURCE                           print the task sheet with its dates and % complete
   projectcraft-cli export SOURCE --format mspdi OUT.xml      write a copy as Microsoft Project XML
   projectcraft-cli export SOURCE --format csv OUT.csv        write the task sheet's shown columns as CSV
+      [--no-loss]                                            refuse (write nothing) if the file would lose anything
 
 SOURCE is --sample, a .projectcraft FILE, or --import FILE: Microsoft Project XML or a .csv
 (Task Name column required), imported as a new project (its import report goes to stderr; --save
-writes a .projectcraft, never the import).
+writes a .projectcraft, never the import). An export's report, of what the file loses or changes,
+goes to stderr.
 ";
 
 fn main() -> ExitCode {
@@ -95,6 +97,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
                         {
                             eprintln!("{}", report.text(&s.project));
                         }
+                        if (id == "file.export" || id == "file.exportCheck")
+                            && let Some(report) = s.export_report()
+                        {
+                            eprint!("{}", report.text());
+                        }
                     }
                     "--save" => {
                         let path = std::path::Path::new(v);
@@ -111,17 +118,30 @@ fn run(args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         Some("export") => {
-            let (s, used) = open(args.get(1..).unwrap_or_default())?;
+            let (mut s, used) = open(args.get(1..).unwrap_or_default())?;
             let rest = args.get(1 + used..).unwrap_or_default();
-            let (format, out) = match rest {
-                [flag, code, out] if flag == "--format" => (code.as_str(), out.as_str()),
+            let no_loss = rest.iter().any(|a| a == "--no-loss");
+            let rest: Vec<&String> = rest.iter().filter(|a| *a != "--no-loss").collect();
+            let (format, out) = match rest.as_slice() {
+                [flag, code, out] if *flag == "--format" => (code.as_str(), out.as_str()),
                 _ => return Err(format!("export needs --format mspdi or csv and a file to write\n\n{USAGE}")),
             };
             let format = projectcraft_engine::interchange::Format::from_code(format)
                 .filter(|f| f.exports())
                 .ok_or_else(|| format!("--format {format}: ProjectCraft exports mspdi (Microsoft Project XML) or csv (the task sheet)"))?;
-            s.export_to(std::path::Path::new(out), format).map_err(|e| e.to_string())?;
-            eprintln!("exported {} tasks to {out}", s.project.tasks.len());
+            let params = serde_json::json!({"format": format.code(), "path": out});
+            if no_loss {
+                s.run("file.exportCheck", &params).map_err(|e| e.to_string())?;
+                if let Some(report) = s.export_report().filter(|r| r.has_loss()) {
+                    eprint!("{}", report.text());
+                    return Err(format!("--no-loss: the export would lose what is listed above; {out} not written"));
+                }
+            }
+            s.run("file.export", &params).map_err(|e| e.to_string())?;
+            if let Some(report) = s.export_report() {
+                eprint!("{}", report.text());
+            }
+            eprintln!("wrote {out}");
             Ok(())
         }
         Some("schedule") => {

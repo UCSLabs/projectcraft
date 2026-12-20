@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-10-17 · **Change:** minor (CSV export)
+> **Status:** current · **Written:** 2026-12-20 · **Change:** minor (export reports)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -9,7 +9,7 @@ ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://g
 | L0 | `projectcraft-time` | — | `Date` (days since 1970-01-01), weekday, ISO text |
 | L1 | `projectcraft-model` | time | `Project`, `Task`, `Link`, `Calendar`; `schedule()` (critical path) |
 | L2 | `projectcraft-interchange` | model, quick-xml | other programs' files: Microsoft Project XML (MSPDI) and CSV import to a new project and an import report; MSPDI and CSV export; XER later |
-| L4 | `projectcraft-engine` | model, time, interchange | `Session` (project, schedule, undo), `COMMANDS`, sample, JSON file, `file.import`, `file.export` |
+| L4 | `projectcraft-engine` | model, time, interchange | `Session` (project, schedule, undo), `COMMANDS`, sample, JSON file, `file.import`, `file.export`, `file.exportCheck` |
 | L5 | *(planned)* `mcp` | engine | MCP server |
 | L6 | `projectcraft-ui-egui` | engine | Gantt Chart view |
 | apps | `projectcraft`, `projectcraft-cli` | any | desktop shell (eframe), command line |
@@ -26,7 +26,7 @@ ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://g
 `file.import` (`format`, `path`) and Open of a `.xml` or `.csv` read the file with `interchange::import`: bytes in, a new `Project` and an `ImportReport` out, pure and deterministic. The project is validated as a `.projectcraft` file is and scheduled by ProjectCraft; nothing in the file's own dates is used: they are only compared, and each task whose dates differ is a report line. The session it makes replaces the open one whole (no undo back into the old project), keeps the report (`Session::import_report`), and has no file: Save asks for a `.projectcraft` name. Everything the project can't hold yet is a report line (converted, dropped or not yet imported, with where and why), never kept hidden.
 
 ## Exporting
-`file.export` (`format`, `path`), File › Export and `projectcraft-cli export` write a copy with `interchange::export`: the project and its schedule in, text out, pure and deterministic (no clock, fixed order). The copy is written atomically; the project, its file and its undo history are unchanged. Only the format's own extension is accepted, so an export never writes a `.projectcraft` file.
+`file.export` (`format`, `path`), File › Export and `projectcraft-cli export` write a copy with `interchange::export`: the project and its schedule in, text out, pure and deterministic (no clock, fixed order). The copy is written atomically; the project, its file and its undo history are unchanged. Only the format's own extension is accepted, so an export never writes a `.projectcraft` file. Every export comes with a report of what the file loses or changes, in the import report's shape (`interchange::Report`): a Microsoft Project XML export is imported again and compared with the project field by field, and a CSV lists what its table leaves out. `file.exportCheck` (the same params) works out the report and writes nothing; `projectcraft-cli export --no-loss` refuses an export with a loss.
 
 The task sheet's text comes from one place, `model::SheetText`: the whole project read once (rows, summaries, rolled-up work and cost, each task's assignments), then each cell as the sheet shows it. The Gantt Chart's sheet draws those cells and the CSV export writes them, so a CSV is always what the sheet shows.
 
@@ -56,3 +56,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-10-17 | minor | Imports compare the file's dates with the scheduler's (#98) |
 | 2026-10-17 | minor | Microsoft Project XML export, `file.export` (#102) |
 | 2026-10-17 | minor | CSV export; the sheet's text in one place, `model::SheetText` (#104) |
+| 2026-12-20 | minor | Export reports and `file.exportCheck` (M4b) |

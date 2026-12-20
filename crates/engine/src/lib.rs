@@ -86,6 +86,8 @@ pub struct Session {
     import_report: Option<interchange::Report>,
     /// What the last Level All did ([`Session::level_report`]).
     level_report: Option<model::LevelReport>,
+    /// What the last export or export check found the file loses ([`Session::export_report`]).
+    export_report: Option<interchange::Report>,
     undo: Vec<Project>,
     redo: Vec<Project>,
 }
@@ -96,8 +98,16 @@ const UNDO_DEPTH: usize = 200;
 impl Session {
     pub fn new(project: Project) -> Self {
         let schedule = model::schedule(&project);
-        let mut s =
-            Session { project, schedule, usage: OnceCell::new(), import_report: None, level_report: None, undo: Vec::new(), redo: Vec::new() };
+        let mut s = Session {
+            project,
+            schedule,
+            usage: OnceCell::new(),
+            import_report: None,
+            level_report: None,
+            export_report: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        };
         s.reschedule();
         s
     }
@@ -153,7 +163,8 @@ impl Session {
                 self.level_report = report;
                 return Ok(());
             }
-            "file.export" => return self.export_command(params),
+            "file.export" => return self.export_command(params, true),
+            "file.exportCheck" => return self.export_command(params, false),
             _ => {}
         }
         self.apply(id, |p| (spec.run)(p, params))
@@ -1506,24 +1517,23 @@ const COMMANDS: &[CommandSpec] = &[
         },
         run: |_, _| Ok(()),
     },
-    CommandSpec {
-        id: "file.export",
-        label: "Export",
-        effect: Effect::File,
-        schema: || {
-            let formats: Vec<&str> = interchange::Format::EXPORTS.iter().map(|f| f.code()).collect();
-            object(
-                json!({
-                    "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends"},
-                    "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml or .csv); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
-                    "table": {"type": "string", "enum": ["Entry", "Tracking", "Variance"], "description": "csv only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; Tracking: Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost, Actual Work; Variance: Start, Finish, Baseline Start, Baseline Finish, Start Variance, Finish Variance, Work Variance, Cost Variance"},
-                }),
-                &["format", "path"],
-            )
-        },
-        run: |_, _| Ok(()),
-    },
+    CommandSpec { id: "file.export", label: "Export", effect: Effect::File, schema: export_schema, run: |_, _| Ok(()) },
+    CommandSpec { id: "file.exportCheck", label: "Export check", effect: Effect::Read, schema: export_schema, run: |_, _| Ok(()) },
 ];
+
+/// `file.export`'s params, and `file.exportCheck`'s: the check works out the export's report
+/// (what the file loses or changes) and writes nothing.
+fn export_schema() -> Value {
+    let formats: Vec<&str> = interchange::Format::EXPORTS.iter().map(|f| f.code()).collect();
+    object(
+        json!({
+            "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends"},
+            "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml or .csv); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
+            "table": {"type": "string", "enum": ["Entry", "Tracking", "Variance"], "description": "csv only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; Tracking: Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost, Actual Work; Variance: Start, Finish, Baseline Start, Baseline Finish, Start Variance, Finish Variance, Work Variance, Cost Variance"},
+        }),
+        &["format", "path"],
+    )
+}
 
 /// A small invented project to try things on.
 pub fn sample() -> Session {
@@ -2047,7 +2057,7 @@ mod tests {
                     json!({"format": "csv", "path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/kitchen-refit.csv")}),
                 ]
             }
-            "file.export" => {
+            "file.export" | "file.exportCheck" => {
                 interchange::Format::EXPORTS.iter().map(|f| json!({"format": f.code(), "path": hostile_export_path(*f).to_string_lossy()})).collect()
             }
             _ => vec![],
@@ -2170,6 +2180,12 @@ mod tests {
                         let written = std::fs::read_to_string(hostile_export_path(format)).unwrap_or_default();
                         if s.project != before || written != s.export(format).unwrap_or_default() {
                             shallow.push(format!("{} {valid} didn't write the export, or changed the project", c.id));
+                        }
+                    }
+                    // The check changes nothing either: it leaves its report.
+                    Ok(()) if c.id == "file.exportCheck" => {
+                        if s.project != before || s.export_report().is_none() {
+                            shallow.push(format!("{} {valid} left no report, or changed the project", c.id));
                         }
                     }
                     Ok(()) if s.project == before && !c.id.starts_with("edit.") => shallow.push(format!("{} {valid} changed nothing", c.id)),
