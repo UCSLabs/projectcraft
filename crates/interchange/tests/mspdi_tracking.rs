@@ -309,3 +309,43 @@ fn the_tracked_parity_fixture_imports_without_a_line() {
     assert_eq!((dig.amounts.actual_work, dig.amounts.actual_cost, dig.variance.map(|v| v.finish)), (960, 48_000, Some(960)), "two days late");
     assert_eq!(s.tasks[&TaskId(1)].percent_complete, 56);
 }
+
+/// What MSPDI has no field for round-trips through ProjectCraft's own custom field (Text30,
+/// aliased `ProjectCraft`): Milestone marks the flag can't tell from the duration, and when each
+/// baseline was saved. Another custom field is still reported dropped; a file without the
+/// definition (as one from Microsoft Project) reads the field as any other custom field.
+#[test]
+fn milestone_marks_and_baseline_saved_dates_round_trip_through_our_own_field() {
+    let mut p = mspdi(&plan(&[(1, "Review", 8, ""), (2, "Handover", 0, ""), (3, "Build", 16, "")])).project;
+    p.tasks[0].milestone = Some(false);
+    p.tasks[1].milestone = Some(true);
+    let s = model::schedule(&p).unwrap();
+    p.set_baseline(&s, 0, None, Some(d(2026, 2, 27))).unwrap();
+    p.set_baseline(&s, 3, None, Some(d(2026, 3, 1))).unwrap();
+    let xml = projectcraft_interchange::export(Format::Mspdi, &p, Some(&s)).unwrap();
+    assert!(xml.contains("<Alias>ProjectCraft</Alias>"));
+    assert!(xml.contains("<Value>milestone=no; baseline=2026-02-27; baseline3=2026-03-01</Value>"));
+    let back = mspdi(&xml);
+    let marks: Vec<Option<bool>> = back.project.tasks.iter().map(|t| t.milestone).collect();
+    assert_eq!(marks, [Some(false), Some(true), None]);
+    assert_eq!(back.project.baselines_saved, p.baselines_saved);
+    assert!(back.report.lines.iter().all(|l| !l.feature.starts_with("Custom field")), "{:#?}", back.report.lines);
+    assert_eq!(projectcraft_interchange::export(Format::Mspdi, &back.project, Some(&s)).unwrap(), xml, "byte for byte");
+
+    // Nothing to carry: no definition, no values.
+    let plain = mspdi(&plan(&[(1, "Build", 16, "")])).project;
+    let xml = projectcraft_interchange::export(Format::Mspdi, &plain, None).unwrap();
+    assert!(!xml.contains("ExtendedAttribute"));
+
+    // Another field beside ours is still dropped; ours without its definition is just a field.
+    let own = "<ExtendedAttribute><FieldID>188744016</FieldID><Value>milestone=yes</Value></ExtendedAttribute>";
+    let other = "<ExtendedAttribute><FieldID>188743731</FieldID><Value>Garden</Value></ExtendedAttribute>";
+    let def = "<ExtendedAttributes><ExtendedAttribute><FieldID>188744016</FieldID><FieldName>Text30</FieldName>\
+<Alias>ProjectCraft</Alias></ExtendedAttribute></ExtendedAttributes>";
+    let i = mspdi(&plan_with(def, &[(1, "Review", 8, &format!("{own}{other}"))], ""));
+    assert_eq!(i.project.tasks[0].milestone, Some(true));
+    assert_eq!(find(&i, "Custom fields").place, "ID 1 Review");
+    let i = mspdi(&plan(&[(1, "Review", 8, own)]));
+    assert_eq!(i.project.tasks[0].milestone, None);
+    assert_eq!(find(&i, "Custom fields").outcome, Outcome::Dropped);
+}

@@ -31,6 +31,7 @@ use crate::{Format, Import, ImportError, ImportReport, Outcome, ReportLine};
 
 mod fields;
 mod number;
+pub(crate) mod own;
 mod resources;
 mod tracking;
 
@@ -182,6 +183,9 @@ struct FileTask {
     leveling_delay_format: Option<i64>,
     /// Progress, the Milestone flag and baselines ([`tracking`]).
     tracking: tracking::TaskTracking,
+    /// Its custom field values (`FieldID`, `Value`), the one open last; a few kept, to find
+    /// ProjectCraft's own ([`own`]) once the definitions are known.
+    custom: Vec<(Option<i64>, String)>,
 }
 
 impl FileTask {
@@ -284,6 +288,10 @@ struct FileProject {
     /// The resources and assignments ([`resources`]).
     res: resources::Reader,
     custom_fields: usize,
+    /// The custom field definition open: its `FieldID` and `Alias`.
+    definition: Option<(Option<i64>, String)>,
+    /// ProjectCraft's own field's `FieldID` ([`own`]), when the file defines it.
+    own_field: Option<i64>,
     outline_codes: usize,
     /// Links kept, and links past [`mspdi_links::MAX_FILE_LINKS`], only counted.
     links: usize,
@@ -305,6 +313,10 @@ fn child<'a>(path: &'a [String], pattern: &[&str]) -> Option<&'a str> {
 const TASK: &[&str] = &["Project", "Tasks", "Task"];
 const LINK: &[&str] = &["Project", "Tasks", "Task", "PredecessorLink"];
 const TASK_BASELINE: &[&str] = &["Project", "Tasks", "Task", "Baseline"];
+const TASK_CUSTOM: &[&str] = &["Project", "Tasks", "Task", "ExtendedAttribute"];
+const DEFINITION: &[&str] = &["Project", "ExtendedAttributes", "ExtendedAttribute"];
+/// Custom field values read from one task; a task with more has the rest reported dropped.
+const MAX_CUSTOM: usize = 64;
 const CALENDAR: &[&str] = &["Project", "Calendars", "Calendar"];
 const WEEKDAY: &[&str] = &["Project", "Calendars", "Calendar", "WeekDays", "WeekDay"];
 const WORKING_TIME: &[&str] = &["Project", "Calendars", "Calendar", "WeekDays", "WeekDay", "WorkingTimes", "WorkingTime"];
@@ -350,6 +362,10 @@ impl Visitor for FileProject {
                     task.tracking.baselines.open();
                     None
                 }
+                "ExtendedAttribute" if task.custom.len() < MAX_CUSTOM => {
+                    task.custom.push((None, String::new()));
+                    None
+                }
                 "ExtendedAttribute" | "EnterpriseExtendedAttribute" => Some(Note::CustomFields),
                 "OutlineCode" => Some(Note::OutlineCodes),
                 "TimephasedData" => Some(Note::Timephased),
@@ -375,8 +391,8 @@ impl Visitor for FileProject {
             if is(path, WORK_WEEK) {
                 cal.work_weeks = cal.work_weeks.saturating_add(1);
             }
-        } else if child(path, &["Project", "ExtendedAttributes"]) == Some("ExtendedAttribute") {
-            self.custom_fields = self.custom_fields.saturating_add(1);
+        } else if is(path, DEFINITION) {
+            self.definition = Some((None, String::new()));
         } else if child(path, &["Project", "OutlineCodes"]) == Some("OutlineCode") {
             self.outline_codes = self.outline_codes.saturating_add(1);
         }
@@ -409,6 +425,27 @@ impl Visitor for FileProject {
         } else if let Some(name) = child(path, TASK_BASELINE) {
             if let Some(b) = self.task.as_mut().and_then(|t| t.tracking.baselines.current()) {
                 b.read(name, text);
+            }
+        } else if let Some(name) = child(path, TASK_CUSTOM) {
+            if let Some((id, value)) = self.task.as_mut().and_then(|t| t.custom.last_mut()) {
+                match name {
+                    "FieldID" => *id = int(text),
+                    "Value" => text.trim().clone_into(value),
+                    _ => {}
+                }
+            }
+        } else if is(path, DEFINITION) {
+            match self.definition.take() {
+                Some((Some(id), alias)) if alias == own::ALIAS && self.own_field.is_none() => self.own_field = Some(id),
+                _ => self.custom_fields = self.custom_fields.saturating_add(1),
+            }
+        } else if let Some(name) = child(path, DEFINITION) {
+            if let Some((id, alias)) = self.definition.as_mut() {
+                match name {
+                    "FieldID" => *id = int(text),
+                    "Alias" => text.trim().clone_into(alias),
+                    _ => {}
+                }
             }
         } else if let Some(name) = child(path, TASK) {
             self.task_field(name, text);
@@ -664,6 +701,21 @@ impl FileProject {
         }
         p.currency = currency(f, &mut lines);
         p.calendar = self.calendar(&mut lines);
+        let mut saved = BTreeMap::new();
+        for t in &mut self.tasks {
+            for (id, value) in std::mem::take(&mut t.custom) {
+                match (id, self.own_field) {
+                    (Some(id), Some(own_id)) if id == own_id => {
+                        let o = own::parse(&value);
+                        for (slot, d) in &o.saved {
+                            saved.entry(*slot).or_insert(*d);
+                        }
+                        t.tracking.own_mark = Some(o.mark);
+                    }
+                    _ => t.note(Note::CustomFields),
+                }
+            }
+        }
         let (tasks, task_lines, on, rows, tracked) = tasks(std::mem::take(&mut self.tasks), &p.options, p.start, p.currency.digits, &p.calendar)?;
         lines.extend(task_lines);
         let resource_calendars = self.res.calendar_uids();
@@ -680,6 +732,9 @@ impl FileProject {
         lines.extend(resource_lines);
         let digits = p.currency.digits;
         lines.extend(tracking::apply(&mut p, &tracked, digits));
+        // Saved dates of the slots some task holds a baseline in.
+        saved.retain(|slot, _| p.tasks.iter().any(|t| t.baselines.iter().any(|b| b.slot == *slot)));
+        p.baselines_saved = saved;
         // Scheduled once, to compare the file's dates and actual amounts with ProjectCraft's.
         let compare_amounts = tracking::has_actual_amounts(&tracked, &actuals);
         if compare_amounts || mspdi_links::has_dates(&rows) {

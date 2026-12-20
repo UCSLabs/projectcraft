@@ -24,8 +24,10 @@
 //! - Tracking: the project's `StatusDate`; each task's `Milestone` (its mark, or a duration of 0),
 //!   `ActualStart`, `ActualFinish`, `ActualDuration` and `RemainingDuration` as entered (a
 //!   summary's rolled up), its `PercentComplete`, `ActualCost` and `ActualWork` as worked out,
-//!   and its `Baseline`s (`Number` 0 to 10, start, finish, duration, work, cost). When a baseline
-//!   was saved has no field in the schema and isn't written.
+//!   and its `Baseline`s (`Number` 0 to 10, start, finish, duration, work, cost). A Milestone
+//!   mark and when each baseline was saved, which the schema has no field for, go in a task
+//!   custom field of ProjectCraft's own (Text30, aliased `ProjectCraft`: [`crate::mspdi::own`]),
+//!   defined only when some task has a value.
 //! - Each resource with its Unique ID and row: name, type (`Type` 0 material, 1 work; a cost
 //!   resource is `IsCostResource`), initials, group, material label, Max Units (`1` is 100%),
 //!   rates per hour (per unit of a material's label) and cost per use as decimal amounts, Accrue
@@ -47,7 +49,7 @@ use crate::model::{
     AccrueAt, Constraint, DurationUnit, LinkKind, MINUTES_IN_DAY, Moment, Outline, Project, Resource, ResourceCalendar, ResourceType, Schedule,
     TaskDates, TaskType, Units, WorkingTime, assignment_work,
 };
-use crate::mspdi::NAMESPACE;
+use crate::mspdi::{NAMESPACE, own};
 
 /// The schema version written: Project 2007's, the one Microsoft documents.
 const SAVE_VERSION: u32 = 12;
@@ -66,8 +68,18 @@ pub(crate) fn export(p: &Project, schedule: Option<&Schedule>) -> String {
     let _ = writeln!(w.out, "<Project xmlns=\"{NAMESPACE}\">");
     w.depth = 1;
     project_fields(&mut w, p, schedule);
+    let own = own_values(p);
+    if own.iter().any(Option::is_some) {
+        w.open("ExtendedAttributes");
+        w.open("ExtendedAttribute");
+        w.field("FieldID", own::FIELD_ID);
+        w.field("FieldName", own::FIELD_NAME);
+        w.field("Alias", own::ALIAS);
+        w.close("ExtendedAttribute");
+        w.close("ExtendedAttributes");
+    }
     calendars(&mut w, p);
-    tasks(&mut w, p, schedule);
+    tasks(&mut w, p, schedule, &own);
     resources(&mut w, p);
     assignments(&mut w, p, schedule);
     w.out.push_str("</Project>\n");
@@ -379,7 +391,19 @@ fn constraint(p: &Project, c: Constraint) -> (u8, Option<Moment>) {
     }
 }
 
-fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
+/// Each task's value of ProjectCraft's own field ([`own`]): its Milestone mark (a summary has
+/// none) and, on the first task, when each baseline slot was saved.
+fn own_values(p: &Project) -> Vec<Option<String>> {
+    let outline = Outline::of(p);
+    let saved: Vec<(u8, crate::model::Date)> = p.baselines_saved.iter().map(|(s, d)| (*s, *d)).collect();
+    p.tasks
+        .iter()
+        .enumerate()
+        .map(|(row, t)| own::value(t.milestone.filter(|_| !outline.is_summary(row)), if row == 0 { &saved } else { &[] }))
+        .collect()
+}
+
+fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option<String>]) {
     if p.tasks.is_empty() {
         return;
     }
@@ -433,6 +457,12 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field("LinkLag", l.lag.saturating_mul(10));
             w.field("LagFormat", format_code(l.lag_unit));
             w.close("PredecessorLink");
+        }
+        if let Some(v) = own.get(row).cloned().flatten() {
+            w.open("ExtendedAttribute");
+            w.field("FieldID", own::FIELD_ID);
+            w.field("Value", v);
+            w.close("ExtendedAttribute");
         }
         for b in &t.baselines {
             w.open("Baseline");

@@ -117,6 +117,9 @@ pub(super) struct TaskTracking {
     actual_work: Option<String>,
     actual_cost: Option<String>,
     milestone: Option<bool>,
+    /// The Milestone mark ProjectCraft's own field gives ([`super::own`]): `Some` when the task
+    /// has that field, then it wins over the `Milestone` flag.
+    pub(super) own_mark: Option<Option<bool>>,
     physical: bool,
     overtime: bool,
     pub(super) baselines: Baselines,
@@ -326,15 +329,19 @@ pub(super) fn apply(p: &mut Project, file: &[TaskTracking], digits: u32) -> Vec<
     let mut progress = vec![FileProgress::default(); p.tasks.len()];
     for (row, ((t, f), n)) in p.tasks.iter_mut().zip(file).zip(notes.iter_mut()).enumerate() {
         let summary = outline.is_summary(row);
-        t.milestone = match (f.milestone, summary, t.duration == 0) {
-            (Some(true), true, _) => {
-                *n |= Note::SummaryMilestone.bit();
-                None
-            }
-            (_, true, _) => None,
-            (Some(true), false, false) => Some(true),
-            (Some(false), false, true) => Some(false),
-            _ => None,
+        t.milestone = match (f.own_mark, summary) {
+            (Some(mark), false) => mark,
+            (Some(_), true) => None,
+            (None, _) => match (f.milestone, summary, t.duration == 0) {
+                (Some(true), true, _) => {
+                    *n |= Note::SummaryMilestone.bit();
+                    None
+                }
+                (_, true, _) => None,
+                (Some(true), false, false) => Some(true),
+                (Some(false), false, true) => Some(false),
+                _ => None,
+            },
         };
         t.baselines = task_baselines(&f.baselines, digits, n);
         if f.physical {
