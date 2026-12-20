@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (egui 0.37; craft-libs code brought in-house) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (M4b loss reports and M6 .mpp import planned) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -71,6 +71,17 @@ Import gaps, until later work closes them (each is a line in the import report):
 - Read by the published schema, not yet checked against a file saved by Microsoft Project (a file the owner makes in Project with invented tasks settles each): a percent lag's `LinkLag` read as tenths of a percent; `LevelingDelay` read as tenths of a minute, like `LinkLag` (Microsoft's element page shows `3` with the days format for three days); rates read per hour of work (per unit for a material) and every amount as a plain decimal of the currency; an `xs:duration` day (`P1D`) read as 24 hours (Project writes hours, `PT24H0M0S`); the Duration Project writes for a task whose assignments are on different calendars
 - CSV: a file with no `Start` or constraint date starts on 1970-01-01, with a line saying so; CSV export writes no constraints (the task sheet has no constraint column) and no calendar
 - Not yet: appending or merging into the open project; a CSV column-mapping wizard
+
+## M4b — Know what an import or export keeps (planned)
+Moving a plan between ProjectCraft and Microsoft Project never loses anything silently
+- [ ] Export report: before writing Microsoft Project XML or CSV, ProjectCraft says what the file won't keep and asks first (Save anyway or Cancel); an export that loses nothing just saves
+- [ ] Microsoft Project XML losses are measured by reading the export back, not guessed
+- [ ] CSV lists what the chosen table leaves out, only for what the plan holds
+- [ ] The report is a command result too: an export check that writes nothing, and a CLI option that refuses a lossy export
+- [ ] A map of every Microsoft Project field and what happens to it each way, with the gaps listed here until closed
+
+## M6 — Open Microsoft Project files (.mpp) (planned)
+Open a plan saved in Microsoft Project's own file format (Project 2010 and later) as a new project, with the same import report as Microsoft Project XML; plans go back to Project as Microsoft Project XML
 
 ## Later
 - M3 — Baselines, % complete, actuals, tracking Gantt
@@ -196,3 +207,4 @@ Import gaps, until later work closes them (each is a line in the import report):
 | 2026-10-17 | minor | Fix: resource-calendar late start before start (#124) |
 | 2026-11-23 | minor | M3: status date and file format 3 (part of #125) |
 | 2026-12-20 | minor | R10: egui 0.37, atomic save and macOS quit in-house, no git dependencies |
+| 2026-12-20 | minor | M4b (import and export loss reports) and M6 (.mpp import) planned |
