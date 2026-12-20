@@ -1321,7 +1321,7 @@ pub(crate) fn rows_named(tasks: &[Task], rows: &[usize]) -> String {
 }
 
 /// The first [`NAMED_IN_LINE`] of `names`, then "and n more …" for the rest of `total`.
-fn named_list(names: Vec<String>, total: usize, more: &str) -> String {
+pub(crate) fn named_list(names: Vec<String>, total: usize, more: &str) -> String {
     let mut place = names.into_iter().take(NAMED_IN_LINE).collect::<Vec<_>>().join(", ");
     if total > NAMED_IN_LINE {
         place = format!("{place} and {}", plural(total - NAMED_IN_LINE, more));

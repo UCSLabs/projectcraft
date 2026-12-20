@@ -21,6 +21,7 @@
 
 mod csv;
 mod csv_export;
+mod csv_loss;
 mod links;
 mod mspdi;
 mod mspdi_export;
@@ -105,9 +106,8 @@ pub struct Export {
 }
 
 impl Export {
-    // lean: the report is empty until the export checks (M4b.1 XML, M4b.2 CSV) fill it.
-    fn new(format: Format, project: &Project, text: String) -> Export {
-        Export { text, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines: Vec::new() } }
+    fn new(format: Format, project: &Project, text: String, lines: Vec<ReportLine>) -> Export {
+        Export { text, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } }
     }
 }
 
@@ -115,18 +115,18 @@ impl Export {
 /// where there is one. Deterministic: the same project and schedule give the same bytes, with
 /// nothing taken from the clock. A CSV starts with a byte order mark.
 pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<Export, ExportError> {
-    let text = match format {
-        Format::Mspdi => mspdi_export::export(project, schedule),
-        Format::Csv => csv_export::export(project, schedule),
-    };
-    Ok(Export::new(format, project, text))
+    match format {
+        // lean: no Microsoft Project XML check until M4b.1.
+        Format::Mspdi => Ok(Export::new(format, project, mspdi_export::export(project, schedule), Vec::new())),
+        Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
+    }
 }
 
 /// The task sheet as a CSV of `columns` after ID and Task Name (a table's: [`Table::columns`]),
 /// with `schedule`'s dates and tracking values where there is one. [`export`] as CSV writes the
 /// Entry table's.
 pub fn export_csv(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
-    Export::new(Format::Csv, project, csv_export::export_columns(project, schedule, columns))
+    Export::new(Format::Csv, project, csv_export::export_columns(project, schedule, columns), csv_loss::losses(project, columns))
 }
 
 /// Why a file couldn't be imported at all. Nothing is imported when one of these is returned.

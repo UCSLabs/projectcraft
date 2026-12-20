@@ -27,16 +27,12 @@
 use std::borrow::Cow;
 
 use crate::model::{Column, DurationUnit, Outline, Project, Schedule, SheetText, duration_text};
-use crate::table::{SheetColumn, Table, TrackingColumn};
+use crate::table::{SheetColumn, TrackingColumn};
 
 /// The byte order mark the file starts with.
 const BOM: char = '\u{FEFF}';
 /// What a spreadsheet takes for the start of a formula.
 const FORMULA_START: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
-
-pub(crate) fn export(p: &Project, schedule: Option<&Schedule>) -> String {
-    export_columns(p, schedule, &Table::Entry.columns(p))
-}
 
 /// The sheet as a CSV of `columns` after ID and Task Name.
 pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> String {

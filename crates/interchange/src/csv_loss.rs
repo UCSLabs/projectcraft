@@ -1,0 +1,140 @@
+//! The CSV export check: what a CSV of these columns leaves out, as a fixed list, with a line only
+//! for what this plan holds. A CSV is lossy by design: it holds a row a task of the columns
+//! written, and the CSV import ([`crate::csv`]) reads back no more than those. Each line names
+//! the tasks or resources that hold the feature (the first few, then "and n more").
+//!
+//! Never written to a CSV: constraints, the calendar, the options, the status date, resources no
+//! task uses, resource details (rates, cost per use, max units, group, calendar), baselines other
+//! than Baseline (and its dates only with the Baseline Start and Baseline Finish columns), and
+//! assignments' baselines. The rest is lost only when its column isn't written.
+
+use std::collections::HashSet;
+
+use crate::model::{Calendar, Column, Options, Outline, Project, Resource, TaskType};
+use crate::mspdi::{named_list, rows_named};
+use crate::table::{SheetColumn, TrackingColumn};
+use crate::{Outcome, ReportLine};
+
+/// The lines of what a CSV of `columns` (after ID and Task Name) drops from `p`.
+pub(crate) fn losses(p: &Project, columns: &[SheetColumn]) -> Vec<ReportLine> {
+    let has = |c: Column| columns.contains(&SheetColumn::Entry(c));
+    let has_t = |c: TrackingColumn| columns.contains(&SheetColumn::Tracking(c));
+    let outline = Outline::of(p);
+    let leaf = |row: usize| !outline.is_summary(row);
+    let assigned: HashSet<_> = p.assignments.iter().map(|a| a.task).collect();
+    let progress = has_t(TrackingColumn::ActualStart) && has_t(TrackingColumn::ActualFinish) && has_t(TrackingColumn::ActualDuration);
+    let baseline = has_t(TrackingColumn::BaselineStart) && has_t(TrackingColumn::BaselineFinish);
+    let day = p.minutes_per_day();
+    let o = p.options;
+
+    type Holds<'a> = Box<dyn Fn(usize, &crate::model::Task) -> bool + 'a>;
+    let tasks: [(&str, bool, Holds, &str); 12] = [
+        ("Durations", has(Column::Duration), Box::new(|r, t| leaf(r) && t.duration != day), "no Duration column; the tasks import as 1 day"),
+        ("Links", has(Column::Predecessors), Box::new(|_, t| !t.preds.is_empty()), "no Predecessors column; the tasks import unlinked"),
+        (
+            "Assignments",
+            has(Column::ResourceNames),
+            Box::new(|_, t| assigned.contains(&t.id)),
+            "no Resource Names column; the tasks import with no resources",
+        ),
+        (
+            "Constraints",
+            false,
+            Box::new(|_, t| !t.constraint.is_asap()),
+            "a CSV export has no constraint columns; the tasks import As Soon As Possible",
+        ),
+        ("Deadlines", has(Column::Deadline), Box::new(|_, t| t.deadline.is_some()), "no Deadline column"),
+        ("Fixed cost", has(Column::FixedCost), Box::new(|_, t| t.fixed_cost != 0), "no Fixed Cost column"),
+        ("Task type", has(Column::Type), Box::new(|_, t| t.task_type != o.task_type), "no Type column; the tasks import as the default type"),
+        (
+            "Effort driven",
+            has(Column::EffortDriven),
+            Box::new(|_, t| t.effort_driven != (o.effort_driven || t.task_type == TaskType::FixedWork)),
+            "no Effort Driven column; the tasks import with the default",
+        ),
+        (
+            "Priority",
+            has(Column::Priority),
+            Box::new(|_, t| t.priority != crate::model::DEFAULT_PRIORITY),
+            "no Priority column; the tasks import at 500",
+        ),
+        ("Leveling delay", has(Column::LevelingDelay), Box::new(|_, t| t.leveling_delay != 0), "no Leveling Delay column"),
+        (
+            "Progress",
+            progress,
+            Box::new(|r, t| leaf(r) && (t.actual_start.is_some() || t.actual_duration != 0)),
+            "only the Tracking table holds progress; the tasks import not started",
+        ),
+        ("Milestone mark", has_t(TrackingColumn::Milestone), Box::new(|_, t| t.milestone.is_some()), "no Milestone column"),
+    ];
+    let mut lines = Vec::new();
+    for (feature, carried, holds, why) in tasks {
+        if !carried {
+            let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(r, t)| holds(*r, t)).map(|(r, _)| r).collect();
+            if !rows.is_empty() {
+                lines.push(line(feature, &rows_named(&p.tasks, &rows), why));
+            }
+        }
+    }
+    let rows: Vec<usize> =
+        p.tasks.iter().enumerate().filter(|(_, t)| t.baselines.iter().any(|b| !(baseline && b.slot == 0))).map(|(r, _)| r).collect();
+    if !rows.is_empty() {
+        let why = if baseline { "a CSV holds Baseline only; Baseline 1 to 10 are left out" } else { "only the Variance table holds Baseline" };
+        lines.push(line("Baselines", &rows_named(&p.tasks, &rows), why));
+    }
+    if p.assignments.iter().any(|a| !a.baselines.is_empty()) {
+        lines.push(line("Assignment baselines", "Project", "a CSV has a row a task, none for assignments"));
+    }
+    if !p.baselines_saved.is_empty() {
+        lines.push(line("Baseline saved dates", "Project", "a CSV has no project fields"));
+    }
+
+    let used: HashSet<_> = p.assignments.iter().map(|a| a.resource).collect();
+    let unused: Vec<&Resource> = p.resources.iter().filter(|r| !has(Column::ResourceNames) || !used.contains(&r.id)).collect();
+    if !unused.is_empty() {
+        let why = if has(Column::ResourceNames) { "a CSV names only the resources a task uses" } else { "no Resource Names column" };
+        lines.push(line("Resources", &resources(&unused), why));
+    }
+    if has(Column::ResourceNames) {
+        let detailed: Vec<&Resource> = p.resources.iter().filter(|r| used.contains(&r.id) && *r != &plain(r)).collect();
+        if !detailed.is_empty() {
+            lines.push(line(
+                "Resource details",
+                &resources(&detailed),
+                "a CSV names resources only: rates, cost per use, max units, group and calendars are left out",
+            ));
+        }
+    }
+    let project: [(&str, bool, &str); 5] = [
+        ("Project start", !has(Column::Start) && !p.tasks.is_empty(), "no Start column; the import starts the project on its own date"),
+        ("Calendar", p.calendar != Calendar::default(), "a CSV has no calendar; the import uses the standard one"),
+        ("Options", p.options != Options::default(), "a CSV has no project options (hours per day, defaults)"),
+        ("Status date", p.status_date.is_some(), "a CSV has no project fields"),
+        (
+            "Currency",
+            p.currency != Default::default() && !has(Column::FixedCost) && !has(Column::Cost),
+            "no Cost or Fixed Cost column to show its symbol",
+        ),
+    ];
+    for (feature, holds, why) in project {
+        if holds {
+            lines.push(line(feature, "Project", why));
+        }
+    }
+    lines
+}
+
+/// The resource as the CSV import makes it from its name and type alone.
+fn plain(r: &Resource) -> Resource {
+    let mut p = Resource::new(r.id, r.name.clone(), r.kind);
+    p.material_label.clone_from(&r.material_label);
+    p
+}
+
+fn resources(rs: &[&Resource]) -> String {
+    named_list(rs.iter().map(|r| r.name.chars().take(40).collect()).collect(), rs.len(), "more resource")
+}
+
+fn line(feature: &str, place: &str, why: &str) -> ReportLine {
+    ReportLine { outcome: Outcome::Dropped, feature: feature.into(), place: place.into(), why: why.into() }
+}
