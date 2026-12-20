@@ -26,8 +26,9 @@
 //!    delay can't fix that.
 //! 4. Repeat until no resource is overallocated on a day levelling can still do something about.
 //!
-//! Levelling never moves a summary task, a milestone, a task of priority [`MAX_PRIORITY`], or one
-//! that must start or finish on a date. Material and cost resources are never overallocated, so
+//! Levelling never moves a summary task, a milestone, a task of priority [`MAX_PRIORITY`], one
+//! that must start or finish on a date, or one that has started or is complete (its actual start
+//! pins it). Material and cost resources are never overallocated, so
 //! never levelled.
 //!
 //! Bounded and deterministic: a round always moves a task later, gives up on a task its delays
@@ -166,6 +167,7 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
             row.get(&id).and_then(|&i| p.tasks.get(i)).is_some_and(|t| {
                 t.priority < MAX_PRIORITY
                     && t.duration > 0
+                    && t.actual_start.is_none()
                     && !summaries.contains(&id)
                     && !matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_))
                     && t.leveling_delay < MAX_MINUTES

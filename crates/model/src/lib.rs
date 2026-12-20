@@ -10,6 +10,7 @@ mod cost;
 mod duration;
 mod level;
 mod outline;
+mod progress;
 mod resource;
 mod resource_calendar;
 mod rows;
@@ -34,6 +35,7 @@ pub use cost::{Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_D
 pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work};
 pub use level::{DEFAULT_PRIORITY, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority, level};
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
+pub use progress::{MAX_ACTUAL_DAYS, Progress};
 pub use projectcraft_time::Date;
 pub use resource::{
     AccrueAt, DEFAULT_CURRENCY_SYMBOL, DEFAULT_MINOR_DIGITS, FULL_TIME, MAX_MONEY, MAX_RESOURCE_TEXT, MAX_RESOURCES, MAX_UNITS, Resource,

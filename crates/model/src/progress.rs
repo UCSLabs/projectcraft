@@ -1,0 +1,236 @@
+//! Progress: % complete, actual start and finish, actual and remaining duration, as Microsoft
+//! Project's tracking fields
+//! (<https://support.microsoft.com/en-US/project/percent-complete-fields>,
+//! <https://support.microsoft.com/en-us/project/actual-finish-fields>).
+//!
+//! Only the actual start, the actual finish and the actual duration are stored; % complete
+//! (actual ÷ duration) and remaining duration (duration − actual) are worked out from them. An
+//! actual finish makes a task complete. The scheduler reads the actual dates ([`crate::schedule`]);
+//! nothing here writes a start or finish.
+//!
+//! [`Project::set_progress`] applies the fields of one entry in a fixed order, each on what the
+//! one before left, so the result never depends on how the fields were listed:
+//! 1. **Actual start**: as typed.
+//! 2. **% complete**: the actual duration is that share of the duration (rounded to the minute).
+//!    Above 0 sets the actual start to the scheduled start when there is none; 100 sets the
+//!    actual finish to the scheduled finish; 0 clears all three. A task with no duration takes
+//!    only 0 or 100.
+//! 3. **Actual duration**: above 0 starts the task as % does; longer than the duration makes it
+//!    the duration; equal to the duration completes the task.
+//! 4. **Remaining duration**: the duration becomes actual + remaining; none left on a started
+//!    task completes it.
+//! 5. **Actual finish**: starts the task at its scheduled start if it has no actual start; the
+//!    duration becomes the project calendar's working time from the actual start to the actual
+//!    finish (the scheduled finish matches the actual finish), all of it done.
+//!
+//! So a typed actual start is never replaced by the scheduled one, an exact duration wins over a
+//! %, and an actual finish wins over everything.
+
+use crate::resource_calendar::count_to;
+use crate::{DurationUnit, ModelError, Moment, Project, Task, TaskId, check_minutes};
+
+/// The most days an actual date may lie from the project start, either way: a century. A date
+/// further off is a typing slip (or a hostile script), refused.
+pub const MAX_ACTUAL_DAYS: i64 = 36_525;
+
+/// One progress entry ([`Project::set_progress`]): the fields given, the rest left as they are.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// % complete, 0 to 100.
+    pub percent: Option<i64>,
+    pub actual_start: Option<Moment>,
+    pub actual_finish: Option<Moment>,
+    /// Working minutes done.
+    pub actual_duration: Option<i64>,
+    /// Working minutes still to do.
+    pub remaining_duration: Option<i64>,
+}
+
+impl Task {
+    /// Complete: it has an actual finish.
+    pub fn is_complete(&self) -> bool {
+        self.actual_finish.is_some()
+    }
+
+    /// % complete, as Project shows it: actual ÷ duration as a whole number, rounded half up,
+    /// but 100 only when complete and never 0 once work is done. A task with no duration is 0 or
+    /// 100 (complete).
+    pub fn percent_complete(&self) -> u8 {
+        if self.is_complete() {
+            return 100;
+        }
+        let (done, all) = (self.actual_duration.max(0), self.duration.max(0));
+        if done == 0 || all == 0 {
+            return 0;
+        }
+        let pc = (done.saturating_mul(200).saturating_add(all) / all.saturating_mul(2)).clamp(1, 99);
+        u8::try_from(pc).unwrap_or(99)
+    }
+
+    /// Working minutes still to do: the duration less the actual duration; none once complete.
+    pub fn remaining_duration(&self) -> i64 {
+        if self.is_complete() { 0 } else { self.duration.max(0).saturating_sub(self.actual_duration.max(0)).max(0) }
+    }
+}
+
+impl Project {
+    /// Enters progress on a task (see the module for the rules and their order). Refused on a
+    /// summary (its progress comes from its subtasks), for a % outside 0–100 (only 0 or 100 on a
+    /// task with no duration), a negative or too long duration, an actual date more than
+    /// [`MAX_ACTUAL_DAYS`] from the project start, or an actual finish before the actual start.
+    /// An error leaves the caller to restore the project.
+    pub fn set_progress(&mut self, id: TaskId, g: &Progress) -> Result<(), ModelError> {
+        if self.is_summary(id) {
+            return Err(ModelError::Invalid("a summary task's progress is calculated from its subtasks and can't be entered".into()));
+        }
+        self.task(id)?;
+        if *g == Progress::default() {
+            return Err(ModelError::Invalid(
+                "give at least one of % complete, actual start, actual finish, actual duration or remaining duration".into(),
+            ));
+        }
+        if let Some(pc) = g.percent.filter(|pc| !(0..=100).contains(pc)) {
+            return Err(ModelError::Invalid(format!("% complete is 0 to 100, not {pc}")));
+        }
+        for d in g.actual_duration.iter().chain(&g.remaining_duration) {
+            check_minutes(*d)?;
+        }
+        for m in g.actual_start.iter().chain(&g.actual_finish) {
+            self.check_actual(*m)?;
+        }
+        if let Some(s) = g.actual_start {
+            let t = self.task_mut(id)?;
+            if t.actual_finish.is_some_and(|f| f < s) && g.actual_finish.is_none() {
+                return Err(ModelError::Invalid("the actual start is after the actual finish".into()));
+            }
+            t.actual_start = Some(s);
+            // Complete already: the duration follows the new start (a new finish, if given, does that below).
+            if let Some(f) = t.actual_finish.filter(|_| g.actual_finish.is_none()) {
+                self.finish_at(id, f)?;
+            }
+        }
+        if let Some(pc) = g.percent {
+            let dur = self.task(id)?.duration.max(0);
+            if dur == 0 && pc != 0 && pc != 100 {
+                return Err(ModelError::Invalid("a milestone with no duration is 0% or 100% complete".into()));
+            }
+            match pc {
+                0 => {
+                    let t = self.task_mut(id)?;
+                    (t.actual_start, t.actual_finish, t.actual_duration) = (None, None, 0);
+                }
+                100 => self.complete(id)?,
+                _ => {
+                    // Half up, to the minute: dur ≤ MAX_MINUTES, so no overflow.
+                    let done = (dur * pc * 2 + 100) / 200;
+                    self.start_if_needed(id)?;
+                    let t = self.task_mut(id)?;
+                    (t.actual_duration, t.actual_finish) = (done, None);
+                }
+            }
+        }
+        if let Some(done) = g.actual_duration {
+            let t = self.task(id)?;
+            let unit = t.duration_unit;
+            if done > t.duration {
+                self.set_duration(id, done, unit)?;
+            }
+            let dur = self.task(id)?.duration;
+            if done == 0 {
+                let t = self.task_mut(id)?;
+                (t.actual_duration, t.actual_finish) = (0, None);
+            } else if done == dur {
+                self.complete(id)?;
+            } else {
+                self.start_if_needed(id)?;
+                let t = self.task_mut(id)?;
+                (t.actual_duration, t.actual_finish) = (done, None);
+            }
+        }
+        if let Some(left) = g.remaining_duration {
+            let t = self.task(id)?;
+            let (done, unit, started) = (t.actual_duration, t.duration_unit, t.actual_start.is_some());
+            let dur = check_minutes(done.saturating_add(left))?;
+            self.task_mut(id)?.actual_finish = None;
+            self.set_duration(id, dur, unit)?;
+            if left == 0 && (started || done > 0) {
+                self.complete(id)?;
+            }
+        }
+        if let Some(f) = g.actual_finish {
+            self.start_if_needed(id)?;
+            self.finish_at(id, f)?;
+        }
+        Ok(())
+    }
+
+    /// An actual date in range: a minute of the day, within [`MAX_ACTUAL_DAYS`] of the start.
+    fn check_actual(&self, m: Moment) -> Result<(), ModelError> {
+        if m.minute > crate::MINUTES_IN_DAY {
+            return Err(ModelError::Invalid(format!("minute {} of a day is past midnight", m.minute)));
+        }
+        if m.date.days_since(self.start).abs() > MAX_ACTUAL_DAYS {
+            return Err(ModelError::Invalid(format!("an actual date is within a century of the project start, not {}", m.date)));
+        }
+        Ok(())
+    }
+
+    /// Its actual start, the scheduled start if it has none.
+    fn start_if_needed(&mut self, id: TaskId) -> Result<(), ModelError> {
+        if self.task(id)?.actual_start.is_none() {
+            let at = self.scheduled(id)?.start_at;
+            self.task_mut(id)?.actual_start = Some(at);
+        }
+        Ok(())
+    }
+
+    /// 100%: started if it wasn't, all its duration done, finished at the scheduled finish (a
+    /// task with no duration: its start).
+    fn complete(&mut self, id: TaskId) -> Result<(), ModelError> {
+        self.start_if_needed(id)?;
+        let t = self.task_mut(id)?;
+        (t.actual_duration, t.actual_finish) = (t.duration, None);
+        let finish = self.scheduled(id)?.finish_at;
+        let t = self.task_mut(id)?;
+        let start = t.actual_start.unwrap_or(finish);
+        t.actual_finish = Some(finish.max(start));
+        Ok(())
+    }
+
+    /// Finished at `f`: the duration becomes the working time from the actual start, all done.
+    fn finish_at(&mut self, id: TaskId, f: Moment) -> Result<(), ModelError> {
+        let t = self.task(id)?;
+        let start = t.actual_start.ok_or_else(|| ModelError::Invalid("an actual finish needs an actual start".into()))?;
+        if f < start {
+            return Err(ModelError::Invalid("the actual finish is before the actual start".into()));
+        }
+        let unit: DurationUnit = t.duration_unit;
+        let dur = check_minutes(count_to(&self.calendar, self.start, f).saturating_sub(count_to(&self.calendar, self.start, start)).max(0))?;
+        self.task_mut(id)?.actual_duration = 0;
+        self.set_duration(id, dur, unit)?;
+        let t = self.task_mut(id)?;
+        (t.actual_duration, t.actual_finish) = (dur, Some(f));
+        Ok(())
+    }
+
+    /// The task's dates as the plan schedules now.
+    fn scheduled(&self, id: TaskId) -> Result<crate::TaskDates, ModelError> {
+        crate::schedule(self)?.tasks.get(&id).copied().ok_or(ModelError::NoTask(id))
+    }
+
+    /// Keeps each task's progress consistent after any edit: the actual duration never more than
+    /// the duration (work or units can shorten it), and a complete task made longer no longer
+    /// complete (its % recalculated from the actual duration it keeps). A summary's own actuals
+    /// are left alone (the scheduler reads none). Changes nothing on a plan without progress.
+    pub fn normalize_progress(&mut self) {
+        for t in &mut self.tasks {
+            let dur = t.duration.max(0);
+            if t.actual_duration > dur {
+                t.actual_duration = dur;
+            }
+            if t.actual_finish.is_some() && dur > t.actual_duration {
+                t.actual_finish = None;
+            }
+        }
+    }
+}

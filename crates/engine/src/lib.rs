@@ -108,6 +108,7 @@ impl Session {
     /// assignments work that duration.
     fn reschedule(&mut self) {
         self.project.normalize_outline();
+        self.project.normalize_progress();
         self.rescheduled();
         if let Ok(s) = &self.schedule {
             self.project.set_rolled_up(&s.rolled_up);
@@ -249,16 +250,43 @@ fn duration() -> Value {
 /// or text such as `4h` or `1.5d`; `default_days` when absent.
 fn duration_param(p: &Project, v: &Value, default_days: Option<i64>) -> Result<(i64, model::DurationUnit), CmdError> {
     match v.get("duration") {
-        Some(Value::String(text)) => Ok(model::parse_duration(text, &p.options)?),
-        Some(n) => {
-            let days = n.as_i64().ok_or_else(|| CmdError::Params("`duration` must be a whole number of days or text such as 4h".into()))?;
-            Ok((p.days_to_minutes(days)?, model::DurationUnit::Days))
-        }
+        Some(_) => duration_at(p, v, "duration"),
         None => match default_days {
             Some(d) => Ok((p.days_to_minutes(d)?, model::DurationUnit::Days)),
             None => Err(CmdError::Params("`duration` is required".into())),
         },
     }
+}
+
+/// Param `k`, a duration: a whole number of days or text such as `4h`, in working minutes.
+fn duration_at(p: &Project, v: &Value, k: &str) -> Result<(i64, model::DurationUnit), CmdError> {
+    match v.get(k) {
+        Some(Value::String(text)) => Ok(model::parse_duration(text, &p.options)?),
+        Some(n) => {
+            let days = n.as_i64().ok_or_else(|| CmdError::Params(format!("`{k}` must be a whole number of days or text such as 4h")))?;
+            Ok((p.days_to_minutes(days)?, model::DurationUnit::Days))
+        }
+        None => Err(CmdError::Params(format!("`{k}` is required"))),
+    }
+}
+
+/// Param `k`, an actual date: `YYYY-MM-DD HH:MM` (or with a `T`), or a date alone, which is the
+/// start of that day's working time on the project calendar for a start (`finish` false) and
+/// its end for a finish (midnight either side on a day off).
+fn moment_param(p: &Project, v: &Value, k: &str, finish: bool) -> Result<Option<model::Moment>, CmdError> {
+    let Some(text) = v.get(k) else { return Ok(None) };
+    let text = text.as_str().ok_or_else(|| CmdError::Params(format!("`{k}` must be text: YYYY-MM-DD or YYYY-MM-DD HH:MM")))?.trim();
+    let (day, time) = text.split_once([' ', 'T']).map_or((text, None), |(d, t)| (d, Some(t)));
+    let date = day.parse::<Date>().map_err(|e| CmdError::Params(format!("`{k}`: {e}")))?;
+    let minute = match time {
+        Some(t) => model::parse_clock(t)?,
+        None => {
+            let times = p.calendar.times_on(date);
+            let edge = if finish { times.last().map(|w| w.to) } else { times.first().map(|w| w.from) };
+            edge.unwrap_or(if finish { model::MINUTES_IN_DAY } else { 0 })
+        }
+    };
+    Ok(Some(model::Moment { date, minute }))
 }
 
 /// Checks params against a command schema. Supports the subset our schemas use: an object with
@@ -834,6 +862,63 @@ const COMMANDS: &[CommandSpec] = &[
             }
             let (duration, unit) = duration_param(p, v, None)?;
             p.set_duration(id, duration, unit)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.setProgress",
+        label: "Update Task",
+        effect: Effect::Edit,
+        schema: || {
+            let actual = |what: &str| json!({"type": "string", "description": format!("YYYY-MM-DD HH:MM, or YYYY-MM-DD alone for the {what} of that day's working time; within a century of the project start")});
+            let mut done = duration();
+            if let Some(d) = done.as_object_mut() {
+                d.insert(
+                    "description".into(),
+                    json!(
+                        "working time done, as `duration`; starts the task; at least the duration completes it (a longer one becomes the duration)"
+                    ),
+                );
+            }
+            let mut left = duration();
+            if let Some(d) = left.as_object_mut() {
+                d.insert(
+                    "description".into(),
+                    json!(
+                        "working time still to do, as `duration`: the duration becomes actual + remaining; none left on a started task completes it"
+                    ),
+                );
+            }
+            object(
+                json!({
+                    "id": task_id(),
+                    "percent": {"type": "integer", "minimum": 0, "maximum": 100, "description": "% complete: the share of the duration done. Above 0 sets the actual start to the scheduled start if it has none; 100 sets the actual finish to the scheduled finish; 0 clears the progress. Only 0 or 100 on a task with no duration"},
+                    "actualStart": actual("start"),
+                    "actualFinish": actual("end"),
+                    "actualDuration": done,
+                    "remainingDuration": left,
+                }),
+                &["id"],
+            )
+        },
+        // The fields apply in a fixed order, each on what the one before left: actual start, %
+        // complete, actual duration, remaining duration, actual finish (see `model::Progress`).
+        run: |p, v| {
+            let id = id_param(v)?;
+            let percent = match v.get("percent") {
+                Some(_) => Some(int_param(v, "percent")?),
+                None => None,
+            };
+            let minutes =
+                |k: &str| -> Result<Option<i64>, CmdError> { if v.get(k).is_some() { Ok(Some(duration_at(p, v, k)?.0)) } else { Ok(None) } };
+            let progress = model::Progress {
+                percent,
+                actual_start: moment_param(p, v, "actualStart", false)?,
+                actual_finish: moment_param(p, v, "actualFinish", true)?,
+                actual_duration: minutes("actualDuration")?,
+                remaining_duration: minutes("remainingDuration")?,
+            };
+            p.set_progress(id, &progress)?;
             Ok(())
         },
     },
@@ -1882,6 +1967,11 @@ mod tests {
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
             "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
             "baseline.clear" => vec![json!({"slot": 0}), json!({"slot": 0, "tasks": [2, 3]})],
+            "task.setProgress" => vec![
+                json!({"id": 4, "percent": 50}),
+                json!({"id": 5, "actualStart": "2026-11-03", "actualFinish": "2026-11-05 12:00"}),
+                json!({"id": 4, "actualDuration": "1d", "remainingDuration": 2}),
+            ],
             "task.setPredecessors" => vec![json!({"id": 5, "text": "1FS+2d, 2SS-4h"})],
             "task.indent" => vec![json!({"ids": [5]})],
             "task.outdent" => vec![json!({"ids": [3]})],

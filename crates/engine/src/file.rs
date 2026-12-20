@@ -432,9 +432,10 @@ mod tests {
                 priority: 750,
                 leveling_delay: 960,
                 milestone: Some(true),
+                // Complete: its 4 minutes done, Monday 2 March 8:00–8:04.
                 actual_start: Some(model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 }),
-                actual_finish: Some(model::Moment { date: Date::from_ymd(2026, 3, 5).unwrap(), minute: 1020 }),
-                actual_duration: 1_920,
+                actual_finish: Some(model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 484 }),
+                actual_duration: 4,
                 baselines: vec![
                     model::Baseline {
                         slot: 0,
