@@ -163,10 +163,17 @@ fn typed(field: Field, id: TaskId, text: &str) -> Result<(&'static str, serde_js
     Ok(("task.setProgress", json!({"id": id.0, key: text})))
 }
 
-/// The Task Information dialog's own state: the task it shows.
+/// The Task Information dialog's own state: the task it shows, the tab, and General's fields as
+/// typed (`None`: not editable, as a summary's duration).
 pub(crate) struct InfoForm {
     pub task: TaskId,
+    pub advanced: bool,
+    pub general: Vec<(Field, Option<String>)>,
 }
+
+/// General's editable fields, in order; each runs its command as the sheet's cell does.
+const GENERAL: [(Field, &str); 4] =
+    [(Field::Name, "Name"), (Field::Duration, "Duration"), (Field::PercentComplete, "% Complete"), (Field::Priority, "Priority")];
 
 impl App {
     /// The columns of the table showing, left to right.
@@ -203,45 +210,88 @@ impl App {
             if let Some((id, field, text)) = self.editing.take() {
                 self.commit(id, field, text);
             }
-            self.info = Some(InfoForm { task });
+            let general = GENERAL.iter().map(|(f, _)| (*f, self.cell_text(task, *f))).collect();
+            self.info = Some(InfoForm { task, advanced: false, general });
             self.status.clear();
         }
     }
 
-    /// Task Information: the task's name and its Milestone mark. Each choice runs
-    /// `task.setMilestone` at once (one undo step); a summary can't be marked.
+    /// Task Information. General: name, duration, % complete and priority, typed and run on OK
+    /// (each changed field its own command and undo step, as typing it in the sheet; the first
+    /// refused keeps the dialog open and says why), start and finish shown, never typed (dates
+    /// come from the scheduler). Advanced: the Milestone mark, each choice runs
+    /// `task.setMilestone` at once; a summary can't be marked.
     pub(crate) fn task_information(&mut self, ctx: &egui::Context) {
-        let Some(form) = self.info.take() else { return };
+        let Some(mut form) = self.info.take() else { return };
         let Ok(task) = self.session.project.task(form.task) else { return };
         let t = Tokens::get(ctx);
         let (name, mark, row) = (task.name.clone(), task.milestone, self.session.project.row_of(form.task));
         let summary = row.is_some_and(|r| projectcraft_engine::model::Outline::of(&self.session.project).is_summary(r.saturating_sub(1)));
+        let dates: Vec<(&str, String)> = row
+            .map(|r| {
+                let p = &self.session.project;
+                let sched = self.session.schedule.as_ref().ok();
+                let sheet = SheetText::new(p, sched);
+                [(Field::Start, "Start"), (Field::Finish, "Finish")]
+                    .into_iter()
+                    .map(|(f, label)| (label, crate::shown_cell(&sheet, p, sched, r.saturating_sub(1), f).0))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut chosen: Option<&str> = None;
-        let mut close = false;
+        let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("task_information")).show(ctx, |ui| {
-            ui.set_width(340.0);
+            ui.set_width(380.0);
             ui.heading(tl!("Task Information"));
             ui.label(RichText::new(name.as_str()).strong());
-            ui.add_space(8.0);
-            ui.label(tl!("Milestone"));
-            ui.add_enabled_ui(!summary, |ui| {
-                for (value, now, label) in [
-                    ("auto", mark.is_none(), "Automatic: a milestone when its duration is 0"),
-                    ("yes", mark == Some(true), "Yes: shown as a milestone whatever its duration"),
-                    ("no", mark == Some(false), "No: shown as a task, even with no duration"),
-                ] {
-                    if ui.radio(now, tl!(label)).clicked() && !now {
-                        chosen = Some(value);
-                    }
-                }
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut form.advanced, false, tl!("General"));
+                ui.selectable_value(&mut form.advanced, true, tl!("Advanced"));
             });
-            if summary {
-                ui.label(RichText::new(tl!("A summary task is never a milestone")).color(t.text_dim));
+            ui.separator();
+            if form.advanced {
+                ui.label(tl!("Milestone"));
+                ui.add_enabled_ui(!summary, |ui| {
+                    for (value, now, label) in [
+                        ("auto", mark.is_none(), "Automatic: a milestone when its duration is 0"),
+                        ("yes", mark == Some(true), "Yes: shown as a milestone whatever its duration"),
+                        ("no", mark == Some(false), "No: shown as a task, even with no duration"),
+                    ] {
+                        if ui.radio(now, tl!(label)).clicked() && !now {
+                            chosen = Some(value);
+                        }
+                    }
+                });
+                if summary {
+                    ui.label(RichText::new(tl!("A summary task is never a milestone")).color(t.text_dim));
+                }
+            } else {
+                egui::Grid::new("task_information_general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for ((_, label), (_, text)) in GENERAL.iter().zip(form.general.iter_mut()) {
+                        let l = ui.label(tl!(label));
+                        match text {
+                            Some(text) => {
+                                ui.add(egui::TextEdit::singleline(text).desired_width(220.0)).labelled_by(l.id);
+                            }
+                            None => {
+                                ui.label(RichText::new(tl!("Rolled up from its subtasks")).color(t.text_dim));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                    for (label, text) in &dates {
+                        let l = ui.label(tl!(label));
+                        ui.label(text.as_str()).labelled_by(l.id);
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new(tl!("Dates come from the schedule: set them with links, constraints or actual dates")).color(t.text_dim));
             }
             ui.add_space(8.0);
-            if ui.button(tl!("Close")).clicked() {
-                close = true;
-            }
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
             if !self.status.is_empty() {
                 ui.label(RichText::new(self.status.as_str()).color(t.warning));
             }
@@ -249,9 +299,24 @@ impl App {
         if let Some(value) = chosen {
             self.run("task.setMilestone", json!({"id": form.task.0, "value": value}));
         }
-        if !(close || modal.should_close()) {
-            self.info = Some(form);
+        if cancel || modal.should_close() {
+            return;
         }
+        if ok {
+            self.status.clear();
+            for (field, text) in &form.general {
+                if let Some(text) = text {
+                    self.commit(form.task, *field, text.clone());
+                    if !self.status.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if self.status.is_empty() {
+                return;
+            }
+        }
+        self.info = Some(form);
     }
 }
 

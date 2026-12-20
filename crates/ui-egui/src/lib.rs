@@ -162,7 +162,7 @@ fn shown_fields(columns: &Columns) -> Vec<Field> {
 /// A cell of a row (0-based) as the sheet shows it, from the project's own sheet text
 /// ([`SheetText`], which a CSV export writes too) in the interface language, and whether it can be
 /// typed in. The tracking columns come from the project and `schedule` ([`tracking::cell`]).
-fn shown_cell(sheet: &SheetText, project: &Project, schedule: Option<&Schedule>, row: usize, field: Field) -> (String, bool) {
+pub(crate) fn shown_cell(sheet: &SheetText, project: &Project, schedule: Option<&Schedule>, row: usize, field: Field) -> (String, bool) {
     match field.hideable() {
         None if field == Field::Name => (sheet.name(row).to_owned(), true),
         None => tracking::cell(sheet, project, schedule, row, field),
@@ -804,7 +804,7 @@ impl App {
 
     /// A cell's text as the sheet shows it; `None` where it can't be edited: the cost, and a
     /// summary's duration, work, type and effort-driven setting, which follow its subtasks.
-    fn cell_text(&self, id: TaskId, field: Field) -> Option<String> {
+    pub(crate) fn cell_text(&self, id: TaskId, field: Field) -> Option<String> {
         let p = &self.session.project;
         let row = p.tasks.iter().position(|t| t.id == id)?;
         let sheet = SheetText::new(p, self.session.schedule.as_ref().ok());
@@ -813,7 +813,7 @@ impl App {
     }
 
     /// Issues the command for a cell's new text.
-    fn commit(&mut self, id: TaskId, field: Field, text: String) {
+    pub(crate) fn commit(&mut self, id: TaskId, field: Field, text: String) {
         if self.cell_text(id, field).as_deref() == Some(text.as_str()) {
             return;
         }
@@ -2525,11 +2525,43 @@ mod tests {
         click(&mut h, "Move day", Modifiers::NONE);
         key(&mut h, Modifiers::SHIFT, Key::F2);
         assert!(h.query_by_label("Task Information").is_some());
+        click(&mut h, "Advanced", Modifiers::NONE);
         click(&mut h, "No: shown as a task, even with no duration", Modifiers::NONE);
         assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().milestone, Some(false));
         click(&mut h, "Automatic: a milestone when its duration is 0", Modifiers::NONE);
         assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().milestone, None);
-        click(&mut h, "Close", Modifiers::NONE);
+        click(&mut h, "Cancel", Modifiers::NONE);
+        assert!(h.state().info.is_none());
+    }
+
+    /// Task Information's General tab: OK runs each changed field's command (an unchanged one
+    /// runs nothing); a refused one keeps the dialog open and says why; dates are shown only.
+    #[test]
+    fn task_information_general_tab_runs_the_changed_fields() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Move day", Modifiers::NONE);
+        key(&mut h, Modifiers::SHIFT, Key::F2);
+        assert!(h.query_by_label_contains("Dates come from the schedule").is_some());
+        let set = |h: &mut Harness<'static, App>, field: Field, text: &str| {
+            let form = h.state_mut().info.as_mut().unwrap();
+            *form.general.iter_mut().find(|(f, _)| *f == field).unwrap().1.as_mut().unwrap() = text.into();
+        };
+        set(&mut h, Field::Name, "Moving day");
+        set(&mut h, Field::Duration, "2d");
+        set(&mut h, Field::Priority, "700");
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().info.is_none(), "{}", h.state().status());
+        let t = h.state().session.project.task(TaskId(7)).unwrap().clone();
+        assert_eq!((t.name.as_str(), t.duration, t.priority), ("Moving day", 960, 700));
+
+        key(&mut h, Modifiers::SHIFT, Key::F2);
+        set(&mut h, Field::PercentComplete, "50");
+        set(&mut h, Field::Priority, "high");
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().info.is_some(), "a refused field keeps it open");
+        assert!(!h.state().status().is_empty());
+        assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().percent_complete(), 50, "the fields before it ran");
+        click(&mut h, "Cancel", Modifiers::NONE);
         assert!(h.state().info.is_none());
     }
 
