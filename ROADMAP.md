@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (M3: Tracking Gantt and tracking dialogs) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (M3 built: section and checklist) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -72,8 +72,21 @@ Import gaps, until later work closes them (each is a line in the import report):
 - CSV: a file with no `Start`, `Actual Start` or constraint date starts on 1970-01-01, with a line saying so; since M3 the Tracking and Variance tables' columns and Milestone come in and go out (Actual Cost, Actual Work, Start Variance and Finish Variance are worked out, so not read; only Baseline, slot 0, has columns); CSV export writes no constraints (the task sheet has no constraint column) and no calendar
 - Not yet: appending or merging into the open project; a CSV column-mapping wizard
 
+## M3 — Baselines, % complete, actuals, tracking Gantt (built 2026-12-20, awaiting the owner's review)
+Record what happened and compare it with what was agreed; actual dates are scheduler inputs that hold a task where it really ran, and the scheduler still computes every date
+- [x] Status date (#125): `project.setStatusDate`, saved in file format 3; a status-date line on both Gantts
+- [x] Baselines (#126): eleven slots, whole project or selected tasks (their summaries recalculated), overwrite asks first, Clear Baseline, saved in the file and in Microsoft Project XML and CSV
+- [x] Progress and actual dates (#127): `task.setProgress` with Microsoft Project's update rules (% complete, actual start and finish, actual and remaining duration); an actual start holds the task over links and constraints (negative slack and a warning on a conflict), completed tasks are never critical, levelling never moves a started or completed task
+- [x] Roll-ups and variance (#128): summary % complete weighted by duration; actual and remaining work and cost per assignment, task, summary and project; start, finish, duration, work and cost variance, blank without a baseline
+- [x] Update Project (#129): % complete as scheduled through the status date, whole project or selected tasks; refused without a status date
+- [x] Milestone mark (#130): yes, no or auto; a marked milestone is drawn as a diamond at its start
+- [x] Tracking Gantt (#131): each bar over its baseline bar with progress filled in; Entry, Tracking and Variance tables; Set Baseline, Clear Baseline, Update Project and Status Date dialogs; light and dark
+- [x] Acceptance (#132): a tracked parity fixture with hand-worked dates; every new action a command in `hostile_params_never_panic`; a 2,000-task plan with a baseline and half its tasks in progress reschedules under the 10 ms gate (about 3 ms)
+- Not yet checked against Microsoft Project itself: where a marked milestone with duration draws its diamond (its start), and whether 100% sets Actual Finish to the scheduled finish (Microsoft's documented default) or the status date
+- Not in M3: earned value, progress lines, timephased actuals, splits and rescheduling uncompleted work, entering progress on summaries, typed actual costs, overtime, interim plans
+
 ## Later
-- M3 — Baselines, % complete, actuals, tracking Gantt
+- Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
 - M5 — Control channel and MCP server; web build (`apps/projectcraft-web`)
 - M6 — Packaging and releases (as MailCraft: msi, AppImage, deb, rpm, flatpak, dmg)
@@ -214,3 +227,4 @@ Import gaps, until later work closes them (each is a line in the import report):
 | 2026-12-20 | minor | M3: Tracking Gantt, status-date line, baseline, Update Project and Status Date dialogs (part of #126, #129, #131) |
 | 2026-12-20 | minor | M3: Microsoft Project XML tracking in and out (part of #126, #127, #128, #130) |
 | 2026-12-20 | minor | M3: CSV Tracking and Variance columns (part of #125, #130) |
+| 2026-12-20 | minor | M3 section and checklist; milestone trend chart and driving-path view added to Later (#132) |
