@@ -14,7 +14,8 @@
 //!   time, so no line;
 //! - a Milestone mark that says what the duration does already reads back as unset (no line);
 //!   a summary's mark is left out (MSPDI's flag on a summary isn't a mark): Dropped;
-//! - the task sheet's columns and how units show have no MSPDI field: Dropped when not the defaults;
+//! - the task sheet's columns and how units show ride on the tasks in ProjectCraft's own field:
+//!   a plan without tasks drops them when not the defaults: Dropped;
 //! - the date a baseline was saved is kept only while some task holds that baseline: Converted;
 //! - the next free IDs are counters, not plan data: no line.
 
@@ -111,14 +112,15 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     if !summaries.is_empty() {
         lines.push(line(Outcome::Dropped, "Milestone mark", &rows_named(&p.tasks, &summaries), "a summary task has no Milestone mark in the file"));
     }
-    if p.columns != Columns::default() {
-        lines.push(line(Outcome::Dropped, "Task sheet columns", "Project", "the file has no field for the columns shown"));
+    // They ride on the tasks, in ProjectCraft's own field: a plan without tasks drops them.
+    if p.tasks.is_empty() && b.columns != p.columns && b.columns == Columns::default() {
+        lines.push(line(Outcome::Dropped, "Task sheet columns", "Project", "a plan without tasks has nowhere in the file for them"));
+        b.columns = p.columns.clone();
     }
-    b.columns = p.columns.clone();
-    if p.options.units_format != Options::default().units_format {
-        lines.push(line(Outcome::Dropped, "Units format", "Project", "the file has no field for how units show"));
+    if p.tasks.is_empty() && b.options.units_format != p.options.units_format && b.options.units_format == Options::default().units_format {
+        lines.push(line(Outcome::Dropped, "Units format", "Project", "a plan without tasks has nowhere in the file for it"));
+        b.options.units_format = p.options.units_format;
     }
-    b.options.units_format = p.options.units_format;
     let mut held = p.baselines_saved.clone();
     held.retain(|slot, _| p.tasks.iter().any(|t| t.baselines.iter().any(|x| x.slot == *slot)));
     if b.baselines_saved != p.baselines_saved && b.baselines_saved == held {

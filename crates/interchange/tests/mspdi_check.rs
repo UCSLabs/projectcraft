@@ -51,12 +51,18 @@ fn a_summary_s_milestone_mark_is_dropped_and_a_mark_that_matches_the_duration_is
 }
 
 #[test]
-fn view_settings_without_a_field_are_dropped() {
+fn view_settings_ride_on_the_tasks_and_a_plan_without_tasks_drops_them() {
     let mut p = plan();
     p.columns = Columns::default().with(Column::Priority, true);
     p.options.units_format = UnitsFormat::Decimal;
-    assert_eq!(lines(&p), ["Dropped | Task sheet columns | Project", "Dropped | Units format | Project"]);
-    assert!(report(&p).has_loss());
+    assert!(lines(&p).is_empty(), "carried in ProjectCraft's own field: {:?}", lines(&p));
+    let back = import(Format::Mspdi, export(Format::Mspdi, &p, None).unwrap().text.as_bytes()).unwrap().project;
+    assert_eq!((back.columns, back.options.units_format), (p.columns.clone(), UnitsFormat::Decimal));
+    let mut empty = Project::new("Empty", Date::from_ymd(2026, 3, 2).unwrap());
+    empty.columns = p.columns.clone();
+    empty.options.units_format = UnitsFormat::Decimal;
+    assert_eq!(lines(&empty), ["Dropped | Task sheet columns | Project", "Dropped | Units format | Project"]);
+    assert!(report(&empty).has_loss());
 }
 
 #[test]

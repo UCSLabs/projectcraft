@@ -702,6 +702,7 @@ impl FileProject {
         p.currency = currency(f, &mut lines);
         p.calendar = self.calendar(&mut lines);
         let mut saved = BTreeMap::new();
+        let (mut columns, mut units) = (None, None);
         for t in &mut self.tasks {
             for (id, value) in std::mem::take(&mut t.custom) {
                 match (id, self.own_field) {
@@ -709,6 +710,12 @@ impl FileProject {
                         let o = own::parse(&value);
                         for (slot, d) in &o.saved {
                             saved.entry(*slot).or_insert(*d);
+                        }
+                        if let Some(c) = o.columns {
+                            columns.get_or_insert(c);
+                        }
+                        if let Some(u) = o.units {
+                            units.get_or_insert(u);
                         }
                         t.tracking.own_mark = Some(o.mark);
                     }
@@ -735,6 +742,12 @@ impl FileProject {
         // Saved dates of the slots some task holds a baseline in.
         saved.retain(|slot, _| p.tasks.iter().any(|t| t.baselines.iter().any(|b| b.slot == *slot)));
         p.baselines_saved = saved;
+        if let Some(c) = columns {
+            p.columns = c;
+        }
+        if let Some(u) = units {
+            p.options.units_format = u;
+        }
         // Scheduled once, to compare the file's dates and actual amounts with ProjectCraft's.
         let compare_amounts = tracking::has_actual_amounts(&tracked, &actuals);
         if compare_amounts || mspdi_links::has_dates(&rows) {

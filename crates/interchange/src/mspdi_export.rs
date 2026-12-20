@@ -392,15 +392,13 @@ fn constraint(p: &Project, c: Constraint) -> (u8, Option<Moment>) {
 }
 
 /// Each task's value of ProjectCraft's own field ([`own`]): its Milestone mark (a summary has
-/// none) and, on the first task, when each baseline slot was saved.
+/// none), then the project's entries (when each baseline slot was saved, the columns, the units
+/// format) on the first tasks.
 fn own_values(p: &Project) -> Vec<Option<String>> {
     let outline = Outline::of(p);
     let saved: Vec<(u8, crate::model::Date)> = p.baselines_saved.iter().map(|(s, d)| (*s, *d)).collect();
-    p.tasks
-        .iter()
-        .enumerate()
-        .map(|(row, t)| own::value(t.milestone.filter(|_| !outline.is_summary(row)), if row == 0 { &saved } else { &[] }))
-        .collect()
+    let marks: Vec<Option<bool>> = p.tasks.iter().enumerate().map(|(row, t)| t.milestone.filter(|_| !outline.is_summary(row))).collect();
+    own::values(&marks, own::project_entries(&saved, &p.columns, p.options.units_format))
 }
 
 fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option<String>]) {

@@ -7,11 +7,11 @@ mod common;
 use common::generated;
 use projectcraft_engine::Session;
 use projectcraft_engine::interchange::{self, Format, Outcome};
-use projectcraft_engine::model::{Date, DurationUnit, Link, LinkKind, Outline, Project, ResourceType};
+use projectcraft_engine::model::{Column, Columns, Date, DurationUnit, Link, LinkKind, Outline, Project, ResourceType, UnitsFormat};
 use proptest::prelude::*;
 
-/// What an export → import keeps of `like`: everything but the counters and views the file has
-/// no place for, with names trimmed of spaces at their ends, as the importer reads every name.
+/// What an export → import keeps of `like`: everything but the counters the file has no place
+/// for, with names trimmed of spaces at their ends, as the importer reads every name.
 fn comparable(mut p: Project, like: &Project) -> Project {
     for (t, l) in p.tasks.iter_mut().zip(&like.tasks) {
         if t.name == l.name.trim() {
@@ -49,10 +49,13 @@ fn comparable(mut p: Project, like: &Project) -> Project {
     }
     // The schema has no field for when a baseline was saved.
     p.baselines_saved = like.baselines_saved.clone();
+    // The view settings ride on the tasks: a plan without tasks has nowhere for them.
+    if like.tasks.is_empty() {
+        p.columns = like.columns.clone();
+        p.options.units_format = like.options.units_format;
+    }
     p.next_id = like.next_id;
     p.next_resource_id = like.next_resource_id;
-    p.columns = like.columns.clone();
-    p.options.units_format = like.options.units_format;
     p
 }
 
@@ -101,8 +104,12 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
 
     #[test]
-    fn generated_projects_round_trip_exactly(seed in any::<u64>()) {
-        round_trip(&generated(seed))?;
+    fn generated_projects_round_trip_exactly(seed in any::<u64>(), shown in proptest::collection::vec(any::<bool>(), Column::ALL.len()), decimal in any::<bool>()) {
+        let mut s = generated(seed);
+        // The view settings ride in ProjectCraft's own field: any columns, either units format.
+        s.project.columns = Columns::new(Column::ALL.into_iter().zip(&shown).filter(|(_, on)| **on).map(|(c, _)| c));
+        s.project.options.units_format = if decimal { UnitsFormat::Decimal } else { UnitsFormat::Percentage };
+        round_trip(&s)?;
     }
 }
 
