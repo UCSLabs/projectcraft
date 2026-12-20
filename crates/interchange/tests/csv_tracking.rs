@@ -37,7 +37,17 @@ fn tables_name_their_columns_as_project_does() {
     );
     assert_eq!(
         names(Table::Variance),
-        ["Start", "Finish", "Baseline Start", "Baseline Finish", "Start Variance", "Finish Variance", "Work Variance", "Cost Variance"]
+        [
+            "Start",
+            "Finish",
+            "Baseline Start",
+            "Baseline Finish",
+            "Start Variance",
+            "Finish Variance",
+            "Duration Variance",
+            "Work Variance",
+            "Cost Variance"
+        ]
     );
     assert_eq!(Table::from_name(" tracking "), Some(Table::Tracking));
     assert_eq!(TrackingColumn::from_name("% complete"), Some(TrackingColumn::PercentComplete));
@@ -66,6 +76,9 @@ fn the_tracking_and_variance_tables_show_the_schedule() {
     let dig = text.lines().nth(3).unwrap();
     assert!(dig.starts_with("3,Dig the trenches,"), "{dig}");
     assert!(dig.contains(",2d,"), "finish variance two days: {dig}");
+    let header: Vec<&str> = text.trim_start_matches('\u{feff}').lines().next().unwrap().split(',').collect();
+    let at = header.iter().position(|h| *h == "Duration Variance").unwrap();
+    assert_eq!(dig.split(',').nth(at), Some("0d"), "moved, not longer: {text}");
     let milestone = export_csv(&i.project, Some(&s), &[SheetColumn::Tracking(TrackingColumn::Milestone)]);
     let marks: Vec<&str> = milestone.lines().skip(1).map(|l| l.split(',').nth(2).unwrap()).collect();
     assert_eq!(marks, ["No", "No", "No", "No", "Yes", "No", "Yes"]);

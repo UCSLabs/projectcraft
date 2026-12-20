@@ -82,12 +82,13 @@ enum Field {
     BaselineFinish,
     StartVariance,
     FinishVariance,
+    DurationVariance,
     WorkVariance,
     CostVariance,
 }
 
 /// The columns, left to right: each field, its heading and its width.
-const COLUMNS: [(Field, &str, f32); 28] = [
+const COLUMNS: [(Field, &str, f32); 29] = [
     (Field::Name, "Task Name", NAME_W),
     (Field::Duration, "Duration", 60.0),
     (Field::Work, "Work", 60.0),
@@ -114,6 +115,7 @@ const COLUMNS: [(Field, &str, f32); 28] = [
     (Field::BaselineFinish, "Baseline Finish", 110.0),
     (Field::StartVariance, "Start Variance", 104.0),
     (Field::FinishVariance, "Finish Variance", 110.0),
+    (Field::DurationVariance, "Duration Variance", 128.0),
     (Field::WorkVariance, "Work Variance", 104.0),
     (Field::CostVariance, "Cost Variance", 104.0),
 ];
@@ -2473,8 +2475,17 @@ mod tests {
             assert!(h.get_by_label("Columns…").accesskit_node().is_disabled(), "Columns… is the Entry table's");
         }
         click(&mut h, "Variance", Modifiers::NONE);
-        for heading in ["Start", "Finish", "Baseline Start", "Baseline Finish", "Start Variance", "Finish Variance", "Work Variance", "Cost Variance"]
-        {
+        for heading in [
+            "Start",
+            "Finish",
+            "Baseline Start",
+            "Baseline Finish",
+            "Start Variance",
+            "Finish Variance",
+            "Duration Variance",
+            "Work Variance",
+            "Cost Variance",
+        ] {
             assert!(h.query_by_label(heading).is_some(), "{heading}");
         }
         assert_eq!(shown(&h, 2, Field::BaselineStart), "NA");
@@ -2485,6 +2496,7 @@ mod tests {
         assert_eq!(shown(&h, 2, Field::BaselineStart), "2026-11-04");
         assert_eq!(shown(&h, 2, Field::StartVariance), "0d");
         assert_eq!(shown(&h, 2, Field::FinishVariance), "2d");
+        assert_eq!(shown(&h, 2, Field::DurationVariance), "2d");
         assert_eq!(shown(&h, 2, Field::WorkVariance), "16h");
         click(&mut h, "View", Modifiers::NONE);
         click(&mut h, "Entry", Modifiers::NONE);

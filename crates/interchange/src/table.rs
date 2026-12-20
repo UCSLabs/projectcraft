@@ -4,8 +4,8 @@
 //!
 //! The Tracking table is Project's: Actual Start, Actual Finish, % Complete, Actual Duration,
 //! Remaining Duration, Actual Cost and Actual Work. The Variance table: Start, Finish, Baseline
-//! Start, Baseline Finish, Start Variance and Finish Variance, with Work Variance and Cost
-//! Variance. Milestone (the mark) is a column of neither, written when asked for.
+//! Start, Baseline Finish, Start Variance and Finish Variance, with Duration Variance, Work
+//! Variance and Cost Variance. Milestone (the mark) is a column of neither, written when asked for.
 
 use crate::model::{Column, Project};
 
@@ -24,13 +24,14 @@ pub enum TrackingColumn {
     BaselineFinish,
     StartVariance,
     FinishVariance,
+    DurationVariance,
     WorkVariance,
     CostVariance,
     Milestone,
 }
 
 impl TrackingColumn {
-    pub const ALL: [TrackingColumn; 14] = [
+    pub const ALL: [TrackingColumn; 15] = [
         TrackingColumn::ActualStart,
         TrackingColumn::ActualFinish,
         TrackingColumn::PercentComplete,
@@ -42,6 +43,7 @@ impl TrackingColumn {
         TrackingColumn::BaselineFinish,
         TrackingColumn::StartVariance,
         TrackingColumn::FinishVariance,
+        TrackingColumn::DurationVariance,
         TrackingColumn::WorkVariance,
         TrackingColumn::CostVariance,
         TrackingColumn::Milestone,
@@ -61,6 +63,7 @@ impl TrackingColumn {
             TrackingColumn::BaselineFinish => "Baseline Finish",
             TrackingColumn::StartVariance => "Start Variance",
             TrackingColumn::FinishVariance => "Finish Variance",
+            TrackingColumn::DurationVariance => "Duration Variance",
             TrackingColumn::WorkVariance => "Work Variance",
             TrackingColumn::CostVariance => "Cost Variance",
             TrackingColumn::Milestone => "Milestone",
@@ -127,7 +130,9 @@ impl Table {
             Table::Variance => [SheetColumn::Entry(Column::Start), SheetColumn::Entry(Column::Finish)]
                 .into_iter()
                 .chain(
-                    [BaselineStart, BaselineFinish, StartVariance, FinishVariance, WorkVariance, CostVariance].into_iter().map(SheetColumn::Tracking),
+                    [BaselineStart, BaselineFinish, StartVariance, FinishVariance, DurationVariance, WorkVariance, CostVariance]
+                        .into_iter()
+                        .map(SheetColumn::Tracking),
                 )
                 .collect(),
         }

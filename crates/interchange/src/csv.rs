@@ -379,7 +379,10 @@ impl Sheet {
                     other.push((i, "ProjectCraft works out each task's work from its duration and Resource Names; the file's are not used"))
                 }
                 None if h.trim().eq_ignore_ascii_case("unique id") => other.push((i, "tasks are numbered from 1 in the file's order")),
-                None if ["actual cost", "actual work", "start variance", "finish variance"].iter().any(|c| h.trim().eq_ignore_ascii_case(c)) => {
+                None if ["actual cost", "actual work", "start variance", "finish variance", "duration variance"]
+                    .iter()
+                    .any(|c| h.trim().eq_ignore_ascii_case(c)) =>
+                {
                     other.push((i, "ProjectCraft works this out from the progress, the baseline and the resources; the file's are not used"))
                 }
                 None => other.push((i, NOT_READ)),

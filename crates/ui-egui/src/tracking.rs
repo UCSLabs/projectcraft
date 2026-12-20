@@ -57,6 +57,7 @@ impl Table {
                 Field::BaselineFinish,
                 Field::StartVariance,
                 Field::FinishVariance,
+                Field::DurationVariance,
                 Field::WorkVariance,
                 Field::CostVariance,
             ],
@@ -92,6 +93,7 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
         Field::BaselineFinish => day(base.map(|b| b.finish)),
         Field::StartVariance => var.map(|v| days(v.start)).unwrap_or_default(),
         Field::FinishVariance => var.map(|v| days(v.finish)).unwrap_or_default(),
+        Field::DurationVariance => var.map(|v| duration_text(v.duration, unit, &p.options)).unwrap_or_default(),
         Field::WorkVariance => var.map(|v| work_text(v.work, p)).unwrap_or_default(),
         Field::CostVariance => var.map(|v| p.currency.format(v.cost)).unwrap_or_default(),
         _ => return (String::new(), false),
@@ -112,9 +114,13 @@ pub(crate) fn read_only_reason(field: Field) -> Option<&'static str> {
     match field {
         Field::ActualCost | Field::ActualWork => Some(tl!("Worked out from % complete and the resources' rates")),
         Field::Milestone => Some(tl!("A summary task is never a milestone")),
-        Field::BaselineStart | Field::BaselineFinish | Field::StartVariance | Field::FinishVariance | Field::WorkVariance | Field::CostVariance => {
-            Some(tl!("From the baseline: Project › Set Baseline… saves one; blank without it"))
-        }
+        Field::BaselineStart
+        | Field::BaselineFinish
+        | Field::StartVariance
+        | Field::FinishVariance
+        | Field::DurationVariance
+        | Field::WorkVariance
+        | Field::CostVariance => Some(tl!("From the baseline: Project › Set Baseline… saves one; blank without it")),
         f if typed_in(f) => Some(tl!("A summary task's progress is rolled up from its subtasks")),
         _ => None,
     }

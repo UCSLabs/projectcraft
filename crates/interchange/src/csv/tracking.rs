@@ -6,7 +6,7 @@
 //! working time between them (a task with no duration and both on one day: a milestone at the
 //! day's end) and its work and cost the current ones less `Work Variance` and
 //! `Cost Variance` (the current ones when the file has no such column); `Milestone` (Yes or No)
-//! as the mark. Actual Cost, Actual Work, Start Variance and Finish Variance are worked out by
+//! as the mark. Actual Cost, Actual Work, Start, Finish and Duration Variance are worked out by
 //! ProjectCraft, so the file's are not read. A summary's progress is rolled up from its
 //! subtasks, so its cells are passed over.
 

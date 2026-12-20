@@ -102,6 +102,7 @@ impl Tracking<'_> {
             TrackingColumn::BaselineFinish => date(baseline.map(|b| b.finish)),
             TrackingColumn::StartVariance => span(variance.map(|v| v.start), DurationUnit::Days),
             TrackingColumn::FinishVariance => span(variance.map(|v| v.finish), DurationUnit::Days),
+            TrackingColumn::DurationVariance => span(variance.map(|v| v.duration), unit),
             TrackingColumn::WorkVariance => span(variance.map(|v| v.work), DurationUnit::Hours),
             TrackingColumn::CostVariance => money(variance.map(|v| v.cost)),
             TrackingColumn::Milestone => {
