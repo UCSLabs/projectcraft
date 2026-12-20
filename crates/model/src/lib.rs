@@ -17,6 +17,7 @@ mod rows;
 mod schedule;
 mod sheet;
 mod task_type;
+mod tracking;
 mod usage;
 mod view;
 mod working_time;
@@ -46,6 +47,7 @@ pub use resource_calendar::ResourceCalendar;
 pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule};
 pub use sheet::SheetText;
 pub use task_type::{MAX_WORK, TaskType};
+pub use tracking::{Amounts, Variance};
 pub use usage::{MAX_USAGE_DAYS, ResourceUsage, Usage, usage};
 pub use view::{Column, Columns};
 pub use working_time::{

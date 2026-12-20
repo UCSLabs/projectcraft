@@ -91,8 +91,10 @@ fn baselining_the_whole_project_copies_every_task_and_assignment() {
         Some(AssignmentBaseline { slot: 0, start: at("2026-01-05", 8), finish: at("2026-01-07", 17), work: 3 * DAY, cost: 144_000 })
     );
     assert_eq!(s.project.baselines_saved.get(&0), Some(&date("2026-01-02")));
-    // The baseline moves no task.
-    assert_eq!(s.schedule.as_ref().unwrap(), plan().schedule.as_ref().unwrap());
+    // The baseline moves no task: the same schedule, but for the variance it now gives.
+    let mut after = s.schedule.as_ref().unwrap().clone();
+    after.tasks.values_mut().for_each(|d| d.variance = None);
+    assert_eq!(&after, plan().schedule.as_ref().unwrap());
 }
 
 #[test]

@@ -112,7 +112,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::resource_calendar::{Counted, OnProject, ResView, Work, count_to, counts_to, moment_at, moment_from, plan_time};
-use crate::{Constraint, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Project, ResourceId, Task, TaskId, Units};
+use crate::{Amounts, Constraint, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Project, ResourceId, Task, TaskId, Units, Variance};
 
 /// A point in time on the calendar: a date and a minute of that day (0 is midnight, 1440 the
 /// midnight after). A task starts at the start of a working minute and finishes at the end of one.
@@ -144,15 +144,22 @@ pub struct TaskDates {
     pub deadline_missed: bool,
     /// What set the start.
     pub driver: Driver,
-    /// % complete ([`crate::Task::percent_complete`]). A summary shows no progress fields yet.
+    /// % complete ([`crate::Task::percent_complete`]); a summary's from its subtasks, weighted by
+    /// duration ([`crate::tracking`]).
     pub percent_complete: u8,
     /// When it really started and finished, as entered: the schedule's start and finish then
     /// are these moments.
     pub actual_start: Option<Moment>,
     pub actual_finish: Option<Moment>,
-    /// Working minutes done and still to do.
+    /// Working minutes done and still to do (a summary's: its % complete of its duration).
     pub actual_duration: i64,
     pub remaining_duration: i64,
+    /// Its work and cost, done and to do; a summary's with its subtasks'.
+    pub amounts: Amounts,
+    /// Current less Baseline (slot 0); none without one.
+    pub variance: Option<Variance>,
+    /// Shown as a milestone: its Milestone mark, or unset, a duration of 0. Never a summary.
+    pub milestone: bool,
 }
 
 /// What drove a task's start: the scheduler's answer to "why this date?".
@@ -185,6 +192,10 @@ pub struct Schedule {
     /// finishes. Other tasks' assignments run from the task's start for their own duration on the
     /// project calendar, so they aren't listed.
     pub assignments: BTreeMap<(TaskId, ResourceId), (Moment, Moment)>,
+    /// Each assignment's work and cost, done and to do.
+    pub assignment_amounts: BTreeMap<(TaskId, ResourceId), Amounts>,
+    /// The project's: every task's own, once.
+    pub totals: Amounts,
 }
 
 /// The outline as the scheduler uses it: each row's direct subtasks, its summary, and where its
@@ -1305,6 +1316,9 @@ pub fn schedule(p: &Project) -> Result<Schedule, ModelError> {
                 actual_finish: t.actual_finish.filter(|_| leaf),
                 actual_duration: if leaf { t.actual_duration } else { 0 },
                 remaining_duration: if leaf { t.remaining_duration() } else { 0 },
+                amounts: Amounts::default(),
+                variance: None,
+                milestone: false,
             },
         );
     }
@@ -1315,7 +1329,9 @@ pub fn schedule(p: &Project) -> Result<Schedule, ModelError> {
             p.tasks.get(i).map(|t| (t.id, if lags.project.is_some() { on_project(f, false) - on_project(s, true) } else { d(i) }))
         })
         .collect();
-    Ok(Schedule { tasks, finish: finish_all, rolled_up, assignments })
+    let mut out = Schedule { tasks, finish: finish_all, rolled_up, assignments, assignment_amounts: BTreeMap::new(), totals: Amounts::default() };
+    crate::tracking::track(p, &tree.outline, &mut out);
+    Ok(out)
 }
 
 /// The late dates from one backward pass, by row (summaries rolled up), and each row's duration
