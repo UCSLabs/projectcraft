@@ -7,7 +7,7 @@ mod common;
 use common::generated;
 use projectcraft_engine::Session;
 use projectcraft_engine::interchange::Format;
-use projectcraft_engine::model::{Date, DurationUnit, Link, LinkKind, Project, ResourceType};
+use projectcraft_engine::model::{Date, DurationUnit, Link, LinkKind, Outline, Project, ResourceType};
 use proptest::prelude::*;
 
 /// What an export → import keeps of `like`: everything but the counters and views the file has
@@ -38,6 +38,17 @@ fn comparable(mut p: Project, like: &Project) -> Project {
             }
         }
     }
+    // MSPDI's Milestone flag is yes or no: a mark that says what the duration does already
+    // reads back as unset, and a summary has none.
+    let outline = Outline::of(like);
+    for (row, (t, l)) in p.tasks.iter_mut().zip(&like.tasks).enumerate() {
+        let auto = l.duration == 0;
+        if t.milestone.is_none() && (l.milestone == Some(auto) || outline.is_summary(row)) {
+            t.milestone = l.milestone;
+        }
+    }
+    // The schema has no field for when a baseline was saved.
+    p.baselines_saved = like.baselines_saved.clone();
     p.next_id = like.next_id;
     p.next_resource_id = like.next_resource_id;
     p.columns = like.columns.clone();
@@ -158,4 +169,30 @@ fn a_project_that_cannot_be_scheduled_still_exports_without_dates() {
     let x = s.export(Format::Mspdi).unwrap();
     assert!(!x.contains("<Start>") && !x.contains("<TotalSlack>"), "{x}");
     assert!(x.contains("<PredecessorUID>2</PredecessorUID>"));
+}
+
+/// The generated plans the round trips run over hold tracking: progress, baselines of tasks and
+/// assignments, Milestone marks and a status date.
+#[test]
+fn generated_plans_hold_tracking() {
+    let (mut started, mut complete, mut baselines, mut assignment_baselines, mut marks, mut status) = (0, 0, 0, 0, 0, 0);
+    for seed in 0..200 {
+        let p = generated(seed).project;
+        started += p.tasks.iter().filter(|t| t.actual_start.is_some()).count();
+        complete += p.tasks.iter().filter(|t| t.actual_finish.is_some()).count();
+        baselines += p.tasks.iter().map(|t| t.baselines.len()).sum::<usize>();
+        assignment_baselines += p.assignments.iter().map(|a| a.baselines.len()).sum::<usize>();
+        marks += p.tasks.iter().filter(|t| t.milestone.is_some()).count();
+        status += usize::from(p.status_date.is_some());
+    }
+    for (what, n) in [
+        ("started", started),
+        ("complete", complete),
+        ("baselines", baselines),
+        ("assignment baselines", assignment_baselines),
+        ("marks", marks),
+        ("status dates", status),
+    ] {
+        assert!(n >= 20, "{what}: {n}");
+    }
 }

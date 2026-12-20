@@ -1,0 +1,4 @@
+# Accepted "Dates differ" lines for garden-drainage.xml, one a line as the import report writes
+# them. None: every task's Start and Finish match the file's (actual starts and finishes pinning
+# their tasks over their links, remaining work following straight on, a late finish moving its
+# successors, a marked milestone with duration).

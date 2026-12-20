@@ -25,6 +25,7 @@ mod links;
 mod mspdi;
 mod mspdi_export;
 mod mspdi_links;
+mod progress;
 mod xml;
 
 pub use projectcraft_model as model;

@@ -1,6 +1,6 @@
 //! MSPDI task fields: constraints, deadlines, task types and effort-driven imported then
-//! scheduled; manual tasks made auto-scheduled; tracking and other fields ProjectCraft doesn't
-//! hold dropped with a report line each. Hand-written files built from Microsoft's published
+//! scheduled; manual tasks made auto-scheduled; Physical % Complete and other fields ProjectCraft
+//! doesn't hold dropped with a report line each. Hand-written files built from Microsoft's published
 //! schema docs (<https://learn.microsoft.com/office-project/xml-data-interchange/task-element>).
 //! The plans are invented.
 
@@ -288,40 +288,17 @@ fn dropped(inside: &str, feature: &str) -> ReportLine {
 }
 
 #[test]
-fn baselines_are_dropped_reported() {
-    dropped("<Baseline><Number>0</Number><Start>2026-03-02T08:00:00</Start><Duration>PT16H0M0S</Duration></Baseline>", "Baselines");
-}
-
-#[test]
-fn actuals_are_dropped_reported() {
-    for actual in [
-        "<ActualStart>2026-03-02T08:00:00</ActualStart>",
-        "<ActualFinish>2026-03-03T17:00:00</ActualFinish>",
-        "<ActualDuration>PT8H0M0S</ActualDuration>",
-        "<ActualWork>PT8H0M0S</ActualWork>",
-        "<ActualCost>12500</ActualCost>",
-    ] {
-        dropped(actual, "Progress (actuals, % complete)");
-    }
+fn physical_percent_complete_is_dropped_reported() {
+    dropped("<PhysicalPercentComplete>10</PhysicalPercentComplete>", "Physical % complete");
     // Zero actuals, as Project writes for a task not started, aren't progress.
     let i = mspdi(&plan(&[(
         1,
         "Fit the gate",
         16,
-        "<ActualDuration>PT0H0M0S</ActualDuration><ActualWork>PT0H0M0S</ActualWork><ActualCost>0</ActualCost>",
+        "<ActualDuration>PT0H0M0S</ActualDuration><PercentComplete>0</PercentComplete><PhysicalPercentComplete>0</PhysicalPercentComplete>",
     )]));
     assert!(others(&i).is_empty(), "{:#?}", others(&i));
-}
-
-#[test]
-fn percent_complete_is_dropped_reported() {
-    for pc in [
-        "<PercentComplete>50</PercentComplete>",
-        "<PercentWorkComplete>25</PercentWorkComplete>",
-        "<PhysicalPercentComplete>10</PhysicalPercentComplete>",
-    ] {
-        dropped(pc, "Progress (actuals, % complete)");
-    }
+    assert!(i.project.tasks[0].actual_start.is_none());
 }
 
 #[test]
