@@ -4,8 +4,8 @@
 //!
 //! The gate (`reschedule_200_tasks_under_10_ms`) is `#[ignore]`d because timings mean nothing in
 //! a debug build; `cargo xtask ci` runs it in release (`cargo xtask perf`). It also gates the
-//! 200-task plan staffed with 30 resources on calendars of their own and 300 assignments under the
-//! same 10 ms. A 2,000-task plan, and the staffed plan's resource usage, are timed and reported,
+//! 200-task plan staffed with 30 resources on calendars of their own and 300 assignments, and a
+//! 2,000-task plan with a baseline and half its tasks in progress or complete, under the same 10 ms. A 2,000-task plan, and the staffed plan's resource usage, are timed and reported,
 //! not gated. Typing a long Resource Names text into a large plan is gated too
 //! (`resource_names_on_a_large_plan_stay_fast`), and so is the resource usage of a plan at the
 //! assignment cap. Level All is gated too (`levelling_a_staffed_plan_stays_bounded`): the staffed
@@ -257,6 +257,38 @@ fn the_generated_plan_is_realistic_and_schedules_deterministically() {
 /// staffed with 30 resources on their own calendars and 300 assignments. Also times and prints a
 /// 2,000-task plan and the staffed plan's resource usage, not gated. In a debug build it only
 /// reports.
+/// `plan(n, seed)` in progress, through the commands the Tracking table uses: a baseline in slot 0,
+/// then the first 40% of the leaf tasks complete and the next 10% half done. The task
+/// [`median_reschedule`] edits is left untouched, so its duration can go back and forth.
+fn tracked(n: usize, seed: u64) -> Session {
+    let mut s = Session::new(plan(n, seed));
+    s.run("baseline.set", &json!({"slot": 0})).unwrap();
+    let edited = s.project.tasks.iter().find(|t| t.outline_level == 4 && t.duration > 0).map(|t| t.id).unwrap();
+    let outline = projectcraft_engine::model::Outline::of(&s.project);
+    let leaves: Vec<_> =
+        s.project.tasks.iter().enumerate().filter(|&(row, t)| t.id != edited && !outline.is_summary(row)).map(|(_, t)| t.id).collect();
+    let (done, half) = (leaves.len() * 4 / 10, leaves.len() / 2);
+    for (i, id) in leaves.iter().enumerate().take(half) {
+        // A milestone with no duration is done or not: 100.
+        let milestone = s.project.task(*id).is_ok_and(|t| t.duration == 0);
+        s.run("task.setProgress", &json!({"id": id.0, "percent": if i < done || milestone { 100 } else { 50 }})).unwrap();
+    }
+    s
+}
+
+#[test]
+fn a_tracked_plan_reschedules_with_its_actuals_held() {
+    let mut s = tracked(200, 19);
+    let before = s.schedule.clone().unwrap();
+    let held: Vec<_> = s.project.tasks.iter().filter(|t| t.actual_start.is_some()).map(|t| (t.id, before.tasks[&t.id].start_at)).collect();
+    assert!(held.len() >= 60, "{} tasks in progress or complete", held.len());
+    median_reschedule(&mut s, 3);
+    let after = s.schedule.as_ref().unwrap();
+    for (id, start) in held {
+        assert_eq!(after.tasks[&id].start_at, start, "task {id:?}: an actual start never moves");
+    }
+}
+
 #[test]
 #[ignore = "timing; run in release by `cargo xtask perf`"]
 fn reschedule_200_tasks_under_10_ms() {
@@ -272,12 +304,18 @@ fn reschedule_200_tasks_under_10_ms() {
     let u = projectcraft_engine::model::usage(&crewed.project, &crewed_schedule);
     let t_usage = t0.elapsed();
     assert!(u.is_ok());
+    let mut in_progress = tracked(2_000, 19);
+    let t_tracked = median_reschedule(&mut in_progress, RUNS);
     println!("perf ({build}, median of {RUNS}): reschedule 200 tasks {t200:.2?}, 2,000 tasks {t2000:.2?} (gate: 200 under {GATE:?})");
+    println!(
+        "perf ({build}, median of {RUNS}): reschedule 2,000 tasks with a baseline and half of them in progress or complete {t_tracked:.2?} (gate: under {GATE:?})"
+    );
     println!(
         "perf ({build}, median of {RUNS}): reschedule 200 tasks with {STAFF} resources on their own calendars and {STAFFED_ASSIGNMENTS} assignments {t_crewed:.2?} (gate: under {GATE:?}), their usage {t_usage:.2?} (reported)"
     );
     if !cfg!(debug_assertions) {
         assert!(t200 < GATE, "200-task reschedule took {t200:.2?}, over the {GATE:?} gate");
+        assert!(t_tracked < GATE, "2,000-task tracked reschedule took {t_tracked:.2?}, over the {GATE:?} gate");
         assert!(
             t_crewed < GATE,
             "200-task reschedule with {STAFF} resources and {STAFFED_ASSIGNMENTS} assignments took {t_crewed:.2?}, over the {GATE:?} gate"

@@ -201,7 +201,10 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             *x = sum;
         }
     }
-    let project_minutes = |m: crate::Moment| count_to(&p.calendar, p.start, m);
+    // Working minutes from the baseline moment to the current one (negative when earlier), counted
+    // over the gap alone: counting both from the project start walks the calendar's exceptions
+    // over the whole plan, for every task.
+    let slip = |base: crate::Moment, now: crate::Moment| count_to(&p.calendar, base.date, now).saturating_sub(count_to(&p.calendar, base.date, base));
     for (row, t) in p.tasks.iter().enumerate() {
         let dur = duration(row, t.id, t.duration);
         let (Some(d), Some(sh), Some(am)) = (s.tasks.get_mut(&t.id), shares.get(row), rolled.get(row)) else { continue };
@@ -213,8 +216,8 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             d.remaining_duration = dur.saturating_sub(d.actual_duration).max(0);
         }
         d.variance = t.baselines.iter().find(|b| b.slot == 0).map(|b| Variance {
-            start: project_minutes(d.start_at).saturating_sub(project_minutes(b.start)),
-            finish: project_minutes(d.finish_at).saturating_sub(project_minutes(b.finish)),
+            start: slip(b.start, d.start_at),
+            finish: slip(b.finish, d.finish_at),
             duration: dur.saturating_sub(b.duration),
             work: am.work.saturating_sub(b.work),
             cost: am.cost.saturating_sub(b.cost),
