@@ -940,6 +940,30 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.setMilestone",
+        label: "Milestone",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "value": {"type": "string", "enum": ["yes", "no", "auto"], "description": "yes: shown as a milestone whatever its duration; no: shown as a task even with no duration; auto: a milestone when its duration is 0. Only how it is shown: it schedules as the task it is. Not on a summary"},
+                }),
+                &["id", "value"],
+            )
+        },
+        run: |p, v| {
+            let mark = match str_param(v, "value")? {
+                "yes" => Some(true),
+                "no" => Some(false),
+                "auto" => None,
+                other => return Err(CmdError::Params(format!("`value` is yes, no or auto, not `{}`", other.chars().take(20).collect::<String>()))),
+            };
+            p.set_milestone(id_param(v)?, mark)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "task.setWork",
         label: "Work",
         effect: Effect::Edit,
@@ -1990,6 +2014,7 @@ mod tests {
                 json!({"id": 5, "actualStart": "2026-11-03", "actualFinish": "2026-11-05 12:00"}),
                 json!({"id": 4, "actualDuration": "1d", "remainingDuration": 2}),
             ],
+            "task.setMilestone" => vec![json!({"id": 4, "value": "yes"}), json!({"id": 8, "value": "no"}), json!({"id": 4, "value": "no"})],
             "task.setPredecessors" => vec![json!({"id": 5, "text": "1FS+2d, 2SS-4h"})],
             "task.indent" => vec![json!({"ids": [5]})],
             "task.outdent" => vec![json!({"ids": [3]})],

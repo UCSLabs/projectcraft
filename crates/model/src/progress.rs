@@ -164,6 +164,19 @@ impl Project {
         Ok(())
     }
 
+    /// Sets the Milestone mark (Microsoft's Milestone field:
+    /// <https://support.microsoft.com/en-us/project/milestone-task-field>): `Some(true)` shows the
+    /// task as a milestone whatever its duration, `Some(false)` as a task even with none, `None`
+    /// a milestone when its duration is 0. Only how it is shown; kept as the duration changes.
+    /// Refused on a summary: a task can't be both.
+    pub fn set_milestone(&mut self, id: TaskId, mark: Option<bool>) -> Result<(), ModelError> {
+        if self.is_summary(id) {
+            return Err(ModelError::Invalid("a summary task can't be a milestone".into()));
+        }
+        self.task_mut(id)?.milestone = mark;
+        Ok(())
+    }
+
     /// Update Project: sets each of `tasks` (every task when `None`; a summary stands for its
     /// subtasks) to its progress as scheduled in `s`, this project's schedule, through the end of
     /// the status date. A task finishing by then is complete at its scheduled dates; one
