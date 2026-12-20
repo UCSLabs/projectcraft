@@ -6,7 +6,7 @@ mod common;
 
 use common::generated;
 use projectcraft_engine::Session;
-use projectcraft_engine::interchange::Format;
+use projectcraft_engine::interchange::{self, Format, Outcome};
 use projectcraft_engine::model::{Date, DurationUnit, Link, LinkKind, Outline, Project, ResourceType};
 use proptest::prelude::*;
 
@@ -81,6 +81,9 @@ fn first_line_difference(a: &str, b: &str) -> String {
 }
 
 fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
+    let e = interchange::export(Format::Mspdi, &s0.project, s0.schedule.as_ref().ok()).unwrap();
+    let changed: Vec<_> = e.report.lines.iter().filter(|l| l.outcome == Outcome::ChangedOnExport).collect();
+    prop_assert!(changed.is_empty(), "the export check explains every difference:\n{}", e.report.text());
     let x0 = s0.export(Format::Mspdi).unwrap();
     let s1 = Session::import(Format::Mspdi, x0.as_bytes()).unwrap();
     let report = s1.import_report().unwrap();

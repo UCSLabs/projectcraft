@@ -24,6 +24,7 @@ mod csv_export;
 mod csv_loss;
 mod links;
 mod mspdi;
+mod mspdi_check;
 mod mspdi_export;
 mod mspdi_links;
 mod progress;
@@ -116,8 +117,11 @@ impl Export {
 /// nothing taken from the clock. A CSV starts with a byte order mark.
 pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<Export, ExportError> {
     match format {
-        // lean: no Microsoft Project XML check until M4b.1.
-        Format::Mspdi => Ok(Export::new(format, project, mspdi_export::export(project, schedule), Vec::new())),
+        Format::Mspdi => {
+            let text = mspdi_export::export(project, schedule);
+            let lines = mspdi_check::check(project, &text);
+            Ok(Export::new(format, project, text, lines))
+        }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
     }
 }
@@ -166,6 +170,8 @@ pub enum Outcome {
     NotYetImported,
     /// A task whose Start or Finish, as ProjectCraft schedules it, isn't the file's.
     DatesDiffer,
+    /// Exported, but the file imports with a different value no rule explains: a bug to fix.
+    ChangedOnExport,
 }
 
 impl Outcome {
@@ -176,12 +182,14 @@ impl Outcome {
             Outcome::Dropped => "Dropped",
             Outcome::NotYetImported => "Not yet imported",
             Outcome::DatesDiffer => "Dates differ",
+            Outcome::ChangedOnExport => "Changed on export",
         }
     }
 
-    /// Whether the line is a loss (something the other side won't have), not only a change.
+    /// Whether the line is a loss (something the other side won't have, or won't have as it
+    /// was), not only a change.
     pub fn is_loss(self) -> bool {
-        matches!(self, Outcome::Dropped | Outcome::NotYetImported)
+        matches!(self, Outcome::Dropped | Outcome::NotYetImported | Outcome::ChangedOnExport)
     }
 }
 

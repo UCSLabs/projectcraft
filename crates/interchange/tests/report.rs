@@ -35,7 +35,7 @@ fn losses_are_dropped_and_not_yet_lines() {
     assert!(!r.has_loss());
     r.lines = vec![line(Outcome::Converted), line(Outcome::DatesDiffer)];
     assert!(!r.has_loss(), "changes alone aren't a loss");
-    for loss in [Outcome::Dropped, Outcome::NotYetImported] {
+    for loss in [Outcome::Dropped, Outcome::NotYetImported, Outcome::ChangedOnExport] {
         r.lines = vec![line(loss)];
         assert!(r.has_loss(), "{loss:?}");
     }

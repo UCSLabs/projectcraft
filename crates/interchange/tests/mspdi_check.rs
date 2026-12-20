@@ -1,0 +1,81 @@
+//! M4b.1: the Microsoft Project XML export check, a worked example a rule. The generated plans'
+//! sweep (no "Changed on export" line) is in the engine's `tests/mspdi_export.rs`.
+
+use projectcraft_interchange::model::{Column, Columns, Date, Project, UnitsFormat, schedule};
+use projectcraft_interchange::{Format, Report, export, import};
+
+fn plan() -> Project {
+    let mut p = Project::new("Shed", Date::from_ymd(2026, 3, 2).unwrap());
+    p.add_task("Base", 480).unwrap();
+    p.add_task("Walls", 960).unwrap();
+    p
+}
+
+fn report(p: &Project) -> Report {
+    export(Format::Mspdi, p, None).unwrap().report
+}
+
+/// The report's lines as `outcome | feature | place`.
+fn lines(p: &Project) -> Vec<String> {
+    report(p).lines.iter().map(|l| format!("{} | {} | {}", l.outcome.label(), l.feature, l.place)).collect()
+}
+
+#[test]
+fn a_fully_modelled_plan_loses_nothing() {
+    assert!(lines(&plan()).is_empty());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/parity/garden-drainage.xml");
+    let tracked = import(Format::Mspdi, &std::fs::read(path).unwrap()).unwrap().project;
+    let r = report(&tracked);
+    assert!(r.lines.is_empty() && !r.has_loss(), "{}", r.text());
+}
+
+#[test]
+fn spaces_at_the_ends_of_names_are_converted() {
+    let mut p = plan();
+    p.tasks[1].name = " Walls ".into();
+    p.name = "  ".into();
+    assert_eq!(lines(&p), ["Converted | Task names | ID 2  Walls ", "Converted | Project name | Project"]);
+    assert!(!report(&p).has_loss(), "a change alone doesn't ask");
+}
+
+#[test]
+fn a_summary_s_milestone_mark_is_dropped_and_a_mark_that_matches_the_duration_is_not() {
+    let mut p = plan();
+    let walls = p.tasks[1].id;
+    p.indent(&[walls]).unwrap();
+    p.tasks[0].milestone = Some(true);
+    assert_eq!(lines(&p), ["Dropped | Milestone mark | ID 1 Base"]);
+    let mut q = plan();
+    q.tasks[1].milestone = Some(false);
+    assert!(lines(&q).is_empty(), "the mark says what the duration does");
+}
+
+#[test]
+fn view_settings_without_a_field_are_dropped() {
+    let mut p = plan();
+    p.columns = Columns::default().with(Column::Priority, true);
+    p.options.units_format = UnitsFormat::Decimal;
+    assert_eq!(lines(&p), ["Dropped | Task sheet columns | Project", "Dropped | Units format | Project"]);
+    assert!(report(&p).has_loss());
+}
+
+#[test]
+fn saved_dates_are_kept_while_a_task_holds_the_baseline() {
+    let mut p = plan();
+    p.baselines_saved.insert(0, Date::from_ymd(2026, 3, 1).unwrap());
+    assert_eq!(lines(&p), ["Converted | Baseline saved dates | Project"], "no task holds Baseline");
+    let s = schedule(&p).unwrap();
+    p.set_baseline(&s, 0, None, Date::from_ymd(2026, 3, 1)).unwrap();
+    assert!(lines(&p).is_empty(), "the first task carries them: {:?}", lines(&p));
+    let mut empty = Project::new("Empty", Date::from_ymd(2026, 3, 2).unwrap());
+    empty.baselines_saved.insert(0, Date::from_ymd(2026, 3, 1).unwrap());
+    assert_eq!(lines(&empty), ["Converted | Baseline saved dates | Project"]);
+}
+
+#[test]
+fn hostile_text_never_panics_the_check() {
+    let mut p = plan();
+    p.tasks[0].name = "<&>\"'\u{0}\u{FEFF} ]]>".into();
+    p.name = "\u{202E}".repeat(300);
+    let _ = report(&p);
+}

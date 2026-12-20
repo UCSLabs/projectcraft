@@ -327,6 +327,36 @@ fn reschedule_200_tasks_under_10_ms() {
 /// a generous ceiling over what is reported (a few milliseconds), to catch a quadratic export.
 const EXPORT_GATE: Duration = Duration::from_secs(1);
 
+/// The most the Microsoft Project XML export check of the 2,000-task tracked plan may take, in
+/// release: export, import again and compare field by field. Measured at about 70 ms (2026-12-20);
+/// a generous ceiling, to catch a quadratic compare.
+const EXPORT_CHECK_GATE: Duration = Duration::from_millis(500);
+
+/// The export check of a 2,000-task tracked plan (a baseline, half its tasks with progress): the
+/// median of 9 runs is gated by [`EXPORT_CHECK_GATE`], and nothing is changed on export.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn the_export_check_of_a_large_tracked_plan_is_gated() {
+    use projectcraft_engine::interchange::{self, Format, Outcome};
+    let s = tracked(2_000, 23);
+    let mut times = Vec::new();
+    let mut report = None;
+    for _ in 0..9 {
+        let t0 = Instant::now();
+        report = Some(interchange::export(Format::Mspdi, &s.project, s.schedule.as_ref().ok()).unwrap().report);
+        times.push(t0.elapsed());
+    }
+    times.sort();
+    let t = times[times.len() / 2];
+    let report = report.unwrap();
+    assert!(!report.lines.iter().any(|l| l.outcome == Outcome::ChangedOnExport), "{}", report.text());
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    println!("perf ({build}): export check of 2,000 tracked tasks as Microsoft Project XML {t:.2?} (median of 9; gate: under {EXPORT_CHECK_GATE:?})");
+    if !cfg!(debug_assertions) {
+        assert!(t < EXPORT_CHECK_GATE, "the export check of 2,000 tasks took {t:.2?}, over the {EXPORT_CHECK_GATE:?} gate");
+    }
+}
+
 /// The most importing a 2,000-task Microsoft Project XML file may take, in release, as Open does
 /// it: read, checked, scheduled and compared with the file's dates for the report, then scheduled
 /// again for the new session.

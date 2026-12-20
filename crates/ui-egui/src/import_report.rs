@@ -54,7 +54,7 @@ impl App {
                         for l in &report.lines {
                             let colour = match l.outcome {
                                 Outcome::Converted => t.text,
-                                Outcome::Dropped => t.warning,
+                                Outcome::Dropped | Outcome::ChangedOnExport => t.warning,
                                 Outcome::NotYetImported => t.text_dim,
                                 Outcome::DatesDiffer => t.accent_text,
                             };
