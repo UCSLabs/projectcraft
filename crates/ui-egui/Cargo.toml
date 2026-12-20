@@ -11,6 +11,9 @@ workspace = true
 [dependencies]
 projectcraft-engine = { workspace = true }
 egui = { workspace = true }
+# The date picker (Status Date, actual dates): owner-approved 2026-12-20.
+egui_extras = { workspace = true }
+jiff = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

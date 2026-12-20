@@ -5,6 +5,7 @@
 
 use egui::RichText;
 use projectcraft_engine::model::{Columns, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
+use projectcraft_engine::time::Date;
 use serde_json::json;
 
 use crate::theme::Tokens;
@@ -268,9 +269,22 @@ pub(crate) struct UpdateForm {
     pub selected: bool,
 }
 
-/// The Status Date dialog's own state: the date as typed.
+/// The Status Date dialog's own state: the date picked.
 pub(crate) struct StatusForm {
-    pub date: String,
+    pub date: jiff::civil::Date,
+}
+
+/// `d` for the date picker (its first day if out of the picker's range, which never happens for a
+/// date the model holds).
+pub(crate) fn to_picker(d: Date) -> jiff::civil::Date {
+    let (y, m, day) = d.ymd();
+    let ymd = i16::try_from(y).ok().zip(i8::try_from(m).ok()).zip(i8::try_from(day).ok());
+    ymd.and_then(|((y, m), day)| jiff::civil::Date::new(y, m, day).ok()).unwrap_or_default()
+}
+
+/// The date picked, as the model's date; `None` outside its range.
+pub(crate) fn from_picker(d: jiff::civil::Date) -> Option<Date> {
+    Date::from_ymd(d.year().into(), u32::try_from(d.month()).ok()?, u32::try_from(d.day()).ok()?)
 }
 
 /// A baseline slot's name: Baseline, Baseline 1 … Baseline 10.
@@ -322,7 +336,7 @@ impl App {
     pub fn open_status_date(&mut self) {
         self.commit_editing();
         let date = self.session.project.status_date.or(self.today).unwrap_or(self.session.project.start);
-        self.status_date = Some(StatusForm { date: date.to_string() });
+        self.status_date = Some(StatusForm { date: to_picker(date) });
         self.status.clear();
     }
 
@@ -460,7 +474,7 @@ impl App {
         self.update = Some(form);
     }
 
-    /// Status Date: the date progress is reported as of, typed (it starts at the status date, or
+    /// Status Date: the date progress is reported as of, picked (it starts at the status date, or
     /// today); OK runs `project.setStatusDate`, No Status Date clears it.
     pub(crate) fn status_date_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.status_date.take() else { return };
@@ -474,11 +488,17 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let label = ui.label(tl!("Status date"));
-                ui.add(egui::TextEdit::singleline(&mut form.date).hint_text(tl!("YYYY-MM-DD")).desired_width(110.0)).labelled_by(label.id);
+                let picker = egui_extras::DatePickerButton::new(&mut form.date)
+                    .id_salt("status_date_picker")
+                    .calendar_week(false)
+                    .show_icon(false)
+                    .highlight_weekends(false)
+                    .format("%Y-%m-%d");
+                ui.add(picker).labelled_by(label.id);
                 if let Some(d) = today
                     && ui.button(tl!("Today")).clicked()
                 {
-                    form.date = d.to_string();
+                    form.date = to_picker(d);
                 }
             });
             ui.add_space(8.0);
@@ -497,10 +517,10 @@ impl App {
         let ran = if none {
             self.run("project.setStatusDate", json!({}))
         } else if ok {
-            match form.date.trim().parse::<projectcraft_engine::time::Date>() {
-                Ok(d) => self.run("project.setStatusDate", json!({"date": d.to_string()})),
-                Err(_) => {
-                    self.status = tl!("Type the date as YYYY-MM-DD.").to_owned();
+            match from_picker(form.date) {
+                Some(d) => self.run("project.setStatusDate", json!({"date": d.to_string()})),
+                None => {
+                    self.status = tl!("Pick a date from year 1 to 9999.").to_owned();
                     false
                 }
             }

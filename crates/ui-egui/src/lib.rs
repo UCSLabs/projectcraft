@@ -2550,12 +2550,13 @@ mod tests {
         assert!(h.query_by_label("OK").is_none(), "nothing to update to");
         click(&mut h, "Status Date…", Modifiers::NONE);
         assert!(h.state().update.is_none());
-        assert_eq!(h.state().status_date.as_ref().unwrap().date, "2026-11-10", "starts at today");
-        h.state_mut().status_date.as_mut().unwrap().date = "10 Nov".into();
+        assert_eq!(h.state().status_date.as_ref().unwrap().date, jiff::civil::date(2026, 11, 10), "starts at today");
+        assert!(h.query_by_label("Status date").is_some(), "the picker is named by its label");
+        h.state_mut().status_date.as_mut().unwrap().date = jiff::civil::date(0, 1, 1);
         click(&mut h, "OK", Modifiers::NONE);
-        assert_eq!(h.state().status(), "Type the date as YYYY-MM-DD.");
+        assert_eq!(h.state().status(), "Pick a date from year 1 to 9999.");
         assert_eq!(h.state().session.project.status_date, None);
-        h.state_mut().status_date.as_mut().unwrap().date = "2026-11-09".into();
+        h.state_mut().status_date.as_mut().unwrap().date = jiff::civil::date(2026, 11, 9);
         click(&mut h, "OK", Modifiers::NONE);
         assert!(h.state().status_date.is_none());
         assert_eq!(h.state().session.project.status_date, Date::from_ymd(2026, 11, 9));
@@ -2571,7 +2572,7 @@ mod tests {
 
         click(&mut h, "Project", Modifiers::NONE);
         click(&mut h, "Status Date…", Modifiers::NONE);
-        assert_eq!(h.state().status_date.as_ref().unwrap().date, "2026-11-09", "starts at the status date");
+        assert_eq!(h.state().status_date.as_ref().unwrap().date, jiff::civil::date(2026, 11, 9), "starts at the status date");
         click(&mut h, "No Status Date", Modifiers::NONE);
         assert_eq!(h.state().session.project.status_date, None);
     }
