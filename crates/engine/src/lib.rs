@@ -723,6 +723,23 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "project.update",
+        label: "Update Project",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"tasks": ids_for("the selected tasks (a summary stands for its subtasks); absent, the whole project. Each gets the % complete scheduled through the end of the status date: complete if it finishes by then, the working time up to it done if it starts before; progress already entered is never lowered")}),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let tasks = scope_param(v)?;
+            let schedule = model::schedule(p)?;
+            p.update_progress(&schedule, tasks.as_deref())?;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "project.setOptions",
         label: "Project Options",
         effect: Effect::Edit,
@@ -1965,6 +1982,7 @@ mod tests {
             ],
             "project.setStart" => vec![json!({"date": "2026-11-09"})],
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
+            "project.update" => vec![json!({}), json!({"tasks": [2, 4]})],
             "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
             "baseline.clear" => vec![json!({"slot": 0}), json!({"slot": 0, "tasks": [2, 3]})],
             "task.setProgress" => vec![
@@ -2021,7 +2039,7 @@ mod tests {
     /// outdent), a project holiday on Thursday 5 November and a day's leave for Priya Shah on
     /// Wednesday 4 November (to remove), Priya working Monday mornings only (to follow the
     /// project calendar again), a levelling delay on task 4 (to clear), and a baseline in slot 0
-    /// (to clear and overwrite).
+    /// (to clear and overwrite), and a status date (to update the project through).
     fn hostile_base() -> Session {
         let mut s = sample();
         for (id, params) in [
@@ -2031,6 +2049,7 @@ mod tests {
             ("calendar.setWorkingTimes", json!({"weekday": "Mon", "times": ["8:00-12:00"], "resource": 1})),
             ("task.setLevelingDelay", json!({"id": 4, "delay": "4h"})),
             ("baseline.set", json!({"slot": 0})),
+            ("project.setStatusDate", json!({"date": "2026-11-06"})),
         ] {
             assert!(s.run(id, &params).is_ok(), "{id} {params}");
         }
