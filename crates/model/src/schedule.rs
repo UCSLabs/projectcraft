@@ -154,6 +154,11 @@ pub struct TaskDates {
     /// Working minutes done and still to do (a summary's: its % complete of its duration).
     pub actual_duration: i64,
     pub remaining_duration: i64,
+    /// How far the work has got (Microsoft Project's "complete through"): the end of the actual
+    /// duration's working time from the start, on the calendars the task is worked on (with
+    /// several resources' calendars, the latest); the finish once complete. `None` for a task
+    /// not started, with nothing done, or a summary. The Gantt Chart's progress fill ends here.
+    pub complete_through: Option<Moment>,
     /// Its work and cost, done and to do; a summary's with its subtasks'.
     pub amounts: Amounts,
     /// Current less Baseline (slot 0); none without one.
@@ -1288,6 +1293,19 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
             None if pinned && d(i) == 0 => start_at,
             None => finish_at.max(start_at),
         };
+        let complete_through = if !leaf || t.actual_duration <= 0 {
+            None
+        } else if complete {
+            Some(finish_at)
+        } else {
+            let k = t.actual_duration;
+            let at = |w: &dyn Work| moment_at(w, p.start, count_to(w, p.start, start_at).saturating_add(k), false);
+            let m = match crews.crew(i) {
+                Some(crew) => crew.iter().filter_map(|(c, _, _)| crews.on(*c, at)).max(),
+                None => at(&base),
+            };
+            m.map(|m| m.clamp(start_at, finish_at))
+        };
         let finish = finish_at.date;
         finish_all = finish_all.max(finish);
         // A milestone at the start of its day has its late dates there too when they are its
@@ -1324,6 +1342,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
                 actual_finish: t.actual_finish.filter(|_| leaf),
                 actual_duration: if leaf { t.actual_duration } else { 0 },
                 remaining_duration: if leaf { t.remaining_duration() } else { 0 },
+                complete_through,
                 amounts: Amounts::default(),
                 variance: None,
                 milestone: false,

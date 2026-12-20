@@ -1591,9 +1591,9 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
     let (x0, x1) = (x(d.start_at), x(d.finish_at));
     // At least 2 points wide, so a task of minutes still shows at the coarsest zoom.
     let x1 = if row.shape == Bar::Milestone { x0 } else { x1.max(x0 + 2.0) };
-    // lean: progress drawn as its share of the bar's width, not of its working time; a done
-    // part crossing a weekend sits a little off its exact moment.
-    let done = x0 + (x1 - x0) * f32::from(d.percent_complete.min(100)) / 100.0;
+    // Progress fills to the complete-through moment, so a done part crossing a weekend ends
+    // where the work really got to.
+    let done = d.complete_through.map_or(x0, |m| x(m).clamp(x0, x1));
     let colour = if d.critical { t.bar_critical } else { t.bar };
     let base = row.baseline.map(|(s, f)| (x(s), x(f).max(x(s) + 2.0)));
     let top = rect.top();

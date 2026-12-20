@@ -177,6 +177,26 @@ fn an_actual_finish_counts_the_duration_on_the_tasks_resource_calendar() {
     assert_eq!(span(&s, 2), (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
 }
 
+/// Complete through: 3 of 5 days done from Monday 5 reach Wednesday 7, 17:00; Ann, on leave
+/// that Wednesday, gets to Thursday 8, 17:00 on her calendar; a task over a weekend reaches the
+/// working day after it; a complete task is through its finish; one not started, nowhere.
+#[test]
+fn complete_through_is_the_done_work_on_the_tasks_calendar() {
+    let mut s = plan(&[("Build", 5, ""), ("Paint", 5, ""), ("Clean", 5, ""), ("Fit", 2, ""), ("Snag", 2, "")]);
+    run(&mut s, "resource.add", json!({"name": "Ann"}));
+    run(&mut s, "task.setResourceNames", json!({"id": 2, "text": "Ann"}));
+    run(&mut s, "calendar.addException", json!({"date": "2026-01-07", "resource": 1}));
+    run(&mut s, "task.setProgress", json!({"id": 1, "actualStart": "2026-01-05", "actualDuration": "3d"}));
+    run(&mut s, "task.setProgress", json!({"id": 2, "actualStart": "2026-01-05", "actualDuration": "3d"}));
+    run(&mut s, "task.setProgress", json!({"id": 3, "actualStart": "2026-01-08", "actualDuration": "2.5d"}));
+    run(&mut s, "task.setProgress", json!({"id": 4, "percent": 100}));
+    assert_eq!(dates(&s, 1).complete_through, Some(at("2026-01-07", 17, 0)));
+    assert_eq!(dates(&s, 2).complete_through, Some(at("2026-01-08", 17, 0)));
+    assert_eq!(dates(&s, 3).complete_through, Some(at("2026-01-12", 12, 0)));
+    assert_eq!(dates(&s, 4).complete_through, Some(dates(&s, 4).finish_at));
+    assert_eq!(dates(&s, 5).complete_through, None);
+}
+
 /// A summary rolls up a pinned subtask; a marked milestone with duration takes any %; a task
 /// pinned past its deadline misses it.
 #[test]
