@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-10-17 · **Change:** minor (CSV export) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-20 · **Change:** minor (atomic saves in-house; no git dependencies) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -121,7 +121,7 @@ Not an attacker, but the reason the program exists: a crash, a full disk or a po
 saving.
 
 - **Atomic saves.** The project file, its `.bak`, the recovery copy and the settings files are
-  written through `craft-atomic` (storytold/craft-libs): the new content goes into a hidden
+  written through the engine's own atomic save (`crates/engine/src/atomic.rs`): the new content goes into a hidden
   staging file beside the file, is flushed to disk (a full flush on macOS), and is renamed into
   place, then the folder is flushed; on Windows a rename blocked for a moment by a virus scanner
   or indexer is retried. A symbolic link is kept and the file it names is written. Once the new
@@ -155,8 +155,8 @@ save, but the `.bak` keeps the previous save until the one after.
 
 - On Unix (Linux, macOS, the BSDs) every file ProjectCraft writes is owner-only, mode 0600: the
   project file, the `.bak`, the recovery copy, and the settings files (`recent-files.txt`,
-  `autosave.txt`). Each is staged with craft-atomic's private permissions, so it is 0600 from its
-  first byte and never readable by others for a moment. craft-atomic keeps the mode of a file it
+  `autosave.txt`). Each is staged owner-only, so it is 0600 from its
+  first byte and never readable by others for a moment. The atomic save keeps the mode of a file it
   replaces, so an existing file or `.bak` with wider permissions is first tightened to 0600; one
   owned by another account can't be tightened and keeps its mode. Settings and recovery folders
   ProjectCraft creates are 0700; a folder that already exists, such as the one the owner saves
@@ -176,8 +176,7 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 - **Dependencies:** `cargo deny check` ([`deny.toml`](../deny.toml); `cargo xtask deny`, a step of
   `cargo xtask ci` and a CI job that `ci-ok` requires) fails on a RustSec vulnerability, allows
   only OSI-permissive licences (no GPL, LGPL or AGPL) plus one font licence for one crate, and only
-  crates.io as a source, plus git from the Craft suite's own `storytold/craft-libs` alone, pinned
-  to a commit by `rev`. `Cargo.lock` is committed.
+  crates.io as a source (no git dependencies). `Cargo.lock` is committed.
 - **Workflows:** every third-party action is pinned to a full commit SHA, kept current by
   Dependabot with a week's cooldown (Cargo updates too); checkouts don't keep credentials;
   workflows get read-only permissions unless a job needs more.
@@ -215,3 +214,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-10-17 | minor | Microsoft Project XML resources and costs: resource and assignment caps, exact decimal money and units clamped to the model, one exception budget for resource calendars (#101) |
 | 2026-10-17 | minor | Microsoft Project XML export: `.xml` names only (never a project file), atomic write, text escaped (#102) |
 | 2026-10-17 | minor | CSV export: `.csv` names only, atomic write, RFC 4180 quoting, Task Name and Resource Names guarded against formula injection with an apostrophe the import takes off (#104) |
+| 2026-12-20 | minor | Atomic save and macOS quit brought into the repository from craft-libs; git sources no longer allowed |

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::atomic;
 use crate::model::{self, Project};
 use crate::{CmdError, Session};
 
@@ -168,12 +170,12 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
     p.check_resources().map_err(|e| bad(e.to_string()))
 }
 
-/// Saves `path` through craft-atomic: `write` fills an owner-only staging file beside it, which
+/// Saves `path` through [`crate::atomic`]: `write` fills an owner-only staging file beside it, which
 /// is flushed and renamed over `path`. When `bak`, the previous file is copied to `<path>.bak`
 /// once the new content is written, before it replaces the old. On any error `path` is untouched.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn replace_file(path: &Path, bak: bool, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    replace_file_with(&craft_atomic::RealFs, craft_atomic::RenameRetry::platform(), path, bak, write)
+    replace_file_with(&atomic::RealFs, atomic::RenameRetry::platform(), path, bak, write)
 }
 
 /// The web build has no file system to save to.
@@ -185,32 +187,26 @@ pub(crate) fn replace_file(_: &Path, _: bool, _: impl FnOnce(&mut File) -> io::R
 /// [`replace_file`] through `fs`, so a test can make the disk fail at any step.
 #[cfg(not(target_arch = "wasm32"))]
 fn replace_file_with(
-    fs: &dyn craft_atomic::AtomicFs,
-    retry: craft_atomic::RenameRetry,
+    fs: &dyn atomic::AtomicFs,
+    retry: atomic::RenameRetry,
     path: &Path,
     bak: bool,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
     owner_only(path);
-    private().atomic_write_with_custom(fs, retry, path, |f| {
+    atomic::replace(fs, retry, path, |f| {
         write(f)?;
         if bak && path.exists() {
             // Staged owner-only from its first byte, so the `.bak` is never readable by others.
             let bak = sibling(path, ".bak");
             owner_only(&bak);
-            private().atomic_write_with(&bak, |to| io::copy(&mut File::open(path)?, to).map(drop))?;
+            atomic::replace(&atomic::RealFs, atomic::RenameRetry::platform(), &bak, |to| io::copy(&mut File::open(path)?, to).map(drop))?;
         }
         Ok(())
     })
 }
 
-/// New files staged and created owner-only (0600 on Unix), never wider for a moment.
-#[cfg(not(target_arch = "wasm32"))]
-fn private() -> craft_atomic::WriteOptions {
-    craft_atomic::WriteOptions::default().with_new_file_permissions(craft_atomic::NewFilePermissions::Private)
-}
-
-/// craft-atomic keeps the mode of a file it replaces, so an existing file wider than owner-only
+/// [`crate::atomic`] keeps the mode of a file it replaces, so an existing file wider than owner-only
 /// (an old `.bak`, a plan another program saved) is narrowed to 0600 first. Best effort: a file
 /// another account owns can't be narrowed, and keeps its mode.
 #[cfg(not(target_arch = "wasm32"))]
@@ -237,7 +233,7 @@ const STALE_TEMP_SECS: u64 = 60 * 60;
 /// Most folder entries looked at in one sweep, so a huge folder can't stall an open or a save.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_SWEEP_ENTRIES: usize = 10_000;
-/// craft-atomic names a staging file `.<first 64 chars of the name>.<pid>-<n>.craft_tmp`.
+/// [`crate::atomic`] names a staging file `.<first 64 chars of the name>.<pid>-<n>.craft_tmp`.
 #[cfg(not(target_arch = "wasm32"))]
 const TEMP_STEM_CHARS: usize = 64;
 
@@ -252,7 +248,7 @@ pub struct TempSweep {
 
 /// Removes the staging files that saves of `path` (and of its `.bak`) left beside it when the
 /// program was killed mid-save and that are older than an hour. Only regular files named exactly
-/// as craft-atomic names that file's staging files are touched; a symbolic link is never followed
+/// as [`crate::atomic`] names that file's staging files are touched; a symbolic link is never followed
 /// or removed. Best effort, never an error: a failure leaves the file where it is and is reported
 /// in [`TempSweep::failed`]. Call it after opening or saving `path`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -270,7 +266,7 @@ pub fn sweep_stale_temps(_: &Path) -> TempSweep {
 #[cfg(not(target_arch = "wasm32"))]
 fn sweep_stale_temps_older_than(path: &Path, age: std::time::Duration) -> TempSweep {
     let mut out = TempSweep::default();
-    // craft-atomic stages beside the file a symbolic link points to, so look there.
+    // The atomic save stages beside the file a symbolic link points to, so look there.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let Some(name) = target.file_name().and_then(|n| n.to_str()) else { return out };
     let bak = format!("{name}.bak");
@@ -320,7 +316,7 @@ fn sweep_stale_temps_older_than(path: &Path, age: std::time::Duration) -> TempSw
     out
 }
 
-/// Whether `entry` is a craft-atomic staging file for a file named `name`: `.<name>.<pid>-<n>.craft_tmp`.
+/// Whether `entry` is an atomic-save staging file for a file named `name`: `.<name>.<pid>-<n>.craft_tmp`.
 #[cfg(not(target_arch = "wasm32"))]
 fn is_temp_of(entry: &str, name: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
@@ -342,7 +338,7 @@ fn no_files() -> io::Error {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     owner_only(path);
-    private().atomic_write(path, bytes)
+    atomic::replace(&atomic::RealFs, atomic::RenameRetry::platform(), path, |f| f.write_all(bytes))
 }
 
 /// The web build has no file system to write to.
@@ -853,27 +849,24 @@ mod tests {
         rename: bool,
     }
 
-    impl craft_atomic::AtomicFs for FailingDisk {
-        fn create_new(&self, path: &Path, permissions: craft_atomic::NewFilePermissions) -> io::Result<File> {
-            craft_atomic::RealFs.create_new(path, permissions)
+    impl atomic::AtomicFs for FailingDisk {
+        fn create_new(&self, path: &Path) -> io::Result<File> {
+            atomic::RealFs.create_new(path)
         }
         fn sync(&self, file: &File) -> io::Result<()> {
-            if self.sync { Err(io::Error::new(io::ErrorKind::StorageFull, "injected: disk full")) } else { craft_atomic::RealFs.sync(file) }
+            if self.sync { Err(io::Error::new(io::ErrorKind::StorageFull, "injected: disk full")) } else { atomic::RealFs.sync(file) }
         }
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            if self.rename { Err(io::Error::other("injected: power cut before the rename")) } else { craft_atomic::RealFs.rename(from, to) }
-        }
-        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
-            craft_atomic::RealFs.hard_link(from, to)
+            if self.rename { Err(io::Error::other("injected: power cut before the rename")) } else { atomic::RealFs.rename(from, to) }
         }
         fn remove(&self, path: &Path) -> io::Result<()> {
-            craft_atomic::RealFs.remove(path)
+            atomic::RealFs.remove(path)
         }
         fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-            craft_atomic::RealFs.sync_dir(dir)
+            atomic::RealFs.sync_dir(dir)
         }
         fn set_permissions(&self, file: &File, perms: fs::Permissions) -> io::Result<()> {
-            craft_atomic::RealFs.set_permissions(file, perms)
+            atomic::RealFs.set_permissions(file, perms)
         }
     }
 
@@ -886,7 +879,7 @@ mod tests {
         let mut s = Session::new(full());
         s.run("task.add", &json!({"name": "Snag list", "duration": 3})).unwrap();
         let text = s.save_json().unwrap();
-        let no_retry = craft_atomic::RenameRetry { attempts: 0, first_delay_ms: 0 };
+        let no_retry = atomic::RenameRetry { attempts: 0, first_delay_ms: 0 };
         for disk in [FailingDisk { sync: true, rename: false }, FailingDisk { sync: false, rename: true }] {
             let failed = replace_file_with(&disk, no_retry, &path, true, |f| f.write_all(text.as_bytes()));
             assert!(failed.is_err());

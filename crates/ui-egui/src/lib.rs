@@ -870,7 +870,7 @@ impl App {
         let current = self.session.project.columns.clone();
         let mut chosen: Option<Columns> = None;
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("columns")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("columns")).show(ctx, |ui| {
             ui.set_width(260.0);
             ui.heading(tl!("Columns"));
             ui.label(RichText::new(tl!("The task sheet's columns; saved with the project")).color(t.text_dim));
@@ -913,13 +913,15 @@ impl App {
             self.zoom(false);
         }
         let current = timescale::Preset::of(w);
-        egui::ComboBox::from_id_salt("timescale").selected_text(tl!(current.label())).width(72.0).show_ui(ui, |ui| {
+        let combo = egui::ComboBox::from_id_salt("timescale").selected_text(tl!(current.label())).width(72.0).show_ui(ui, |ui| {
             for preset in timescale::Preset::ALL {
                 if ui.selectable_label(current == preset, tl!(preset.label())).clicked() {
                     self.set_timescale(preset);
                 }
             }
         });
+        // No visible label beside it: the name screen readers announce.
+        combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, tl!("Timescale")));
         if ui.add_enabled(w < timescale::MAX_DAY_W, egui::Button::new("+")).on_hover_text(tl!("Zoom In")).clicked() {
             self.zoom(true);
         }
@@ -962,7 +964,7 @@ impl App {
         let mut commands: Vec<(&'static str, Value)> = Vec::new();
         let mut invalid: Option<&'static str> = None;
         let (mut add, mut close) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("change_working_time")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("change_working_time")).show(ctx, |ui| {
             ui.set_width(520.0);
             ui.heading(tl!("Change Working Time"));
             ui.horizontal(|ui| {
@@ -1006,13 +1008,17 @@ impl App {
             ui.add_space(10.0);
 
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tl!("Working times for")).strong());
+                let label = ui.label(RichText::new(tl!("Working times for")).strong());
                 let shown = DAY_NAMES.get(form.day).copied().unwrap_or("");
-                egui::ComboBox::from_id_salt("working_times_day").selected_text(tl!(shown)).show_ui(ui, |ui| {
-                    for (i, name) in DAY_NAMES.iter().enumerate() {
-                        ui.selectable_value(&mut form.day, i, tl!(name));
-                    }
-                });
+                egui::ComboBox::from_id_salt("working_times_day")
+                    .selected_text(tl!(shown))
+                    .show_ui(ui, |ui| {
+                        for (i, name) in DAY_NAMES.iter().enumerate() {
+                            ui.selectable_value(&mut form.day, i, tl!(name));
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
                 if let Some(c) = &own {
                     let mine = c.week.get(form.day).is_some_and(Option::is_some);
                     ui.label(RichText::new(if mine { tl!("its own") } else { tl!("as the project calendar") }).color(t.text_dim));
@@ -1184,7 +1190,7 @@ impl App {
                     // Over the amounts, on the right as they are.
                     let text = tl!(h);
                     let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let colour = ui.visuals().strong_text_color();
                     ui.painter().with_clip_rect(rect).text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, text, font, colour);
@@ -1216,7 +1222,7 @@ impl App {
                         r
                     })
                     .inner;
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &row_id));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row_id));
                 self.take_click(ui, &r, id, None);
                 indicator(ui, dates, overallocated.contains(&id));
                 let indent = (outline.level(i).saturating_sub(1).min(20) as f32) * INDENT_W;
@@ -1296,7 +1302,7 @@ impl App {
             return None;
         }
         let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, value));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, value));
         let t = Tokens::get(ui.ctx());
         let colour = if editable { t.text } else { t.text_dim };
         let font = egui::TextStyle::Body.resolve(ui.style());

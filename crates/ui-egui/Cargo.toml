@@ -14,5 +14,7 @@ egui = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# egui 0.37 bundles no fonts by default; the app gets them through eframe's `default_fonts`.
+egui = { workspace = true, features = ["default_fonts"] }
 # The `ui_shot` example renders the window offscreen (wgpu) to PNG, as MailCraft and WordCraft.
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }

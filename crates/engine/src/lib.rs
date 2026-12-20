@@ -6,6 +6,8 @@
 //! server) all call [`Session::run`], which checks params against the schema first.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(not(target_arch = "wasm32"))]
+mod atomic;
 mod export;
 mod file;
 mod import;

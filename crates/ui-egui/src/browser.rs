@@ -270,7 +270,7 @@ impl App {
         let Some(mut b) = self.browser.take() else { return };
         let t = Tokens::get(ctx);
         let mut done: Option<Option<PathBuf>> = None;
-        egui::Modal::new(egui::Id::new("file-browser")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("file-browser")).show(ctx, |ui| {
             ui.set_width(620.0);
             done = body(ui, &mut b, &t);
         });
@@ -330,7 +330,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
                 for e in entries.get(range).unwrap_or(&[]) {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                     let chosen = b.selected.as_ref() == Some(&e.path);
-                    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, chosen, &e.name));
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &e.name));
                     if chosen {
                         ui.painter().rect_filled(r, 2.0, t.row_selected);
                     } else if resp.hovered() {

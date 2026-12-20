@@ -85,7 +85,7 @@ impl App {
             ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
             ui.add_sized([NAME_W, ROW_H], egui::Label::new(RichText::new(tl!("Resource Name")).strong()));
             let (rect, r) = ui.allocate_exact_size(Vec2::new(WORK_W, ROW_H), Sense::hover());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, tl!("Work")));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tl!("Work")));
             let font = egui::TextStyle::Body.resolve(ui.style());
             ui.painter().text(
                 rect.right_center() - Vec2::new(6.0, 0.0),
@@ -107,7 +107,7 @@ impl App {
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, n.to_string(), font.clone(), colour);
                 }
                 let (rect, r) = ui.allocate_exact_size(Vec2::new(NAME_W, ROW_H), Sense::hover());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, row.name));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, row.name));
                 let lead = if row.resource { 4.0 } else { 4.0 + INDENT_W };
                 let name = if row.resource { RichText::new(row.name).strong() } else { RichText::new(row.name) };
                 let galley = egui::WidgetText::from(name.color(colour)).into_galley(

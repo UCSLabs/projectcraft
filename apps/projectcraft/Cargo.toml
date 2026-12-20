@@ -16,9 +16,14 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "
 # Open / Save As dialogs (xdg-desktop-portal on Linux and the BSDs). Waited for on a thread
 # with a small std-only `block_on` (src/dialogs.rs), so no async runtime is added.
 rfd = { workspace = true }
-# Quit through `-[NSApplication terminate:]` on macOS, after the unsaved-changes prompt; does
-# nothing elsewhere. `menu`: a macOS app menu whose Quit (Cmd+Q) asks first, like the close button.
-craft-quit = { workspace = true, features = ["egui", "menu"] }
+
+# src/quit.rs: quit through `-[NSApplication terminate:]` and an app menu whose Cmd+Q asks first.
+# All already in the lock (objc2, objc2-app-kit and dispatch2 through eframe).
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
+objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+muda = { version = "0.21.2", default-features = false }
 
 [dev-dependencies]
 egui_kittest = { workspace = true }

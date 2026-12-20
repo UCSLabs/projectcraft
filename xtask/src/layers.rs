@@ -60,10 +60,9 @@ fn intra_layer_allowed(from: &str, to: &str) -> bool {
 }
 
 /// External crates that constitute a UI toolkit / windowing dependency.
-/// Entries ending in `*` are prefixes. `craft-atomic` (storytold/craft-libs) is std-only file
-/// writing with no UI dependencies, so it is not one: the engine saves through it. `craft-quit`
-/// (same repository) drives the window and AppKit, so it is.
-pub const UI_CRATES: &[&str] = &["egui", "eframe", "winit", "egui_kittest", "rfd", "craft-quit", "bevy*"];
+/// Entries ending in `*` are prefixes. `muda` and `objc2-app-kit` build the desktop app's macOS
+/// menu and quit (`apps/projectcraft/src/quit.rs`).
+pub const UI_CRATES: &[&str] = &["egui", "eframe", "winit", "egui_kittest", "rfd", "muda", "objc2-app-kit", "bevy*"];
 
 /// First layer allowed to use UI crates.
 pub const UI_MIN_LAYER: u8 = 6;
@@ -279,17 +278,12 @@ mod tests {
 
     #[test]
     fn ui_crates_below_l6_flagged() {
-        for dep in ["egui", "eframe", "winit", "egui_kittest", "rfd", "craft-quit", "bevy_ecs", "bevy"] {
+        for dep in ["egui", "eframe", "winit", "egui_kittest", "rfd", "muda", "objc2-app-kit", "bevy_ecs", "bevy"] {
             let v = check(&[c("projectcraft-engine", &[(dep, Normal, false)])]);
             assert!(matches!(v[..], [Violation::UiBelowL6 { layer: 4, .. }]), "{dep}");
         }
         assert!(check(&[c("projectcraft-engine", &[("egui_extras_not", Normal, false)])]).is_empty());
         assert!(!check(&[c("projectcraft-mcp", &[("winit", Normal, false)])]).is_empty());
-    }
-
-    #[test]
-    fn craft_atomic_allowed_in_the_engine() {
-        assert!(check(&[c("projectcraft-engine", &[("craft-atomic", Normal, false)])]).is_empty());
     }
 
     #[test]

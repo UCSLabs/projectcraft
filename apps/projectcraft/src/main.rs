@@ -91,7 +91,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             // macOS: an app menu whose Quit (Cmd+Q) asks about unsaved changes first; nothing
             // elsewhere. Without it Cmd+Q still quits, only without asking, so the app runs on.
-            if let Err(e) = craft_quit::install_app_menu(&cc.egui_ctx, "ProjectCraft") {
+            if let Err(e) = quit::install_app_menu(&cc.egui_ctx, "ProjectCraft") {
                 eprintln!("app menu: {e}");
             }
             Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now() }))

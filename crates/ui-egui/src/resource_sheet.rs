@@ -208,7 +208,7 @@ impl App {
         };
         let t = Tokens::get(ctx);
         let (mut delete, mut cancel) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("delete_resource")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("delete_resource")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.heading(tl!("Delete Resource"));
             ui.add_space(6.0);
@@ -256,7 +256,7 @@ impl App {
         let new = params.get("type").and_then(Value::as_str).unwrap_or("").to_lowercase();
         let t = Tokens::get(ctx);
         let (mut change, mut cancel) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("retype_resource")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("retype_resource")).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.heading(tl!("Change Resource Type"));
             ui.add_space(6.0);
@@ -303,7 +303,7 @@ impl App {
             for (_, heading, width, right) in COLUMNS {
                 let text = tl!(heading);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let colour = ui.visuals().strong_text_color();
                 let painter = ui.painter().with_clip_rect(rect);
@@ -320,7 +320,7 @@ impl App {
                 let row_id = i.saturating_add(1).to_string();
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ID_W, ROW_H), Sense::click());
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &row_id, egui::TextStyle::Body.resolve(ui.style()), colour);
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &row_id));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row_id));
                 self.take_resource_click(ui, &resp, id, None);
                 for (field, _, width, right) in COLUMNS {
                     if let Some(text) = self.resource_cell(ui, &r, field, width, right, over.contains(&id)) {
@@ -365,7 +365,7 @@ impl App {
     fn resource_cell(&mut self, ui: &mut egui::Ui, r: &Resource, field: RField, width: f32, right: bool, over: bool) -> Option<String> {
         if let Some((_, _, text)) = self.resources.editing.as_mut().filter(|(i, f, _)| *i == r.id && *f == field) {
             let edit = egui::TextEdit::singleline(text).desired_width(width).min_size(Vec2::new(width, 0.0));
-            let edit = if right { edit.horizontal_align(egui::Align::RIGHT) } else { edit };
+            let edit = if right { edit.align(egui::Align2::RIGHT_TOP) } else { edit };
             let resp = ui.add(edit);
             let text = text.clone();
             if std::mem::take(&mut self.resources.focus_editor) {
@@ -384,7 +384,7 @@ impl App {
         let value = cell_text(r, field, &self.session.project);
         let shown = value.clone().unwrap_or_default();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &shown));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &shown));
         let t = Tokens::get(ui.ctx());
         let font = egui::TextStyle::Body.resolve(ui.style());
         let painter = ui.painter().with_clip_rect(rect);

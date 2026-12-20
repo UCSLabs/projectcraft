@@ -184,7 +184,7 @@ impl App {
             .chain(others.iter().copied().filter(|id| count_of(*id) > 0))
             .chain(others.iter().copied().filter(|id| count_of(*id) == 0))
             .collect();
-        let modal = egui::Modal::new(egui::Id::new("assign_resources")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("assign_resources")).show(ctx, |ui| {
             ui.set_width(600.0);
             ui.heading(tl!("Assign Resources"));
             if selected > 1 {

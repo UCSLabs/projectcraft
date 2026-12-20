@@ -1,11 +1,16 @@
 //! Quitting the platform's own way.
 //!
-//! On macOS the app must not leave by eframe closing its window: AppKit's Touch Bar can then
-//! crash the process on its next display cycle. `craft-quit` quits through
-//! `-[NSApplication terminate:]` instead. It runs only after the app's own close handling, so the
+//! On macOS the app must not leave by eframe closing its window: eframe drops the window while
+//! AppKit's run loop still runs, and on its next display cycle the Touch Bar finder removes a KVO
+//! observer from the view that is gone, an uncaught Objective-C exception that crashes the
+//! process. `-[NSApplication terminate:]`, what Cmd+Q does in winit's default menu, ends the
+//! process before another display cycle. It runs only after the app's own close handling, so the
 //! unsaved-changes prompt still comes first: while the prompt holds the window open (it cancels
 //! the close), nothing quits; Save or Don't Save asks the window to close again, and then it does.
-//! Elsewhere `craft-quit` does nothing and eframe closes the window as before.
+//! Elsewhere nothing changes and eframe closes the window as before.
+//!
+//! Adapted from craft-libs `crates/quit` (rev 8f5a283), Copyright (c) 2026 ArtCraft Team and the
+//! craft-libs contributors, MIT OR Apache-2.0.
 
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 
@@ -18,10 +23,103 @@ pub fn may_quit(ctx: &Context) -> bool {
         && !ctx.viewport(|v| v.commands.contains(&ViewportCommand::CancelClose))
 }
 
-/// The last call of every frame. When the app may quit, quits the platform's own way (macOS);
-/// returns whether that took the close over from eframe.
+/// The last call of every frame. When the app may quit, quits the platform's own way (macOS):
+/// keeps the window for `terminate:` to close and returns `true`. Otherwise `false`, and eframe
+/// closes the window as usual.
 pub fn finish_frame(ctx: &Context) -> bool {
-    may_quit(ctx) && craft_quit::on_close_request(ctx)
+    if !may_quit(ctx) || !cfg!(target_os = "macos") {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    macos::terminate_later();
+    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+    true
+}
+
+/// macOS: replace winit's app menu, whose Quit (Cmd+Q) ends the process without asking, with one
+/// whose Quit asks the main window to close, so the unsaved-changes prompt runs as it does for
+/// the close button. Call once, from the eframe app creator (winit builds its menu before that).
+/// On error winit's menu stays and Cmd+Q quits without asking. Elsewhere: nothing.
+pub fn install_app_menu(ctx: &Context, app_name: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    #[cfg(target_os = "macos")]
+    macos::install_menu(ctx, app_name)?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = (ctx, app_name);
+    Ok(())
+}
+
+/// The id of the app menu's Quit item.
+#[cfg(any(test, target_os = "macos"))]
+const QUIT_MENU_ID: &str = "projectcraft.quit";
+
+/// A native menu event: Quit asks the main window to close (from any window) and returns `true`;
+/// other items are left alone. Safe between frames: egui keeps the command for the next one.
+#[cfg(any(test, target_os = "macos"))]
+fn on_menu_event(ctx: &Context, id: &str) -> bool {
+    if id != QUIT_MENU_ID {
+        return false;
+    }
+    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+    true
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    //! `terminate:` and the app menu. All safe objc2 and muda calls.
+
+    use std::cell::RefCell;
+
+    use dispatch2::DispatchQueue;
+    use eframe::egui::Context;
+    use muda::accelerator::{Accelerator, Code, Modifiers};
+    use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    /// Send `terminate:` from the main queue, not from inside winit's event handler, which can't
+    /// deliver its exit event while handling another. From the main queue winit is idle: it
+    /// closes the windows, eframe runs `on_exit`, and AppKit ends the process.
+    pub(super) fn terminate_later() {
+        DispatchQueue::main().exec_async(|| {
+            // The main queue runs on the main thread, so there is always a marker.
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm).terminate(None);
+            }
+        });
+    }
+
+    thread_local! {
+        /// The installed menu: muda's items must outlive the native menu showing them.
+        static MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn install_menu(ctx: &Context, app_name: &str) -> muda::Result<()> {
+        if MENU.with_borrow(Option::is_some) {
+            return Ok(());
+        }
+        let quit = MenuItem::with_id(super::QUIT_MENU_ID, format!("Quit {app_name}"), true, Some(Accelerator::new(Modifiers::META, Code::KeyQ)));
+        let app_menu = Submenu::new(app_name, true);
+        app_menu.append_items(&[
+            &PredefinedMenuItem::about(Some(&format!("About {app_name}")), None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::services(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::hide(Some(&format!("Hide {app_name}"))),
+            &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::show_all(None),
+            &PredefinedMenuItem::separator(),
+            &quit,
+        ])?;
+        let menu = Menu::new();
+        menu.append(&app_menu)?;
+        menu.init_for_nsapp();
+        let ctx = ctx.clone();
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            super::on_menu_event(&ctx, event.id.as_ref());
+        }));
+        MENU.set(Some(menu));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -179,5 +277,27 @@ mod tests {
         let (quit, commands) = minimized_close(app(false));
         assert!(quit);
         assert!(!commands.contains(&ViewportCommand::CancelClose));
+    }
+
+    /// The root window's commands from one frame, after `before` ran between frames (as a native
+    /// menu-event handler does).
+    fn commands_after(before: impl FnOnce(&egui::Context)) -> Vec<ViewportCommand> {
+        let ctx = egui::Context::default();
+        before(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        out.viewport_output.remove(&ViewportId::ROOT).map(|o| o.commands).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_quit_menu_item_asks_the_window_to_close() {
+        let commands = commands_after(|ctx| assert!(on_menu_event(ctx, QUIT_MENU_ID)));
+        assert!(commands.contains(&ViewportCommand::Close), "the app's close handling decides");
+    }
+
+    #[test]
+    fn other_menu_items_are_left_alone() {
+        let commands = commands_after(|ctx| assert!(!on_menu_event(ctx, "edit.copy")));
+        assert!(!commands.contains(&ViewportCommand::Close));
     }
 }
