@@ -27,7 +27,7 @@ use crate::model::{
     self, Constraint, Date, DurationUnit, Link, MAX_ASSIGNMENTS, MAX_MINUTES, MAX_OUTLINE_LEVEL, MAX_RESOURCES, MAX_TASKS, Outline, Project, Task,
     TaskId,
 };
-use crate::{Format, Import, ImportError, ImportReport, MAX_IMPORT_BYTES, Outcome, ReportLine};
+use crate::{Direction, Format, Import, ImportError, MAX_IMPORT_BYTES, Outcome, Report, ReportLine};
 
 mod tracking;
 
@@ -98,7 +98,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
     lines.extend(tracking::apply(&mut p, &rows));
     lines.sort_by_key(|l| l.outcome);
     let count = p.tasks.len();
-    Ok(Import { project: p, report: ImportReport { format: Format::Csv, tasks: count, lines } })
+    Ok(Import { project: p, report: Report { direction: Direction::Import, format: Format::Csv, tasks: count, lines } })
 }
 
 /// The separator: a semicolon when the heading row has more of them than commas.

@@ -13,7 +13,7 @@ use crate::{CmdError, Session};
 impl Session {
     /// The project as a file in `format`, with the schedule's dates when it has one.
     pub fn export(&self, format: Format) -> Result<String, CmdError> {
-        interchange::export(format, &self.project, self.schedule.as_ref().ok()).map_err(|e| CmdError::Io(e.to_string()))
+        interchange::export(format, &self.project, self.schedule.as_ref().ok()).map(|e| e.text).map_err(|e| CmdError::Io(e.to_string()))
     }
 
     /// Writes the project to `path` in `format`, atomically: the file there is always the
@@ -26,7 +26,7 @@ impl Session {
 
     /// The task sheet as a CSV of `table`'s columns (Entry: the shown columns, as [`Self::export`]).
     pub fn export_table(&self, table: Table) -> String {
-        interchange::export_csv(&self.project, self.schedule.as_ref().ok(), &table.columns(&self.project))
+        interchange::export_csv(&self.project, self.schedule.as_ref().ok(), &table.columns(&self.project)).text
     }
 
     /// `file.export`: writes a copy; the project, its undo history and its schedule stay as they are.

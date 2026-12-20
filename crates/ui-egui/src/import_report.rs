@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use egui::{Label, RichText};
-use projectcraft_engine::interchange::{ImportReport, Outcome};
+use projectcraft_engine::interchange::{Outcome, Report};
 
 use crate::theme::Tokens;
 use crate::{App, i18n};
@@ -20,7 +20,7 @@ const WHY_W: f32 = 300.0;
 
 impl App {
     /// The import report that shows now, if any: the imported file's name and its report.
-    pub fn shown_import_report(&self) -> Option<&ImportReport> {
+    pub fn shown_import_report(&self) -> Option<&Report> {
         self.import_report.as_ref().map(|(_, r)| r)
     }
 

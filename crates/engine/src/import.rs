@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::interchange::{self, Format, ImportReport, MAX_IMPORT_BYTES};
+use crate::interchange::{self, Format, MAX_IMPORT_BYTES, Report};
 use crate::{CmdError, Session};
 
 impl Session {
@@ -50,7 +50,7 @@ impl Session {
     }
 
     /// The report of the import that made this session's project, if one did.
-    pub fn import_report(&self) -> Option<&ImportReport> {
+    pub fn import_report(&self) -> Option<&Report> {
         self.import_report.as_ref()
     }
 

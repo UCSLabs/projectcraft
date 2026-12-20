@@ -11,7 +11,9 @@ workspace = true
 [dependencies]
 projectcraft-model = { workspace = true }
 quick-xml = { workspace = true }
+serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+serde_json = { workspace = true }

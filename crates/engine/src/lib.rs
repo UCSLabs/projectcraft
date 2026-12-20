@@ -83,7 +83,7 @@ pub struct Session {
     /// change ([`Session::usage`]).
     usage: OnceCell<Result<Usage, ModelError>>,
     /// What the import that made this project converted or dropped ([`Session::import_report`]).
-    import_report: Option<interchange::ImportReport>,
+    import_report: Option<interchange::Report>,
     /// What the last Level All did ([`Session::level_report`]).
     level_report: Option<model::LevelReport>,
     undo: Vec<Project>,

@@ -322,7 +322,7 @@ fn milestone_marks_and_baseline_saved_dates_round_trip_through_our_own_field() {
     let s = model::schedule(&p).unwrap();
     p.set_baseline(&s, 0, None, Some(d(2026, 2, 27))).unwrap();
     p.set_baseline(&s, 3, None, Some(d(2026, 3, 1))).unwrap();
-    let xml = projectcraft_interchange::export(Format::Mspdi, &p, Some(&s)).unwrap();
+    let xml = projectcraft_interchange::export(Format::Mspdi, &p, Some(&s)).unwrap().text;
     assert!(xml.contains("<Alias>ProjectCraft</Alias>"));
     assert!(xml.contains("<Value>milestone=no; baseline=2026-02-27; baseline3=2026-03-01</Value>"));
     let back = mspdi(&xml);
@@ -330,11 +330,11 @@ fn milestone_marks_and_baseline_saved_dates_round_trip_through_our_own_field() {
     assert_eq!(marks, [Some(false), Some(true), None]);
     assert_eq!(back.project.baselines_saved, p.baselines_saved);
     assert!(back.report.lines.iter().all(|l| !l.feature.starts_with("Custom field")), "{:#?}", back.report.lines);
-    assert_eq!(projectcraft_interchange::export(Format::Mspdi, &back.project, Some(&s)).unwrap(), xml, "byte for byte");
+    assert_eq!(projectcraft_interchange::export(Format::Mspdi, &back.project, Some(&s)).unwrap().text, xml, "byte for byte");
 
     // Nothing to carry: no definition, no values.
     let plain = mspdi(&plan(&[(1, "Build", 16, "")])).project;
-    let xml = projectcraft_interchange::export(Format::Mspdi, &plain, None).unwrap();
+    let xml = projectcraft_interchange::export(Format::Mspdi, &plain, None).unwrap().text;
     assert!(!xml.contains("ExtendedAttribute"));
 
     // Another field beside ours is still dropped; ours without its definition is just a field.

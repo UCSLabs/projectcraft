@@ -1,5 +1,5 @@
-//! ProjectCraft interchange: other programs' files in, a new [`Project`] and an [`ImportReport`]
-//! out. Pure functions of bytes; no files, no clock, no UI.
+//! ProjectCraft interchange: other programs' files in, a new [`Project`] and a [`Report`] out;
+//! the project out as a file, with a [`Report`] of what the file can't hold. Pure functions of bytes; no files, no clock, no UI.
 //!
 //! Microsoft Project XML (MSPDI, Project's "Save as XML") is read from Microsoft's published
 //! schema documentation (<https://learn.microsoft.com/office-project/xml-data-interchange/>). A CSV
@@ -39,8 +39,9 @@ pub const MAX_IMPORT_BYTES: usize = 100 * 1024 * 1024;
 /// Deepest element nesting read. MSPDI itself goes about eight deep.
 pub const MAX_DEPTH: usize = 64;
 
-/// A format ProjectCraft imports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A format ProjectCraft imports. Serialized as its [`Format::code`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Format {
     /// Microsoft Project XML (MSPDI).
     Mspdi,
@@ -96,21 +97,36 @@ pub enum ExportError {
     NotYet(Format),
 }
 
+/// A project as a file's text, and the report of what the file can't hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Export {
+    pub text: String,
+    pub report: Report,
+}
+
+impl Export {
+    // lean: the report is empty until the export checks (M4b.1 XML, M4b.2 CSV) fill it.
+    fn new(format: Format, project: &Project, text: String) -> Export {
+        Export { text, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines: Vec::new() } }
+    }
+}
+
 /// The project as a file in `format`, with `schedule`'s computed dates (Start, Finish, slack)
 /// where there is one. Deterministic: the same project and schedule give the same bytes, with
 /// nothing taken from the clock. A CSV starts with a byte order mark.
-pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<String, ExportError> {
-    match format {
-        Format::Mspdi => Ok(mspdi_export::export(project, schedule)),
-        Format::Csv => Ok(csv_export::export(project, schedule)),
-    }
+pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<Export, ExportError> {
+    let text = match format {
+        Format::Mspdi => mspdi_export::export(project, schedule),
+        Format::Csv => csv_export::export(project, schedule),
+    };
+    Ok(Export::new(format, project, text))
 }
 
 /// The task sheet as a CSV of `columns` after ID and Task Name (a table's: [`Table::columns`]),
 /// with `schedule`'s dates and tracking values where there is one. [`export`] as CSV writes the
 /// Entry table's.
-pub fn export_csv(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> String {
-    csv_export::export_columns(project, schedule, columns)
+pub fn export_csv(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
+    Export::new(Format::Csv, project, csv_export::export_columns(project, schedule, columns))
 }
 
 /// Why a file couldn't be imported at all. Nothing is imported when one of these is returned.
@@ -138,8 +154,9 @@ pub enum ImportError {
     NoTaskName,
 }
 
-/// What happened to one thing in the file that ProjectCraft couldn't take over as it was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// What happened to one thing that couldn't cross between ProjectCraft and the file as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// Imported, changed to something ProjectCraft holds (said how).
     Converted,
@@ -161,10 +178,23 @@ impl Outcome {
             Outcome::DatesDiffer => "Dates differ",
         }
     }
+
+    /// Whether the line is a loss (something the other side won't have), not only a change.
+    pub fn is_loss(self) -> bool {
+        matches!(self, Outcome::Dropped | Outcome::NotYetImported)
+    }
 }
 
-/// One line of the import report: what, where in the file, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Which way a [`Report`] went: a file into a new project, or the project out to a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Import,
+    Export,
+}
+
+/// One line of a report: what, where, and why.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReportLine {
     pub outcome: Outcome,
     /// The feature: "Links", "Calendar exceptions", "Resources".
@@ -175,22 +205,33 @@ pub struct ReportLine {
     pub why: String,
 }
 
-/// The list shown after an import of everything converted, dropped or not yet imported, and of
-/// every task whose dates differ from the file's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportReport {
+/// The import or export report: everything converted, dropped or not yet carried, and every task
+/// whose dates differ, between the project and the file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Report {
+    pub direction: Direction,
     pub format: Format,
-    /// Tasks imported.
+    /// Tasks imported or exported.
     pub tasks: usize,
     pub lines: Vec<ReportLine>,
 }
 
-impl ImportReport {
+impl Report {
+    /// Whether any line is a loss: an export with one asks before it writes.
+    pub fn has_loss(&self) -> bool {
+        self.lines.iter().any(|l| l.outcome.is_loss())
+    }
+
     /// The report as plain text, a line each (for the CLI and the clipboard).
     pub fn text(&self) -> String {
-        let mut out = format!("Imported {} tasks from {}.\n", self.tasks, self.format.name());
+        let (verb, prep, all) = match self.direction {
+            Direction::Import => ("Imported", "from", "Everything in the file was imported."),
+            Direction::Export => ("Exported", "to", "The file holds everything in the project."),
+        };
+        let mut out = format!("{verb} {} tasks {prep} {}.\n", self.tasks, self.format.name());
         if self.lines.is_empty() {
-            out.push_str("Everything in the file was imported.\n");
+            out.push_str(all);
+            out.push('\n');
         }
         for l in &self.lines {
             out.push_str(&format!("{}: {} ({}): {}\n", l.outcome.label(), l.feature, l.place, l.why));
@@ -203,7 +244,7 @@ impl ImportReport {
 #[derive(Debug, Clone)]
 pub struct Import {
     pub project: Project,
-    pub report: ImportReport,
+    pub report: Report,
 }
 
 /// Imports `bytes` as `format` into a new project.

@@ -361,7 +361,7 @@ pub struct App {
     /// The project was imported and hasn't been saved as a `.projectcraft` yet.
     unsaved_import: bool,
     /// The import report, while it shows: the imported file's name and the report.
-    import_report: Option<(String, projectcraft_engine::interchange::ImportReport)>,
+    import_report: Option<(String, projectcraft_engine::interchange::Report)>,
     /// The task sheet's table: view state, not saved and not undone.
     table: tracking::Table,
     /// Task Information, while it is open.

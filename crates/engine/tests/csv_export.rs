@@ -62,7 +62,7 @@ fn sheet(p: &Project, columns: &[Column]) -> String {
             t.duration = 0;
         }
     }
-    interchange::export(Format::Csv, &p, None).unwrap()
+    interchange::export(Format::Csv, &p, None).unwrap().text
 }
 
 /// `p` with each lag too small to show (`+0w`, 7 minutes in weeks) at none: the cell reads back
@@ -114,7 +114,7 @@ fn tracked_sheet(p: &Project, amounts: bool) -> String {
     if amounts {
         columns.extend([PercentComplete, ActualDuration, RemainingDuration].map(SheetColumn::Tracking));
     }
-    interchange::export_csv(p, None, &columns)
+    interchange::export_csv(p, None, &columns).text
 }
 
 /// The first line two files differ on.
@@ -203,7 +203,7 @@ fn dates_come_back_when_nothing_but_links_and_durations_sets_them() {
 fn sheet_with_dates(s: &Session, columns: &[Column]) -> String {
     let mut p = s.project.clone();
     p.columns = Columns::new(columns.iter().copied());
-    interchange::export(Format::Csv, &p, s.schedule.as_ref().ok()).unwrap()
+    interchange::export(Format::Csv, &p, s.schedule.as_ref().ok()).unwrap().text
 }
 
 /// `file.export` with a `table` writes that table's columns; a table is for CSV only.

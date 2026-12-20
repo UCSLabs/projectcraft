@@ -27,7 +27,7 @@ use crate::model::{
 };
 use crate::mspdi_links::{self, FileRow};
 use crate::xml::{self, Visitor};
-use crate::{Format, Import, ImportError, ImportReport, Outcome, ReportLine};
+use crate::{Direction, Format, Import, ImportError, Outcome, Report, ReportLine};
 
 mod fields;
 mod number;
@@ -745,7 +745,7 @@ impl FileProject {
             lines.extend(mspdi_links::date_lines(&p, &rows, &s));
         }
         lines.sort_by_key(|l| l.outcome);
-        Ok(Import { project: p, report: ImportReport { format: Format::Mspdi, tasks: count, lines } })
+        Ok(Import { project: p, report: Report { direction: Direction::Import, format: Format::Mspdi, tasks: count, lines } })
     }
 
     /// The index of the project calendar among the calendars read.
