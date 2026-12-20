@@ -878,7 +878,7 @@ fn assign(
                 note(x);
             }
         }
-        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length });
+        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length, baselines: Vec::new() });
         notes.push(n);
         labels.push((res_index, row));
     }

@@ -5,6 +5,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod assignment;
+mod baseline;
 mod cost;
 mod duration;
 mod level;
@@ -28,6 +29,7 @@ pub use assignment::{
     Assignment, AssignmentWork, MAX_ASSIGNMENTS, MAX_NAMES_TEXT, MAX_QUANTITY, MAX_TASK_ASSIGNMENTS, Units, assignment_work, default_units,
     parse_assignment_units, quantity_text,
 };
+pub use baseline::{AssignmentBaseline, BASELINE_SLOTS, Baseline, check_baselines};
 pub use cost::{Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, assignment_cost, div_half_even};
 pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work};
 pub use level::{DEFAULT_PRIORITY, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority, level};
@@ -246,6 +248,23 @@ pub struct Task {
     /// [`schedule`]. A file without one has none.
     #[serde(default, skip_serializing_if = "is_no_cost")]
     pub leveling_delay: i64,
+    /// The Milestone mark, as Microsoft Project's Milestone field: `Some(true)` shows a task with
+    /// duration as a milestone, `Some(false)` one without as a task; unset, a task is a milestone
+    /// when its duration is 0. Only how it is shown: it schedules as the task it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<bool>,
+    /// When it really started, as typed (Microsoft Project's Actual Start). A file without one has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_start: Option<Moment>,
+    /// When it really finished (Actual Finish): the task is complete. Never without an actual start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_finish: Option<Moment>,
+    /// Working minutes done (Actual Duration); the rest of the duration is still to do.
+    #[serde(default, skip_serializing_if = "is_no_cost")]
+    pub actual_duration: i64,
+    /// Its saved baselines, by slot, at most one per slot ([`Baseline`]). A file without them has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baselines: Vec<Baseline>,
 }
 
 fn default_priority() -> u32 {
@@ -577,6 +596,10 @@ pub struct Project {
     /// never read from the clock. A file without one has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_date: Option<Date>,
+    /// When each baseline slot was last saved, as the caller's clock gave it (the project never
+    /// reads the clock). A slot saved without a date, or not saved, has none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub baselines_saved: BTreeMap<u8, Date>,
 }
 
 fn is_first_id(n: &u32) -> bool {
@@ -598,6 +621,7 @@ impl Project {
             currency: Currency::default(),
             columns: Columns::default(),
             status_date: None,
+            baselines_saved: BTreeMap::new(),
         }
     }
 

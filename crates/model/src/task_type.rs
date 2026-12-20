@@ -365,7 +365,7 @@ impl Project {
     pub(crate) fn crew(&self, task: TaskId) -> Result<Crew, ModelError> {
         let t = self.task(task)?;
         let summary = self.is_summary(task);
-        let (slots, list) = self.assignments.iter().enumerate().filter(|(_, a)| a.task == task).map(|(i, a)| (i, *a)).unzip();
+        let (slots, list) = self.assignments.iter().enumerate().filter(|(_, a)| a.task == task).map(|(i, a)| (i, a.clone())).unzip();
         Ok(Crew {
             task,
             ty: if summary { TaskType::FixedDuration } else { t.task_type },

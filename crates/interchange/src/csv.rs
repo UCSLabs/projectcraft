@@ -748,6 +748,11 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
             effort_driven: effort_driven || task_type == model::TaskType::FixedWork,
             priority,
             leveling_delay,
+            milestone: None,
+            actual_start: None,
+            actual_finish: None,
+            actual_duration: 0,
+            baselines: Vec::new(),
         });
         notes.push(n);
     }

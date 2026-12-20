@@ -132,7 +132,7 @@ impl AssignForm {
 /// A resource's default units, as the empty units field's hint: `100%`, `1 boxes`, `£0.00`.
 fn default_hint(project: &Project, id: ResourceId) -> String {
     let Ok(r) = project.resource(id) else { return String::new() };
-    let a = Assignment { task: TaskId(0), resource: id, units: default_units(r.kind, r.max_units), work: 0, duration: 0 };
+    let a = Assignment { task: TaskId(0), resource: id, units: default_units(r.kind, r.max_units), work: 0, duration: 0, baselines: Vec::new() };
     project.units_text_full(&a)
 }
 
@@ -173,7 +173,7 @@ impl App {
         let t = Tokens::get(ctx);
         let mut command: Option<(&'static str, Value)> = None;
         let mut close = false;
-        let assigned: Vec<Assignment> = p.assignments_of(form.task).copied().collect();
+        let assigned: Vec<Assignment> = p.assignments_of(form.task).cloned().collect();
         // The focused task's resources first, then those other selected tasks have, then the rest.
         let held: BTreeMap<ResourceId, usize> = p.resources.iter().map(|r| (r.id, held_by(&p, &form.tasks, r.id))).collect();
         let count_of = |id: ResourceId| held.get(&id).copied().unwrap_or(0);

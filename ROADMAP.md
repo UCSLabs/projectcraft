@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (egui 0.37; craft-libs code brought in-house) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (M3 baselines: `baseline.set`, `baseline.clear`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -146,6 +146,7 @@ Import gaps, until later work closes them (each is a line in the import report):
 | 2026-10-17 | Fix: a task or milestone with no slack never shows a late start before its start when a resource works outside the project calendar's time. Slack counts on the project calendar, so a late start earlier only by time outside it (a Saturday morning one resource works) is no slack: the late start is then the start, and the late finish never before the finish; before, a summary over a milestone could show a Friday late start beside a Monday start, and a task on that resource's calendar a Saturday one. Plans on the project calendar alone schedule as before. Found by the resource-calendar property test; worked-example regression tests, the shrunk case kept (#124) |
 | 2026-11-23 | M3: status date, first part: `project.setStatusDate` sets the date progress is reported as of, or clears it with no `date` (one undo step; it moves no task, and the project never reads the clock for it). Saved in the project file, which goes to format 3 so a build that reads only format 2 refuses a file with tracking data instead of dropping it on save; format 2 files open unchanged with no status date, and a file newer than 3 is still refused. Worked examples and a hostile-params baseline. The Gantt status-date line, Microsoft Project XML `StatusDate` and the Entry / Tracking / Variance tables follow (#125) |
 | 2026-12-20 | R10: egui and eframe 0.37 (as MailCraft and Veil), with the dependencies updated. The atomic save and the macOS quit and app menu now live in this repository (`crates/engine/src/atomic.rs`, `apps/projectcraft/src/quit.rs`), adapted from craft-libs, so there are no git dependencies. The timescale picker and the working-day picker gained accessible names |
+| 2026-12-20 | M3: baselines, first part: `baseline.set` saves the schedule's start, finish, duration, work and cost of every task, and start, finish, work and cost of every assignment, into one of eleven slots (Baseline, Baseline1–Baseline10), for the whole project or the selected tasks, with the date it was saved if given; baselining selected tasks recalculates the summaries above them from their subtasks. `baseline.clear` clears a slot for the whole project or the selected tasks. A baseline is a copy and never changes when the schedule does; a task added later has none. Each is one undo step; overwriting a slot in use and clearing are destructive changes, so an agent needs the owner's confirmation. The project file also carries each task's Milestone mark and actual start, finish and duration, ready for progress entry; all of it is checked on open. Worked examples and hostile-params baselines. Dialogs, the Variance columns and Microsoft Project XML and CSV follow (#126) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -196,3 +197,4 @@ Import gaps, until later work closes them (each is a line in the import report):
 | 2026-10-17 | minor | Fix: resource-calendar late start before start (#124) |
 | 2026-11-23 | minor | M3: status date and file format 3 (part of #125) |
 | 2026-12-20 | minor | R10: egui 0.37, atomic save and macOS quit in-house, no git dependencies |
+| 2026-12-20 | minor | M3: baselines, milestone mark and actual fields in the model and commands (part of #126) |

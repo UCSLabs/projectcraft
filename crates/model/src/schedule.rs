@@ -103,7 +103,8 @@ use crate::{Constraint, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Projec
 
 /// A point in time on the calendar: a date and a minute of that day (0 is midnight, 1440 the
 /// midnight after). A task starts at the start of a working minute and finishes at the end of one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Saved as `{"date": "2026-01-05", "minute": 480}` where the file holds one (baselines, actuals).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Moment {
     pub date: Date,
     pub minute: u16,

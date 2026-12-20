@@ -39,13 +39,16 @@ pub enum CmdError {
 }
 
 /// What a command does to the world, so callers (MCP, `--read-only`, confirmations) can gate it.
+/// A command's [`CommandSpec::effect`] is the most it can do; [`Session::effect`] says what it
+/// does with given params (setting a baseline is destructive only over a slot already in use).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     /// Looks only.
     Read,
     /// Changes the open project; undoable.
     Edit,
-    /// Removes the owner's work (deleting tasks); undoable, but needs confirmation from agents.
+    /// Removes the owner's work (deleting tasks, overwriting or clearing a baseline); undoable,
+    /// but needs confirmation from agents.
     Destructive,
     /// Touches files outside the open project.
     File,
@@ -153,6 +156,20 @@ impl Session {
             _ => {}
         }
         self.apply(id, |p| (spec.run)(p, params))
+    }
+
+    /// What command `id` would do to this project with `params`: its registry effect, except
+    /// that setting a baseline into a slot none of its tasks holds yet is an ordinary edit.
+    /// `None` for an unknown command.
+    pub fn effect(&self, id: &str, params: &Value) -> Option<Effect> {
+        let spec = COMMANDS.iter().find(|c| c.id == id)?;
+        if id == "baseline.set"
+            && let (Ok(slot), Ok(tasks)) = (baseline_slot(params), scope_param(params))
+            && !self.project.baseline_used(slot, tasks.as_deref())
+        {
+            return Some(Effect::Edit);
+        }
+        Some(spec.effect)
     }
 
     /// What the last Level All did ([`model::LevelReport`]), until the next one.
@@ -328,18 +345,49 @@ fn int_param(v: &Value, k: &str) -> Result<i64, CmdError> {
 
 /// The `ids` param: a list of Unique IDs.
 fn ids_param(v: &Value) -> Result<Vec<TaskId>, CmdError> {
-    let list = v.get("ids").and_then(Value::as_array).ok_or_else(|| CmdError::Params("`ids` (a list of Unique IDs) is required".into()))?;
+    ids_at(v, "ids")
+}
+
+/// Param `k`: a list of task Unique IDs.
+fn ids_at(v: &Value, k: &str) -> Result<Vec<TaskId>, CmdError> {
+    let list = v.get(k).and_then(Value::as_array).ok_or_else(|| CmdError::Params(format!("`{k}` (a list of Unique IDs) is required")))?;
     if list.len() > model::MAX_TASKS {
-        return Err(CmdError::Params(format!("`ids` lists more than {} tasks", model::MAX_TASKS)));
+        return Err(CmdError::Params(format!("`{k}` lists more than {} tasks", model::MAX_TASKS)));
     }
     list.iter()
         .map(|n| {
             n.as_u64()
                 .and_then(|n| u32::try_from(n).ok())
                 .map(TaskId)
-                .ok_or_else(|| CmdError::Params("`ids` must be Unique IDs (whole numbers)".into()))
+                .ok_or_else(|| CmdError::Params(format!("`{k}` must be Unique IDs (whole numbers)")))
         })
         .collect()
+}
+
+/// The `tasks` param of a `baseline.*` command: the selected tasks, or `None` for the whole project.
+fn scope_param(v: &Value) -> Result<Option<Vec<TaskId>>, CmdError> {
+    match v.get("tasks") {
+        None => Ok(None),
+        Some(_) => ids_at(v, "tasks").map(Some),
+    }
+}
+
+/// The `slot` param of a `baseline.*` command.
+fn baseline_slot(v: &Value) -> Result<u8, CmdError> {
+    let n = int_param(v, "slot")?;
+    u8::try_from(n).ok().filter(|s| *s < model::BASELINE_SLOTS).ok_or_else(|| CmdError::Params("`slot` must be 0 to 10".into()))
+}
+
+/// The params of a `baseline.*` command, with these other properties.
+fn baseline_schema(what: &str, more: Value) -> Value {
+    let mut props = json!({
+        "slot": {"type": "integer", "minimum": 0, "maximum": model::BASELINE_SLOTS - 1, "description": "0 is Baseline, 1 to 10 Baseline1 to Baseline10"},
+        "tasks": ids_for(&format!("the selected tasks; absent, the whole project. {what}")),
+    });
+    if let (Some(props), Some(more)) = (props.as_object_mut(), more.as_object()) {
+        props.extend(more.clone());
+    }
+    object(props, &["slot"])
 }
 
 fn ids() -> Value {
@@ -1281,6 +1329,38 @@ const COMMANDS: &[CommandSpec] = &[
             Ok(())
         },
     },
+    CommandSpec {
+        id: "baseline.set",
+        label: "Set Baseline",
+        // Destructive over a slot in use: [`Session::effect`].
+        effect: Effect::Destructive,
+        schema: || {
+            baseline_schema(
+                "Each task's and assignment's scheduled start, finish, duration, work and cost are copied into the slot, replacing what it held for them; the summaries above selected tasks are recalculated from their subtasks. Never recomputed later",
+                json!({"saved": {"type": "string", "format": "date", "description": "YYYY-MM-DD, when the baseline was saved, shown beside the slot (the project never reads the clock); absent, none is recorded"}}),
+            )
+        },
+        run: |p, v| {
+            let (slot, tasks) = (baseline_slot(v)?, scope_param(v)?);
+            let saved = match v.get("saved") {
+                Some(_) => Some(date_param(v, "saved")?),
+                None => None,
+            };
+            let schedule = model::schedule(p)?;
+            p.set_baseline(&schedule, slot, tasks.as_deref(), saved)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "baseline.clear",
+        label: "Clear Baseline",
+        effect: Effect::Destructive,
+        schema: || baseline_schema("Their assignments' baselines go with them; summaries are not recalculated", json!({})),
+        run: |p, v| {
+            p.clear_baseline(baseline_slot(v)?, scope_param(v)?.as_deref())?;
+            Ok(())
+        },
+    },
     // Undo, redo, import and export are handled by `Session::run`; they're here for their metadata.
     CommandSpec { id: "edit.undo", label: "Undo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
     CommandSpec { id: "edit.redo", label: "Redo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
@@ -1800,6 +1880,8 @@ mod tests {
             ],
             "project.setStart" => vec![json!({"date": "2026-11-09"})],
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
+            "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
+            "baseline.clear" => vec![json!({"slot": 0}), json!({"slot": 0, "tasks": [2, 3]})],
             "task.setPredecessors" => vec![json!({"id": 5, "text": "1FS+2d, 2SS-4h"})],
             "task.indent" => vec![json!({"ids": [5]})],
             "task.outdent" => vec![json!({"ids": [3]})],
@@ -1848,7 +1930,8 @@ mod tests {
     /// The sample with what some commands need to succeed: task 3 indented under task 2 (to
     /// outdent), a project holiday on Thursday 5 November and a day's leave for Priya Shah on
     /// Wednesday 4 November (to remove), Priya working Monday mornings only (to follow the
-    /// project calendar again), and a levelling delay on task 4 (to clear).
+    /// project calendar again), a levelling delay on task 4 (to clear), and a baseline in slot 0
+    /// (to clear and overwrite).
     fn hostile_base() -> Session {
         let mut s = sample();
         for (id, params) in [
@@ -1857,6 +1940,7 @@ mod tests {
             ("calendar.addException", json!({"date": "2026-11-04", "resource": 1})),
             ("calendar.setWorkingTimes", json!({"weekday": "Mon", "times": ["8:00-12:00"], "resource": 1})),
             ("task.setLevelingDelay", json!({"id": 4, "delay": "4h"})),
+            ("baseline.set", json!({"slot": 0})),
         ] {
             assert!(s.run(id, &params).is_ok(), "{id} {params}");
         }

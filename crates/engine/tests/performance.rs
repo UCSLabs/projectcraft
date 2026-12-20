@@ -447,7 +447,7 @@ fn hostile_staffed() -> Project {
     let leaves: Vec<(TaskId, i64)> = p.tasks.iter().filter(|t| t.outline_level == deepest).map(|t| (t.id, t.duration)).collect();
     for (t, d) in leaves {
         for r in &people {
-            p.assignments.push(Assignment { task: t, resource: *r, units: Units::Work(10_000), work: d, duration: d });
+            p.assignments.push(Assignment { task: t, resource: *r, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new() });
         }
     }
     p
@@ -472,7 +472,7 @@ fn staffed_to_the_cap() -> Project {
     let tasks: Vec<TaskId> = p.tasks.iter().map(|t| t.id).collect();
     for t in tasks {
         for r in &people {
-            p.assignments.push(Assignment { task: t, resource: *r, units: Units::Work(10_000), work: DAY, duration: DAY });
+            p.assignments.push(Assignment { task: t, resource: *r, units: Units::Work(10_000), work: DAY, duration: DAY, baselines: Vec::new() });
         }
     }
     p
@@ -585,7 +585,7 @@ fn crowded() -> Project {
     for (k, t) in tasks.iter().enumerate() {
         for j in 0..4 {
             let resource = people[(k * 4 + j) % people.len()];
-            p.assignments.push(Assignment { task: *t, resource, units: Units::Work(10_000), work: DAY, duration: DAY });
+            p.assignments.push(Assignment { task: *t, resource, units: Units::Work(10_000), work: DAY, duration: DAY, baselines: Vec::new() });
         }
     }
     p

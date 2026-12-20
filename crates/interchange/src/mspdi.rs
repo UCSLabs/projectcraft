@@ -1144,6 +1144,11 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             effort_driven: false,
             priority: model::DEFAULT_PRIORITY,
             leveling_delay: 0,
+            milestone: None,
+            actual_start: None,
+            actual_finish: None,
+            actual_duration: 0,
+            baselines: Vec::new(),
         };
         if let Some(text) = t.priority.as_deref() {
             match int(text).map(|p| p.clamp(0, i64::from(model::MAX_PRIORITY))) {
