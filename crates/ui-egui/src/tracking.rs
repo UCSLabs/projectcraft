@@ -562,7 +562,6 @@ impl App {
                 let picker = egui_extras::DatePickerButton::new(&mut form.date)
                     .id_salt("status_date_picker")
                     .calendar_week(false)
-                    .show_icon(false)
                     .highlight_weekends(false)
                     .format("%Y-%m-%d");
                 ui.add(picker).labelled_by(label.id);
