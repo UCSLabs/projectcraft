@@ -472,6 +472,8 @@ mod tests {
         assert_eq!(fs.renames.get(), 3);
     }
 
+    /// Unix only: Windows files keep no mode, so there is nothing to carry over.
+    #[cfg(unix)]
     #[test]
     fn failing_to_keep_permissions_fails_the_save() {
         let d = TempDir::new("perms");
