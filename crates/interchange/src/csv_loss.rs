@@ -11,9 +11,9 @@
 //! tasks whose value comes back the same (Baseline Finish holds no time, a currency symbol the
 //! import doesn't know makes amounts unreadable, Start is empty without a schedule).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::model::{Calendar, Column, Options, Outline, Project, Resource, Task, TaskType};
+use crate::model::{Calendar, Column, Options, Outline, Project, Resource, Task, TaskId, TaskType};
 use crate::mspdi::{named_list, rows_named};
 use crate::table::{SheetColumn, TrackingColumn};
 use crate::{Outcome, ReportLine};
@@ -23,6 +23,7 @@ use crate::{Outcome, ReportLine};
 pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project>) -> Vec<ReportLine> {
     let back = back.filter(|b| b.tasks.len() == p.tasks.len());
     let same = |r: usize, f: &dyn Fn(&Task) -> bool| back.and_then(|b| b.tasks.get(r)).is_some_and(f);
+    let (here, there) = (Side::of(p), back.map(Side::of));
     let has = |c: Column| columns.contains(&SheetColumn::Entry(c));
     let has_t = |c: TrackingColumn| columns.contains(&SheetColumn::Tracking(c));
     let outline = Outline::of(p);
@@ -37,7 +38,7 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
 
     type Holds<'a> = Box<dyn Fn(usize, &Task) -> bool + 'a>;
     let tasks: [(&str, bool, Holds, &str); 12] = [
-        ("Durations", durations, Box::new(|r, t| leaf(r) && t.duration != day), "no Duration column; the tasks import as 1 day"),
+        ("Durations", durations, Box::new(|r, t| leaf(r) && (durations || t.duration != day)), "no Duration column; the tasks import as 1 day"),
         ("Links", has(Column::Predecessors), Box::new(|_, t| !t.preds.is_empty()), "no Predecessors column; the tasks import unlinked"),
         (
             "Assignments",
@@ -77,23 +78,27 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     ];
     let mut lines = Vec::new();
     // What each written column carries, to compare with what comes back.
-    let part: [fn(&Task) -> String; 12] = [
-        |t| t.duration.to_string(),
-        |t| format!("{:?}", t.preds),
-        |_| String::new(),
-        |_| String::new(),
-        |t| format!("{:?}", t.deadline),
-        |t| t.fixed_cost.to_string(),
-        |t| format!("{:?}", t.task_type),
-        |t| t.effort_driven.to_string(),
-        |t| t.priority.to_string(),
-        |t| t.leveling_delay.to_string(),
-        |t| format!("{:?}", (t.actual_start, t.actual_finish, t.actual_duration)),
-        |t| format!("{:?}", t.milestone),
+    let part: [fn(&Side, &Task) -> String; 12] = [
+        |_, t| t.duration.to_string(),
+        |s, t| format!("{:?}", t.preds.iter().map(|l| (s.rows.get(&l.pred), l.kind, l.lag)).collect::<Vec<_>>()),
+        |s, t| format!("{:?}", s.assigned.get(&t.id)),
+        |_, _| String::new(),
+        |_, t| format!("{:?}", t.deadline),
+        |_, t| t.fixed_cost.to_string(),
+        |_, t| format!("{:?}", t.task_type),
+        |_, t| t.effort_driven.to_string(),
+        |_, t| t.priority.to_string(),
+        |_, t| t.leveling_delay.to_string(),
+        |_, t| format!("{:?}", (t.actual_start, t.actual_finish, t.actual_duration)),
+        |_, t| format!("{:?}", t.milestone),
     ];
+    let kept = |r: usize, part: fn(&Side, &Task) -> String, t: &Task| there.as_ref().is_some_and(|th| same(r, &|b| part(th, b) == part(&here, t)));
+    let renamed: Vec<usize> = (0..p.tasks.len()).filter(|r| !same(*r, &|b| p.tasks.get(*r).is_some_and(|t| t.name == b.name))).collect();
+    if !renamed.is_empty() {
+        lines.push(line("Task names", &rows_named(&p.tasks, &renamed), "the CSV import reads them otherwise (a line break as a space)"));
+    }
     for ((feature, carried, holds, why), part) in tasks.into_iter().zip(part) {
-        let rows: Vec<usize> =
-            p.tasks.iter().enumerate().filter(|(r, t)| holds(*r, t) && !(carried && same(*r, &|b| part(b) == part(t)))).map(|(r, _)| r).collect();
+        let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(r, t)| holds(*r, t) && !(carried && kept(*r, part, t))).map(|(r, _)| r).collect();
         if !rows.is_empty() {
             let why = if carried { "the CSV doesn't carry it exactly: it imports otherwise" } else { why };
             lines.push(line(feature, &rows_named(&p.tasks, &rows), why));
@@ -158,6 +163,25 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
         }
     }
     lines
+}
+
+/// One side of the round trip, indexed so the comparison stays linear: each task's row, and
+/// each task's assignments as a CSV writes them (resource name and type, units).
+struct Side {
+    rows: HashMap<TaskId, usize>,
+    assigned: HashMap<TaskId, Vec<String>>,
+}
+
+impl Side {
+    fn of(p: &Project) -> Side {
+        let resources: HashMap<_, _> = p.resources.iter().map(|r| (r.id, (r.name.as_str(), r.kind))).collect();
+        let mut assigned: HashMap<TaskId, Vec<String>> = HashMap::new();
+        for a in &p.assignments {
+            assigned.entry(a.task).or_default().push(format!("{:?}", (resources.get(&a.resource), a.units)));
+        }
+        assigned.values_mut().for_each(|v| v.sort_unstable());
+        Side { rows: p.tasks.iter().enumerate().map(|(r, t)| (t.id, r)).collect(), assigned }
+    }
 }
 
 /// The resource as the CSV import makes it from its name and type alone.

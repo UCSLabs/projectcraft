@@ -77,11 +77,13 @@ fn lines_name_the_tasks_and_are_losses() {
 
 /// A column that is written doesn't always carry its field: Baseline Finish holds a date and no
 /// time, an unknown currency symbol makes a cost unreadable, Start is empty without a schedule,
-/// and Actual and Remaining Duration rebuild a duration. Each line is there exactly when the
-/// import lost it, with and without a schedule.
+/// Actual and Remaining Duration rebuild a duration, a cost resource named alone imports as a work
+/// one, and a line break in a name becomes a space. Links and assignments that come back under
+/// new IDs are kept. Each line is there exactly when the import lost it, with and without a
+/// schedule.
 #[test]
 fn written_columns_report_what_they_do_not_carry_exactly() {
-    use projectcraft_interchange::model::{self, Baseline, Currency, Moment, Outline};
+    use projectcraft_interchange::model::{self, Baseline, Currency, Moment, Outline, ResourceType, TaskId, Units};
     let (_, mut p) = fixtures().remove(3);
     let leaf = p.tasks.len() - 1;
     let day = Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 8 * 60 };
@@ -89,6 +91,16 @@ fn written_columns_report_what_they_do_not_carry_exactly() {
     p.tasks[leaf].baselines = vec![Baseline { slot: 0, start: day, finish: noon, duration: 240, work: 0, cost: 0 }];
     p.tasks[leaf].fixed_cost = 1250;
     p.currency = Currency::new("USD", Some("US$"), None).unwrap();
+    p.tasks[leaf].name = "Clear\nup".into();
+    let fee = p.add_resource(Some("Skip hire"), ResourceType::Cost, None).unwrap();
+    p.assign(p.tasks[leaf].id, fee, Some(Units::Cost(0))).unwrap();
+    // IDs no longer match rows, as after a task is deleted: the CSV links by row.
+    let moved = |id: TaskId| TaskId(id.0 + 100);
+    for t in &mut p.tasks {
+        t.id = moved(t.id);
+        t.preds.iter_mut().for_each(|l| l.pred = moved(l.pred));
+    }
+    p.assignments.iter_mut().for_each(|a| a.task = moved(a.task));
     let s = model::schedule(&p).unwrap();
     let outline = Outline::of(&p);
     for schedule in [None, Some(&s)] {
@@ -96,7 +108,14 @@ fn written_columns_report_what_they_do_not_carry_exactly() {
             let e = export_csv(&p, schedule, &table.columns(&p));
             let back = import(Format::Csv, e.text.as_bytes()).unwrap().project;
             let pairs = || p.tasks.iter().zip(&back.tasks).enumerate();
+            let rows = |q: &model::Project, t: &model::Task| t.preds.iter().map(|l| (q.row_of(l.pred), l.kind, l.lag)).collect::<Vec<_>>();
+            let used = |q: &model::Project, t: &model::Task| {
+                q.assignments.iter().filter(|a| a.task == t.id).map(|a| (q.resource(a.resource).map(|r| r.kind), a.units)).collect::<Vec<_>>()
+            };
             let lost = [
+                ("Task names", pairs().any(|(_, (a, b))| a.name != b.name)),
+                ("Links", pairs().any(|(_, (a, b))| rows(&p, a) != rows(&back, b))),
+                ("Assignments", pairs().any(|(_, (a, b))| used(&p, a) != used(&back, b))),
                 ("Durations", pairs().any(|(r, (a, b))| !outline.is_summary(r) && a.duration != b.duration)),
                 ("Baselines", pairs().any(|(_, (a, b))| a.baselines != b.baselines)),
                 ("Fixed cost", pairs().any(|(_, (a, b))| a.fixed_cost != b.fixed_cost)),
