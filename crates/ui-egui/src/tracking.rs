@@ -8,7 +8,7 @@ use projectcraft_engine::model::{Columns, DurationUnit, Moment, Project, Schedul
 use serde_json::json;
 
 use crate::theme::Tokens;
-use crate::{App, Field, shown_fields, typed_yes_no};
+use crate::{App, Field, i18n, shown_fields, typed_yes_no};
 
 /// The task sheet's table, as Microsoft Project's View › Tables: view state, not saved.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -250,6 +250,265 @@ impl App {
         }
         if !(close || modal.should_close()) {
             self.info = Some(form);
+        }
+    }
+}
+
+/// Set Baseline or Clear Baseline's own state: the slot, whether only the selected tasks, and
+/// (Set Baseline) whether the owner is being asked before a used slot is overwritten.
+pub(crate) struct BaselineForm {
+    pub clear: bool,
+    pub slot: u8,
+    pub selected: bool,
+    pub confirm: bool,
+}
+
+/// Update Project's own state: whether only the selected tasks.
+pub(crate) struct UpdateForm {
+    pub selected: bool,
+}
+
+/// The Status Date dialog's own state: the date as typed.
+pub(crate) struct StatusForm {
+    pub date: String,
+}
+
+/// A baseline slot's name: Baseline, Baseline 1 … Baseline 10.
+fn slot_name(slot: u8) -> String {
+    if slot == 0 { tl!("Baseline").to_owned() } else { i18n::fmt(tl!("Baseline {n}"), &[("n", &slot.to_string())]) }
+}
+
+/// A slot as the picker lists it: its name and when it was saved, or that it is empty.
+fn slot_text(p: &Project, slot: u8) -> String {
+    let name = slot_name(slot);
+    match p.baselines_saved.get(&slot) {
+        Some(d) => i18n::fmt(tl!("{name} (last saved {date})"), &[("name", &name), ("date", &d.to_string())]),
+        None if p.baseline_used(slot, None) => i18n::fmt(tl!("{name} (saved)"), &[("name", &name)]),
+        None => i18n::fmt(tl!("{name} (not set)"), &[("name", &name)]),
+    }
+}
+
+/// "Entire project" or "Selected tasks", the second only with a selection.
+fn scope_radios(ui: &mut egui::Ui, selected: &mut bool, any: bool) {
+    if ui.radio(!*selected, tl!("Entire project")).clicked() {
+        *selected = false;
+    }
+    if ui.add_enabled(any, egui::RadioButton::new(*selected, tl!("Selected tasks"))).clicked() {
+        *selected = true;
+    }
+}
+
+impl App {
+    /// The selected rows' Unique IDs for a `tasks` param, when the scope is the selected tasks.
+    fn scope(&self, selected: bool) -> Option<Vec<TaskId>> {
+        selected.then(|| self.sel.ids(&self.order()))
+    }
+
+    /// Opens Set Baseline (`clear` false) or Clear Baseline on Baseline, for the whole project.
+    pub fn open_baseline(&mut self, clear: bool) {
+        self.commit_editing();
+        self.baseline = Some(BaselineForm { clear, slot: 0, selected: false, confirm: false });
+        self.status.clear();
+    }
+
+    /// Opens Update Project, for the whole project.
+    pub fn open_update_project(&mut self) {
+        self.commit_editing();
+        self.update = Some(UpdateForm { selected: false });
+        self.status.clear();
+    }
+
+    /// Opens Status Date on the project's status date, or today (the shell's clock) without one.
+    pub fn open_status_date(&mut self) {
+        self.commit_editing();
+        let date = self.session.project.status_date.or(self.today).unwrap_or(self.session.project.start);
+        self.status_date = Some(StatusForm { date: date.to_string() });
+        self.status.clear();
+    }
+
+    fn commit_editing(&mut self) {
+        if let Some((id, field, text)) = self.editing.take() {
+            self.commit(id, field, text);
+        }
+    }
+
+    /// Set Baseline: a slot (each listed with when it was saved), the whole project or the
+    /// selected tasks; `baseline.set` with today as when it was saved. A slot already holding a
+    /// baseline for those tasks asks first. Clear Baseline: the same choices, `baseline.clear`.
+    pub(crate) fn baseline_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.baseline.take() else { return };
+        let t = Tokens::get(ctx);
+        let any = self.sel.cursor.is_some();
+        form.selected &= any;
+        let (mut ok, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("baseline")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            let p = &self.session.project;
+            if form.confirm {
+                ui.heading(tl!("Set Baseline"));
+                let msg = i18n::fmt(tl!("{slot} is already saved. Overwrite it with the current schedule?"), &[("slot", &slot_name(form.slot))]);
+                ui.label(msg);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ok = ui.button(tl!("Overwrite")).clicked();
+                    cancel = ui.button(tl!("Cancel")).clicked();
+                });
+                return;
+            }
+            ui.heading(if form.clear { tl!("Clear Baseline") } else { tl!("Set Baseline") });
+            ui.add_space(4.0);
+            let combo = egui::ComboBox::from_id_salt("baseline_slot").selected_text(slot_text(p, form.slot)).width(300.0).show_ui(ui, |ui| {
+                for slot in 0..projectcraft_engine::model::BASELINE_SLOTS {
+                    ui.selectable_value(&mut form.slot, slot, slot_text(p, slot));
+                }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, tl!("Baseline slot")));
+            ui.add_space(4.0);
+            ui.label(if form.clear { tl!("Clear for") } else { tl!("Save for") });
+            scope_radios(ui, &mut form.selected, any);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            let tasks = self.scope(form.selected);
+            let ids: Option<Vec<u32>> = tasks.as_ref().map(|v| v.iter().map(|t| t.0).collect());
+            let mut params = json!({"slot": form.slot});
+            if let Some(ids) = ids {
+                params["tasks"] = json!(ids);
+            }
+            let ran = if form.clear {
+                self.run("baseline.clear", params)
+            } else if !form.confirm && self.session.project.baseline_used(form.slot, tasks.as_deref()) {
+                form.confirm = true;
+                false
+            } else {
+                if let Some(today) = self.today {
+                    params["saved"] = json!(today.to_string());
+                }
+                form.confirm = false;
+                self.run("baseline.set", params)
+            };
+            if ran {
+                return;
+            }
+        }
+        self.baseline = Some(form);
+    }
+
+    /// Update Project: shows the status date and runs `project.update` for the whole project or
+    /// the selected tasks. Without a status date it says to set one, and offers Status Date….
+    pub(crate) fn update_project_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.update.take() else { return };
+        let t = Tokens::get(ctx);
+        let any = self.sel.cursor.is_some();
+        form.selected &= any;
+        let status = self.session.project.status_date;
+        let (mut ok, mut cancel, mut set_date) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::unique("update_project")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.heading(tl!("Update Project"));
+            ui.add_space(4.0);
+            match status {
+                Some(d) => {
+                    ui.label(i18n::fmt(tl!("Update work as complete through {date}, the status date."), &[("date", &d.to_string())]));
+                    ui.label(RichText::new(tl!("Progress already entered is never lowered.")).color(t.text_dim));
+                    ui.add_space(4.0);
+                    scope_radios(ui, &mut form.selected, any);
+                }
+                None => {
+                    ui.label(tl!("There is no status date to update the project to. Set one first."));
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if status.is_some() {
+                    ok = ui.button(tl!("OK")).clicked();
+                } else {
+                    set_date = ui.button(tl!("Status Date…")).clicked();
+                }
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if set_date {
+            self.open_status_date();
+            return;
+        }
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            let mut params = json!({});
+            if let Some(ids) = self.scope(form.selected) {
+                params["tasks"] = json!(ids.iter().map(|t| t.0).collect::<Vec<_>>());
+            }
+            if self.run("project.update", params) {
+                return;
+            }
+        }
+        self.update = Some(form);
+    }
+
+    /// Status Date: the date progress is reported as of, typed (it starts at the status date, or
+    /// today); OK runs `project.setStatusDate`, No Status Date clears it.
+    pub(crate) fn status_date_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.status_date.take() else { return };
+        let t = Tokens::get(ctx);
+        let today = self.today;
+        let (mut ok, mut none, mut cancel) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::unique("status_date")).show(ctx, |ui| {
+            ui.set_width(300.0);
+            ui.heading(tl!("Status Date"));
+            ui.label(RichText::new(tl!("The date progress is reported as of; saved with the project")).color(t.text_dim));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let label = ui.label(tl!("Status date"));
+                ui.add(egui::TextEdit::singleline(&mut form.date).hint_text(tl!("YYYY-MM-DD")).desired_width(110.0)).labelled_by(label.id);
+                if let Some(d) = today
+                    && ui.button(tl!("Today")).clicked()
+                {
+                    form.date = d.to_string();
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                none = ui.button(tl!("No Status Date")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            return;
+        }
+        let ran = if none {
+            self.run("project.setStatusDate", json!({}))
+        } else if ok {
+            match form.date.trim().parse::<projectcraft_engine::time::Date>() {
+                Ok(d) => self.run("project.setStatusDate", json!({"date": d.to_string()})),
+                Err(_) => {
+                    self.status = tl!("Type the date as YYYY-MM-DD.").to_owned();
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if !ran {
+            self.status_date = Some(form);
         }
     }
 }

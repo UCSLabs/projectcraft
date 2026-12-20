@@ -11,7 +11,7 @@
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::model::{
-    Column, Columns, MAX_WORKING_TIMES, Outline, Project, ResourceId, ResourceType, Schedule, SheetText, TaskId, TaskType, WorkingTime,
+    Column, Columns, MAX_WORKING_TIMES, Moment, Outline, Project, ResourceId, ResourceType, Schedule, SheetText, TaskId, TaskType, WorkingTime,
     check_working_times, clock, parse_clock,
 };
 use projectcraft_engine::{Session, WEEKDAYS, time::Date};
@@ -233,9 +233,18 @@ pub enum View {
     /// The task sheet with its bars.
     #[default]
     GanttChart,
+    /// The task sheet with each bar over its Baseline, progress filled in.
+    TrackingGantt,
     ResourceSheet,
     /// Resources with their assignments and their work on the timescale.
     ResourceUsage,
+}
+
+impl View {
+    /// The Gantt Chart or the Tracking Gantt: the task sheet with its bars.
+    pub fn is_gantt(self) -> bool {
+        matches!(self, View::GanttChart | View::TrackingGantt)
+    }
 }
 
 /// The Change Working Time dialog's own state: the calendar picked, the weekday's working times
@@ -355,6 +364,13 @@ pub struct App {
     table: tracking::Table,
     /// Task Information, while it is open.
     info: Option<tracking::InfoForm>,
+    /// Set Baseline or Clear Baseline, Update Project and Status Date, while open.
+    baseline: Option<tracking::BaselineForm>,
+    update: Option<tracking::UpdateForm>,
+    status_date: Option<tracking::StatusForm>,
+    /// Today, from the shell's clock: where the Status Date picker starts and when a baseline is
+    /// saved. The project itself never reads the clock; `None` (tests, screenshots) leaves both out.
+    pub today: Option<Date>,
 }
 
 const ROW_H: f32 = 22.0;
@@ -405,6 +421,10 @@ impl App {
             import_report: None,
             table: tracking::Table::default(),
             info: None,
+            baseline: None,
+            update: None,
+            status_date: None,
+            today: None,
         }
     }
 
@@ -490,11 +510,11 @@ impl App {
             self.run("edit.redo", json!({}));
         }
         // Shift+F2: Task Information, as in Microsoft Project.
-        if self.view == View::GanttChart && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)) {
+        if self.view.is_gantt() && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)) {
             self.open_task_information();
         }
         // Alt+F10: Assign Resources, as in Microsoft Project.
-        if self.view == View::GanttChart && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F10)) {
+        if self.view.is_gantt() && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F10)) {
             self.open_assign_resources();
         }
         if self.assign.as_ref().is_some_and(|f| self.session.project.task(f.task).is_err()) {
@@ -529,7 +549,26 @@ impl App {
                         self.open_project_options();
                     }
                     ui.separator();
-                    let can = self.view == View::GanttChart && self.sel.cursor.is_some();
+                    if ui.button(tl!("Status Date…")).on_hover_text(tl!("The date progress is reported as of")).clicked() {
+                        self.open_status_date();
+                        ui.close();
+                    }
+                    let tip = tl!("Mark the work scheduled up to the status date as done");
+                    if ui.button(tl!("Update Project…")).on_hover_text(tip).clicked() {
+                        self.open_update_project();
+                        ui.close();
+                    }
+                    if ui.button(tl!("Set Baseline…")).on_hover_text(tl!("Save the current schedule to compare against")).clicked() {
+                        self.open_baseline(false);
+                        ui.close();
+                    }
+                    let any = self.session.project.tasks.iter().any(|t| !t.baselines.is_empty());
+                    if ui.add_enabled(any, egui::Button::new(tl!("Clear Baseline…"))).clicked() {
+                        self.open_baseline(true);
+                        ui.close();
+                    }
+                    ui.separator();
+                    let can = self.view.is_gantt() && self.sel.cursor.is_some();
                     if ui.add_enabled(can, egui::Button::new(tl!("Task Information…")).shortcut_text("Shift+F2")).clicked() {
                         self.open_task_information();
                         ui.close();
@@ -592,7 +631,7 @@ impl App {
         });
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::both().show(ui, |ui| match self.view {
-                View::GanttChart => self.sheet(ui),
+                View::GanttChart | View::TrackingGantt => self.sheet(ui),
                 View::ResourceSheet => self.resource_sheet(ui),
                 View::ResourceUsage => self.resource_usage(ui),
             });
@@ -606,6 +645,9 @@ impl App {
         self.unsaved_prompt(&ctx);
         self.import_report_dialog(&ctx);
         self.task_information(&ctx);
+        self.baseline_dialog(&ctx);
+        self.update_project_dialog(&ctx);
+        self.status_date_dialog(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
         self.update_title(&ctx);
@@ -625,6 +667,9 @@ impl App {
             || self.browser.is_some()
             || self.import_report.is_some()
             || self.info.is_some()
+            || self.baseline.is_some()
+            || self.update.is_some()
+            || self.status_date.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -843,7 +888,7 @@ impl App {
     /// Each is one undo step.
     fn resource_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(tl!("Resource"), |ui| {
-            let can = self.view == View::GanttChart && self.sel.cursor.is_some();
+            let can = self.view.is_gantt() && self.sel.cursor.is_some();
             if ui.add_enabled(can, egui::Button::new(tl!("Assign Resources…")).shortcut_text("Alt+F10")).clicked() {
                 self.open_assign_resources();
                 ui.close();
@@ -872,8 +917,12 @@ impl App {
     /// View: the timescale presets and zoom.
     fn view_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(tl!("View"), |ui| {
-            for (view, label) in [(View::GanttChart, "Gantt Chart"), (View::ResourceSheet, "Resource Sheet"), (View::ResourceUsage, "Resource Usage")]
-            {
+            for (view, label) in [
+                (View::GanttChart, "Gantt Chart"),
+                (View::TrackingGantt, "Tracking Gantt"),
+                (View::ResourceSheet, "Resource Sheet"),
+                (View::ResourceUsage, "Resource Usage"),
+            ] {
                 if ui.radio(self.view == view, tl!(label)).clicked() {
                     self.set_view(view);
                     ui.close();
@@ -882,13 +931,13 @@ impl App {
             ui.separator();
             ui.label(RichText::new(tl!("Table")).color(Tokens::get(ui.ctx()).text_dim));
             for table in tracking::Table::ALL {
-                if ui.add_enabled(self.view == View::GanttChart, egui::RadioButton::new(self.table == table, tl!(table.label()))).clicked() {
+                if ui.add_enabled(self.view.is_gantt(), egui::RadioButton::new(self.table == table, tl!(table.label()))).clicked() {
                     self.set_table(table);
                     ui.close();
                 }
             }
             let columns = egui::Button::new(tl!("Columns…"));
-            let entry = self.view == View::GanttChart && self.table == tracking::Table::Entry;
+            let entry = self.view.is_gantt() && self.table == tracking::Table::Entry;
             if ui.add_enabled(entry, columns).on_hover_text(tl!("Show or hide the Entry table's columns")).clicked() {
                 self.open_columns();
                 ui.close();
@@ -1230,10 +1279,24 @@ impl App {
         let scale = timescale::Scale::for_project(self.session.project.start, self.day_w);
         let finish = self.session.schedule.as_ref().map_or(self.session.project.start, |s| s.finish);
         // The chart reaches past the last deadline it can draw, too.
-        let finish = self.session.project.tasks.iter().filter_map(|t| t.deadline).filter(|d| timescale::in_range(scale, *d)).fold(finish, Date::max);
+        // And past the status date and every Baseline finish.
+        let p = &self.session.project;
+        let baselines = p.tasks.iter().flat_map(|t| t.baselines.iter().map(|b| b.finish.date));
+        let reach = p.tasks.iter().filter_map(|t| t.deadline).chain(p.status_date).chain(baselines);
+        let finish = reach.filter(|d| timescale::in_range(scale, *d)).fold(finish, Date::max);
         // At least as wide as the view, so the shading reaches its right edge.
         let chart_w = timescale::chart_width(scale, finish, ui.clip_rect().width());
         let calendar = self.session.project.calendar.clone();
+        let status = self.session.project.status_date;
+        let chart = Chart {
+            scale,
+            w: chart_w,
+            calendar: &calendar,
+            status_x: status.and_then(|d| timescale::end_of_day_x(scale, d, chart_w)),
+            tracking: self.view == View::TrackingGantt,
+        };
+        let baselines: Vec<Option<(Moment, Moment)>> =
+            self.session.project.tasks.iter().map(|t| t.baselines.iter().find(|b| b.slot == 0).map(|b| (b.start, b.finish))).collect();
         let order = self.order();
         let mut edits: Vec<(TaskId, Field, String)> = Vec::new();
         let t = Tokens::get(ui.ctx());
@@ -1279,7 +1342,7 @@ impl App {
             for (i, id) in order.iter().copied().enumerate() {
                 let dates = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id).copied());
                 let summary = outline.is_summary(i);
-                let (duration, deadline) = self.session.project.task(id).map_or((0, None), |t| (t.duration, t.deadline));
+                let deadline = self.session.project.task(id).ok().and_then(|t| t.deadline);
                 let row_id = i.saturating_add(1).to_string();
                 // Laid out as the other cells are, so the row number sits on their baseline.
                 let r = ui
@@ -1306,13 +1369,13 @@ impl App {
                         edits.push((id, field, text));
                     }
                 }
-                let shape = match (summary, duration) {
-                    (true, _) => Bar::Summary,
-                    (false, 0) => Bar::Milestone,
-                    (false, _) => Bar::Task,
+                let shape = match dates {
+                    _ if summary => Bar::Summary,
+                    Some(d) if d.milestone => Bar::Milestone,
+                    _ => Bar::Task,
                 };
                 let names = self.session.project.resource_names(id);
-                gantt_bar(ui, scale, chart_w, &calendar, dates, shape, deadline, &names);
+                gantt_bar(ui, &chart, &RowBar { dates, shape, deadline, names: &names, baseline: baselines.get(i).copied().flatten() });
                 ui.end_row();
             }
         });
@@ -1460,70 +1523,125 @@ fn person(p: &egui::Painter, c: egui::Pos2, r: f32, t: &Tokens) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Bar {
     Task,
+    /// A diamond at its start: a task with no duration, or one marked a milestone.
     Milestone,
     /// A thin bar over its subtasks' span with a point down at each end.
     Summary,
 }
 
-/// One row's chart cell: the non-working days shaded, then the task's bar, its resource names to
-/// the right of it (as Microsoft Project's default bar style), and its deadline marker on the
-/// timescale.
-#[allow(clippy::too_many_arguments)]
-fn gantt_bar(
-    ui: &mut egui::Ui,
+/// What every row's chart cell shares: the timescale, the chart's width, the calendar, the status
+/// date's line (its x, if on the chart) and which Gantt it is.
+struct Chart<'a> {
     scale: timescale::Scale,
-    chart_w: f32,
-    calendar: &projectcraft_engine::model::Calendar,
+    w: f32,
+    calendar: &'a projectcraft_engine::model::Calendar,
+    status_x: Option<f32>,
+    /// The Tracking Gantt: each bar over its Baseline, progress filled, % complete beside it.
+    tracking: bool,
+}
+
+/// One row's bar: its dates, shape, deadline, resource names and Baseline (start, finish).
+struct RowBar<'a> {
     dates: Option<projectcraft_engine::model::TaskDates>,
     shape: Bar,
     deadline: Option<Date>,
-    names: &str,
-) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(chart_w, ROW_H), Sense::hover());
-    // Through the gaps between rows too, so the shading runs top to bottom unbroken.
-    timescale::shade(ui, rect.expand2(Vec2::new(0.0, ui.spacing().item_spacing.y / 2.0)), scale, calendar);
-    let Some(d) = dates else { return };
+    names: &'a str,
+    baseline: Option<(Moment, Moment)>,
+}
+
+/// A diamond centred on `c`, `r` from centre to each point.
+fn diamond(p: &egui::Painter, c: egui::Pos2, r: f32, colour: theme::Colour, stroke: Stroke) {
+    let points = vec![c + Vec2::new(0.0, -r), c + Vec2::new(r, 0.0), c + Vec2::new(0.0, r), c + Vec2::new(-r, 0.0)];
+    p.add(egui::Shape::convex_polygon(points, colour, stroke));
+}
+
+/// A summary bar from `left` to `right` with its top at `top`: `h` thick, a point down at each end.
+fn summary_bar(p: &egui::Painter, left: f32, right: f32, top: f32, h: f32, colour: theme::Colour) {
+    let bottom = top + h;
+    p.rect_filled(egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom)), 0.0, colour);
+    let point = h + 1.0;
+    for (outer, inner) in [(left, left + point), (right, right - point)] {
+        let tip = egui::pos2(outer, bottom + point);
+        p.add(egui::Shape::convex_polygon(vec![egui::pos2(outer, bottom), egui::pos2(inner, bottom), tip], colour, Stroke::NONE));
+    }
+}
+
+/// One row's chart cell: the non-working days shaded, then the task's bar, and to the right of it
+/// its resource names (as Microsoft Project's default bar style) or, on the Tracking Gantt, its %
+/// complete; its deadline marker; the status-date line behind all of it.
+///
+/// The Gantt Chart draws a thin progress fill through a task bar. The Tracking Gantt draws the
+/// bar in the top half of the row, done part filled and the rest outlined, over its Baseline
+/// (bar, summary bar or diamond) in the bottom half; a task without a Baseline shows only its bar.
+fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(chart.w, ROW_H), Sense::hover());
+    // Through the gaps between rows too, so the shading and the status line run top to bottom unbroken.
+    let full = rect.expand2(Vec2::new(0.0, ui.spacing().item_spacing.y / 2.0));
+    timescale::shade(ui, full, chart.scale, chart.calendar);
+    let t = Tokens::get(ui.ctx());
+    let p = ui.painter();
+    // Behind the bars and their text, so both stay readable where it crosses them.
+    if let Some(x) = chart.status_x {
+        p.vline(rect.left() + x, full.y_range(), Stroke::new(1.5, t.status_date));
+    }
+    let Some(d) = row.dates else { return };
     // Calendar days, so weekends show as gaps; within a day, at the moment's share of its working
     // time (see `timescale::moment_x`). Kept within the chart, whatever a file's dates.
-    let x0 = timescale::moment_x(scale, calendar, d.start_at).clamp(0.0, chart_w);
-    let x1 = timescale::moment_x(scale, calendar, d.finish_at).clamp(0.0, chart_w);
-    // The deadline marker sits at the end of its day, as a finish does; a date off the chart
-    // (a hostile one in year 9999) isn't drawn.
-    let marker = deadline.and_then(|dl| timescale::end_of_day_x(scale, dl, chart_w));
-    let t = Tokens::get(ui.ctx());
+    let x = |m: Moment| rect.left() + timescale::moment_x(chart.scale, chart.calendar, m).clamp(0.0, chart.w);
+    let (x0, x1) = (x(d.start_at), x(d.finish_at));
+    // At least 2 points wide, so a task of minutes still shows at the coarsest zoom.
+    let x1 = if row.shape == Bar::Milestone { x0 } else { x1.max(x0 + 2.0) };
+    // lean: progress drawn as its share of the bar's width, not of its working time; a done
+    // part crossing a weekend sits a little off its exact moment.
+    let done = x0 + (x1 - x0) * f32::from(d.percent_complete.min(100)) / 100.0;
     let colour = if d.critical { t.bar_critical } else { t.bar };
-    let p = ui.painter();
-    if shape == Bar::Summary {
-        let (left, right) = (rect.left() + x0, rect.left() + x1.max(x0 + 1.0));
-        let (top, bottom) = (rect.top() + 7.0, rect.top() + 12.0);
-        p.rect_filled(egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom)), 0.0, t.bar_summary);
-        let point = 6.0;
-        for (outer, inner) in [(left, left + point), (right, right - point)] {
-            let tip = egui::pos2(outer, bottom + point);
-            p.add(egui::Shape::convex_polygon(vec![egui::pos2(outer, bottom), egui::pos2(inner, bottom), tip], t.bar_summary, Stroke::NONE));
+    let base = row.baseline.map(|(s, f)| (x(s), x(f).max(x(s) + 2.0)));
+    let top = rect.top();
+    match (row.shape, chart.tracking) {
+        (Bar::Summary, false) => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, t.bar_summary),
+        (Bar::Milestone, false) => diamond(p, egui::pos2(x0, rect.center().y), ROW_H * 0.3, colour, Stroke::NONE),
+        (Bar::Task, false) => {
+            let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 5.0..=rect.bottom() - 5.0);
+            p.rect_filled(bar, 2.0, colour);
+            if done > x0 {
+                p.rect_filled(egui::Rect::from_x_y_ranges(x0..=done, bar.center().y - 1.5..=bar.center().y + 1.5), 0.0, t.bar_progress);
+            }
         }
-    } else if shape == Bar::Milestone {
-        let c = egui::pos2(rect.left() + x1, rect.center().y); // its moment
-        let r = ROW_H * 0.3;
-        p.add(egui::Shape::convex_polygon(
-            vec![c + Vec2::new(0.0, -r), c + Vec2::new(r, 0.0), c + Vec2::new(0.0, r), c + Vec2::new(-r, 0.0)],
-            colour,
-            Stroke::NONE,
-        ));
-    } else {
-        // At least 2 points wide, so a task of minutes still shows at the coarsest zoom.
-        let bar =
-            egui::Rect::from_min_max(egui::pos2(rect.left() + x0, rect.top() + 5.0), egui::pos2(rect.left() + x1.max(x0 + 2.0), rect.bottom() - 5.0));
-        p.rect_filled(bar, 2.0, colour);
+        (Bar::Summary, true) => {
+            if let Some((b0, b1)) = base {
+                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 14.0..=top + 18.0), 0.0, t.bar_baseline);
+            }
+            summary_bar(p, x0, x1.max(x0 + 1.0), top + 3.0, 5.0, t.bar_summary);
+        }
+        (Bar::Milestone, true) => {
+            if let Some((b0, _)) = base {
+                diamond(p, egui::pos2(b0, top + 15.0), 5.0, t.bar_baseline, Stroke::new(1.0, t.surface));
+            }
+            diamond(p, egui::pos2(x0, top + 8.0), 6.0, colour, Stroke::new(1.0, t.surface));
+        }
+        (Bar::Task, true) => {
+            if let Some((b0, b1)) = base {
+                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 12.0..=top + 18.0), 1.0, t.bar_baseline);
+            }
+            let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 3.0..=top + 11.0);
+            p.rect_filled(bar, 1.0, colour.linear_multiply(0.35));
+            if done > x0 {
+                p.rect_filled(egui::Rect::from_x_y_ranges(x0..=done, bar.y_range()), 1.0, colour);
+            }
+            p.rect_stroke(bar, 1.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
+        }
     }
-    if !names.is_empty() {
-        let gap = if shape == Bar::Milestone { ROW_H * 0.3 + 4.0 } else { 6.0 };
-        let at = egui::pos2(rect.left() + x1.max(x0 + 2.0) + gap, rect.center().y);
+    let label = if chart.tracking { format!("{}%", d.percent_complete) } else { row.names.to_owned() };
+    if !label.is_empty() {
+        let right = base.filter(|_| chart.tracking).map_or(x1, |(_, b1)| x1.max(b1));
+        let gap = if row.shape == Bar::Milestone { ROW_H * 0.3 + 4.0 } else { 6.0 };
         let font = egui::TextStyle::Small.resolve(ui.style());
-        p.with_clip_rect(rect).text(at, egui::Align2::LEFT_CENTER, names, font, t.text);
+        p.with_clip_rect(rect).text(egui::pos2(right + gap, rect.center().y), egui::Align2::LEFT_CENTER, label, font, t.text);
     }
-    if let Some(x) = marker {
-        deadline_marker(p, egui::pos2(rect.left() + x, rect.top()), &t, d.deadline_missed);
+    if let Some(dx) = row.deadline.and_then(|dl| timescale::end_of_day_x(chart.scale, dl, chart.w)) {
+        // The deadline marker sits at the end of its day, as a finish does; a date off the chart
+        // (a hostile one in year 9999) isn't drawn.
+        deadline_marker(p, egui::pos2(rect.left() + dx, rect.top()), &t, d.deadline_missed);
     }
 }
 
@@ -2413,5 +2531,116 @@ mod tests {
         assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().milestone, None);
         click(&mut h, "Close", Modifiers::NONE);
         assert!(h.state().info.is_none());
+    }
+
+    fn today() -> Date {
+        Date::from_ymd(2026, 11, 10).unwrap()
+    }
+
+    /// Project ▸ Status Date… starts at today, OK sets it, No Status Date clears it, a bad date
+    /// says why; Update Project without one says to set one and offers Status Date…; with one it
+    /// runs `project.update`.
+    #[test]
+    fn status_date_and_update_project_dialogs_run_their_commands() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().today = Some(today());
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Update Project…", Modifiers::NONE);
+        assert!(h.query_by_label_contains("no status date").is_some());
+        assert!(h.query_by_label("OK").is_none(), "nothing to update to");
+        click(&mut h, "Status Date…", Modifiers::NONE);
+        assert!(h.state().update.is_none());
+        assert_eq!(h.state().status_date.as_ref().unwrap().date, "2026-11-10", "starts at today");
+        h.state_mut().status_date.as_mut().unwrap().date = "10 Nov".into();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert_eq!(h.state().status(), "Type the date as YYYY-MM-DD.");
+        assert_eq!(h.state().session.project.status_date, None);
+        h.state_mut().status_date.as_mut().unwrap().date = "2026-11-09".into();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().status_date.is_none());
+        assert_eq!(h.state().session.project.status_date, Date::from_ymd(2026, 11, 9));
+
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Update Project…", Modifiers::NONE);
+        assert!(h.query_by_label_contains("through 2026-11-09").is_some());
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().update.is_none());
+        assert_eq!(h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(1)].percent_complete, 100);
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(h.state().session.project.task(TaskId(1)).unwrap().actual_start, None, "one undo step");
+
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Status Date…", Modifiers::NONE);
+        assert_eq!(h.state().status_date.as_ref().unwrap().date, "2026-11-09", "starts at the status date");
+        click(&mut h, "No Status Date", Modifiers::NONE);
+        assert_eq!(h.state().session.project.status_date, None);
+    }
+
+    /// Set Baseline saves Baseline with today's date; setting it again asks first, and Cancel
+    /// changes nothing; a slot and the selected tasks can be chosen; Clear Baseline clears it.
+    #[test]
+    fn set_and_clear_baseline_dialogs_ask_before_overwriting() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().today = Some(today());
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Set Baseline…", Modifiers::NONE);
+        click(&mut h, "Baseline slot", Modifiers::NONE);
+        click(&mut h, "Baseline (not set)", Modifiers::NONE);
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().baseline.is_none());
+        let p = &h.state().session.project;
+        assert!(p.baseline_used(0, None) && p.baselines_saved.get(&0) == Some(&today()));
+
+        h.state_mut().run("task.setDuration", json!({"id": 2, "duration": 5}));
+        let before = h.state().session.project.clone();
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Set Baseline…", Modifiers::NONE);
+        click(&mut h, "Baseline slot", Modifiers::NONE);
+        click(&mut h, "Baseline (last saved 2026-11-10)", Modifiers::NONE);
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.query_by_label_contains("already saved").is_some(), "asks first");
+        click(&mut h, "Cancel", Modifiers::NONE);
+        assert_eq!(h.state().session.project, before);
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Set Baseline…", Modifiers::NONE);
+        click(&mut h, "OK", Modifiers::NONE);
+        click(&mut h, "Overwrite", Modifiers::NONE);
+        assert!(h.state().baseline.is_none());
+        assert_ne!(h.state().session.project, before, "overwritten with the longer survey");
+
+        // Baseline 1 for the selected task only: no question, the slot is empty.
+        click(&mut h, "Order furniture", Modifiers::NONE);
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Set Baseline…", Modifiers::NONE);
+        h.state_mut().baseline.as_mut().unwrap().slot = 1;
+        click(&mut h, "Selected tasks", Modifiers::NONE);
+        click(&mut h, "OK", Modifiers::NONE);
+        let p = &h.state().session.project;
+        assert!(p.baseline_used(1, Some(&[TaskId(3)])) && !p.baseline_used(1, Some(&[TaskId(2)])));
+
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Clear Baseline…", Modifiers::NONE);
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(!h.state().session.project.baseline_used(0, None));
+        assert!(h.state().session.project.baseline_used(1, None));
+    }
+
+    /// View ▸ Tracking Gantt shows the sheet with the tracking bars; tasks without a baseline draw
+    /// as before, and the sheet still edits.
+    #[test]
+    fn the_tracking_gantt_is_a_view_of_the_task_sheet() {
+        let mut s = projectcraft_engine::sample();
+        s.run("baseline.set", &json!({"slot": 0})).unwrap();
+        s.run("task.setProgress", &json!({"id": 1, "percent": 50})).unwrap();
+        s.run("project.setStatusDate", &json!({"date": "2026-11-03"})).unwrap();
+        s.run("task.setMilestone", &json!({"id": 7, "value": "yes"})).unwrap();
+        let mut h = sheet(s);
+        click(&mut h, "View", Modifiers::NONE);
+        click(&mut h, "Tracking Gantt", Modifiers::NONE);
+        assert_eq!(h.state().view, View::TrackingGantt);
+        assert!(h.query_by_label("Agree the brief").is_some());
+        h.state_mut().commit(TaskId(2), Field::Name, "Survey".into());
+        h.run_steps(3);
+        assert!(h.query_by_label("Survey").is_some());
     }
 }
