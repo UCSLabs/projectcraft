@@ -608,8 +608,9 @@ fn works_saturdays(mut p: Project) -> Project {
 
 /// The most typing 1,000 names into Resource Names on the large plan may take, in release,
 /// undo snapshot and reschedule included: it was about half a second when each step copied the
-/// whole project.
-const NAMES_GATE: Duration = Duration::from_millis(100);
+/// whole project. Windows CI runners take about 70 ms and swing past 100 ms (local runs are
+/// about 25 ms), so there it is 150 ms.
+const NAMES_GATE: Duration = Duration::from_millis(if cfg!(windows) { 150 } else { 100 });
 
 /// A plan of 5,000 one-day tasks and 1,000 work resources, each task with 4 of them at 100%:
 /// 20,000 assignments.
