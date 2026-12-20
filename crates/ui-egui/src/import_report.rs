@@ -1,11 +1,13 @@
-//! The import report: shown after Open imports a Microsoft Project XML or CSV file, it lists
-//! what was converted, dropped or not imported yet, each with where in the file and why, and each
-//! task whose dates differ from the file's.
+//! The import and export report: shown after Open imports a Microsoft Project XML or CSV file, and
+//! before File › Export writes a file that would lose something. It lists what was converted,
+//! dropped or not carried yet, each with where and why, and each task whose dates differ from the
+//! file's. Before a lossy export it asks: Save Anyway or Cancel (nothing written). An export that
+//! only changes things writes straight away, and its report opens from the status line.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use egui::{Label, RichText};
-use projectcraft_engine::interchange::{Outcome, Report};
+use projectcraft_engine::interchange::{Format, Outcome, Report};
 
 use crate::theme::Tokens;
 use crate::{App, i18n};
@@ -18,35 +20,81 @@ pub(crate) fn file_name(path: &Path) -> String {
 const WHERE_W: f32 = 190.0;
 const WHY_W: f32 = 300.0;
 
+/// Why the report dialog is open.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ReportKind {
+    /// After Open imported a file.
+    Imported,
+    /// Before an export that would lose something: Save Anyway writes it to the path.
+    Confirm(Format, PathBuf),
+    /// A written export's report, opened from the status line.
+    Exported,
+}
+
+/// The report dialog's contents: the file's name, its report and why it shows.
+#[derive(Debug, Clone)]
+pub(crate) struct ReportDialog {
+    pub(crate) file: String,
+    pub(crate) report: Report,
+    pub(crate) kind: ReportKind,
+}
+
 impl App {
-    /// The import report that shows now, if any: the imported file's name and its report.
+    /// The import report that shows now, if any.
     pub fn shown_import_report(&self) -> Option<&Report> {
-        self.import_report.as_ref().map(|(_, r)| r)
+        self.report_dialog.as_ref().filter(|d| d.kind == ReportKind::Imported).map(|d| &d.report)
     }
 
-    /// The Import Report dialog, while it is open.
+    /// The report that shows now, import or export, if any.
+    pub fn shown_report(&self) -> Option<&Report> {
+        self.report_dialog.as_ref().map(|d| &d.report)
+    }
+
+    /// Opens the last export's report again, while the status line still tells of that export.
+    pub fn open_export_report(&mut self) {
+        if let Some((status, d)) = &self.last_export
+            && *status == self.status
+        {
+            self.report_dialog = Some(d.clone());
+        }
+    }
+
+    /// The Import Report or Export Report dialog, while it is open.
     pub(crate) fn import_report_dialog(&mut self, ctx: &egui::Context) {
-        let Some((file, report)) = self.import_report.as_ref() else { return };
+        let Some(ReportDialog { file, report, kind }) = self.report_dialog.as_ref() else { return };
         let t = Tokens::get(ctx);
-        let mut close = false;
-        let modal = egui::Modal::new(egui::Id::unique("import-report")).show(ctx, |ui| {
+        let (mut close, mut save) = (false, false);
+        let imported = *kind == ReportKind::Imported;
+        let modal = egui::Modal::new(egui::Id::unique("report-dialog")).show(ctx, |ui| {
             ui.set_width(760.0);
-            ui.heading(tl!("Import Report"));
+            ui.heading(if imported { tl!("Import Report") } else { tl!("Export Report") });
+            let tasks = report.tasks.to_string();
+            let args = [("file", file.as_str()), ("tasks", tasks.as_str()), ("format", report.format.name())];
             ui.label(i18n::fmt(
-                tl!("{file}: {tasks} tasks imported as a new, untitled project. ProjectCraft worked out every date; none were taken from the file."),
-                &[("file", file), ("tasks", &report.tasks.to_string())],
+                match kind {
+                    ReportKind::Imported => tl!(
+                        "{file}: {tasks} tasks imported as a new, untitled project. ProjectCraft worked out every date; none were taken from the file."
+                    ),
+                    ReportKind::Confirm(..) => {
+                        tl!("{file}: the {format} file won't hold everything in the project. Save it anyway, or cancel and write nothing.")
+                    }
+                    ReportKind::Exported => tl!("{file}: {tasks} tasks exported as {format}."),
+                },
+                &args,
             ));
             ui.add_space(6.0);
             if report.lines.is_empty() {
-                ui.label(tl!("Everything in the file was imported."));
+                ui.label(if imported { tl!("Everything in the file was imported.") } else { tl!("The file holds everything in the project.") });
             } else {
-                ui.label(
-                    RichText::new(tl!("Parts of the file converted, dropped or not imported yet, and tasks whose dates differ from the file's:"))
-                        .color(t.text_dim),
-                );
+                let caption = if imported {
+                    tl!("Parts of the file converted, dropped or not imported yet, and tasks whose dates differ from the file's:")
+                } else {
+                    tl!("What the file leaves out, or holds differently:")
+                };
+                ui.label(RichText::new(caption).color(t.text_dim));
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-                    egui::Grid::new("import-report-lines").striped(true).num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+                    egui::Grid::new("report-lines").striped(true).num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
                         for h in [tl!("Result"), tl!("Feature"), tl!("Where"), tl!("Why")] {
                             ui.label(RichText::new(h).strong());
                         }
@@ -78,13 +126,23 @@ impl App {
                 if ui.button(tl!("Copy Report")).on_hover_text(tl!("Copy the report as text")).clicked() {
                     ui.ctx().copy_text(report.text());
                 }
-                if ui.button(tl!("Close")).clicked() {
-                    close = true;
+                if matches!(kind, ReportKind::Confirm(..)) {
+                    save = ui.button(tl!("Save Anyway")).clicked();
+                    close = ui.button(tl!("Cancel")).clicked();
+                } else {
+                    close = ui.button(tl!("Close")).clicked();
                 }
             });
         });
-        if close || modal.should_close() {
-            self.import_report = None;
+        if !(save || close || modal.should_close()) {
+            return;
+        }
+        if let Some(ReportDialog { kind: ReportKind::Confirm(format, path), .. }) = self.report_dialog.take() {
+            if save {
+                self.write_export(format, path);
+            } else {
+                self.status = tl!("Export cancelled: nothing written").to_owned();
+            }
         }
     }
 }
@@ -95,6 +153,8 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use projectcraft_engine::Session;
     use projectcraft_engine::model::Project;
+
+    use projectcraft_engine::interchange::Format;
 
     use crate::{App, FileRequest};
 
@@ -198,5 +258,57 @@ mod tests {
         assert!(h.state().status().contains("Couldn't import"), "{}", h.state().status());
         assert!(h.state().shown_import_report().is_none());
         assert!(!h.state().is_dirty());
+    }
+
+    fn sample() -> Harness<'static, App> {
+        let app = App::new(projectcraft_engine::sample(), None);
+        Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app)
+    }
+
+    /// A lossy export asks first: Cancel writes nothing, Save Anyway writes it.
+    #[test]
+    fn a_lossy_export_asks_and_cancel_writes_nothing() {
+        let d = dir("lossy");
+        let csv = d.join("Office move.csv");
+        let mut h = sample();
+        h.state_mut().file_picked(FileRequest::Export(Format::Csv), Some(csv.clone()));
+        h.run_steps(3);
+        assert!(!csv.exists(), "nothing written before the owner answers");
+        h.get_by_label("Export Report");
+        h.get_by_label("Resource details");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(!csv.exists(), "Cancel writes nothing");
+        assert!(h.state().shown_report().is_none());
+        assert!(h.state().status().contains("nothing written"), "{}", h.state().status());
+
+        h.state_mut().file_picked(FileRequest::Export(Format::Csv), Some(csv.clone()));
+        h.run_steps(3);
+        h.get_by_label("Save Anyway").click();
+        h.run_steps(3);
+        assert!(csv.exists(), "Save Anyway writes it");
+        assert!(h.state().shown_report().is_none());
+        assert!(h.state().status().contains("Exported a copy"), "{}", h.state().status());
+    }
+
+    /// An export that loses nothing writes with no dialog; its changes open from the status line.
+    #[test]
+    fn a_clean_export_writes_straight_away_and_its_changes_open_from_the_status_line() {
+        let d = dir("clean");
+        let xml = d.join("Office move.xml");
+        let mut h = sample();
+        h.state_mut().file_picked(FileRequest::Export(Format::Mspdi), Some(xml.clone()));
+        h.run_steps(3);
+        assert!(xml.exists(), "written with no dialog");
+        assert!(h.state().shown_report().is_none());
+        assert!(h.query_by_label("Export Report").is_none());
+        assert!(h.state().status().ends_with(" · 1 change"), "{}", h.state().status());
+        // The sample's material rate is converted: a change, listed from the status line.
+        h.get_by_label("Export Report…").click();
+        h.run_steps(3);
+        h.get_by_label("Material rates");
+        h.get_by_label("Close").click();
+        h.run_steps(3);
+        assert!(h.state().shown_report().is_none());
     }
 }

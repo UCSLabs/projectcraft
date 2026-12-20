@@ -42,7 +42,7 @@ fn export_refuses_a_wrong_name_or_format() {
 #[test]
 fn export_prints_its_report_and_no_loss_refuses_a_lossy_one() {
     let dir = tmp_dir("export-loss");
-    // The sample's CSV leaves out its constraints and resource rates: a loss.
+    // The sample's CSV leaves out its resources' rates: a loss.
     let csv = dir.join("plan.csv");
     let run = cli().args(["export", "--sample", "--format", "csv"]).arg(&csv).arg("--no-loss").output().unwrap();
     let err = String::from_utf8_lossy(&run.stderr);

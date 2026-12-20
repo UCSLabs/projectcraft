@@ -136,19 +136,46 @@ impl App {
     }
 
     /// Writes a copy of the project to `path` in `format` through `file.export`: a name without
-    /// an extension gets the format's. The project, its file and its undo history are unchanged;
-    /// the project's own file is never written.
+    /// an extension gets the format's. The export check runs first: an export that would lose
+    /// something opens the Export Report to ask (Save Anyway or Cancel). The project, its file and
+    /// its undo history are unchanged; the project's own file is never written.
     fn export_to(&mut self, format: Format, path: PathBuf) {
         let path = if path.extension().is_some() { path } else { path.with_extension(format.extension()) };
         if self.path.as_deref() == Some(path.as_path()) {
             self.status = i18n::fmt(tl!("Couldn't export: {path} is the project's own file"), &[("path", &path.display().to_string())]);
             return;
         }
-        let shown = path.display().to_string();
-        if self.run("file.export", serde_json::json!({"format": format.code(), "path": shown})) {
-            self.status = i18n::fmt(tl!("Exported a copy as {format}: {path}"), &[("format", format.name()), ("path", &shown)]);
-        } else {
+        if !self.run("file.exportCheck", serde_json::json!({"format": format.code(), "path": path.display().to_string()})) {
             self.status = i18n::fmt(tl!("Couldn't export: {error}"), &[("error", &self.status)]);
+            return;
+        }
+        match self.session.export_report().filter(|r| r.has_loss()).cloned() {
+            Some(report) => {
+                let file = crate::import_report::file_name(&path);
+                self.report_dialog =
+                    Some(crate::import_report::ReportDialog { file, report, kind: crate::import_report::ReportKind::Confirm(format, path) });
+            }
+            None => self.write_export(format, path),
+        }
+    }
+
+    /// Writes the export through `file.export`; when its report lists changes, the status line
+    /// says how many and opens the report.
+    pub(crate) fn write_export(&mut self, format: Format, path: PathBuf) {
+        let shown = path.display().to_string();
+        if !self.run("file.export", serde_json::json!({"format": format.code(), "path": shown})) {
+            self.status = i18n::fmt(tl!("Couldn't export: {error}"), &[("error", &self.status)]);
+            return;
+        }
+        self.status = i18n::fmt(tl!("Exported a copy as {format}: {path}"), &[("format", format.name()), ("path", &shown)]);
+        self.last_export = None;
+        if let Some(report) = self.session.export_report().filter(|r| !r.lines.is_empty()).cloned() {
+            let n = report.lines.len();
+            let changes = if n == 1 { tl!("1 change").to_owned() } else { i18n::fmt(tl!("{n} changes"), &[("n", &n.to_string())]) };
+            self.status = format!("{} · {changes}", self.status);
+            let file = crate::import_report::file_name(&path);
+            self.last_export =
+                Some((self.status.clone(), crate::import_report::ReportDialog { file, report, kind: crate::import_report::ReportKind::Exported }));
         }
     }
 
@@ -171,7 +198,7 @@ impl App {
                 self.sel = Selection::default();
                 self.resources = crate::resource_sheet::ResourceSheet::default();
                 self.unsaved_import = false;
-                self.import_report = None;
+                self.report_dialog = None;
                 self.status = i18n::fmt(tl!("Opened {path}"), &[("path", &path.display().to_string())]);
                 if let Some(notice) = crate::calendar_notice(&self.session.project) {
                     self.status = format!("{} · {notice}", self.status);
@@ -200,7 +227,11 @@ impl App {
             Ok(session) => {
                 self.drop_recovery();
                 self.saved = session.project.clone();
-                self.import_report = session.import_report().cloned().map(|r| (crate::import_report::file_name(path), r));
+                self.report_dialog = session.import_report().cloned().map(|report| crate::import_report::ReportDialog {
+                    file: crate::import_report::file_name(path),
+                    report,
+                    kind: crate::import_report::ReportKind::Imported,
+                });
                 self.session = session;
                 self.path = None;
                 self.unsaved_import = true;
@@ -405,7 +436,7 @@ impl App {
 
     /// Ctrl+O, Ctrl+S, Ctrl+Shift+S (Cmd on macOS). Ignored while the prompt is open.
     pub(crate) fn file_keys(&mut self, ctx: &egui::Context) {
-        if self.prompt.is_some() || self.recovery_offered() || self.browser.is_some() || self.import_report.is_some() {
+        if self.prompt.is_some() || self.recovery_offered() || self.browser.is_some() || self.report_dialog.is_some() {
             return;
         }
         // Save As first: Ctrl+S would match Ctrl+Shift+S too.
@@ -526,6 +557,11 @@ mod tests {
         assert_eq!(h.state_mut().take_file_request(), Some(FileRequest::Export(Format::Csv)));
         assert_eq!(h.state().export_name(Format::Csv), "Office move.csv");
         h.state_mut().file_picked(FileRequest::Export(Format::Csv), Some(d.join("Office move")));
+        // Hidden columns are a loss: the export asks first.
+        h.run_steps(3);
+        assert!(!d.join("Office move.csv").exists());
+        h.get_by_label("Save Anyway").click();
+        h.run_steps(3);
         let text = std::fs::read_to_string(d.join("Office move.csv")).unwrap();
         assert!(h.state().status().starts_with("Exported a copy as CSV"), "{}", h.state().status());
         let mut lines = text.trim_start_matches('\u{FEFF}').split("\r\n");

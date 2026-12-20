@@ -361,7 +361,9 @@ pub struct App {
     /// The project was imported and hasn't been saved as a `.projectcraft` yet.
     unsaved_import: bool,
     /// The import report, while it shows: the imported file's name and the report.
-    import_report: Option<(String, projectcraft_engine::interchange::Report)>,
+    report_dialog: Option<import_report::ReportDialog>,
+    /// The last export's report, with the status line that tells of it: opened from that line.
+    last_export: Option<(String, import_report::ReportDialog)>,
     /// The task sheet's table: view state, not saved and not undone.
     table: tracking::Table,
     /// Task Information, while it is open.
@@ -420,7 +422,8 @@ impl App {
             assign: None,
             columns_open: false,
             unsaved_import: false,
-            import_report: None,
+            report_dialog: None,
+            last_export: None,
             table: tracking::Table::default(),
             info: None,
             baseline: None,
@@ -629,7 +632,14 @@ impl App {
                 }
                 Ok(_) => self.status.clone(),
             };
-            ui.label(text);
+            ui.horizontal(|ui| {
+                ui.label(text);
+                if self.last_export.as_ref().is_some_and(|(status, _)| *status == self.status)
+                    && ui.small_button(tl!("Export Report…")).on_hover_text(tl!("What the exported file holds differently")).clicked()
+                {
+                    self.open_export_report();
+                }
+            });
         });
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::both().show(ui, |ui| match self.view {
@@ -667,7 +677,7 @@ impl App {
             || self.resources.retype.is_some()
             || self.resources.delete.is_some()
             || self.browser.is_some()
-            || self.import_report.is_some()
+            || self.report_dialog.is_some()
             || self.info.is_some()
             || self.baseline.is_some()
             || self.update.is_some()
