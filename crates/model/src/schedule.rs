@@ -1134,6 +1134,14 @@ fn off_calendar(p: &Project, r: ResourceId) -> ModelError {
 }
 
 pub fn schedule(p: &Project) -> Result<Schedule, ModelError> {
+    let mut out = schedule_dates(p)?;
+    crate::tracking::track(p, &crate::Outline::of(p), &mut out);
+    Ok(out)
+}
+
+/// [`schedule`] without the tracking values (amounts, variance, summary progress): the dates
+/// alone, for levelling's rounds, which read only dates and assignments.
+pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     let tree = Tree::of(p);
     let order = order_with(p, &tree)?;
     let base = Counted::new(&p.calendar);
@@ -1329,9 +1337,7 @@ pub fn schedule(p: &Project) -> Result<Schedule, ModelError> {
             p.tasks.get(i).map(|t| (t.id, if lags.project.is_some() { on_project(f, false) - on_project(s, true) } else { d(i) }))
         })
         .collect();
-    let mut out = Schedule { tasks, finish: finish_all, rolled_up, assignments, assignment_amounts: BTreeMap::new(), totals: Amounts::default() };
-    crate::tracking::track(p, &tree.outline, &mut out);
-    Ok(out)
+    Ok(Schedule { tasks, finish: finish_all, rolled_up, assignments, assignment_amounts: BTreeMap::new(), totals: Amounts::default() })
 }
 
 /// The late dates from one backward pass, by row (summaries rolled up), and each row's duration
