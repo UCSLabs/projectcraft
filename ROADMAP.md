@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (M4b loss reports and M6 .mpp import planned) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-21 · **Change list:** minor (M4b export reports built) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -85,12 +85,12 @@ Record what happened and compare it with what was agreed; actual dates are sched
 - Not yet checked against Microsoft Project itself: where a marked milestone with duration draws its diamond (its start), and whether 100% sets Actual Finish to the scheduled finish (Microsoft's documented default) or the status date
 - Not in M3: earned value, progress lines, timephased actuals, splits and rescheduling uncompleted work, entering progress on summaries, typed actual costs, overtime, interim plans
 
-## M4b — Know what an import or export keeps (planned)
+## M4b — Know what an import or export keeps (in progress)
 Moving a plan between ProjectCraft and Microsoft Project never loses anything silently
-- [ ] Export report: before writing Microsoft Project XML or CSV, ProjectCraft says what the file won't keep and asks first (Save anyway or Cancel); an export that loses nothing just saves
-- [ ] Microsoft Project XML losses are measured by reading the export back, not guessed
-- [ ] CSV lists what the chosen table leaves out, only for what the plan holds
-- [ ] The report is a command result too: an export check that writes nothing, and a CLI option that refuses a lossy export
+- [x] Export report: before writing Microsoft Project XML or CSV, ProjectCraft says what the file won't keep and asks first (Save anyway or Cancel); an export that loses nothing just saves
+- [x] Microsoft Project XML losses are measured by reading the export back, not guessed
+- [x] CSV lists what the chosen table leaves out, only for what the plan holds
+- [x] The report is a command result too: an export check that writes nothing, and a CLI option that refuses a lossy export
 - [ ] A map of every Microsoft Project field and what happens to it each way, with the gaps listed here until closed
 
 ## M6 — Open Microsoft Project files (.mpp) (planned)
@@ -180,6 +180,7 @@ Open a plan saved in Microsoft Project's own file format (Project 2010 and later
 | 2026-12-20 | M3.5: Microsoft Project XML tracking in and out: each task's `ActualStart`, `ActualFinish`, `ActualDuration`, `RemainingDuration` and `PercentComplete` come in as progress, trusting the durations (a % complete or remaining duration that says otherwise is a Converted line; % alone does what typing it does: that share of the duration done from the scheduled start), so imported actuals pin the schedule as typed ones do; `Milestone` comes in as the mark (a summary's is dropped with a line); task and assignment `Baseline` elements numbered 0–10 come in with their start, finish, duration, work and cost (a material's work as its quantity), interim plans, repeated numbers, baselines without dates in order and timephased baselines each a line; the project's `StatusDate`; `ActualWork` and `ActualCost` of tasks and assignments compared with ProjectCraft's, a Converted line where they differ; Physical % Complete and actual overtime dropped with a line; hostile values (actual dates a century away, a finish before the start, a % outside 0–100, an actual duration past the duration) left out or brought in with a line. All of it is exported too, with % complete, actual and remaining duration and actual work and cost as worked out; export → import → export stays byte for byte the same over generated tracked plans. A fourth parity fixture, a plan in progress with hand-worked dates (`garden-drainage.xml`), matches Project's dates; property test on arbitrary tracking fields (#126, #127, #128, #130) |
 | 2026-12-20 | M3.6: CSV Tracking and Variance columns: a CSV export can write a table's columns after ID and Task Name (`file.export` with `table` Entry, Tracking or Variance; Entry, the default, is the shown columns, written as before, byte for byte): Tracking is Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost and Actual Work; Variance is Start, Finish, Baseline Start, Baseline Finish, Start Variance, Finish Variance, Work Variance and Cost Variance, from Baseline; a Milestone column (Yes or No) can go out too. The import reads them all: actual dates (the day's first and last working minute), % complete and the actual and remaining durations as progress, by the same rules as Microsoft Project XML; Baseline Start and Finish as Baseline, its work and cost the current ones less Work Variance and Cost Variance; Milestone as the mark; the earliest Actual Start can be the project's start. Worked-out columns (Actual Cost, Actual Work, Start, Finish and Duration Variance) are a Dropped line; hostile cells (unreadable, far dates, a finish before the start, a % outside 0–100, amounts past the caps) are left out or clamped with a line. Tests: a tracked plan's sheet round trips (generated plans; % and durations, shown rounded, settle after one import), hostile cells, a property test on arbitrary tracking cells (#125, #130) |
 | 2026-12-20 | M3, owner review changes: an actual finish sets the duration on the calendar the task is worked on (its resources', else the project's), so a resource's day off isn't counted; the schedule gives each started task its complete-through moment, and the Gantt Charts fill progress to it in working time; Status Date picks the date from a calendar; Task Information (Shift+F2) has a General tab (name, duration, % complete and priority, each run as its command on OK; start and finish shown) beside Advanced (the Milestone mark); Microsoft Project XML keeps a baseline's saved date and a Milestone mark in a task custom field of ProjectCraft's own (Text30, aliased ProjectCraft), defined only when used, so files from Project import as before; the Variance table and its CSV gain Duration Variance (#125, #127, #128, #129, #131) |
+| 2026-12-21 | M4b: export loss reports. Before writing Microsoft Project XML or CSV, File › Export says what the file won't keep and asks (Save Anyway or Cancel); an export that loses nothing just saves. Microsoft Project XML losses are found by reading the export back and comparing field by field; CSV losses by importing the CSV back, for the chosen table and only for what the plan holds. `file.export` returns the report, `file.exportCheck` reports without writing, and the CLI's `--no-loss` refuses a lossy export. Microsoft Project XML keeps the task sheet's columns and units format in our own field. The field map is still to come (#159) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -242,3 +243,4 @@ Open a plan saved in Microsoft Project's own file format (Project 2010 and later
 | 2026-12-20 | minor | M3 section and checklist; milestone trend chart and driving-path view added to Later (#132) |
 | 2026-12-20 | minor | M3: owner review changes (actual finish calendar, progress fill, date picker, Task Information General tab, MSPDI custom field, Duration Variance) |
 | 2026-12-20 | minor | M4b (import and export loss reports) and M6 (.mpp import) planned |
+| 2026-12-21 | minor | M4b: export report, read-back check, CSV check and command and CLI checks built (#159) |
