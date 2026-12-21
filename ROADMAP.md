@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (M3: owner review changes) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-20 · **Change list:** minor (M4b loss reports and M6 .mpp import planned) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -84,6 +84,17 @@ Record what happened and compare it with what was agreed; actual dates are sched
 - [x] Acceptance (#132): a tracked parity fixture with hand-worked dates; every new action a command in `hostile_params_never_panic`; a 2,000-task plan with a baseline and half its tasks in progress reschedules under the 10 ms gate (about 3 ms)
 - Not yet checked against Microsoft Project itself: where a marked milestone with duration draws its diamond (its start), and whether 100% sets Actual Finish to the scheduled finish (Microsoft's documented default) or the status date
 - Not in M3: earned value, progress lines, timephased actuals, splits and rescheduling uncompleted work, entering progress on summaries, typed actual costs, overtime, interim plans
+
+## M4b — Know what an import or export keeps (planned)
+Moving a plan between ProjectCraft and Microsoft Project never loses anything silently
+- [ ] Export report: before writing Microsoft Project XML or CSV, ProjectCraft says what the file won't keep and asks first (Save anyway or Cancel); an export that loses nothing just saves
+- [ ] Microsoft Project XML losses are measured by reading the export back, not guessed
+- [ ] CSV lists what the chosen table leaves out, only for what the plan holds
+- [ ] The report is a command result too: an export check that writes nothing, and a CLI option that refuses a lossy export
+- [ ] A map of every Microsoft Project field and what happens to it each way, with the gaps listed here until closed
+
+## M6 — Open Microsoft Project files (.mpp) (planned)
+Open a plan saved in Microsoft Project's own file format (Project 2010 and later) as a new project, with the same import report as Microsoft Project XML; plans go back to Project as Microsoft Project XML
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -230,3 +241,4 @@ Record what happened and compare it with what was agreed; actual dates are sched
 | 2026-12-20 | minor | M3: CSV Tracking and Variance columns (part of #125, #130) |
 | 2026-12-20 | minor | M3 section and checklist; milestone trend chart and driving-path view added to Later (#132) |
 | 2026-12-20 | minor | M3: owner review changes (actual finish calendar, progress fill, date picker, Task Information General tab, MSPDI custom field, Duration Variance) |
+| 2026-12-20 | minor | M4b (import and export loss reports) and M6 (.mpp import) planned |
