@@ -1509,7 +1509,7 @@ const COMMANDS: &[CommandSpec] = &[
             let formats: Vec<&str> = interchange::Format::ALL.iter().map(|f| f.code()).collect();
             object(
                 json!({
-                    "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML; csv: comma- or semicolon-separated values, UTF-8, whose first row names the columns (Task Name required; Duration, Predecessors by row, Resource Names, Outline Level, Constraint Type, Constraint Date and Deadline read)"},
+                    "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML; csv: comma- or semicolon-separated values, UTF-8, whose first row names the columns (Task Name required; Duration, Predecessors by row, Resource Names, Outline Level, Constraint Type, Constraint Date and Deadline read); mpp: a Microsoft Project file, Project 2007 and later"},
                     "path": {"type": "string", "description": "the file to import; it becomes a new, untitled project in place of the open one (never merged into it), with an import report"},
                 }),
                 &["format", "path"],

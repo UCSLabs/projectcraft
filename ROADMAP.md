@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-21 · **Change list:** minor (M4b export reports built) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-21 · **Change list:** minor (M6: .mpp files open) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -93,8 +93,8 @@ Moving a plan between ProjectCraft and Microsoft Project never loses anything si
 - [x] The report is a command result too: an export check that writes nothing, and a CLI option that refuses a lossy export
 - [ ] A map of every Microsoft Project field and what happens to it each way, with the gaps listed here until closed
 
-## M6 — Open Microsoft Project files (.mpp) (planned)
-Open a plan saved in Microsoft Project's own file format (Project 2010 and later) as a new project, with the same import report as Microsoft Project XML; plans go back to Project as Microsoft Project XML
+## M6 — Open Microsoft Project files (.mpp) (in progress)
+Open a plan saved in Microsoft Project's own file format (Project 2007 and later) as a new project, with the same import report as Microsoft Project XML; plans go back to Project as Microsoft Project XML
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -181,6 +181,7 @@ Open a plan saved in Microsoft Project's own file format (Project 2010 and later
 | 2026-12-20 | M3.6: CSV Tracking and Variance columns: a CSV export can write a table's columns after ID and Task Name (`file.export` with `table` Entry, Tracking or Variance; Entry, the default, is the shown columns, written as before, byte for byte): Tracking is Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost and Actual Work; Variance is Start, Finish, Baseline Start, Baseline Finish, Start Variance, Finish Variance, Work Variance and Cost Variance, from Baseline; a Milestone column (Yes or No) can go out too. The import reads them all: actual dates (the day's first and last working minute), % complete and the actual and remaining durations as progress, by the same rules as Microsoft Project XML; Baseline Start and Finish as Baseline, its work and cost the current ones less Work Variance and Cost Variance; Milestone as the mark; the earliest Actual Start can be the project's start. Worked-out columns (Actual Cost, Actual Work, Start, Finish and Duration Variance) are a Dropped line; hostile cells (unreadable, far dates, a finish before the start, a % outside 0–100, amounts past the caps) are left out or clamped with a line. Tests: a tracked plan's sheet round trips (generated plans; % and durations, shown rounded, settle after one import), hostile cells, a property test on arbitrary tracking cells (#125, #130) |
 | 2026-12-20 | M3, owner review changes: an actual finish sets the duration on the calendar the task is worked on (its resources', else the project's), so a resource's day off isn't counted; the schedule gives each started task its complete-through moment, and the Gantt Charts fill progress to it in working time; Status Date picks the date from a calendar; Task Information (Shift+F2) has a General tab (name, duration, % complete and priority, each run as its command on OK; start and finish shown) beside Advanced (the Milestone mark); Microsoft Project XML keeps a baseline's saved date and a Milestone mark in a task custom field of ProjectCraft's own (Text30, aliased ProjectCraft), defined only when used, so files from Project import as before; the Variance table and its CSV gain Duration Variance (#125, #127, #128, #129, #131) |
 | 2026-12-21 | M4b: export loss reports. Before writing Microsoft Project XML or CSV, File › Export says what the file won't keep and asks (Save Anyway or Cancel); an export that loses nothing just saves. Microsoft Project XML losses are found by reading the export back and comparing field by field; CSV losses by importing the CSV back, for the chosen table and only for what the plan holds. `file.export` returns the report, `file.exportCheck` reports without writing, and the CLI's `--no-loss` refuses a lossy export. Microsoft Project XML keeps the task sheet's columns and units format in our own field. The field map is still to come (#159) |
+| 2026-12-21 | M6: Microsoft Project files (`.mpp`) open as a new project, from File › Open, `file.import` (`mpp`) and the CLI's `--import`: tasks, outline, links, calendars, resources, assignments, progress and baselines, with the same import report as Microsoft Project XML. Seven Project 2010-format plans import as exactly the project Project's own XML of them gives (resource calendars Project had left empty follow the project calendar). Project 2007 files import with their core fields: the actual start of a task started at 0% and some actual costs aren't read. An assignment's delay isn't read or reported. Files from Project 2003 and earlier are refused, with what to do instead |
 
 ## Revision history
 | Date | Change | Summary |
@@ -244,3 +245,4 @@ Open a plan saved in Microsoft Project's own file format (Project 2010 and later
 | 2026-12-20 | minor | M3: owner review changes (actual finish calendar, progress fill, date picker, Task Information General tab, MSPDI custom field, Duration Variance) |
 | 2026-12-20 | minor | M4b (import and export loss reports) and M6 (.mpp import) planned |
 | 2026-12-21 | minor | M4b: export report, read-back check, CSV check and command and CLI checks built (#159) |
+| 2026-12-21 | minor | M6: `.mpp` files open; Project 2007 files included |

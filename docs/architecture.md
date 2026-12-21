@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-20 · **Change:** minor (export reports)
+> **Status:** current · **Written:** 2026-12-21 · **Change:** minor (.mpp import)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -23,7 +23,9 @@ ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://g
 4. The UI draws the task sheet and bars from `Session::project` and `Session::schedule`.
 
 ## Importing
-`file.import` (`format`, `path`) and Open of a `.xml` or `.csv` read the file with `interchange::import`: bytes in, a new `Project` and an `ImportReport` out, pure and deterministic. The project is validated as a `.projectcraft` file is and scheduled by ProjectCraft; nothing in the file's own dates is used: they are only compared, and each task whose dates differ is a report line. The session it makes replaces the open one whole (no undo back into the old project), keeps the report (`Session::import_report`), and has no file: Save asks for a `.projectcraft` name. Everything the project can't hold yet is a report line (converted, dropped or not yet imported, with where and why), never kept hidden.
+`file.import` (`format`, `path`) and Open of a `.mpp`, `.xml` or `.csv` read the file with `interchange::import`: bytes in, a new `Project` and an `ImportReport` out, pure and deterministic. The project is validated as a `.projectcraft` file is and scheduled by ProjectCraft; nothing in the file's own dates is used: they are only compared, and each task whose dates differ is a report line. The session it makes replaces the open one whole (no undo back into the old project), keeps the report (`Session::import_report`), and has no file: Save asks for a `.projectcraft` name. Everything the project can't hold yet is a report line (converted, dropped or not yet imported, with where and why), never kept hidden.
+
+A Microsoft Project file (`.mpp`, Project 2007 and later) is a Compound File, opened with the `cfb` crate. `interchange::mpp` decodes its tables into the Microsoft Project XML document Project would write for the same fields and imports that, so an `.mpp` and its XML give the same project and go through the same checks. An older `.mpp` is refused with what to do instead.
 
 ## Exporting
 `file.export` (`format`, `path`), File › Export and `projectcraft-cli export` write a copy with `interchange::export`: the project and its schedule in, text out, pure and deterministic (no clock, fixed order). The copy is written atomically; the project, its file and its undo history are unchanged. Only the format's own extension is accepted, so an export never writes a `.projectcraft` file. Every export comes with a report of what the file loses or changes, in the import report's shape (`interchange::Report`): a Microsoft Project XML export is imported again and compared with the project field by field, and a CSV lists what its table leaves out. `file.exportCheck` (the same params) works out the report and writes nothing; `projectcraft-cli export --no-loss` refuses an export with a loss.
@@ -57,3 +59,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-10-17 | minor | Microsoft Project XML export, `file.export` (#102) |
 | 2026-10-17 | minor | CSV export; the sheet's text in one place, `model::SheetText` (#104) |
 | 2026-12-20 | minor | Export reports and `file.exportCheck` (M4b) |
+| 2026-12-21 | minor | Importing Microsoft Project files (`.mpp`) through `interchange::mpp` and `cfb` |

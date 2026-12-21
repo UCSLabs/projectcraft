@@ -1,0 +1,1115 @@
+//! The decoded tables as a Microsoft Project XML document: the element names and encodings of
+//! Microsoft's published schema, with the values Project itself writes for the same fields
+//! (durations in hours, minutes and seconds; lags and slack in tenths of a minute; money as
+//! Project's XML writes it).
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+
+use super::bin::{self, Row, Stamp, bit, f64_at, i32_at, list_rows, pt_tenths, pt_work, stamp_at, stamp32, u8_at, u16_at, u32_at, utf16};
+use super::{Storage, Version};
+
+/// Field ID prefixes (layout spec §5).
+const TASK: u32 = 0x0B40_0000;
+const RESOURCE: u32 = 0x0C40_0000;
+const CALENDAR: u32 = 0x0D40_0000;
+const ASSIGNMENT: u32 = 0x0F40_0000;
+
+/// Where a version keeps a task's fields in its fixed record; `None` where it isn't known.
+struct TaskLayout {
+    size: usize,
+    id: usize,
+    uid: usize,
+    work: usize,
+    actual_work: Option<usize>,
+    actual_cost: Option<usize>,
+    fixed_cost: usize,
+    constraint: usize,
+    constraint_date: usize,
+    leveling_delay: Option<usize>,
+    priority: usize,
+    actual_duration: usize,
+    duration: usize,
+    remaining_duration: usize,
+    percent: usize,
+    start: usize,
+    finish: Finish,
+    actual_start: Option<usize>,
+    task_type: usize,
+    format: usize,
+    accrual: usize,
+    level: usize,
+    calendar: usize,
+    deadline: usize,
+    stop: Option<usize>,
+    resume: Option<usize>,
+    /// Flag bits in the FixedMeta item: (byte, bit).
+    milestone: (usize, u8),
+    summary: (usize, u8),
+    effort_driven: (usize, u8),
+    hide_bar: (usize, u8),
+}
+
+/// How a version stores the finish.
+enum Finish {
+    /// One field.
+    At(usize),
+    /// MPP14: the scheduled finish at `scheduled` when the scheduled start (`scheduled_start`)
+    /// equals the start, otherwise the early finish at `early`.
+    Rule { scheduled_start: usize, scheduled: usize, early: usize },
+}
+
+const TASK14: TaskLayout = TaskLayout {
+    size: 202,
+    id: 0x00,
+    uid: 0x04,
+    work: 0x08,
+    actual_work: Some(0x10),
+    actual_cost: Some(0x28),
+    fixed_cost: 0x30,
+    constraint: 0x40,
+    constraint_date: 0x42,
+    leveling_delay: Some(0x46),
+    priority: 0x4E,
+    actual_duration: 0x50,
+    duration: 0x54,
+    remaining_duration: 0x58,
+    percent: 0x5C,
+    start: 0x68,
+    finish: Finish::Rule { scheduled_start: 0x60, scheduled: 0x64, early: 0x6C },
+    actual_start: Some(0x78),
+    task_type: 0x8C,
+    format: 0xA4,
+    accrual: 0xA6,
+    level: 0xAC,
+    calendar: 0xB2,
+    deadline: 0xB6,
+    stop: Some(0x88),
+    resume: Some(0x84),
+    milestone: (0x0A, 1),
+    summary: (0x0C, 3),
+    effort_driven: (0x0D, 3),
+    hide_bar: (0x0C, 7),
+};
+
+const TASK12: TaskLayout = TaskLayout {
+    size: 264,
+    id: 0x04,
+    uid: 0x00,
+    work: 0xA8,
+    actual_work: Some(0xB8),
+    actual_cost: Some(0xD8),
+    fixed_cost: 0xD0,
+    constraint: 0x50,
+    constraint_date: 0x70,
+    leveling_delay: None,
+    priority: 0x78,
+    actual_duration: 0x42,
+    duration: 0x3C,
+    remaining_duration: 0x46,
+    percent: 0x7A,
+    start: 0x58,
+    finish: Finish::At(0x08),
+    actual_start: None,
+    task_type: 0x7E,
+    format: 0x40,
+    accrual: 0x80,
+    level: 0x28,
+    calendar: 0xA0,
+    deadline: 0xA4,
+    stop: None,
+    resume: None,
+    milestone: (0x08, 5),
+    summary: (0x09, 2),
+    effort_driven: (0x0B, 4),
+    hide_bar: (0x0A, 7),
+};
+
+struct ResourceLayout {
+    size: usize,
+    id: usize,
+    uid: usize,
+    max_units: usize,
+    standard_rate: usize,
+    overtime_rate: usize,
+    cost_per_use: usize,
+    accrue_at: usize,
+    calendar: usize,
+    rate_format: usize,
+    /// Flags: work in block A; cost, generic, inactive in block B.
+    work: (usize, u8),
+    cost: (usize, u8),
+    generic: (usize, u8),
+    inactive: (usize, u8),
+    budget: (usize, u8),
+}
+
+const RESOURCE14: ResourceLayout = ResourceLayout {
+    size: 172,
+    id: 0x00,
+    uid: 0x04,
+    max_units: 0x08,
+    standard_rate: 0x10,
+    overtime_rate: 0x18,
+    cost_per_use: 0x48,
+    accrue_at: 0x50,
+    calendar: 0x9A,
+    rate_format: 0xA6,
+    work: (0x0C, 2),
+    cost: (0x08, 4),
+    generic: (0x23, 7),
+    inactive: (0x31, 7),
+    budget: (0x08, 6),
+};
+
+const RESOURCE12: ResourceLayout = ResourceLayout {
+    size: 172,
+    id: 0x00,
+    uid: 0x00,
+    max_units: 0x2C,
+    standard_rate: 0x1C,
+    overtime_rate: 0x24,
+    cost_per_use: 0x4C,
+    accrue_at: 0x0C,
+    calendar: 0x10,
+    rate_format: 0x08,
+    work: (0x09, 1),
+    cost: (0x08, 4),
+    generic: (0x23, 2),
+    inactive: (0x30, 6),
+    budget: (0x08, 5),
+};
+
+struct AssignmentLayout {
+    size: usize,
+    units: usize,
+    work: usize,
+    actual_work: usize,
+    remaining_work: usize,
+    start: usize,
+    finish: usize,
+    cost: usize,
+    rate_table: usize,
+}
+
+const ASSIGNMENT14: AssignmentLayout = AssignmentLayout {
+    size: 110,
+    units: 0x0C,
+    work: 0x14,
+    actual_work: 0x1C,
+    remaining_work: 0x2C,
+    start: 0x34,
+    finish: 0x38,
+    cost: 0x44,
+    rate_table: 0x5E,
+};
+
+const ASSIGNMENT12: AssignmentLayout = AssignmentLayout {
+    size: 142,
+    units: 0x36,
+    work: 0x3E,
+    actual_work: 0x46,
+    remaining_work: 0x56,
+    start: 0x0C,
+    finish: 0x10,
+    cost: 0x66,
+    rate_table: 0x22,
+};
+
+/// The resource UID of the "unassigned" placeholder every task without resources is given.
+const UNASSIGNED: i32 = -65535;
+
+/// XML text: the five escapes, and characters XML can't hold left out.
+fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            c if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+struct Out(String);
+
+impl Out {
+    fn el(&mut self, name: &str, value: impl std::fmt::Display) {
+        let _ = write!(self.0, "<{name}>{value}</{name}>");
+    }
+    fn text(&mut self, name: &str, value: &str) {
+        let v = esc(value);
+        self.el(name, v);
+    }
+    fn open(&mut self, name: &str) {
+        let _ = write!(self.0, "<{name}>");
+    }
+    fn close(&mut self, name: &str) {
+        let _ = write!(self.0, "</{name}>");
+    }
+    fn stamp(&mut self, name: &str, s: Option<Stamp>) {
+        if let Some(s) = s {
+            self.el(name, s.iso());
+        }
+    }
+}
+
+/// Money as Project's XML writes it.
+fn money(v: f64) -> String {
+    format!("{}", (v * 100.0).round() / 100.0)
+}
+
+fn units(v: f64) -> String {
+    format!("{}", (v / 10_000.0 * 1_000_000.0).round() / 1_000_000.0)
+}
+
+pub(crate) fn write(s: &Storage) -> String {
+    let mut o = Out(String::from(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Project xmlns="http://schemas.microsoft.com/project">"#));
+    let props = bin::props(&s.props);
+    let calendars = calendar_rows(s);
+    let project_calendar = props.get(&0x0240_000E).map(|v| utf16(v)).and_then(|name| {
+        calendars.iter().find(|c| c.resource < 0 && s.calendars.text(c.uid, CALENDAR | 0x01).as_deref() == Some(name.as_str())).map(|c| c.uid)
+    });
+    project(&mut o, &props, project_calendar);
+    let mut defs = definitions(&s.tasks);
+    defs.extend(definitions(&s.resources));
+    if !defs.is_empty() {
+        o.open("ExtendedAttributes");
+        for (field, alias) in defs {
+            o.open("ExtendedAttribute");
+            o.el("FieldID", field);
+            o.text("Alias", &alias);
+            o.close("ExtendedAttribute");
+        }
+        o.close("ExtendedAttributes");
+    }
+    o.open("Calendars");
+    for c in &calendars {
+        calendar(&mut o, s, c);
+    }
+    o.close("Calendars");
+    tasks(&mut o, s);
+    let start = props.get(&0x0240_0002).and_then(|v| stamp_at(v, 0));
+    let kinds = resources(&mut o, s, start);
+    assignments(&mut o, s, &kinds);
+    o.close("Project");
+    o.0
+}
+
+fn prop_u16(p: &HashMap<u32, Vec<u8>>, key: u32) -> Option<u16> {
+    p.get(&key).and_then(|v| u16_at(v, 0))
+}
+
+fn prop_i32(p: &HashMap<u32, Vec<u8>>, key: u32) -> Option<i32> {
+    p.get(&key).and_then(|v| i32_at(v, 0))
+}
+
+fn prop_text(p: &HashMap<u32, Vec<u8>>, key: u32) -> Option<String> {
+    p.get(&key).map(|v| utf16(v)).filter(|t| !t.is_empty())
+}
+
+fn project(o: &mut Out, p: &HashMap<u32, Vec<u8>>, calendar: Option<u32>) {
+    if let Some(title) = prop_text(p, 0x0240_0008) {
+        o.text("Name", &title);
+        o.text("Title", &title);
+    }
+    o.el("ScheduleFromStart", 1);
+    o.stamp("StartDate", p.get(&0x0240_0002).and_then(|v| stamp_at(v, 0)));
+    if let Some(c) = calendar {
+        o.el("CalendarUID", c);
+    }
+    if let Some(v) = prop_i32(p, 0x0240_001D) {
+        o.el("MinutesPerDay", v);
+    }
+    if let Some(v) = prop_i32(p, 0x0240_001E) {
+        o.el("MinutesPerWeek", v);
+    }
+    if let Some(v) = prop_u16(p, 0x0240_138F) {
+        o.el("DaysPerMonth", v);
+    }
+    if let Some(v) = prop_text(p, 0x0240_0010) {
+        o.text("CurrencySymbol", &v);
+    }
+    if let Some(v) = prop_text(p, 0x0240_13BB) {
+        o.text("CurrencyCode", &v);
+    }
+    if let Some(v) = prop_u16(p, 0x0240_0012) {
+        o.el("CurrencyDigits", v);
+    }
+    if let Some(v) = prop_u16(p, 0x0240_0031) {
+        o.el("DefaultTaskType", v);
+    }
+    if let Some(v) = prop_u16(p, 0x0240_0032) {
+        o.el("NewTasksEffortDriven", u16::from(v != 0));
+    }
+    if let Some(v) = prop_u16(p, 0x0240_0025) {
+        o.el("WeekStartDay", v);
+    }
+    if let Some(v) = prop_u16(p, 0x0240_13C8) {
+        o.el("NewTasksAreManual", u16::from(v != 0));
+    }
+    o.stamp("StatusDate", p.get(&0x0240_0045).and_then(|v| stamp_at(v, 0)));
+}
+
+struct CalendarRow {
+    uid: u32,
+    base: i32,
+    resource: i32,
+}
+
+fn calendar_rows(s: &Storage) -> Vec<CalendarRow> {
+    s.calendars
+        // A resource calendar Project never committed is a 16-byte stub (layout spec §11.1), not
+        // read: its resource follows the project calendar, as in Project, with a report line.
+        .records(12)
+        .filter_map(|r| {
+            let f = &r.fixed;
+            Some(match s.version {
+                Version::Mpp14 => CalendarRow { base: i32_at(f, 0)?, resource: i32_at(f, 4)?, uid: u32_at(f, 8)? },
+                Version::Mpp12 => CalendarRow { uid: u32_at(f, 0)?, base: i32_at(f, 4)?, resource: i32_at(f, 8)? },
+            })
+        })
+        // Resource 0 is Project's hidden placeholder; its calendar isn't written.
+        .filter(|c| c.resource != 0)
+        .collect()
+}
+
+/// A day block (60 bytes): `None` when it follows the default; otherwise its working periods,
+/// each a start and a length in tenths of a minute (none: a non-working day).
+fn day_block(b: &[u8]) -> Option<Vec<(u32, u32)>> {
+    if u16_at(b, 0)? != 0 {
+        return None;
+    }
+    let n = usize::from(u16_at(b, 2)?).min(5);
+    Some((0..n).filter_map(|i| Some((u32::from(u16_at(b, 8 + 2 * i)?), u32_at(b, 0x14 + 4 * i)?))).collect())
+}
+
+fn clock(tenths: u32) -> String {
+    let m = (tenths / 10) % 1440;
+    format!("{:02}:{:02}:00", m / 60, m % 60)
+}
+
+fn working_times(o: &mut Out, periods: &[(u32, u32)]) {
+    o.el("DayWorking", u8::from(!periods.is_empty()));
+    if periods.is_empty() {
+        return;
+    }
+    o.open("WorkingTimes");
+    for &(start, len) in periods {
+        o.open("WorkingTime");
+        o.el("FromTime", clock(start));
+        o.el("ToTime", clock(start.saturating_add(len)));
+        o.close("WorkingTime");
+    }
+    o.close("WorkingTimes");
+}
+
+/// Project's default working day: 08:00–12:00 and 13:00–17:00.
+const DEFAULT_DAY: [(u32, u32); 2] = [(4800, 2400), (7800, 2400)];
+
+fn calendar(o: &mut Out, s: &Storage, c: &CalendarRow) {
+    let is_base = c.resource < 0;
+    o.open("Calendar");
+    o.el("UID", c.uid);
+    if let Some(name) = s.calendars.text(c.uid, CALENDAR | 0x01) {
+        o.text("Name", &name);
+    }
+    o.el("IsBaseCalendar", u8::from(is_base));
+    if !is_base && c.base > 0 {
+        o.el("BaseCalendarUID", c.base);
+    }
+    let blob = s.calendars.var(c.uid, CALENDAR | 0x08).unwrap_or_default();
+    o.open("WeekDays");
+    for d in 0..7usize {
+        let block = blob.get(d * 60..d * 60 + 60);
+        let periods = match block.and_then(day_block) {
+            Some(p) => p,
+            // A base calendar's default day is Project's standard one; a derived calendar's
+            // follows its base, so it is left out.
+            None if is_base => {
+                if (1..=5).contains(&d) {
+                    DEFAULT_DAY.to_vec()
+                } else {
+                    Vec::new()
+                }
+            }
+            None => continue,
+        };
+        o.open("WeekDay");
+        o.el("DayType", d + 1);
+        working_times(o, &periods);
+        o.close("WeekDay");
+    }
+    o.close("WeekDays");
+    let mut at = 420usize;
+    let count = u32_at(blob, at).map_or(0, |n| n.min(10_000));
+    at += 4;
+    if count > 0 {
+        o.open("Exceptions");
+    }
+    for _ in 0..count {
+        let Some(e) = blob.get(at..) else { break };
+        let (Some(from), Some(to)) = (u16_at(e, 0), u16_at(e, 2)) else { break };
+        let name_len = u32_at(e, 0x58).and_then(|n| usize::try_from(n).ok()).unwrap_or(0).min(4096);
+        let periods = e.get(0x0C..0x48).and_then(day_block).unwrap_or_default();
+        let kind = u32_at(e, 0x48).unwrap_or(1);
+        let (a, b, cc) = (u8_at(e, 0x4C).unwrap_or(0), u8_at(e, 0x4D).unwrap_or(0), u16_at(e, 0x4E).unwrap_or(0));
+        o.open("Exception");
+        o.el("EnteredByOccurrences", u8::from(u32_at(e, 8) == Some(1)));
+        o.open("TimePeriod");
+        o.el("FromDate", Stamp { day: from, time: 0 }.date_at("00:00:00"));
+        o.el("ToDate", Stamp { day: to, time: 0 }.date_at("23:59:00"));
+        o.close("TimePeriod");
+        o.el("Occurrences", u32_at(e, 4).unwrap_or(1));
+        o.text("Name", &utf16(e.get(0x5C..0x5C + name_len).unwrap_or_default()));
+        o.el("Type", kind);
+        match kind {
+            6 => {
+                o.el("Period", cc.max(1));
+                o.el("DaysOfWeek", a);
+            }
+            4 => {
+                o.el("Period", cc.max(1));
+                o.el("MonthDay", a);
+            }
+            5 => {
+                o.el("Period", cc.max(1));
+                o.el("MonthPosition", a);
+                o.el("MonthItem", b);
+            }
+            2 => {
+                o.el("Month", a);
+                o.el("MonthDay", b);
+            }
+            3 => {
+                o.el("Month", a);
+                o.el("MonthPosition", b);
+                o.el("MonthItem", cc);
+            }
+            _ => {}
+        }
+        working_times(o, &periods);
+        o.close("Exception");
+        at = at.saturating_add((0x5C + name_len + 3) & !3);
+    }
+    if count > 0 {
+        o.close("Exceptions");
+    }
+    let weeks = u32_at(blob, at).map_or(0, |n| n.min(10_000));
+    at += 4;
+    if weeks > 0 {
+        o.open("WorkWeeks");
+    }
+    for _ in 0..weeks {
+        let Some(w) = blob.get(at..) else { break };
+        let (Some(from), Some(to)) = (u16_at(w, 420), u16_at(w, 422)) else { break };
+        let name_len = u32_at(w, 432).and_then(|n| usize::try_from(n).ok()).unwrap_or(0).min(4096);
+        o.open("WorkWeek");
+        o.open("TimePeriod");
+        o.el("FromDate", Stamp { day: from, time: 0 }.date_at("00:00:00"));
+        o.el("ToDate", Stamp { day: to, time: 0 }.date_at("23:59:00"));
+        o.close("TimePeriod");
+        o.text("Name", &utf16(w.get(436..436 + name_len).unwrap_or_default()));
+        o.open("WeekDays");
+        for d in 0..7usize {
+            if let Some(periods) = w.get(d * 60..d * 60 + 60).and_then(day_block) {
+                o.open("WeekDay");
+                o.el("DayType", d + 1);
+                working_times(o, &periods);
+                o.close("WeekDay");
+            }
+        }
+        o.close("WeekDays");
+        o.close("WorkWeek");
+        at = at.saturating_add((436 + name_len + 3) & !3);
+    }
+    if weeks > 0 {
+        o.close("WorkWeeks");
+    }
+    o.close("Calendar");
+}
+
+/// A task baseline's var field numbers: start, finish, cost, work, duration, duration format.
+fn baseline_fields(n: u32) -> [u32; 6] {
+    match n {
+        0 => [0x2B, 0x2C, 0x06, 0x01, 0x1B, 0xB3],
+        n => {
+            // Baselines 1–5 from 0x1E2 and 6–10 from 0x220, 11 numbers apart (found on a file
+            // with all eleven set; the layout spec's single series is off for 6–9).
+            let b = if n <= 5 { 0x1E2 + 11 * (n - 1) } else { 0x220 + 11 * (n - 6) };
+            [b, b + 1, b + 2, b + 3, b + 5, b + 6]
+        }
+    }
+}
+
+/// How a custom field's value is stored.
+#[derive(Clone, Copy)]
+enum Kind {
+    Text,
+    Number,
+    Cost,
+    Duration,
+    Date,
+}
+
+/// Task custom fields (layout spec appendix A) by field number, with how each is stored. Flags
+/// are bits, read apart ([`FLAGS`]).
+fn custom_fields() -> impl Iterator<Item = (u32, Kind)> {
+    let text = [51, 54, 57, 60, 63, 66, 67, 68, 69, 70].into_iter().chain(317..=336).map(|n| (n, Kind::Text));
+    let number = (87..=91).chain(302..=316).map(|n| (n, Kind::Number));
+    let cost = (106..=108).chain(258..=264).map(|n| (n, Kind::Cost));
+    let duration = (103..=105).chain(275..=281).map(|n| (n, Kind::Duration));
+    let date = (265..=274).chain([52, 55, 58, 61, 64, 53, 56, 59, 62, 65]).chain(282..=291).map(|n| (n, Kind::Date));
+    text.chain(number).chain(cost).chain(duration).chain(date)
+}
+
+/// Flag1–20: field number, and the bit in the FixedMeta item (byte, bit).
+const FLAGS: [(u32, usize, u8); 20] = {
+    let mut out = [(0u32, 0usize, 0u8); 20];
+    let mut i = 0;
+    while i < 20 {
+        // Flag1–10 from +0x18 bit 1, Flag11–20 from +0x21 bit 1, consecutive bits.
+        let (number, base) = if i < 10 { (72 + i as u32, 0x18 * 8 + 1 + i) } else { (292 + (i - 10) as u32, 0x21 * 8 + 1 + (i - 10)) };
+        out[i] = (number, base / 8, (base % 8) as u8);
+        i += 1;
+    }
+    out
+};
+
+fn custom_value(kind: Kind, v: &[u8]) -> Option<String> {
+    match kind {
+        Kind::Text => Some(utf16(v)).filter(|t| !t.is_empty()),
+        Kind::Number => f64_at(v, 0).map(|n| n.to_string()),
+        Kind::Cost => f64_at(v, 0).map(money),
+        Kind::Duration => u32_at(v, 0).filter(|&d| d != u32::MAX).map(|d| pt_tenths(i64::from(d))),
+        Kind::Date => stamp_at(v, 0).map(Stamp::iso),
+    }
+}
+
+/// The custom field definitions with an alias (layout spec §12): field ID and alias.
+fn definitions(t: &bin::Table) -> Vec<(u32, String)> {
+    let Some(b) = t.props.get(&0x0440_0001) else { return Vec::new() };
+    let n = u32_at(b, 8).and_then(|n| usize::try_from(n).ok()).unwrap_or(0).min(4096);
+    (0..n)
+        .filter_map(|i| {
+            let field = u32_at(b, 12 + 8 * i)?;
+            let at = usize::try_from(u32_at(b, 16 + 8 * i)?).ok()?.checked_add(4)?;
+            Some((field, utf16(b.get(at..)?))).filter(|(_, a)| !a.is_empty())
+        })
+        .collect()
+}
+
+fn tasks(o: &mut Out, s: &Storage) {
+    let l = match s.version {
+        Version::Mpp14 => &TASK14,
+        Version::Mpp12 => &TASK12,
+    };
+    // Successor UID → its links.
+    let mut links: BTreeMap<u32, Vec<&Row>> = BTreeMap::new();
+    for r in s.links.records(20) {
+        let (Some(pred), Some(succ)) = (u32_at(&r.fixed, 4), u32_at(&r.fixed, 8)) else { continue };
+        if pred == 0 && succ == 0 {
+            continue;
+        }
+        links.entry(succ).or_default().push(r);
+    }
+    let mut rows: Vec<(u32, u32, &Row)> =
+        s.tasks.records(l.size).filter_map(|r| Some((u32_at(&r.fixed, l.id)?, u32_at(&r.fixed, l.uid)?, r))).collect();
+    rows.sort_by_key(|&(id, uid, _)| (id, uid));
+    o.open("Tasks");
+    for (id, uid, r) in rows {
+        let f = &r.fixed;
+        o.open("Task");
+        o.el("UID", uid);
+        o.el("ID", id);
+        if let Some(name) = s.tasks.text(uid, TASK | 0x0E) {
+            o.text("Name", &name);
+        }
+        let active = s.version == Version::Mpp12 || bit(&r.meta2, 0x08, 6);
+        let manual = s.version == Version::Mpp14 && bit(&r.meta2, 0x08, 7);
+        o.el("Active", u8::from(active));
+        o.el("Manual", u8::from(manual));
+        o.el("Type", u16_at(f, l.task_type).unwrap_or(0));
+        if let Some(wbs) = s.tasks.text(uid, TASK | 0x10) {
+            o.text("WBS", &wbs);
+        }
+        o.el("OutlineLevel", u16_at(f, l.level).unwrap_or(1));
+        o.el("Priority", u16_at(f, l.priority).unwrap_or(500));
+        let start = stamp_at(f, l.start);
+        let finish = match l.finish {
+            Finish::At(at) => stamp_at(f, at),
+            Finish::Rule { scheduled_start, scheduled, early } => {
+                if stamp_at(f, scheduled_start) == start {
+                    stamp_at(f, scheduled)
+                } else {
+                    stamp_at(f, early)
+                }
+            }
+        };
+        let (start, finish) = if manual && r.fixed2.len() >= 0x3E {
+            (stamp_at(&r.fixed2, 0x32).or(start), stamp_at(&r.fixed2, 0x36).or(finish))
+        } else {
+            (start, finish)
+        };
+        o.stamp("Start", start);
+        o.stamp("Finish", finish);
+        let tenths = |at: usize| u32_at(f, at).filter(|&v| v != u32::MAX).map(i64::from);
+        let format = u16_at(f, l.format).unwrap_or(7);
+        if let Some(d) = tenths(l.duration) {
+            o.el("Duration", pt_tenths(d));
+        }
+        o.el("DurationFormat", format);
+        o.el("Estimated", u8::from(format & 0x20 != 0));
+        o.el("Work", pt_work(f64_at(f, l.work).unwrap_or(0.0)));
+        o.el("Milestone", u8::from(bit(&r.meta, l.milestone.0, l.milestone.1)));
+        o.el("Summary", u8::from(bit(&r.meta, l.summary.0, l.summary.1)));
+        o.el("EffortDriven", u8::from(bit(&r.meta, l.effort_driven.0, l.effort_driven.1)));
+        o.el("HideBar", u8::from(bit(&r.meta, l.hide_bar.0, l.hide_bar.1)));
+        o.el("FixedCost", money(f64_at(f, l.fixed_cost).unwrap_or(0.0)));
+        o.el("FixedCostAccrual", u16_at(f, l.accrual).unwrap_or(3));
+        let percent = u16_at(f, l.percent).unwrap_or(0).min(100);
+        o.el("PercentComplete", percent);
+        let actual_start = l.actual_start.and_then(|at| stamp_at(f, at)).or(if percent > 0 { start } else { None });
+        o.stamp("ActualStart", actual_start);
+        if percent == 100 {
+            o.stamp("ActualFinish", finish);
+        }
+        if let Some(d) = tenths(l.actual_duration) {
+            o.el("ActualDuration", pt_tenths(d));
+        }
+        if let Some(d) = tenths(l.remaining_duration) {
+            o.el("RemainingDuration", pt_tenths(d));
+        }
+        if let Some(at) = l.actual_work {
+            o.el("ActualWork", pt_work(f64_at(f, at).unwrap_or(0.0)));
+        }
+        if let Some(at) = l.actual_cost {
+            o.el("ActualCost", money(f64_at(f, at).unwrap_or(0.0)));
+        }
+        if let (Some(stop), Some(resume)) = (l.stop.and_then(|a| stamp_at(f, a)), l.resume.and_then(|a| stamp_at(f, a))) {
+            o.el("Stop", stop.iso());
+            o.el("Resume", resume.iso());
+        }
+        o.el("ConstraintType", u16_at(f, l.constraint).unwrap_or(0));
+        o.stamp("ConstraintDate", stamp_at(f, l.constraint_date));
+        o.stamp("Deadline", stamp_at(f, l.deadline));
+        if let Some(d) = l.leveling_delay.and_then(|at| i32_at(f, at)).filter(|&d| d > 0) {
+            o.el("LevelingDelay", d);
+            // The format isn't in the record; Project's default is elapsed days.
+            o.el("LevelingDelayFormat", 8);
+        }
+        o.el("CalendarUID", i32_at(f, l.calendar).filter(|&c| c > 0).unwrap_or(-1));
+        if let Some(notes) = s.tasks.var(uid, TASK | 0x0F).map(rtf_text).filter(|t| !t.is_empty()) {
+            o.text("Notes", &notes);
+        }
+        if let Some(h) = s.tasks.var(uid, TASK | 0xD7) {
+            hyperlink(o, h);
+        }
+        if let Some(v) = s.tasks.var(uid, TASK | 0x045F).and_then(|v| u16_at(v, 0)).filter(|&v| v > 0) {
+            o.el("PhysicalPercentComplete", v.min(100));
+        }
+        // Outline Code1; only that the task has a value is said (the report lists it as dropped).
+        if s.tasks.var(uid, TASK | 0x01A1).is_some() {
+            o.open("OutlineCode");
+            o.el("FieldID", TASK | 0x01A0);
+            o.close("OutlineCode");
+        }
+        let mut custom: Vec<(u32, String)> =
+            custom_fields().filter_map(|(n, kind)| Some((n, custom_value(kind, s.tasks.var(uid, TASK | n)?)?))).collect();
+        if s.version == Version::Mpp14 {
+            custom.extend(FLAGS.iter().filter(|&&(_, byte, b)| bit(&r.meta, byte, b)).map(|&(n, _, _)| (n, "1".to_string())));
+        }
+        for (n, v) in custom {
+            o.open("ExtendedAttribute");
+            o.el("FieldID", TASK | n);
+            o.text("Value", &v);
+            o.close("ExtendedAttribute");
+        }
+        // Project 2007 keeps Baseline in the fixed record.
+        let fixed_baseline = (s.version == Version::Mpp12).then_some(f.as_slice());
+        task_baseline(o, s, uid, 0, fixed_baseline);
+        for n in 1..=10 {
+            task_baseline(o, s, uid, n, None);
+        }
+        for link in links.get(&uid).into_iter().flatten() {
+            let lf = &link.fixed;
+            let (lag, format) = match s.version {
+                Version::Mpp14 => (i32_at(lf, 0x0E), u16_at(lf, 0x12)),
+                Version::Mpp12 => (i32_at(lf, 0x10), u16_at(lf, 0x0E)),
+            };
+            o.open("PredecessorLink");
+            o.el("PredecessorUID", u32_at(lf, 4).unwrap_or(0));
+            o.el("Type", u16_at(lf, 0x0C).unwrap_or(1));
+            o.el("CrossProject", 0);
+            o.el("LinkLag", lag.unwrap_or(0));
+            o.el("LagFormat", format.unwrap_or(7));
+            o.close("PredecessorLink");
+        }
+        o.close("Task");
+    }
+    o.close("Tasks");
+}
+
+fn task_baseline(o: &mut Out, s: &Storage, uid: u32, n: u32, fixed: Option<&[u8]>) {
+    let [start, finish, cost, work, duration, format] = baseline_fields(n);
+    let get = |field: u32| s.tasks.var(uid, TASK | field);
+    let (start, finish, cost, work, duration) = match fixed {
+        Some(f) => (stamp_at(f, 0x68), stamp_at(f, 0x6C), f64_at(f, 0xE8), f64_at(f, 0xB0), u32_at(f, 0x4A)),
+        None => (
+            get(start).and_then(|v| stamp_at(v, 0)),
+            get(finish).and_then(|v| stamp_at(v, 0)),
+            get(cost).and_then(|v| f64_at(v, 0)),
+            get(work).and_then(|v| f64_at(v, 0)),
+            get(duration).and_then(|v| u32_at(v, 0)),
+        ),
+    };
+    let duration = duration.filter(|&d| d != u32::MAX);
+    // Project 2007's fixed record has room for a baseline that was never set: all NA or zero.
+    if fixed.is_some() && start.is_none() && finish.is_none() {
+        return;
+    }
+    if start.is_none() && finish.is_none() && cost.is_none() && work.is_none() && duration.is_none() {
+        return;
+    }
+    o.open("Baseline");
+    o.el("Number", n);
+    o.stamp("Start", start);
+    o.stamp("Finish", finish);
+    if let Some(d) = duration {
+        o.el("Duration", pt_tenths(i64::from(d)));
+        o.el("DurationFormat", get(format).and_then(|v| u16_at(v, 0)).unwrap_or(7));
+    }
+    if let Some(w) = work {
+        o.el("Work", pt_work(w));
+    }
+    if let Some(c) = cost {
+        o.el("Cost", money(c));
+    }
+    o.close("Baseline");
+}
+
+/// A hyperlink blob: from +0x0C, `{u32 length, u32 index, u32 0x0C, UTF-16}`; index 0 the text,
+/// 1 the address, 2 the sub-address.
+fn hyperlink(o: &mut Out, b: &[u8]) {
+    let mut at = 0x0C;
+    let mut parts: [Option<String>; 3] = [None, None, None];
+    for _ in 0..3 {
+        let (Some(len), Some(index)) = (u32_at(b, at).and_then(|l| usize::try_from(l).ok()), u32_at(b, at + 4)) else { break };
+        let text = utf16(b.get(at + 12..at.saturating_add(12).saturating_add(len)).unwrap_or_default());
+        if let Some(slot) = usize::try_from(index).ok().and_then(|i| parts.get_mut(i)) {
+            *slot = Some(text).filter(|t| !t.is_empty());
+        }
+        at = at.saturating_add(12).saturating_add(len);
+    }
+    let [text, address, sub] = parts;
+    if let Some(t) = text {
+        o.text("Hyperlink", &t);
+    }
+    if let Some(a) = address {
+        o.text("HyperlinkAddress", &a);
+    }
+    if let Some(s) = sub {
+        o.text("HyperlinkSubAddress", &s);
+    }
+}
+
+/// The text of a note stored as RTF: control words and destinations left out, `\par` a new
+/// line, `\'hh` a Windows-1252 byte read as Latin-1, `\uN` a character.
+fn rtf_text(b: &[u8]) -> String {
+    let src: &[u8] = b.split(|&c| c == 0).next().unwrap_or_default();
+    if !src.starts_with(b"{\\rtf") {
+        return String::from_utf8_lossy(src).trim().to_string();
+    }
+    let mut out = String::new();
+    // Depth at which a skipped destination ({\* …}, {\fonttbl …}) started.
+    let (mut depth, mut skip_from): (usize, Option<usize>) = (0, None);
+    let mut i = 0;
+    while let Some(&c) = src.get(i) {
+        i += 1;
+        match c {
+            b'{' => depth += 1,
+            b'}' => {
+                if skip_from == Some(depth) {
+                    skip_from = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
+            b'\\' => {
+                let word: Vec<u8> = src[i..].iter().take_while(|c| c.is_ascii_alphabetic()).copied().collect();
+                if word.is_empty() {
+                    match src.get(i) {
+                        Some(b'\'') => {
+                            let hex = src.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+                            if let (Some(h), None) = (hex, skip_from) {
+                                out.push(char::from(h));
+                            }
+                            i += 3;
+                        }
+                        Some(b'*') => {
+                            skip_from = skip_from.or(Some(depth));
+                            i += 1;
+                        }
+                        Some(&c) => {
+                            if skip_from.is_none() && matches!(c, b'\\' | b'{' | b'}') {
+                                out.push(char::from(c));
+                            }
+                            i += 1;
+                        }
+                        None => {}
+                    }
+                    continue;
+                }
+                i += word.len();
+                let num: Vec<u8> = src[i..].iter().take_while(|c| c.is_ascii_digit() || **c == b'-').copied().collect();
+                i += num.len();
+                if src.get(i) == Some(&b' ') {
+                    i += 1;
+                }
+                match word.as_slice() {
+                    b"fonttbl" | b"colortbl" | b"stylesheet" | b"info" | b"pict" => skip_from = skip_from.or(Some(depth)),
+                    b"par" | b"line" if skip_from.is_none() => out.push('\n'),
+                    b"tab" if skip_from.is_none() => out.push('\t'),
+                    b"u" if skip_from.is_none() => {
+                        let n = std::str::from_utf8(&num).ok().and_then(|n| n.parse::<i32>().ok()).unwrap_or(0);
+                        if let Some(ch) = char::from_u32(if n < 0 { (n + 65_536) as u32 } else { n as u32 }) {
+                            out.push(ch);
+                        }
+                        // The fallback character after \uN.
+                        if src.get(i).is_some_and(|&c| c != b'\\' && c != b'{' && c != b'}') {
+                            i += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            b'\r' | b'\n' => {}
+            c if skip_from.is_none() => out.push(char::from(c)),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Each resource's UID → its type code (0 material, 1 work, 2 cost).
+fn resources(o: &mut Out, s: &Storage, start: Option<Stamp>) -> HashMap<u32, u8> {
+    let l = match s.version {
+        Version::Mpp14 => &RESOURCE14,
+        Version::Mpp12 => &RESOURCE12,
+    };
+    let mut kinds = HashMap::new();
+    let mut rows: Vec<(u32, u32, &Row)> =
+        s.resources.records(l.size).filter_map(|r| Some((u32_at(&r.fixed, l.id)?, u32_at(&r.fixed, l.uid)?, r))).collect();
+    rows.sort_by_key(|&(id, uid, _)| (id, uid));
+    o.open("Resources");
+    for (id, uid, r) in rows {
+        if uid == 0 {
+            continue;
+        }
+        let f = &r.fixed;
+        let kind = if bit(&r.meta, l.work.0, l.work.1) {
+            1
+        } else if bit(&r.meta2, l.cost.0, l.cost.1) {
+            2
+        } else {
+            0
+        };
+        kinds.insert(uid, kind);
+        o.open("Resource");
+        o.el("UID", uid);
+        o.el("ID", id);
+        let text = |field: u32| s.resources.text(uid, RESOURCE | field);
+        if let Some(n) = text(0x01) {
+            o.text("Name", &n);
+        }
+        o.el("Type", kind);
+        o.el("IsCostResource", u8::from(kind == 2));
+        for (field, name) in [(0x02, "Initials"), (0x03, "Group"), (0x0A, "Code"), (0x23, "EmailAddress"), (0x12B, "MaterialLabel")] {
+            if let Some(v) = text(field) {
+                o.text(name, &v);
+            }
+        }
+        if kind == 1 {
+            o.el("MaxUnits", units(f64_at(f, l.max_units).unwrap_or(10_000.0)));
+        }
+        // The fixed record holds the first rates as entered; the rates in force are cost rate
+        // table A's row for the project start (layout spec §14.8).
+        let row_a = s.resources.var(uid, RESOURCE | 0x3D).and_then(|b| {
+            list_rows(b, 44)
+                .into_iter()
+                .take_while(|row| u32_at(row, 0).and_then(stamp32).is_none_or(|from| start.is_none_or(|st| from <= st)))
+                .last()
+        });
+        let (standard, overtime, per_use) = match row_a {
+            Some(row) => (f64_at(row, 4), f64_at(row, 0x14), f64_at(row, 0x24)),
+            None => (f64_at(f, l.standard_rate), f64_at(f, l.overtime_rate), f64_at(f, l.cost_per_use)),
+        };
+        if kind != 2 {
+            o.el("StandardRate", standard.unwrap_or(0.0));
+            o.el("StandardRateFormat", u16_at(f, l.rate_format).unwrap_or(2));
+            o.el("CostPerUse", money(per_use.unwrap_or(0.0)));
+        }
+        if kind == 1 {
+            o.el("OvertimeRate", overtime.unwrap_or(0.0));
+        }
+        o.el("AccrueAt", u16_at(f, l.accrue_at).unwrap_or(3));
+        if let Some(c) = i32_at(f, l.calendar).filter(|&c| c > 0) {
+            o.el("CalendarUID", c);
+        }
+        o.el("IsGeneric", u8::from(bit(&r.meta2, l.generic.0, l.generic.1)));
+        o.el("IsInactive", u8::from(bit(&r.meta2, l.inactive.0, l.inactive.1)));
+        o.el("IsBudget", u8::from(bit(&r.meta2, l.budget.0, l.budget.1)));
+        if let Some(notes) = s.resources.var(uid, RESOURCE | 0x14).map(rtf_text).filter(|t| !t.is_empty()) {
+            o.text("Notes", &notes);
+        }
+        availability(o, s, uid);
+        rates(o, s, uid);
+        o.close("Resource");
+    }
+    o.close("Resources");
+    kinds
+}
+
+/// Availability (var 0x114): rows of 20 bytes, each a boundary, its units and whether the
+/// resource is available from it to the next boundary.
+fn availability(o: &mut Out, s: &Storage, uid: u32) {
+    let Some(blob) = s.resources.var(uid, RESOURCE | 0x114) else { return };
+    let rows = list_rows(blob, 20);
+    let periods: Vec<String> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| u8_at(row, 0x0C) == Some(0xFF))
+        .map(|(i, row)| {
+            let from = u32_at(row, 0).and_then(stamp32).map_or_else(|| "1984-01-01T00:00:00".to_string(), Stamp::iso);
+            let to = rows.get(i + 1).and_then(|n| u32_at(n, 0)).and_then(stamp32).map_or_else(|| "2149-12-31T23:59:00".to_string(), Stamp::iso);
+            format!(
+                "<AvailabilityPeriod><AvailableFrom>{from}</AvailableFrom><AvailableTo>{to}</AvailableTo><AvailableUnits>{}</AvailableUnits></AvailabilityPeriod>",
+                units(f64_at(row, 4).unwrap_or(10_000.0))
+            )
+        })
+        .collect();
+    if !periods.is_empty() {
+        o.open("AvailabilityPeriods");
+        o.0.push_str(&periods.concat());
+        o.close("AvailabilityPeriods");
+    }
+}
+
+/// Cost rate tables A–E (var 0x3D–0x41): rows of 44 bytes, each from its effective date to the
+/// next row's.
+fn rates(o: &mut Out, s: &Storage, uid: u32) {
+    let mut any = false;
+    for table in 0..5u32 {
+        let Some(blob) = s.resources.var(uid, RESOURCE | (0x3D + table)) else { continue };
+        let rows = list_rows(blob, 44);
+        for (i, row) in rows.iter().enumerate() {
+            if !any {
+                o.open("Rates");
+                any = true;
+            }
+            let from = u32_at(row, 0).and_then(stamp32);
+            let to = rows.get(i + 1).and_then(|n| u32_at(n, 0)).and_then(stamp32);
+            o.open("Rate");
+            o.el("RatesFrom", from.map_or_else(|| "1984-01-01T00:00:00".to_string(), Stamp::iso));
+            o.el("RatesTo", to.map_or_else(|| "2149-12-31T23:59:00".to_string(), Stamp::iso));
+            o.el("RateTable", table);
+            o.el("StandardRate", f64_at(row, 4).unwrap_or(0.0));
+            o.el("StandardRateFormat", u16_at(row, 0x0C).unwrap_or(2));
+            o.el("OvertimeRate", f64_at(row, 0x14).unwrap_or(0.0));
+            o.el("OvertimeRateFormat", u16_at(row, 0x1C).unwrap_or(2));
+            o.el("CostPerUse", money(f64_at(row, 0x24).unwrap_or(0.0)));
+            o.close("Rate");
+        }
+    }
+    if any {
+        o.close("Rates");
+    }
+}
+
+fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
+    let l = match s.version {
+        Version::Mpp14 => &ASSIGNMENT14,
+        Version::Mpp12 => &ASSIGNMENT12,
+    };
+    o.open("Assignments");
+    for r in s.assignments.records(l.size) {
+        let f = &r.fixed;
+        let (Some(uid), Some(task), Some(resource)) = (u32_at(f, 0), u32_at(f, 4), i32_at(f, 8)) else { continue };
+        if resource == UNASSIGNED {
+            continue;
+        }
+        let kind = u32::try_from(resource).ok().and_then(|r| kinds.get(&r)).copied().unwrap_or(1);
+        o.open("Assignment");
+        o.el("UID", uid);
+        o.el("TaskUID", task);
+        o.el("ResourceUID", resource);
+        if kind != 2 {
+            o.el("Units", units(f64_at(f, l.units).unwrap_or(10_000.0)));
+            o.el("Work", pt_work(f64_at(f, l.work).unwrap_or(0.0)));
+            o.el("ActualWork", pt_work(f64_at(f, l.actual_work).unwrap_or(0.0)));
+            o.el("RemainingWork", pt_work(f64_at(f, l.remaining_work).unwrap_or(0.0)));
+        }
+        if kind == 0 {
+            o.el("FixedMaterial", 1);
+        }
+        o.stamp("Start", stamp_at(f, l.start));
+        o.stamp("Finish", stamp_at(f, l.finish));
+        o.el("Cost", money(f64_at(f, l.cost).unwrap_or(0.0)));
+        o.el("ActualCost", money(f64_at(f, l.cost + 8).unwrap_or(0.0)));
+        o.el("CostRateTable", u16_at(f, l.rate_table).unwrap_or(0));
+        let timephased = s.assignments.var(uid, ASSIGNMENT | 0x31);
+        o.el("WorkContour", timephased.and_then(|b| u8_at(b, 0x1C)).unwrap_or(0));
+        let base = |field: u32| s.assignments.var(uid, ASSIGNMENT | field).and_then(|v| f64_at(v, 0)).filter(|&v| v != 0.0);
+        let (work, cost) = (base(0x10), base(0x20));
+        if work.is_some() || cost.is_some() {
+            o.open("Baseline");
+            o.el("Number", 0);
+            if let Some(w) = work {
+                o.el("Work", pt_work(w));
+            }
+            if let Some(c) = cost {
+                o.el("Cost", money(c));
+            }
+            o.close("Baseline");
+        }
+        // The assignment's day-by-day work: ProjectCraft works it out itself, so only that the
+        // file has it is said (the import report lists it as dropped).
+        if timephased.and_then(|b| u16_at(b, 0)).is_some_and(|rows| rows > 0) {
+            o.open("TimephasedData");
+            o.el("Type", 1);
+            o.close("TimephasedData");
+        }
+        o.close("Assignment");
+    }
+    o.close("Assignments");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rtf_notes_read_as_text() {
+        let rtf = br"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\*\generator x;}\f0 NOTE for T003 \'e9t\'e9\par line \u10003?.}";
+        assert_eq!(rtf_text(rtf), "NOTE for T003 \u{e9}t\u{e9}\nline \u{2713}.");
+        assert_eq!(rtf_text(b"plain"), "plain");
+        assert_eq!(rtf_text(b"{\\rtf\\"), "");
+    }
+
+    #[test]
+    fn baselines_follow_the_field_numbering() {
+        assert_eq!(baseline_fields(1)[0], 0x1E2);
+        assert_eq!(baseline_fields(2)[0], 0x1ED);
+        assert_eq!(baseline_fields(6)[0], 0x220);
+        assert_eq!(baseline_fields(10)[0], 0x24C);
+    }
+
+    #[test]
+    fn text_is_escaped_and_cleaned() {
+        assert_eq!(esc("a<b & \u{1}c"), "a&lt;b &amp; c");
+    }
+}

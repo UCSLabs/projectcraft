@@ -47,11 +47,12 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 /// The files a request lists: projects, and for Open also the files ProjectCraft imports.
 pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str] {
     match request {
-        FileRequest::Open => &[EXTENSION, "xml", "csv"],
+        FileRequest::Open => &[EXTENSION, "mpp", "xml", "csv"],
         FileRequest::SaveAs => &[EXTENSION],
         FileRequest::Export(f) => match f {
             Format::Mspdi => &["xml"],
             Format::Csv => &["csv"],
+            Format::Mpp => &["mpp"],
         },
     }
 }
@@ -392,11 +393,14 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
     });
     let kinds = match b.request {
         FileRequest::Open => {
-            tl!("ProjectCraft projects (*.projectcraft), and Microsoft Project XML (*.xml) and CSV (*.csv), imported as a new project")
+            tl!(
+                "ProjectCraft projects (*.projectcraft), and Microsoft Project files (*.mpp), Microsoft Project XML (*.xml) and CSV (*.csv), imported as a new project"
+            )
         }
         FileRequest::SaveAs => tl!("ProjectCraft projects (*.projectcraft)"),
         FileRequest::Export(Format::Mspdi) => tl!("Microsoft Project XML (*.xml): a copy; the project stays as it is"),
         FileRequest::Export(Format::Csv) => tl!("CSV (*.csv): a copy; the project stays as it is"),
+        FileRequest::Export(Format::Mpp) => tl!("Microsoft Project (*.mpp): a copy; the project stays as it is"),
     };
     ui.label(RichText::new(kinds).color(t.text_dim));
     ui.add_space(8.0);

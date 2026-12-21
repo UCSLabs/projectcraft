@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-20 · **Change:** minor (tracking import caps) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-21 · **Change:** minor (.mpp import) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -81,8 +81,15 @@ have produced.
   can't be read is a report line, never a failure. Links that would close a loop are dropped with
   a strongly-connected-parts pass and a bounded search, so a loop of any size can't stall the
   import or reach the scheduler.
+- **Microsoft Project files** (`crates/interchange/src/mpp.rs`; the container is read by the `cfb`
+  crate, pure Rust): a file over 100 MB is refused, and its streams are capped together at the
+  same size; every read is bounds-checked; records are capped in number and length, and variable
+  values can't add up to more than their stream, so overlapping offsets can't multiply a file's
+  size in memory. What is decoded goes through the Microsoft Project XML import and its limits.
+  Damaged containers, damaged tables and arbitrary calendars never panic
+  (`crates/interchange/tests/mpp.rs`).
 - **An import never touches the open project:** it makes a new, untitled one, and Save never
-  writes over the imported file (it asks for a `.projectcraft` name, and refuses an `.xml` or `.csv` one).
+  writes over the imported file (it asks for a `.projectcraft` name, and refuses an `.mpp`, `.xml` or `.csv` one).
 - Tests: billion laughs and depth bombs refused fast, arbitrary bytes and damaged files never
   panic (`crates/interchange/tests/mspdi.rs`, `crates/interchange/tests/mspdi_resources.rs`,
   `crates/interchange/tests/csv.rs`), and `file.import` is in
@@ -220,3 +227,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-10-17 | minor | CSV export: `.csv` names only, atomic write, RFC 4180 quoting, Task Name and Resource Names guarded against formula injection with an apostrophe the import takes off (#104) |
 | 2026-12-20 | minor | Atomic save and macOS quit brought into the repository from craft-libs; git sources no longer allowed |
 | 2026-12-20 | minor | Microsoft Project XML tracking import: baselines capped a task and assignment, actual dates within a century, one schedule for imported progress |
+| 2026-12-21 | minor | Microsoft Project files (`.mpp`): stream, record and value caps; damaged files tested |

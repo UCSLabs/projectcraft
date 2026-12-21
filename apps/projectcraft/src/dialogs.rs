@@ -55,11 +55,12 @@ impl Dialogs {
 
     pub fn show(&mut self, request: FileRequest, app: &App, parent: &eframe::Frame, ctx: &egui::Context) {
         let mut dialog = rfd::AsyncFileDialog::new().set_parent(parent);
-        // Open also takes Microsoft Project XML and CSV, which it imports as a new project.
+        // Open also takes Microsoft Project files and XML, and CSV, which it imports as a new project.
         dialog = match request {
             FileRequest::Open => dialog
-                .add_filter("ProjectCraft project, Microsoft Project XML or CSV", &[EXTENSION, "xml", "csv"])
+                .add_filter("ProjectCraft project, Microsoft Project, XML or CSV", &[EXTENSION, "mpp", "xml", "csv"])
                 .add_filter("ProjectCraft project", &[EXTENSION])
+                .add_filter("Microsoft Project", &["mpp"])
                 .add_filter("Microsoft Project XML", &["xml"])
                 .add_filter("CSV", &["csv"]),
             FileRequest::SaveAs => dialog.add_filter("ProjectCraft project", &[EXTENSION]),

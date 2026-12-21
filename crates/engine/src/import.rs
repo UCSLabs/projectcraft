@@ -24,7 +24,7 @@ impl Session {
 
     /// Imports the file at `path` into a new session. Without a `format`, the file's content
     /// says which, else its name: `.xml` is Microsoft Project XML (so its own errors show), `.csv`
-    /// is CSV. A CSV has no project name: the file's is used.
+    /// is CSV, `.mpp` a Microsoft Project file. A CSV has no project name: the file's is used.
     pub fn import_file(path: &Path, format: Option<Format>) -> Result<Session, CmdError> {
         let io = |e: io::Error| CmdError::Io(format!("{}: {e}", path.display()));
         let mut bytes = Vec::new();
@@ -32,10 +32,11 @@ impl Session {
         let by_name = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
             Some("xml") => Some(Format::Mspdi),
             Some("csv") => Some(Format::Csv),
+            Some("mpp") => Some(Format::Mpp),
             _ => None,
         };
         let format = format.or_else(|| interchange::detect(&bytes)).or(by_name).ok_or_else(|| {
-            CmdError::Io(format!("{}: not a file ProjectCraft can import (it imports Microsoft Project XML and CSV)", path.display()))
+            CmdError::Io(format!("{}: not a file ProjectCraft can import (it imports Microsoft Project files and XML, and CSV)", path.display()))
         })?;
         let mut s = Session::import(format, &bytes).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))?;
         if format == Format::Csv

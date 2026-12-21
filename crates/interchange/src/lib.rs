@@ -1,6 +1,8 @@
 //! ProjectCraft interchange: other programs' files in, a new [`Project`] and a [`Report`] out;
 //! the project out as a file, with a [`Report`] of what the file can't hold. Pure functions of bytes; no files, no clock, no UI.
 //!
+//! Microsoft Project's own `.mpp` files are read from a clean-room layout description ([`mpp`]),
+//! decoded to the Microsoft Project XML Project would write and imported as that.
 //! Microsoft Project XML (MSPDI, Project's "Save as XML") is read from Microsoft's published
 //! schema documentation (<https://learn.microsoft.com/office-project/xml-data-interchange/>). A CSV
 //! (comma- or semicolon-separated values, UTF-8) is read as a heading row matched to the task
@@ -23,6 +25,7 @@ mod csv;
 mod csv_export;
 mod csv_loss;
 mod links;
+mod mpp;
 mod mspdi;
 mod mspdi_check;
 mod mspdi_export;
@@ -49,16 +52,19 @@ pub enum Format {
     Mspdi,
     /// Comma- or semicolon-separated values with a `Task Name` column.
     Csv,
+    /// Microsoft Project's own file (`.mpp`), Project 2007 and later.
+    Mpp,
 }
 
 impl Format {
-    pub const ALL: [Format; 2] = [Format::Mspdi, Format::Csv];
+    pub const ALL: [Format; 3] = [Format::Mspdi, Format::Csv, Format::Mpp];
 
     /// Its short name, as the `file.import` command's `format` param takes it.
     pub fn code(self) -> &'static str {
         match self {
             Format::Mspdi => "mspdi",
             Format::Csv => "csv",
+            Format::Mpp => "mpp",
         }
     }
 
@@ -67,6 +73,7 @@ impl Format {
         match self {
             Format::Mspdi => "Microsoft Project XML",
             Format::Csv => "CSV",
+            Format::Mpp => "Microsoft Project",
         }
     }
 
@@ -87,6 +94,7 @@ impl Format {
         match self {
             Format::Mspdi => "xml",
             Format::Csv => "csv",
+            Format::Mpp => "mpp",
         }
     }
 }
@@ -123,6 +131,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
             Ok(Export::new(format, project, text, lines))
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
+        Format::Mpp => Err(ExportError::NotYet(format)),
     }
 }
 
@@ -160,6 +169,12 @@ pub enum ImportError {
     CsvNotUtf8,
     #[error("the file has no `Task Name` column; its first row must name the columns, one of them Task Name")]
     NoTaskName,
+    #[error("the file isn't a Microsoft Project file (.mpp)")]
+    NotMpp,
+    #[error("the Microsoft Project file is damaged: {0}")]
+    MppDamaged(String),
+    #[error("the file is from Microsoft Project 2003 or earlier; open it in Project and save it as XML, then import that")]
+    MppTooOld,
 }
 
 /// What happened to one thing that couldn't cross between ProjectCraft and the file as it was.
@@ -264,11 +279,15 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Import, ImportError> {
     match format {
         Format::Mspdi => mspdi::import(bytes),
         Format::Csv => csv::import(bytes),
+        Format::Mpp => mpp::import(bytes),
     }
 }
 
 /// The format `bytes` are in, judged by their content, if one ProjectCraft imports. A CSV has
 /// nothing to tell it by: it is known by its name (`.csv`).
 pub fn detect(bytes: &[u8]) -> Option<Format> {
+    if mpp::detect(bytes) {
+        return Some(Format::Mpp);
+    }
     mspdi::detect(bytes).then_some(Format::Mspdi)
 }

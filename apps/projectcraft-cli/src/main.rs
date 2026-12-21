@@ -17,7 +17,7 @@ usage:
   projectcraft-cli export SOURCE --format csv OUT.csv        write the task sheet's shown columns as CSV
       [--no-loss]                                            refuse (write nothing) if the file would lose anything
 
-SOURCE is --sample, a .projectcraft FILE, or --import FILE: Microsoft Project XML or a .csv
+SOURCE is --sample, a .projectcraft FILE, or --import FILE: Microsoft Project .mpp or XML, or a .csv
 (Task Name column required), imported as a new project (its import report goes to stderr; --save
 writes a .projectcraft, never the import). An export's report, of what the file loses or changes,
 goes to stderr.
@@ -105,9 +105,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     }
                     "--save" => {
                         let path = std::path::Path::new(v);
-                        // A project is never written over (or as) Microsoft Project XML or CSV.
-                        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("xml") || e.eq_ignore_ascii_case("csv")) {
-                            return Err(format!("--save {v}: ProjectCraft saves .projectcraft files, not Microsoft Project XML or CSV"));
+                        // A project is never written over (or as) a Microsoft Project file, its XML or a CSV.
+                        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["xml", "csv", "mpp"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+                        {
+                            return Err(format!("--save {v}: ProjectCraft saves .projectcraft files, not Microsoft Project files, XML or CSV"));
                         }
                         s.save_to(path).map_err(|e| e.to_string())?;
                         sweep(path);

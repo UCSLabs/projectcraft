@@ -25,6 +25,8 @@ proptest = "1"
 # Microsoft Project XML (MSPDI) import; DTDs and entities are refused by the reader in
 # `crates/interchange`. Pure Rust, no default features, builds for wasm.
 quick-xml = { version = "0.41", default-features = false }
+# Microsoft Project .mpp files are Compound File Binary ([MS-CFB]) containers (approved 2026-12-20).
+cfb = "0.17"
 
 # ui
 egui = "0.37"
