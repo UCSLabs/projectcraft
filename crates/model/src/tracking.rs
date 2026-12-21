@@ -1,0 +1,228 @@
+//! Tracking values worked out from progress, never stored: a summary's % complete, actual and
+//! remaining work and cost per assignment, task, summary and project, and variance against the
+//! baseline. Part of the schedule output ([`crate::schedule`]).
+//!
+//! - **% complete** is actual ÷ duration (Microsoft's "% Complete fields":
+//!   <https://support.microsoft.com/en-US/project/percent-complete-fields>). A summary's is its
+//!   subtasks' actual durations over their durations (every non-summary task below it), so long
+//!   tasks weigh more; 100 only when all of them are complete.
+//! - **Actual work** of an assignment is its work × the task's share done (actual duration ÷
+//!   duration, exact, not the rounded %), rounded half to even to the minute (a material: to the
+//!   hundredth). Remaining work is the rest.
+//! - **Actual cost** follows the resource's Accrue At: Prorated, the actual work at its rate (a
+//!   cost resource: its amount × the share done); Start, all of it once the task has started;
+//!   End, none until it is complete. A cost per use accrues when the task starts; a task's fixed
+//!   cost accrues with its share done (Project's default Fixed Cost Accrual, Prorated).
+//!   Remaining cost is the cost less the actual cost.
+//! - **Variance** is the current value less Baseline's (slot 0): start and finish in working
+//!   minutes of the project calendar, duration, work and cost. None without a baseline, so a
+//!   task never added to one never shows a misleading zero.
+//!
+//! Money is whole minor units, each assignment rounded once ([`crate::div_half_even`]), so the
+//! same plan gives the same pennies on every platform; sums saturate.
+
+use std::collections::BTreeMap;
+
+use crate::resource_calendar::count_to;
+use crate::{
+    AccrueAt, AssignmentWork, Outline, Project, Resource, ResourceId, Schedule, TaskId, Units, assignment_cost, assignment_work, div_half_even,
+};
+
+/// Work and cost, done and to do. Work is a work resource's working minutes (a task's, a summary's
+/// and the project's count only work resources); a material assignment's is its quantity in
+/// hundredths of its label. Cost is minor units of the project currency.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Amounts {
+    pub work: i64,
+    pub actual_work: i64,
+    pub remaining_work: i64,
+    pub cost: i64,
+    pub actual_cost: i64,
+    pub remaining_cost: i64,
+}
+
+impl Amounts {
+    fn add(&mut self, o: &Amounts) {
+        self.work = self.work.saturating_add(o.work);
+        self.actual_work = self.actual_work.saturating_add(o.actual_work);
+        self.remaining_work = self.remaining_work.saturating_add(o.remaining_work);
+        self.cost = self.cost.saturating_add(o.cost);
+        self.actual_cost = self.actual_cost.saturating_add(o.actual_cost);
+        self.remaining_cost = self.remaining_cost.saturating_add(o.remaining_cost);
+    }
+}
+
+/// Current less Baseline (slot 0): start and finish in working minutes of the project calendar
+/// (later is positive), duration and work in working minutes, cost in minor units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Variance {
+    pub start: i64,
+    pub finish: i64,
+    pub duration: i64,
+    pub work: i64,
+    pub cost: i64,
+}
+
+/// How far a task has got: done of all (a share, exact), whether it has started and whether it
+/// is complete.
+#[derive(Clone, Copy)]
+struct Share {
+    done: i128,
+    all: i128,
+    started: bool,
+    complete: bool,
+}
+
+impl Share {
+    /// `n` × the share done, rounded half to even; all of it once complete.
+    fn of(&self, n: i64) -> i64 {
+        if self.complete {
+            return n;
+        }
+        i64::try_from(div_half_even(i128::from(n).saturating_mul(self.done), self.all)).unwrap_or(n)
+    }
+
+    /// % complete as shown: half up, never 0 once some is done, never 100 until complete.
+    fn percent(&self) -> u8 {
+        if self.complete {
+            return 100;
+        }
+        if self.done <= 0 || self.all <= 0 {
+            return 0;
+        }
+        let pc = (self.done.saturating_mul(200).saturating_add(self.all) / self.all.saturating_mul(2)).clamp(1, 99);
+        u8::try_from(pc).unwrap_or(99)
+    }
+}
+
+/// One assignment's amounts on a task `share` done, with `duration` its task's working minutes.
+fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration: i64, share: Share) -> Amounts {
+    let work = assignment_work(a, duration, &p.options);
+    let cost = assignment_cost(a.units, work, r);
+    let per_use = if matches!(a.units, Units::Cost(_)) { 0 } else { r.cost_per_use };
+    let (all, done) = match work {
+        AssignmentWork::Minutes(m) => (m, AssignmentWork::Minutes(share.of(m))),
+        AssignmentWork::Quantity(q) => (q, AssignmentWork::Quantity(share.of(q))),
+        AssignmentWork::None => (0, AssignmentWork::None),
+    };
+    let actual_work = match done {
+        AssignmentWork::Minutes(m) | AssignmentWork::Quantity(m) => m,
+        AssignmentWork::None => 0,
+    };
+    let rate_part = cost.saturating_sub(per_use);
+    let actual_rate = match r.accrue_at {
+        _ if share.complete => rate_part,
+        AccrueAt::Start if share.started => rate_part,
+        AccrueAt::Start | AccrueAt::End => 0,
+        AccrueAt::Prorated => match a.units {
+            Units::Cost(amount) => share.of(amount),
+            // The actual work at its rate, rounded once, as the cost of that much work.
+            _ => assignment_cost(a.units, done, r).saturating_sub(per_use),
+        },
+    };
+    let actual_cost = actual_rate.saturating_add(if share.started { per_use } else { 0 });
+    Amounts {
+        work: all,
+        actual_work,
+        remaining_work: all.saturating_sub(actual_work),
+        cost,
+        actual_cost,
+        remaining_cost: cost.saturating_sub(actual_cost),
+    }
+}
+
+/// Fills `s`, the schedule of `p`, with the tracking values: each task's amounts, variance and
+/// milestone flag, a summary's % complete and actual and remaining duration, each assignment's
+/// amounts and the project's totals.
+pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
+    let n = p.tasks.len();
+    let summary = |row: usize| outline.is_summary(row);
+    // Each row's duration: a summary's rolled up in this schedule.
+    let duration = |row: usize, id: TaskId, own: i64| if summary(row) { s.rolled_up.get(&id).copied().unwrap_or(own) } else { own };
+    // Each row's share done: a task's own; a summary's from every non-summary task below it.
+    let mut shares: Vec<Share> = p
+        .tasks
+        .iter()
+        .map(|t| {
+            let all = t.duration.max(0);
+            let done = if t.is_complete() { all } else { t.actual_duration.clamp(0, all) };
+            Share { done: i128::from(done), all: i128::from(all), started: t.actual_start.is_some(), complete: t.is_complete() }
+        })
+        .collect();
+    for row in (0..n).rev().filter(|&r| summary(r)) {
+        let end = outline.subtree_end(row).min(n);
+        let leaves = ((row + 1)..end).filter(|&r| !summary(r)).filter_map(|r| shares.get(r).copied());
+        let mut sum = Share { done: 0, all: 0, started: false, complete: true };
+        for l in leaves {
+            sum = Share {
+                done: sum.done.saturating_add(l.done),
+                all: sum.all.saturating_add(l.all),
+                started: sum.started || l.started,
+                complete: sum.complete && l.complete,
+            };
+        }
+        if let Some(x) = shares.get_mut(row) {
+            *x = sum;
+        }
+    }
+    let resources: BTreeMap<ResourceId, &Resource> = p.resources.iter().map(|r| (r.id, r)).collect();
+    let rows: BTreeMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    // Each task's own amounts: its assignments' and its fixed cost, not its subtasks'.
+    let mut own: Vec<Amounts> = p
+        .tasks
+        .iter()
+        .zip(&shares)
+        .map(|(t, sh)| {
+            let actual = sh.of(t.fixed_cost);
+            Amounts { cost: t.fixed_cost, actual_cost: actual, remaining_cost: t.fixed_cost.saturating_sub(actual), ..Amounts::default() }
+        })
+        .collect();
+    let mut by_assignment = BTreeMap::new();
+    for a in &p.assignments {
+        let (Some(&row), Some(r)) = (rows.get(&a.task), resources.get(&a.resource)) else { continue };
+        let (Some(t), Some(sh)) = (p.tasks.get(row), shares.get(row).copied()) else { continue };
+        let am = assignment_amounts(p, a, r, duration(row, t.id, t.duration), sh);
+        if let Some(o) = own.get_mut(row) {
+            // A task's work is its work resources' only (a material's is a quantity).
+            let counted = if matches!(a.units, Units::Work(_)) { am } else { Amounts { work: 0, actual_work: 0, remaining_work: 0, ..am } };
+            o.add(&counted);
+        }
+        by_assignment.insert((a.task, a.resource), am);
+    }
+    let mut totals = Amounts::default();
+    own.iter().for_each(|o| totals.add(o));
+    // Roll up: each row's own plus every row below it in its subtree.
+    let mut rolled = own.clone();
+    for row in (0..n).rev().filter(|&r| summary(r)) {
+        let end = outline.subtree_end(row).min(n);
+        let mut sum = own.get(row).copied().unwrap_or_default();
+        ((row + 1)..end).filter_map(|r| own.get(r)).for_each(|o| sum.add(o));
+        if let Some(x) = rolled.get_mut(row) {
+            *x = sum;
+        }
+    }
+    // Working minutes from the baseline moment to the current one (negative when earlier), counted
+    // over the gap alone: counting both from the project start walks the calendar's exceptions
+    // over the whole plan, for every task.
+    let slip = |base: crate::Moment, now: crate::Moment| count_to(&p.calendar, base.date, now).saturating_sub(count_to(&p.calendar, base.date, base));
+    for (row, t) in p.tasks.iter().enumerate() {
+        let dur = duration(row, t.id, t.duration);
+        let (Some(d), Some(sh), Some(am)) = (s.tasks.get_mut(&t.id), shares.get(row), rolled.get(row)) else { continue };
+        d.amounts = *am;
+        d.milestone = !summary(row) && t.milestone.unwrap_or(t.duration == 0);
+        if summary(row) {
+            d.percent_complete = sh.percent();
+            d.actual_duration = sh.of(dur).clamp(0, dur.max(0));
+            d.remaining_duration = dur.saturating_sub(d.actual_duration).max(0);
+        }
+        d.variance = t.baselines.iter().find(|b| b.slot == 0).map(|b| Variance {
+            start: slip(b.start, d.start_at),
+            finish: slip(b.finish, d.finish_at),
+            duration: dur.saturating_sub(b.duration),
+            work: am.work.saturating_sub(b.work),
+            cost: am.cost.saturating_sub(b.cost),
+        });
+    }
+    s.assignment_amounts = by_assignment;
+    s.totals = totals;
+}

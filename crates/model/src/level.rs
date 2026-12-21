@@ -26,8 +26,9 @@
 //!    delay can't fix that.
 //! 4. Repeat until no resource is overallocated on a day levelling can still do something about.
 //!
-//! Levelling never moves a summary task, a milestone, a task of priority [`MAX_PRIORITY`], or one
-//! that must start or finish on a date. Material and cost resources are never overallocated, so
+//! Levelling never moves a summary task, a milestone, a task of priority [`MAX_PRIORITY`], one
+//! that must start or finish on a date, or one that has started or is complete (its actual start
+//! pins it). Material and cost resources are never overallocated, so
 //! never levelled.
 //!
 //! Bounded and deterministic: a round always moves a task later, gives up on a task its delays
@@ -38,8 +39,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::schedule::schedule_dates;
 use crate::usage::calendar_of;
-use crate::{Calendar, Constraint, Date, FULL_TIME, MAX_MINUTES, ModelError, Moment, Project, ResourceId, ResourceType, TaskId, schedule, usage};
+use crate::{Calendar, Constraint, Date, FULL_TIME, MAX_MINUTES, ModelError, Moment, Project, ResourceId, ResourceType, TaskId, usage};
 
 /// A new task's priority, as in Microsoft Project.
 pub const DEFAULT_PRIORITY: u32 = 500;
@@ -154,18 +156,19 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
     let mut pending: Vec<(TaskId, Moment, Moment)> = Vec::new();
     // The Standard order's slack and start are the plan's before levelling, so the order stays
     // the same through the rounds: a task kept before another is never delayed for it later.
-    let unlevelled = schedule(p)?;
+    let unlevelled = schedule_dates(p)?;
     let mut report = LevelReport::default();
     let mut done = false;
     while report.rounds < rounds {
         report.rounds += 1;
-        let s = schedule(p)?;
+        let s = schedule_dates(p)?;
         settle(p, &row, &s, &mut pending, &mut track)?;
         let u = usage(p, &s)?;
         let movable = |id: TaskId, track: &BTreeMap<TaskId, Track>| {
             row.get(&id).and_then(|&i| p.tasks.get(i)).is_some_and(|t| {
                 t.priority < MAX_PRIORITY
                     && t.duration > 0
+                    && t.actual_start.is_none()
                     && !summaries.contains(&id)
                     && !matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_))
                     && t.leveling_delay < MAX_MINUTES
@@ -251,7 +254,7 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
     report.stopped = !done;
     // Delays that didn't move their task: back to where they last moved it (the same dates).
     if !pending.is_empty() {
-        let s = schedule(p)?;
+        let s = schedule_dates(p)?;
         settle(p, &row, &s, &mut pending, &mut track)?;
     }
     for (id, k) in &track {
@@ -260,7 +263,7 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
             t.leveling_delay = k.good;
         }
     }
-    let s = schedule(p)?;
+    let s = schedule_dates(p)?;
     let u = usage(p, &s)?;
     report.still_over = u.resources.iter().filter_map(|r| r.over.first().map(|d| (r.id, *d))).collect();
     report.delayed = p.tasks.iter().filter(|t| t.leveling_delay > 0).map(|t| t.id).collect();
@@ -398,7 +401,7 @@ fn to_next_day(cal: &Calendar, start: Moment, day: Date) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DurationUnit, Link, LinkKind, Units};
+    use crate::{DurationUnit, Link, LinkKind, Units, schedule};
 
     const D: i64 = 480;
 

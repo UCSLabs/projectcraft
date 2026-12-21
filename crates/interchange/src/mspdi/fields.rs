@@ -137,7 +137,7 @@ impl Note {
             Note::FixedCostAccrual => (
                 Dropped,
                 "Fixed cost accrual",
-                "accrued at the start or end; ProjectCraft holds when costs accrue for tracking, which comes later, and keeps the fixed cost",
+                "accrued at the start or end; ProjectCraft accrues a fixed cost with the share of the task done (prorated) and keeps the fixed cost",
             ),
         }
     }
@@ -153,7 +153,7 @@ fn near(d: Date, start: Date) -> (Date, bool) {
 }
 
 /// The time of day of an `xs:dateTime` (`2026-11-02T13:30:00`), in minutes from midnight.
-fn time_of(text: &str) -> Option<u16> {
+pub(super) fn time_of(text: &str) -> Option<u16> {
     let t = text.trim().get(10..)?.strip_prefix('T')?;
     let hours: u16 = t.get(..2)?.parse().ok()?;
     let minutes: u16 = t.get(3..5)?.parse().ok()?;

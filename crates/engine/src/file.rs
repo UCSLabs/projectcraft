@@ -166,6 +166,8 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
     p.next_id = p.next_id.max(max.saturating_add(1)).max(1);
     // Assignments from before task types: their work and duration from the task's duration.
     p.fill_assignment_work();
+    // Baselines, actual dates and actual duration in range.
+    model::check_baselines(p).map_err(|e| bad(e.to_string()))?;
     // Resources: count, Unique IDs, names and every field in range; `next_resource_id` repaired.
     p.check_resources().map_err(|e| bad(e.to_string()))
 }
@@ -408,6 +410,11 @@ mod tests {
                 effort_driven: false,
                 priority: 500,
                 leveling_delay: 0,
+                milestone: None,
+                actual_start: None,
+                actual_finish: None,
+                actual_duration: 0,
+                baselines: vec![],
             },
             // A subtask of task 2, which is a summary storing its rolled-up duration.
             Task {
@@ -424,6 +431,29 @@ mod tests {
                 effort_driven: true,
                 priority: 750,
                 leveling_delay: 960,
+                milestone: Some(true),
+                // Complete: its 4 minutes done, Monday 2 March 8:00–8:04.
+                actual_start: Some(model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 }),
+                actual_finish: Some(model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 484 }),
+                actual_duration: 4,
+                baselines: vec![
+                    model::Baseline {
+                        slot: 0,
+                        start: model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 },
+                        finish: model::Moment { date: Date::from_ymd(2026, 3, 5).unwrap(), minute: 1020 },
+                        duration: 1_920,
+                        work: 2,
+                        cost: 123_457,
+                    },
+                    model::Baseline {
+                        slot: 10,
+                        start: model::Moment { date: Date::from_ymd(2026, 3, 9).unwrap(), minute: 0 },
+                        finish: model::Moment { date: Date::from_ymd(2026, 3, 9).unwrap(), minute: 1440 },
+                        duration: 0,
+                        work: 0,
+                        cost: 0,
+                    },
+                ],
             },
             Task {
                 id: TaskId(5),
@@ -439,6 +469,11 @@ mod tests {
                 effort_driven: true,
                 priority: 500,
                 leveling_delay: 0,
+                milestone: Some(false),
+                actual_start: Some(model::Moment { date: Date::from_ymd(2026, 3, 9).unwrap(), minute: 480 }),
+                actual_finish: None,
+                actual_duration: 0,
+                baselines: vec![],
             },
         ];
         p.next_id = 9;
@@ -469,7 +504,21 @@ mod tests {
         ];
         p.next_resource_id = 6;
         p.currency = model::Currency::new("BHD", Some("BD"), None).unwrap();
-        p.assignments = vec![model::Assignment { task: TaskId(7), resource: ResourceId(3), units: model::Units::Work(5_050), work: 2, duration: 4 }];
+        p.assignments = vec![model::Assignment {
+            task: TaskId(7),
+            resource: ResourceId(3),
+            units: model::Units::Work(5_050),
+            work: 2,
+            duration: 4,
+            baselines: vec![model::AssignmentBaseline {
+                slot: 3,
+                start: model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 },
+                finish: model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 482 },
+                work: 2,
+                cost: 9,
+            }],
+        }];
+        p.baselines_saved = [(0, Date::from_ymd(2026, 3, 1).unwrap()), (10, Date::from_ymd(2026, 3, 2).unwrap())].into();
         p.status_date = Some(Date::from_ymd(2026, 3, 20).unwrap());
         p
     }
@@ -489,6 +538,10 @@ mod tests {
         assert!(v["resources"][2].get("max_units").is_none(), "100% is not written");
         assert_eq!(v["next_resource_id"], json!(6));
         assert_eq!(v["status_date"], json!("2026-03-20"));
+        assert_eq!(v["baselines_saved"], json!({"0": "2026-03-01", "10": "2026-03-02"}));
+        assert_eq!(v["tasks"][1]["baselines"][1]["finish"], json!({"date": "2026-03-09", "minute": 1440}));
+        assert_eq!((v["tasks"][1]["milestone"].clone(), v["tasks"][2]["milestone"].clone()), (json!(true), json!(false)));
+        assert!(v["tasks"][0].get("baselines").is_none() && v["tasks"][0].get("actual_duration").is_none(), "none is not written");
         assert_eq!(Session::load_json(&text).unwrap().project, full());
     }
 

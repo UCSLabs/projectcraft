@@ -4,6 +4,9 @@
 
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 
+/// A colour, for code outside this file that passes a token along.
+pub type Colour = Color32;
+
 /// Every colour the UI uses.
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
@@ -45,6 +48,12 @@ pub struct Tokens {
     pub overallocated: Color32,
     /// Behind a Resource Usage cell whose work is over Max Units.
     pub overallocated_fill: Color32,
+    /// The thin progress fill through a Gantt Chart task bar.
+    pub bar_progress: Color32,
+    /// A baseline bar or diamond on the Tracking Gantt.
+    pub bar_baseline: Color32,
+    /// The status date's vertical line on the Gantt charts.
+    pub status_date: Color32,
 }
 
 impl Tokens {
@@ -76,6 +85,9 @@ impl Tokens {
             row_selected: Color32::from_rgb(0xD4, 0xE6, 0xF8),
             overallocated: Color32::from_rgb(0xC6, 0x28, 0x28),
             overallocated_fill: Color32::from_rgb(0xFB, 0xE3, 0xE3),
+            bar_progress: Color32::from_rgb(0x14, 0x2F, 0x55),
+            bar_baseline: Color32::from_rgb(0x8C, 0x8C, 0x8C),
+            status_date: Color32::from_rgb(0x0E, 0x7C, 0x86),
         }
     }
 
@@ -107,6 +119,9 @@ impl Tokens {
             row_selected: Color32::from_rgb(0x23, 0x3F, 0x5C),
             overallocated: Color32::from_rgb(0xFF, 0x7A, 0x7A),
             overallocated_fill: Color32::from_rgb(0x4A, 0x24, 0x26),
+            bar_progress: Color32::from_rgb(0x0E, 0x22, 0x40),
+            bar_baseline: Color32::from_rgb(0x96, 0x96, 0x96),
+            status_date: Color32::from_rgb(0x4F, 0xD1, 0xC5),
         }
     }
 

@@ -1,0 +1,117 @@
+//! Worked examples: Update Project (`project.update`), as Microsoft Project's "Update work as
+//! complete through" with "Set 0% – 100% complete": each task's % complete is set as scheduled up
+//! to the end of the status date. A task wholly before it is complete at its scheduled dates; one
+//! spanning it has the working time up to it done; one wholly after it is left alone. Progress
+//! already entered is never lowered.
+//!
+//! Sources: Microsoft's "% Complete fields"
+//! (https://support.microsoft.com/en-US/project/percent-complete-fields): "Percent Complete =
+//! (Actual Duration / Duration) * 100"; % above 0 sets the actual start to the scheduled start,
+//! 100 the actual finish to the scheduled finish. Milestone field
+//! (https://support.microsoft.com/en-us/project/milestone-task-field): a milestone with no
+//! duration is done or not.
+//!
+//! Project start Monday 5 January 2026, Monday to Friday 8:00–12:00 and 13:00–17:00. A (4 days,
+//! Mon 5 – Thu 8) → B (4 days, Fri 9 – Wed 14) → C (2 days, Thu 15 – Fri 16); milestone M after A
+//! (Thu 8, 17:00). Status date Monday 12 January.
+
+use projectcraft_engine::Session;
+use projectcraft_engine::model::{Date, Moment, Project, TaskId};
+use serde_json::{Value, json};
+
+const D: i64 = 480;
+
+fn date(s: &str) -> Date {
+    s.parse().unwrap()
+}
+
+fn at(d: &str, h: u16) -> Moment {
+    Moment { date: date(d), minute: h * 60 }
+}
+
+fn run(s: &mut Session, cmd: &str, params: Value) {
+    s.run(cmd, &params).unwrap_or_else(|e| panic!("{cmd} {params}: {e}"));
+}
+
+fn plan() -> Session {
+    let mut s = Session::new(Project::new("t", date("2026-01-05")));
+    for (i, (name, days, preds)) in (1..).zip([("A", 4, ""), ("B", 4, "1"), ("C", 2, "2"), ("M", 0, "1")]) {
+        run(&mut s, "task.add", json!({"name": name, "duration": days}));
+        run(&mut s, "task.setPredecessors", json!({"id": i, "text": preds}));
+    }
+    run(&mut s, "project.setStatusDate", json!({"date": "2026-01-12"}));
+    s
+}
+
+/// (% complete, actual start, actual finish, actual duration) as the schedule shows them.
+fn shown(s: &Session, id: u32) -> (u8, Option<Moment>, Option<Moment>, i64) {
+    let d = s.schedule.as_ref().unwrap().tasks[&TaskId(id)];
+    (d.percent_complete, d.actual_start, d.actual_finish, d.actual_duration)
+}
+
+/// The whole project through Monday 12: A and M complete at their scheduled dates, B has Friday 9
+/// and Monday 12 done (2 of 4 days, 50%), C untouched. No date moves.
+#[test]
+fn update_project_sets_progress_as_scheduled_through_the_status_date() {
+    let mut s = plan();
+    let before = s.schedule.as_ref().unwrap().clone();
+    run(&mut s, "project.update", json!({}));
+    assert_eq!(shown(&s, 1), (100, Some(at("2026-01-05", 8)), Some(at("2026-01-08", 17)), 4 * D));
+    assert_eq!(shown(&s, 4), (100, Some(at("2026-01-08", 17)), Some(at("2026-01-08", 17)), 0));
+    assert_eq!(shown(&s, 2), (50, Some(at("2026-01-09", 8)), None, 2 * D));
+    assert_eq!(shown(&s, 3), (0, None, None, 0));
+    let after = s.schedule.as_ref().unwrap();
+    for id in 1..=4 {
+        let (b, a) = (&before.tasks[&TaskId(id)], &after.tasks[&TaskId(id)]);
+        assert_eq!((a.start_at, a.finish_at), (b.start_at, b.finish_at), "task {id} moved");
+    }
+}
+
+/// Only the selected tasks: B alone.
+#[test]
+fn update_project_on_selected_tasks_only() {
+    let mut s = plan();
+    run(&mut s, "project.update", json!({"tasks": [2]}));
+    assert_eq!(shown(&s, 2).0, 50);
+    assert_eq!((shown(&s, 1).0, shown(&s, 4).0), (0, 0));
+}
+
+/// A selected summary updates its subtasks (its own progress is calculated from them).
+#[test]
+fn a_selected_summary_updates_its_subtasks() {
+    let mut s = plan();
+    run(&mut s, "task.insert", json!({"name": "Phase", "before": 1}));
+    run(&mut s, "task.indent", json!({"ids": [1, 2]}));
+    run(&mut s, "project.update", json!({"tasks": [5]}));
+    assert_eq!((shown(&s, 1).0, shown(&s, 2).0, shown(&s, 3).0), (100, 50, 0));
+    // (4 + 2) of 8 days: 75%.
+    assert_eq!(shown(&s, 5).0, 75);
+}
+
+/// No status date: refused with a clear message, nothing changed.
+#[test]
+fn update_project_is_refused_without_a_status_date() {
+    let mut s = plan();
+    run(&mut s, "project.setStatusDate", json!({}));
+    let before = s.project.clone();
+    let e = s.run("project.update", &json!({})).unwrap_err().to_string();
+    assert!(e.contains("status date"), "{e}");
+    assert_eq!(s.project, before);
+    assert!(s.run("project.update", &json!({"tasks": []})).is_err());
+    assert!(s.run("project.update", &json!({"tasks": [99]})).is_err());
+}
+
+/// One undo step; running it again changes nothing and adds none; progress already entered past
+/// the status date is never lowered.
+#[test]
+fn update_project_is_one_undo_step_and_never_lowers_progress() {
+    let mut s = plan();
+    run(&mut s, "task.setProgress", json!({"id": 2, "percent": 75}));
+    let before = s.project.clone();
+    run(&mut s, "project.update", json!({}));
+    assert_eq!(shown(&s, 2).0, 75, "B keeps its 75%");
+    assert_eq!(shown(&s, 1).0, 100);
+    run(&mut s, "project.update", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.project, before, "one step undoes it all; the second run added none");
+}

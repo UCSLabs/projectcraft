@@ -10,7 +10,12 @@ workspace = true
 
 [dependencies]
 projectcraft-engine = { workspace = true }
-egui = { workspace = true }
+# Monochrome emoji glyphs (egui's bundled Noto Emoji and emoji-icon-font: ATTRIBUTION.md), so a
+# widget's symbol, such as the date picker's calendar, never lacks a glyph.
+egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
+# The date picker (Status Date, actual dates): owner-approved 2026-12-20.
+egui_extras = { workspace = true }
+jiff = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

@@ -162,3 +162,64 @@ fn worked_example_m6_summary_rolls_up_an_snet_milestone() {
     assert_eq!(shown(&s, 4), on("2026-01-12"));
     assert_eq!(s.schedule.as_ref().unwrap().finish, date("2026-01-12"));
 }
+
+/// The Milestone mark (Microsoft's Milestone field: a task with duration can be marked, and a
+/// task of zero duration is one unless unmarked). Unset, A (3 days) is not a milestone and M (0
+/// days) is; marked, A is one whatever its duration, kept as its duration changes.
+#[test]
+fn the_milestone_mark_is_kept_through_duration_changes() {
+    let mut s = a_then_m();
+    let flag = |s: &Session, id| s.schedule.as_ref().unwrap().tasks[&TaskId(id)].milestone;
+    assert_eq!((flag(&s, 1), flag(&s, 2)), (false, true));
+    s.run("task.setMilestone", &json!({"id": 1, "value": "yes"})).unwrap();
+    assert!(flag(&s, 1));
+    s.run("task.setDuration", &json!({"id": 1, "duration": 5})).unwrap();
+    assert!(flag(&s, 1), "the mark is kept");
+    assert_eq!(s.project.task(TaskId(1)).unwrap().milestone, Some(true));
+    // Unmarked, a task of no duration is shown as a task.
+    s.run("task.setMilestone", &json!({"id": 2, "value": "no"})).unwrap();
+    assert!(!flag(&s, 2));
+    // Automatic: a milestone when its duration is 0.
+    s.run("task.setMilestone", &json!({"id": 1, "value": "auto"})).unwrap();
+    s.run("task.setMilestone", &json!({"id": 2, "value": "auto"})).unwrap();
+    assert_eq!((flag(&s, 1), flag(&s, 2)), (false, true));
+    s.run("task.setDuration", &json!({"id": 1, "duration": 0})).unwrap();
+    assert!(flag(&s, 1));
+    assert_eq!(s.project.task(TaskId(1)).unwrap().milestone, None);
+}
+
+/// The mark only changes how a task is shown: a marked A schedules as the 3-day task it is
+/// (Mon 5 – Wed 7, M after it on Wed 7) and takes any % complete. One undo step.
+#[test]
+fn a_marked_milestone_with_duration_schedules_as_a_task_and_takes_any_percent() {
+    let mut s = a_then_m();
+    s.run("task.setMilestone", &json!({"id": 1, "value": "yes"})).unwrap();
+    assert_eq!(shown(&s, 1), (date("2026-01-05"), date("2026-01-07")));
+    assert_eq!(shown(&s, 2), on("2026-01-07"));
+    s.run("task.setProgress", &json!({"id": 1, "percent": 50})).unwrap();
+    assert_eq!(s.schedule.as_ref().unwrap().tasks[&TaskId(1)].percent_complete, 50);
+    // One undo step each: the progress, then the mark.
+    s.run("edit.undo", &json!({})).unwrap();
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.project.task(TaskId(1)).unwrap().milestone, None);
+    // Setting it to what it is already changes nothing: no undo step, the redo kept.
+    s.run("task.setMilestone", &json!({"id": 1, "value": "auto"})).unwrap();
+    assert!(s.can_redo());
+}
+
+/// A summary can't be a milestone (a task can't be both): refused, nothing changed.
+#[test]
+fn marking_a_summary_as_a_milestone_is_refused() {
+    let mut s = a_then_m();
+    s.run("task.insert", &json!({"name": "Phase", "before": 1})).unwrap();
+    s.run("task.indent", &json!({"ids": [1, 2]})).unwrap();
+    let before = s.project.clone();
+    for v in ["yes", "no", "auto"] {
+        let e = s.run("task.setMilestone", &json!({"id": 3, "value": v})).unwrap_err().to_string();
+        assert!(e.contains("summary"), "{e}");
+    }
+    assert_eq!(s.project, before);
+    assert!(!s.schedule.as_ref().unwrap().tasks[&TaskId(3)].milestone);
+    assert!(s.run("task.setMilestone", &json!({"id": 99, "value": "yes"})).is_err());
+    assert!(s.run("task.setMilestone", &json!({"id": 1, "value": "maybe"})).is_err());
+}

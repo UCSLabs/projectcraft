@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-20 · **Change:** minor (atomic saves in-house; no git dependencies) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-20 · **Change:** minor (tracking import caps) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -68,7 +68,11 @@ have produced.
   arithmetic, saturating) and clamped to the model's limits (`MAX_MONEY`, `MAX_UNITS`,
   `MAX_QUANTITY`, `MAX_WORK`); resource calendars' recurring exceptions share one budget of
   steps, and the exception days given to resources one cap, so a calendar shared by many
-  resources can't multiply.
+  resources can't multiply. Tracking: at most 22 `Baseline` elements are kept a task or
+  assignment (numbers outside 0–10 and repeats dropped, so at most 11 reach the project), actual
+  dates more than a century from the project start are left out, actual durations kept within
+  the duration, and baseline amounts clamped as other amounts are; a progress import needing
+  scheduled dates schedules the project once, not once a task.
 - **CSV** (`crates/interchange/src/csv.rs`, a reader of its own, no new dependency): a file over
   100 MB is refused, and so is one that isn't UTF-8 (a BOM is allowed); records are read one at a
   time, so a file of blank lines or separators holds no more than one row; columns are capped at
@@ -215,3 +219,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-10-17 | minor | Microsoft Project XML export: `.xml` names only (never a project file), atomic write, text escaped (#102) |
 | 2026-10-17 | minor | CSV export: `.csv` names only, atomic write, RFC 4180 quoting, Task Name and Resource Names guarded against formula injection with an apostrophe the import takes off (#104) |
 | 2026-12-20 | minor | Atomic save and macOS quit brought into the repository from craft-libs; git sources no longer allowed |
+| 2026-12-20 | minor | Microsoft Project XML tracking import: baselines capped a task and assignment, actual dates within a century, one schedule for imported progress |

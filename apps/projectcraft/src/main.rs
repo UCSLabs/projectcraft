@@ -69,6 +69,8 @@ fn main() -> eframe::Result {
         _ => Session::new(projectcraft_engine::model::Project::new("New project", today())),
     };
     let mut app = App::new(session, if sample { None } else { path.clone() });
+    // For the Status Date picker and when a baseline is saved; the project never reads the clock.
+    app.today = Some(today());
     app.recent = settings::load_recent();
     // `--sample` keeps nothing: no autosave, no recovery copy.
     if !sample {

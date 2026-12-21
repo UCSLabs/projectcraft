@@ -39,13 +39,16 @@ pub enum CmdError {
 }
 
 /// What a command does to the world, so callers (MCP, `--read-only`, confirmations) can gate it.
+/// A command's [`CommandSpec::effect`] is the most it can do; [`Session::effect`] says what it
+/// does with given params (setting a baseline is destructive only over a slot already in use).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     /// Looks only.
     Read,
     /// Changes the open project; undoable.
     Edit,
-    /// Removes the owner's work (deleting tasks); undoable, but needs confirmation from agents.
+    /// Removes the owner's work (deleting tasks, overwriting or clearing a baseline); undoable,
+    /// but needs confirmation from agents.
     Destructive,
     /// Touches files outside the open project.
     File,
@@ -105,6 +108,7 @@ impl Session {
     /// assignments work that duration.
     fn reschedule(&mut self) {
         self.project.normalize_outline();
+        self.project.normalize_progress();
         self.rescheduled();
         if let Ok(s) = &self.schedule {
             self.project.set_rolled_up(&s.rolled_up);
@@ -153,6 +157,20 @@ impl Session {
             _ => {}
         }
         self.apply(id, |p| (spec.run)(p, params))
+    }
+
+    /// What command `id` would do to this project with `params`: its registry effect, except
+    /// that setting a baseline into a slot none of its tasks holds yet is an ordinary edit.
+    /// `None` for an unknown command.
+    pub fn effect(&self, id: &str, params: &Value) -> Option<Effect> {
+        let spec = COMMANDS.iter().find(|c| c.id == id)?;
+        if id == "baseline.set"
+            && let (Ok(slot), Ok(tasks)) = (baseline_slot(params), scope_param(params))
+            && !self.project.baseline_used(slot, tasks.as_deref())
+        {
+            return Some(Effect::Edit);
+        }
+        Some(spec.effect)
     }
 
     /// What the last Level All did ([`model::LevelReport`]), until the next one.
@@ -232,16 +250,43 @@ fn duration() -> Value {
 /// or text such as `4h` or `1.5d`; `default_days` when absent.
 fn duration_param(p: &Project, v: &Value, default_days: Option<i64>) -> Result<(i64, model::DurationUnit), CmdError> {
     match v.get("duration") {
-        Some(Value::String(text)) => Ok(model::parse_duration(text, &p.options)?),
-        Some(n) => {
-            let days = n.as_i64().ok_or_else(|| CmdError::Params("`duration` must be a whole number of days or text such as 4h".into()))?;
-            Ok((p.days_to_minutes(days)?, model::DurationUnit::Days))
-        }
+        Some(_) => duration_at(p, v, "duration"),
         None => match default_days {
             Some(d) => Ok((p.days_to_minutes(d)?, model::DurationUnit::Days)),
             None => Err(CmdError::Params("`duration` is required".into())),
         },
     }
+}
+
+/// Param `k`, a duration: a whole number of days or text such as `4h`, in working minutes.
+fn duration_at(p: &Project, v: &Value, k: &str) -> Result<(i64, model::DurationUnit), CmdError> {
+    match v.get(k) {
+        Some(Value::String(text)) => Ok(model::parse_duration(text, &p.options)?),
+        Some(n) => {
+            let days = n.as_i64().ok_or_else(|| CmdError::Params(format!("`{k}` must be a whole number of days or text such as 4h")))?;
+            Ok((p.days_to_minutes(days)?, model::DurationUnit::Days))
+        }
+        None => Err(CmdError::Params(format!("`{k}` is required"))),
+    }
+}
+
+/// Param `k`, an actual date: `YYYY-MM-DD HH:MM` (or with a `T`), or a date alone, which is the
+/// start of that day's working time on the project calendar for a start (`finish` false) and
+/// its end for a finish (midnight either side on a day off).
+fn moment_param(p: &Project, v: &Value, k: &str, finish: bool) -> Result<Option<model::Moment>, CmdError> {
+    let Some(text) = v.get(k) else { return Ok(None) };
+    let text = text.as_str().ok_or_else(|| CmdError::Params(format!("`{k}` must be text: YYYY-MM-DD or YYYY-MM-DD HH:MM")))?.trim();
+    let (day, time) = text.split_once([' ', 'T']).map_or((text, None), |(d, t)| (d, Some(t)));
+    let date = day.parse::<Date>().map_err(|e| CmdError::Params(format!("`{k}`: {e}")))?;
+    let minute = match time {
+        Some(t) => model::parse_clock(t)?,
+        None => {
+            let times = p.calendar.times_on(date);
+            let edge = if finish { times.last().map(|w| w.to) } else { times.first().map(|w| w.from) };
+            edge.unwrap_or(if finish { model::MINUTES_IN_DAY } else { 0 })
+        }
+    };
+    Ok(Some(model::Moment { date, minute }))
 }
 
 /// Checks params against a command schema. Supports the subset our schemas use: an object with
@@ -328,18 +373,49 @@ fn int_param(v: &Value, k: &str) -> Result<i64, CmdError> {
 
 /// The `ids` param: a list of Unique IDs.
 fn ids_param(v: &Value) -> Result<Vec<TaskId>, CmdError> {
-    let list = v.get("ids").and_then(Value::as_array).ok_or_else(|| CmdError::Params("`ids` (a list of Unique IDs) is required".into()))?;
+    ids_at(v, "ids")
+}
+
+/// Param `k`: a list of task Unique IDs.
+fn ids_at(v: &Value, k: &str) -> Result<Vec<TaskId>, CmdError> {
+    let list = v.get(k).and_then(Value::as_array).ok_or_else(|| CmdError::Params(format!("`{k}` (a list of Unique IDs) is required")))?;
     if list.len() > model::MAX_TASKS {
-        return Err(CmdError::Params(format!("`ids` lists more than {} tasks", model::MAX_TASKS)));
+        return Err(CmdError::Params(format!("`{k}` lists more than {} tasks", model::MAX_TASKS)));
     }
     list.iter()
         .map(|n| {
             n.as_u64()
                 .and_then(|n| u32::try_from(n).ok())
                 .map(TaskId)
-                .ok_or_else(|| CmdError::Params("`ids` must be Unique IDs (whole numbers)".into()))
+                .ok_or_else(|| CmdError::Params(format!("`{k}` must be Unique IDs (whole numbers)")))
         })
         .collect()
+}
+
+/// The `tasks` param of a `baseline.*` command: the selected tasks, or `None` for the whole project.
+fn scope_param(v: &Value) -> Result<Option<Vec<TaskId>>, CmdError> {
+    match v.get("tasks") {
+        None => Ok(None),
+        Some(_) => ids_at(v, "tasks").map(Some),
+    }
+}
+
+/// The `slot` param of a `baseline.*` command.
+fn baseline_slot(v: &Value) -> Result<u8, CmdError> {
+    let n = int_param(v, "slot")?;
+    u8::try_from(n).ok().filter(|s| *s < model::BASELINE_SLOTS).ok_or_else(|| CmdError::Params("`slot` must be 0 to 10".into()))
+}
+
+/// The params of a `baseline.*` command, with these other properties.
+fn baseline_schema(what: &str, more: Value) -> Value {
+    let mut props = json!({
+        "slot": {"type": "integer", "minimum": 0, "maximum": model::BASELINE_SLOTS - 1, "description": "0 is Baseline, 1 to 10 Baseline1 to Baseline10"},
+        "tasks": ids_for(&format!("the selected tasks; absent, the whole project. {what}")),
+    });
+    if let (Some(props), Some(more)) = (props.as_object_mut(), more.as_object()) {
+        props.extend(more.clone());
+    }
+    object(props, &["slot"])
 }
 
 fn ids() -> Value {
@@ -647,6 +723,23 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "project.update",
+        label: "Update Project",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"tasks": ids_for("the selected tasks (a summary stands for its subtasks); absent, the whole project. Each gets the % complete scheduled through the end of the status date: complete if it finishes by then, the working time up to it done if it starts before; progress already entered is never lowered")}),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let tasks = scope_param(v)?;
+            let schedule = model::schedule(p)?;
+            p.update_progress(&schedule, tasks.as_deref())?;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "project.setOptions",
         label: "Project Options",
         effect: Effect::Edit,
@@ -786,6 +879,87 @@ const COMMANDS: &[CommandSpec] = &[
             }
             let (duration, unit) = duration_param(p, v, None)?;
             p.set_duration(id, duration, unit)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.setProgress",
+        label: "Update Task",
+        effect: Effect::Edit,
+        schema: || {
+            let actual = |what: &str| json!({"type": "string", "description": format!("YYYY-MM-DD HH:MM, or YYYY-MM-DD alone for the {what} of that day's working time; within a century of the project start")});
+            let mut done = duration();
+            if let Some(d) = done.as_object_mut() {
+                d.insert(
+                    "description".into(),
+                    json!(
+                        "working time done, as `duration`; starts the task; at least the duration completes it (a longer one becomes the duration)"
+                    ),
+                );
+            }
+            let mut left = duration();
+            if let Some(d) = left.as_object_mut() {
+                d.insert(
+                    "description".into(),
+                    json!(
+                        "working time still to do, as `duration`: the duration becomes actual + remaining; none left on a started task completes it"
+                    ),
+                );
+            }
+            object(
+                json!({
+                    "id": task_id(),
+                    "percent": {"type": "integer", "minimum": 0, "maximum": 100, "description": "% complete: the share of the duration done. Above 0 sets the actual start to the scheduled start if it has none; 100 sets the actual finish to the scheduled finish; 0 clears the progress. Only 0 or 100 on a task with no duration"},
+                    "actualStart": actual("start"),
+                    "actualFinish": actual("end"),
+                    "actualDuration": done,
+                    "remainingDuration": left,
+                }),
+                &["id"],
+            )
+        },
+        // The fields apply in a fixed order, each on what the one before left: actual start, %
+        // complete, actual duration, remaining duration, actual finish (see `model::Progress`).
+        run: |p, v| {
+            let id = id_param(v)?;
+            let percent = match v.get("percent") {
+                Some(_) => Some(int_param(v, "percent")?),
+                None => None,
+            };
+            let minutes =
+                |k: &str| -> Result<Option<i64>, CmdError> { if v.get(k).is_some() { Ok(Some(duration_at(p, v, k)?.0)) } else { Ok(None) } };
+            let progress = model::Progress {
+                percent,
+                actual_start: moment_param(p, v, "actualStart", false)?,
+                actual_finish: moment_param(p, v, "actualFinish", true)?,
+                actual_duration: minutes("actualDuration")?,
+                remaining_duration: minutes("remainingDuration")?,
+            };
+            p.set_progress(id, &progress)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.setMilestone",
+        label: "Milestone",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "value": {"type": "string", "enum": ["yes", "no", "auto"], "description": "yes: shown as a milestone whatever its duration; no: shown as a task even with no duration; auto: a milestone when its duration is 0. Only how it is shown: it schedules as the task it is. Not on a summary"},
+                }),
+                &["id", "value"],
+            )
+        },
+        run: |p, v| {
+            let mark = match str_param(v, "value")? {
+                "yes" => Some(true),
+                "no" => Some(false),
+                "auto" => None,
+                other => return Err(CmdError::Params(format!("`value` is yes, no or auto, not `{}`", other.chars().take(20).collect::<String>()))),
+            };
+            p.set_milestone(id_param(v)?, mark)?;
             Ok(())
         },
     },
@@ -1281,6 +1455,38 @@ const COMMANDS: &[CommandSpec] = &[
             Ok(())
         },
     },
+    CommandSpec {
+        id: "baseline.set",
+        label: "Set Baseline",
+        // Destructive over a slot in use: [`Session::effect`].
+        effect: Effect::Destructive,
+        schema: || {
+            baseline_schema(
+                "Each task's and assignment's scheduled start, finish, duration, work and cost are copied into the slot, replacing what it held for them; the summaries above selected tasks are recalculated from their subtasks. Never recomputed later",
+                json!({"saved": {"type": "string", "format": "date", "description": "YYYY-MM-DD, when the baseline was saved, shown beside the slot (the project never reads the clock); absent, none is recorded"}}),
+            )
+        },
+        run: |p, v| {
+            let (slot, tasks) = (baseline_slot(v)?, scope_param(v)?);
+            let saved = match v.get("saved") {
+                Some(_) => Some(date_param(v, "saved")?),
+                None => None,
+            };
+            let schedule = model::schedule(p)?;
+            p.set_baseline(&schedule, slot, tasks.as_deref(), saved)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "baseline.clear",
+        label: "Clear Baseline",
+        effect: Effect::Destructive,
+        schema: || baseline_schema("Their assignments' baselines go with them; summaries are not recalculated", json!({})),
+        run: |p, v| {
+            p.clear_baseline(baseline_slot(v)?, scope_param(v)?.as_deref())?;
+            Ok(())
+        },
+    },
     // Undo, redo, import and export are handled by `Session::run`; they're here for their metadata.
     CommandSpec { id: "edit.undo", label: "Undo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
     CommandSpec { id: "edit.redo", label: "Redo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
@@ -1310,6 +1516,7 @@ const COMMANDS: &[CommandSpec] = &[
                 json!({
                     "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends"},
                     "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml or .csv); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
+                    "table": {"type": "string", "enum": ["Entry", "Tracking", "Variance"], "description": "csv only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; Tracking: Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost, Actual Work; Variance: Start, Finish, Baseline Start, Baseline Finish, Start Variance, Finish Variance, Work Variance, Cost Variance"},
                 }),
                 &["format", "path"],
             )
@@ -1800,6 +2007,15 @@ mod tests {
             ],
             "project.setStart" => vec![json!({"date": "2026-11-09"})],
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
+            "project.update" => vec![json!({}), json!({"tasks": [2, 4]})],
+            "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
+            "baseline.clear" => vec![json!({"slot": 0}), json!({"slot": 0, "tasks": [2, 3]})],
+            "task.setProgress" => vec![
+                json!({"id": 4, "percent": 50}),
+                json!({"id": 5, "actualStart": "2026-11-03", "actualFinish": "2026-11-05 12:00"}),
+                json!({"id": 4, "actualDuration": "1d", "remainingDuration": 2}),
+            ],
+            "task.setMilestone" => vec![json!({"id": 4, "value": "yes"}), json!({"id": 8, "value": "no"}), json!({"id": 4, "value": "no"})],
             "task.setPredecessors" => vec![json!({"id": 5, "text": "1FS+2d, 2SS-4h"})],
             "task.indent" => vec![json!({"ids": [5]})],
             "task.outdent" => vec![json!({"ids": [3]})],
@@ -1848,7 +2064,8 @@ mod tests {
     /// The sample with what some commands need to succeed: task 3 indented under task 2 (to
     /// outdent), a project holiday on Thursday 5 November and a day's leave for Priya Shah on
     /// Wednesday 4 November (to remove), Priya working Monday mornings only (to follow the
-    /// project calendar again), and a levelling delay on task 4 (to clear).
+    /// project calendar again), a levelling delay on task 4 (to clear), and a baseline in slot 0
+    /// (to clear and overwrite), and a status date (to update the project through).
     fn hostile_base() -> Session {
         let mut s = sample();
         for (id, params) in [
@@ -1857,6 +2074,8 @@ mod tests {
             ("calendar.addException", json!({"date": "2026-11-04", "resource": 1})),
             ("calendar.setWorkingTimes", json!({"weekday": "Mon", "times": ["8:00-12:00"], "resource": 1})),
             ("task.setLevelingDelay", json!({"id": 4, "delay": "4h"})),
+            ("baseline.set", json!({"slot": 0})),
+            ("project.setStatusDate", json!({"date": "2026-11-06"})),
         ] {
             assert!(s.run(id, &params).is_ok(), "{id} {params}");
         }

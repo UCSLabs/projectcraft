@@ -78,7 +78,7 @@ impl Units {
 }
 
 /// One resource on one task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
     pub task: TaskId,
     pub resource: ResourceId,
@@ -92,6 +92,10 @@ pub struct Assignment {
     /// units); the task's duration is the longest. 0 for a material or cost.
     #[serde(default = "unset")]
     pub duration: i64,
+    /// Its saved baselines, by slot, at most one per slot ([`AssignmentBaseline`]). A file
+    /// without them has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baselines: Vec<crate::AssignmentBaseline>,
 }
 
 /// Work or duration not in the file: filled on load.
@@ -313,7 +317,7 @@ impl Project {
         if crew.list.len() >= MAX_TASK_ASSIGNMENTS {
             return Err(ModelError::Invalid(format!("a task takes at most {MAX_TASK_ASSIGNMENTS} resources")));
         }
-        crew.add(Assignment { task: crew.task, resource, units, work: 0, duration: 0 }, share)
+        crew.add(Assignment { task: crew.task, resource, units, work: 0, duration: 0, baselines: Vec::new() }, share)
     }
 
     /// Where a resource's assignment is in a crew; refused when it isn't assigned there.
@@ -545,7 +549,7 @@ mod tests {
 
     /// An assignment of these units, for [`assignment_work`].
     fn of(units: Units) -> Assignment {
-        Assignment { task: TaskId(1), resource: ResourceId(1), units, work: 0, duration: 0 }
+        Assignment { task: TaskId(1), resource: ResourceId(1), units, work: 0, duration: 0, baselines: Vec::new() }
     }
 
     fn project() -> (Project, TaskId) {
@@ -635,7 +639,7 @@ mod tests {
         p.options.units_format = UnitsFormat::Decimal;
         p.set_resource_names(t, "Ann[0.5], Bob[25%], Concrete[2 tons/d]").unwrap();
         assert_eq!(p.resource_names(t), "Ann[0.5], Bob[0.25], Concrete[2 tons/d]");
-        let ann = p.assignments_of(t).next().copied().unwrap();
+        let ann = p.assignments_of(t).next().cloned().unwrap();
         assert_eq!(ann.units, Units::Work(5_000));
         assert_eq!(p.units_text_full(&ann), "0.5");
         p.set_resource_names(t, "Ann[1], Bob[0.25]").unwrap();
@@ -730,8 +734,14 @@ mod tests {
         let (mut p, t) = project();
         p.set_resource_names(t, "Ann, Concrete[5]").unwrap();
         p.check_assignments().unwrap();
-        let a =
-            |task: u32, resource: u32, units: Units| Assignment { task: TaskId(task), resource: ResourceId(resource), units, work: 0, duration: 0 };
+        let a = |task: u32, resource: u32, units: Units| Assignment {
+            task: TaskId(task),
+            resource: ResourceId(resource),
+            units,
+            work: 0,
+            duration: 0,
+            baselines: Vec::new(),
+        };
         for broken in [
             a(9, 1, Units::Work(1)),
             a(1, 9, Units::Work(1)),
@@ -742,7 +752,7 @@ mod tests {
             a(1, 4, Units::Cost(crate::MAX_MONEY + 1)),
         ] {
             let mut q = p.clone();
-            q.assignments.push(broken);
+            q.assignments.push(broken.clone());
             assert!(q.check_assignments().is_err(), "{broken:?}");
         }
     }

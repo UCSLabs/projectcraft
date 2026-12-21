@@ -25,9 +25,12 @@ mod links;
 mod mspdi;
 mod mspdi_export;
 mod mspdi_links;
+mod progress;
+mod table;
 mod xml;
 
 pub use projectcraft_model as model;
+pub use table::{SheetColumn, Table, TrackingColumn};
 
 use model::{Project, Schedule};
 
@@ -101,6 +104,13 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Mspdi => Ok(mspdi_export::export(project, schedule)),
         Format::Csv => Ok(csv_export::export(project, schedule)),
     }
+}
+
+/// The task sheet as a CSV of `columns` after ID and Task Name (a table's: [`Table::columns`]),
+/// with `schedule`'s dates and tracking values where there is one. [`export`] as CSV writes the
+/// Entry table's.
+pub fn export_csv(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> String {
+    csv_export::export_columns(project, schedule, columns)
 }
 
 /// Why a file couldn't be imported at all. Nothing is imported when one of these is returned.

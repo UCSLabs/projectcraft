@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::interchange::{self, Format};
+use crate::interchange::{self, Format, Table};
 use crate::{CmdError, Session};
 
 impl Session {
@@ -20,9 +20,13 @@ impl Session {
     /// previous one or this export, never half of either. Refused unless the name has the
     /// format's extension (`.xml`, `.csv`), so an export never lands on a `.projectcraft` project.
     pub fn export_to(&self, path: &Path, format: Format) -> Result<(), CmdError> {
-        check_export_path(path, format)?;
         let text = self.export(format)?;
-        crate::file::replace_file(path, false, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
+        write_export(path, format, &text)
+    }
+
+    /// The task sheet as a CSV of `table`'s columns (Entry: the shown columns, as [`Self::export`]).
+    pub fn export_table(&self, table: Table) -> String {
+        interchange::export_csv(&self.project, self.schedule.as_ref().ok(), &table.columns(&self.project))
     }
 
     /// `file.export`: writes a copy; the project, its undo history and its schedule stay as they are.
@@ -31,9 +35,27 @@ impl Session {
         let format = Format::from_code(code)
             .filter(|f| f.exports())
             .ok_or_else(|| CmdError::Params(format!("ProjectCraft can't export `{}`", code.chars().take(20).collect::<String>())))?;
-        let path = crate::str_param(params, "path")?;
-        self.export_to(Path::new(path), format)
+        let path = Path::new(crate::str_param(params, "path")?);
+        match params.get("table").filter(|t| !t.is_null()) {
+            None => self.export_to(path, format),
+            Some(t) => {
+                let name = t.as_str().ok_or_else(|| CmdError::Params("`table` is Entry, Tracking or Variance".into()))?;
+                let table = Table::from_name(name).ok_or_else(|| {
+                    CmdError::Params(format!("no table `{}`: Entry, Tracking or Variance", name.chars().take(20).collect::<String>()))
+                })?;
+                if format != Format::Csv {
+                    return Err(CmdError::Params("a table is chosen for a CSV export only".into()));
+                }
+                write_export(path, format, &self.export_table(table))
+            }
+        }
     }
+}
+
+/// Writes `text` to `path` atomically, once the name is checked for `format`.
+fn write_export(path: &Path, format: Format, text: &str) -> Result<(), CmdError> {
+    check_export_path(path, format)?;
+    crate::file::replace_file(path, false, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
 }
 
 /// Refuses a path whose name doesn't end in the format's extension: an export is a copy for

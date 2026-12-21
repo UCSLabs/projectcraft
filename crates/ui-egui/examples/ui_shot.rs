@@ -17,7 +17,8 @@
 //! browser as when no system dialog can be shown, `{"open": "/abs/file"}` opens a file as Open
 //! does (a `.xml` is imported, with its report), `{"recover": "/abs/dir"}` turns on the
 //! recovery copy with `dir` as the untitled folder (an `untitled.projectcraft.recovery` there is
-//! offered back). The window is 1280×720 pt at 2× (override with
+//! offered back), `{"today": "YYYY-MM-DD"}` sets the day the shell's clock would give (the
+//! Status Date picker's start, a baseline's saved date). The window is 1280×720 pt at 2× (override with
 //! `{"width": w, "height": h}` and `{"scale": s}` on any line) and opens the sample project
 //! unless the first line is `{"empty": true}`.
 
@@ -104,6 +105,9 @@ fn run() -> Result<(), String> {
                 None => println!("key: no `{name}`"),
             }
             harness.run_steps(4);
+        } else if let Some(day) = l.get("today").and_then(Value::as_str) {
+            harness.state_mut().today = day.parse().ok();
+            harness.run_steps(2);
         } else if let Some(n) = l.get("steps").and_then(Value::as_u64) {
             harness.run_steps(n.min(10_000) as usize);
         } else if let Some(p) = l.get("shot").and_then(Value::as_str) {
