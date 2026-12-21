@@ -535,7 +535,7 @@ fn calendar(o: &mut Out, s: &Storage, c: &CalendarRow) {
 }
 
 /// A task baseline's var field numbers: start, finish, cost, work, duration, duration format.
-fn baseline_fields(n: u32) -> [u32; 6] {
+pub(super) fn baseline_fields(n: u32) -> [u32; 6] {
     match n {
         0 => [0x2B, 0x2C, 0x06, 0x01, 0x1B, 0xB3],
         n => {

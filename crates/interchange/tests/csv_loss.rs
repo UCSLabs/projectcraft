@@ -40,7 +40,7 @@ fn each_table_reports_exactly_the_task_features_its_csv_drops() {
     for (name, p) in fixtures() {
         for table in Table::ALL {
             let e = export_csv(&p, None, &table.columns(&p));
-            let back: Import = import(Format::Csv, e.text.as_bytes()).unwrap();
+            let back: Import = import(Format::Csv, e.text().as_bytes()).unwrap();
             assert_eq!(back.project.tasks.len(), p.tasks.len(), "{name} {table:?}");
             for (feature, part) in FEATURES {
                 let lost = p.tasks.iter().zip(&back.project.tasks).any(|(a, b)| part(a) != part(b));
@@ -106,7 +106,7 @@ fn written_columns_report_what_they_do_not_carry_exactly() {
     for schedule in [None, Some(&s)] {
         for table in Table::ALL {
             let e = export_csv(&p, schedule, &table.columns(&p));
-            let back = import(Format::Csv, e.text.as_bytes()).unwrap().project;
+            let back = import(Format::Csv, e.text().as_bytes()).unwrap().project;
             let pairs = || p.tasks.iter().zip(&back.tasks).enumerate();
             let rows = |q: &model::Project, t: &model::Task| t.preds.iter().map(|l| (q.row_of(l.pred), l.kind, l.lag)).collect::<Vec<_>>();
             let used = |q: &model::Project, t: &model::Task| {

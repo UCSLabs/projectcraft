@@ -95,7 +95,7 @@ have produced.
   `crates/interchange/tests/csv.rs`), and `file.import` is in
   `hostile_params_never_panic`.
 - **An export never overwrites a project:** `file.export` only takes a name with the format's
-  extension (`.xml` or `.csv`), so never a `.projectcraft` or the project's own file; it is
+  extension (`.xml`, `.csv` or `.mpp`), so never a `.projectcraft` or the project's own file; it is
   written atomically, all text is XML-escaped and characters XML can't hold are dropped
   (`crates/engine/src/export.rs`, `crates/interchange/src/mspdi_export.rs`), and `file.export` is
   in `hostile_params_never_panic` with both formats.

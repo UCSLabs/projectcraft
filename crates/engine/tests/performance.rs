@@ -394,6 +394,28 @@ fn exporting_a_large_plan_is_reported() {
     }
 }
 
+/// A large plan as a Microsoft Project file, and back, within the gates of its XML.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn a_large_mpp_file_is_gated() {
+    use projectcraft_engine::interchange::Format;
+    let s = Session::new(staffed(2_000, 19));
+    let t0 = Instant::now();
+    let file = s.exported(Format::Mpp, None).unwrap().bytes;
+    let t_export = t0.elapsed();
+    let t0 = Instant::now();
+    let back = Session::import(Format::Mpp, &file).unwrap();
+    let t_import = t0.elapsed();
+    assert_eq!(back.project.tasks.len(), 2_000);
+    println!(
+        "perf: 2,000 tasks as a Microsoft Project file ({} KB) {t_export:.2?}, import it again {t_import:.2?} (gate: under 1s each)",
+        file.len() / 1024
+    );
+    if !cfg!(debug_assertions) {
+        assert!(t_export < EXPORT_GATE && t_import < EXPORT_GATE, "export {t_export:.2?}, import {t_import:.2?}");
+    }
+}
+
 /// Importing a 2,000-task Microsoft Project XML file (the staffed plan: summaries three levels
 /// deep, all four link types with lags and leads, every constraint type, deadlines, a calendar
 /// with holidays and working Saturdays, 30 resources on their own calendars and 300 assignments)

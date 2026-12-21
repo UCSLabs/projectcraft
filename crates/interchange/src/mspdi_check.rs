@@ -24,13 +24,42 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::model::{AssignmentWork, Columns, Options, Outline, Project, Units, assignment_work};
-use crate::mspdi::rows_named;
+use crate::mspdi::{plural, rows_named};
 use crate::{Format, Outcome, ReportLine};
 
 /// The lines of what a Microsoft Project XML `text` of `p` loses or changes, measured by
 /// importing it again.
 pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
-    let back = match crate::import(Format::Mspdi, text.as_bytes()) {
+    check_as(Format::Mspdi, p, text.as_bytes())
+}
+
+/// The same of a Microsoft Project file, with the warning every one carries for now.
+pub(crate) fn check_mpp(p: &Project, file: &[u8]) -> Vec<ReportLine> {
+    let mut lines = vec![line(
+        Outcome::Converted,
+        "Microsoft Project file",
+        "Project",
+        "experimental: checked by reading it back, not yet by Microsoft Project; keep a Microsoft Project XML copy too",
+    )];
+    let mut p = std::borrow::Cow::Borrowed(p);
+    let held = p.assignments.iter().filter(|a| !a.baselines.is_empty()).count();
+    if held > 0 {
+        lines.push(line(
+            Outcome::Dropped,
+            "Assignment baselines",
+            &plural(held, "assignment"),
+            "where a Microsoft Project file keeps their dates isn't known; the tasks' baselines are written",
+        ));
+        p.to_mut().assignments.iter_mut().for_each(|a| a.baselines.clear());
+    }
+    // The project's own row is one Project needs and ProjectCraft works out.
+    let known = ["Project summary task", "Assignment baselines"];
+    lines.extend(check_as(Format::Mpp, &p, file).into_iter().filter(|l| !known.contains(&l.feature.as_str())));
+    lines
+}
+
+fn check_as(format: Format, p: &Project, file: &[u8]) -> Vec<ReportLine> {
+    let back = match crate::import(format, file) {
         Ok(i) => i,
         Err(e) => return vec![line(Outcome::ChangedOnExport, "The whole file", "Project", &format!("the file doesn't import again: {e}"))],
     };

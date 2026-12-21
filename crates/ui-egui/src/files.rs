@@ -423,7 +423,8 @@ impl App {
                 self.file_request = Some(FileRequest::SaveAs);
             }
             ui.menu_button(tl!("Export"), |ui| {
-                for format in Format::EXPORTS {
+                // An `.mpp` joins the menu once Microsoft Project is known to open one.
+                for format in Format::EXPORTS.into_iter().filter(|f| *f != Format::Mpp) {
                     let label = i18n::fmt(tl!("{format}…"), &[("format", format.name())]);
                     if ui.button(label).on_hover_text(tl!("Write a copy for another program; the project stays as it is")).clicked() {
                         self.file_request = Some(FileRequest::Export(format));

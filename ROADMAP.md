@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-21 · **Change list:** minor (M6: .mpp files open) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-21 · **Change list:** minor (M6: .mpp files open; writing them is experimental) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -94,7 +94,7 @@ Moving a plan between ProjectCraft and Microsoft Project never loses anything si
 - [ ] A map of every Microsoft Project field and what happens to it each way, with the gaps listed here until closed
 
 ## M6 — Open Microsoft Project files (.mpp) (in progress)
-Open a plan saved in Microsoft Project's own file format (Project 2007 and later) as a new project, with the same import report as Microsoft Project XML; plans go back to Project as Microsoft Project XML
+Open a plan saved in Microsoft Project's own file format (Project 2007 and later) as a new project, with the same import report as Microsoft Project XML; and write one, once Microsoft Project is known to open what ProjectCraft writes. Microsoft Project XML stays the safe way back to Project
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -183,6 +183,7 @@ Open a plan saved in Microsoft Project's own file format (Project 2007 and later
 | 2026-12-21 | M4b: export loss reports. Before writing Microsoft Project XML or CSV, File › Export says what the file won't keep and asks (Save Anyway or Cancel); an export that loses nothing just saves. Microsoft Project XML losses are found by reading the export back and comparing field by field; CSV losses by importing the CSV back, for the chosen table and only for what the plan holds. `file.export` returns the report, `file.exportCheck` reports without writing, and the CLI's `--no-loss` refuses a lossy export. Microsoft Project XML keeps the task sheet's columns and units format in our own field. The field map is still to come (#159) |
 | 2026-12-21 | M6: Microsoft Project files (`.mpp`) open as a new project, from File › Open, `file.import` (`mpp`) and the CLI's `--import`: tasks, outline, links, calendars, resources, assignments, progress and baselines, with the same import report as Microsoft Project XML. Seven Project 2010-format plans import as exactly the project Project's own XML of them gives (resource calendars Project had left empty follow the project calendar). Project 2007 files import with their core fields: the actual start of a task started at 0% and some actual costs aren't read. An assignment's delay isn't read or reported. Files from Project 2003 and earlier are refused, with what to do instead |
 | 2026-12-21 | Fix: costs in Microsoft Project XML are in hundredths of the currency, as files Project wrote show. ProjectCraft read fixed costs, costs per use, cost resources' amounts and baseline costs 100 times too high from Project's files, and wrote costs 100 times too low for Project. Rates were right. XML exported by an earlier build has the old amounts: export it again |
+| 2026-12-21 | M6: a project can be written as a Microsoft Project file (`file.export` with `mpp`, and the CLI): experimental, checked by reading it back with ProjectCraft's own reader and not yet opened in Microsoft Project, so File › Export doesn't offer it. Dates outside 1984 to 2149 are refused, as the format can't hold them; assignment baselines are left out, with a report line |
 
 ## Revision history
 | Date | Change | Summary |
@@ -248,3 +249,4 @@ Open a plan saved in Microsoft Project's own file format (Project 2007 and later
 | 2026-12-21 | minor | M4b: export report, read-back check, CSV check and command and CLI checks built (#159) |
 | 2026-12-21 | minor | M6: `.mpp` files open; Project 2007 files included |
 | 2026-12-21 | minor | Microsoft Project XML costs read and written in hundredths |
+| 2026-12-21 | minor | M6: experimental `.mpp` export |

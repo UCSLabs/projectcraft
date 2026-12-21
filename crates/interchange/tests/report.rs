@@ -18,7 +18,7 @@ fn export_returns_text_and_an_export_report() {
     let i = import(Format::Mspdi, &fixture("garden-studio.xml")).unwrap();
     for format in Format::EXPORTS {
         let e = export(format, &i.project, None).unwrap();
-        assert!(!e.text.is_empty());
+        assert!(!e.text().is_empty());
         assert_eq!(e.report.direction, Direction::Export);
         assert_eq!(e.report.format, format);
         assert_eq!(e.report.tasks, i.project.tasks.len());

@@ -1,0 +1,730 @@
+//! Writes an `.mpp` file (MPP14, Project 2010 and later) from scratch: the project as Microsoft
+//! Project XML ([`crate::mspdi_export`]), its elements put into the tables the clean-room layout
+//! description gives (ADR 0010). The reading side ([`super::xml_out`]) is its mirror.
+//!
+//! Project trusts what a file stores and doesn't reschedule it, so the dates, work, costs and
+//! slack written are ProjectCraft's own. Nothing comes from the clock: GUIDs are made from the
+//! Unique IDs. What isn't in the layout description is left at zero.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use super::container;
+use crate::mspdi::duration_ms;
+use crate::xml::{self, Visitor};
+use crate::{ExportError, ImportError};
+
+const TASK: u32 = 0x0B40_0000;
+const RESOURCE: u32 = 0x0C40_0000;
+const CALENDAR: u32 = 0x0D40_0000;
+const ASSIGNMENT: u32 = 0x0F40_0000;
+/// No date, no duration, or no such row.
+const NA: [u8; 4] = [0xFF; 4];
+/// The class of a Project document.
+const CLASS: [u8; 16] = [0x3A, 0x8F, 0xB7, 0x74, 0xC8, 0xC8, 0xD1, 0x11, 0xBE, 0x11, 0x00, 0xC0, 0x4F, 0xB6, 0xFA, 0xF1];
+/// The resource of a task without any.
+const UNASSIGNED: i32 = -65535;
+
+/// An element of the XML ProjectCraft wrote.
+#[derive(Debug, Default)]
+struct Node {
+    name: String,
+    text: String,
+    children: Vec<Node>,
+}
+
+impl Node {
+    fn all<'a, 'n>(&'a self, name: &'n str) -> impl Iterator<Item = &'a Node> + use<'a, 'n> {
+        self.children.iter().filter(move |c| c.name == name)
+    }
+    /// The children called `item` of the collection `list`.
+    fn list<'a, 'n>(&'a self, list: &'n str, item: &'n str) -> impl Iterator<Item = &'a Node> + use<'a, 'n> {
+        self.all(list).flat_map(move |l| l.all(item))
+    }
+    fn text(&self, name: &str) -> Option<&str> {
+        self.children.iter().find(|c| c.name == name).map(|n| n.text.as_str())
+    }
+    fn num<T: std::str::FromStr>(&self, name: &str) -> Option<T> {
+        self.text(name)?.trim().parse().ok()
+    }
+    fn yes(&self, name: &str) -> bool {
+        self.text(name) == Some("1")
+    }
+    fn float(&self, name: &str) -> f64 {
+        self.num(name).unwrap_or(0.0)
+    }
+    /// A span in thousandths of a minute, as work is stored.
+    fn work(&self, name: &str) -> f64 {
+        // Whole milliseconds; well inside what an f64 holds exactly.
+        self.text(name).and_then(duration_ms).map_or(0.0, |ms| ms as f64 / 60.0)
+    }
+    /// A span in tenths of a minute, as durations are stored.
+    fn tenths(&self, name: &str) -> Option<u32> {
+        self.text(name).and_then(duration_ms).and_then(|ms| u32::try_from(ms / 6000).ok())
+    }
+}
+
+#[derive(Default)]
+struct Tree(Vec<Node>);
+
+impl Visitor for Tree {
+    fn open(&mut self, path: &[String]) -> Result<(), ImportError> {
+        self.0.push(Node { name: path.last().cloned().unwrap_or_default(), ..Node::default() });
+        Ok(())
+    }
+    fn close(&mut self, _: &[String], text: &str) -> Result<(), ImportError> {
+        if self.0.len() > 1
+            && let Some(mut n) = self.0.pop()
+        {
+            if n.children.is_empty() {
+                n.text = text.to_string();
+            }
+            if let Some(parent) = self.0.last_mut() {
+                parent.children.push(n);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A record of a fixed size, filled field by field.
+struct Record(Vec<u8>);
+
+impl Record {
+    fn new(size: usize) -> Record {
+        Record(vec![0; size])
+    }
+    fn put(&mut self, at: usize, v: &[u8]) {
+        self.0.iter_mut().skip(at).zip(v).for_each(|(b, v)| *b = *v);
+    }
+    fn u16(&mut self, at: usize, v: u16) {
+        self.put(at, &v.to_le_bytes());
+    }
+    fn u32(&mut self, at: usize, v: u32) {
+        self.put(at, &v.to_le_bytes());
+    }
+    fn f64(&mut self, at: usize, v: f64) {
+        self.put(at, &v.to_le_bytes());
+    }
+    fn bit(&mut self, (at, bit): (usize, u8), on: bool) {
+        if on && let Some(b) = self.0.get_mut(at) {
+            *b |= 1 << bit;
+        }
+    }
+}
+
+/// Reads dates into their stored form, remembering one the format can't hold.
+#[derive(Default)]
+struct Dates {
+    outside: bool,
+}
+
+impl Dates {
+    /// `2027-01-04T08:00:00` as tenths of a minute since midnight and the day (1 is 1984-01-01).
+    fn stamp(&mut self, text: Option<&str>) -> [u8; 4] {
+        let Some(text) = text else { return NA };
+        let (date, time) = text.split_once('T').unwrap_or((text, "00:00:00"));
+        match day_number(date) {
+            Some(day) => {
+                let [a, b] = u16::try_from(clock(time)).unwrap_or(0).to_le_bytes();
+                let [c, d] = day.to_le_bytes();
+                [a, b, c, d]
+            }
+            None => {
+                self.outside = true;
+                NA
+            }
+        }
+    }
+    fn day(&mut self, text: Option<&str>) -> u16 {
+        let [.., c, d] = self.stamp(text);
+        u16::from_le_bytes([c, d])
+    }
+}
+
+/// The day number of `YYYY-MM-DD`, between Project's own bounds: 1984-01-01 to 2149-12-31.
+fn day_number(date: &str) -> Option<u16> {
+    let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    if !(1984..=2149).contains(&y) {
+        return None;
+    }
+    // Howard Hinnant's days-from-civil, from 1983-12-31.
+    let y0 = if m <= 2 { y - 1 } else { y };
+    let era = y0.div_euclid(400);
+    let yoe = y0 - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u16::try_from(days - 5112).ok()
+}
+
+/// `HH:MM:SS` in tenths of a minute.
+fn clock(time: &str) -> u32 {
+    let mut parts = time.split(':').map(|p| p.parse::<u32>().unwrap_or(0));
+    let (h, m, s) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    (h * 600 + m * 10 + s / 6).min(14_400)
+}
+
+fn utf16(s: &str) -> Vec<u8> {
+    s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+}
+
+fn u32s(v: &[u32]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// A GUID that is the same each time for the same thing: a version 8 (made up by its writer).
+fn guid(table: u32, uid: u32) -> [u8; 16] {
+    let mut g = [0u8; 16];
+    let parts = [b"PCft".as_slice(), &table.to_be_bytes()[..2], &[0, 0x80, 0x80, 0, 0, 0], &uid.to_be_bytes()];
+    g.iter_mut().zip(parts.concat()).for_each(|(g, v)| *g = v);
+    g
+}
+
+/// The sizes of a table's flag items and second record.
+struct Shape {
+    meta: usize,
+    meta2: usize,
+    second: usize,
+    /// The empty 16-byte records a table starts with.
+    placeholders: u32,
+}
+
+struct Row {
+    fixed: Record,
+    meta: Record,
+    meta2: Record,
+    second: Record,
+}
+
+struct Table {
+    shape: Shape,
+    rows: Vec<Row>,
+    var: Vec<(u32, u32, Vec<u8>)>,
+}
+
+impl Table {
+    fn new(shape: Shape) -> Table {
+        let mut t = Table { shape, rows: Vec::new(), var: Vec::new() };
+        for n in 0..t.shape.placeholders {
+            let mut r = t.row(16);
+            r.fixed.put(0, &u32s(&[0xFFFF_0000 | n]));
+            t.rows.push(r);
+        }
+        t
+    }
+    fn row(&self, size: usize) -> Row {
+        let s = &self.shape;
+        Row { fixed: Record::new(size), meta: Record::new(s.meta), meta2: Record::new(s.meta2), second: Record::new(s.second) }
+    }
+    fn text(&mut self, uid: u32, field: u32, v: Option<&str>) {
+        if let Some(v) = v.filter(|v| !v.is_empty()) {
+            self.var.push((uid, field, utf16(v)));
+        }
+    }
+    fn streams(self, name: &str, out: &mut Vec<(String, Vec<u8>)>) {
+        const MAGIC: u32 = 0xFADF_ADBA;
+        let len = |b: &[u8]| u32::try_from(b.len()).unwrap_or(u32::MAX);
+        let (mut meta, mut data, mut meta2, mut data2) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let count = u32::try_from(self.rows.len()).unwrap_or(0);
+        for mut r in self.rows {
+            r.meta.u32(4, len(&data));
+            r.meta2.u32(4, len(&data2));
+            meta.extend(r.meta.0);
+            meta2.extend(r.meta2.0);
+            data.extend(r.fixed.0);
+            data2.extend(r.second.0);
+        }
+        let (mut index, mut values) = (Vec::new(), Vec::new());
+        let items = u32::try_from(self.var.len()).unwrap_or(0);
+        for (uid, field, v) in self.var {
+            index.extend(u32s(&[uid, len(&values), field]));
+            values.extend(len(&v).to_le_bytes());
+            values.extend(v);
+        }
+        for (part, bytes) in [
+            ("FixedMeta", [u32s(&[MAGIC, 4, count, len(&data)]), meta].concat()),
+            ("FixedData", data),
+            ("Fixed2Meta", [u32s(&[MAGIC, 4, count, len(&data2)]), meta2].concat()),
+            ("Fixed2Data", data2),
+            ("VarMeta", [u32s(&[MAGIC, 0, items, 0, 0, len(&values)]), index].concat()),
+            ("Var2Data", values),
+        ] {
+            out.push((format!("   114/{name}/{part}"), bytes));
+        }
+    }
+}
+
+/// A property list; `true` marks a value of fixed size.
+fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
+    let mut b = Vec::new();
+    for (key, fixed, v) in entries {
+        b.extend(u32s(&[u32::try_from(v.len()).unwrap_or(0), *key, if *fixed { 4 } else { 0 }]));
+        b.extend(v);
+    }
+    let total = u32::try_from(b.len() + 12).unwrap_or(0);
+    [u32s(&[total, total, 0, u32::try_from(entries.len()).unwrap_or(0)]), b].concat()
+}
+
+/// The `.mpp` file of a project's Microsoft Project XML.
+pub(crate) fn write(mspdi: &str) -> Result<Vec<u8>, ExportError> {
+    let mut tree = Tree::default();
+    xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
+    let root = tree.0.pop().unwrap_or_default();
+    let mut dates = Dates::default();
+    let mut out = vec![("Props14".to_string(), props(&[])), ("   114/Props".to_string(), project(&root, &mut dates))];
+    let calendars = calendar_uids(&root);
+    tasks(&root, &mut dates, &mut out);
+    links(&root).streams("TBkndCons", &mut out);
+    resources(&root, &calendars).streams("TBkndRsc", &mut out);
+    assignments(&root, &mut dates).streams("TBkndAssn", &mut out);
+    calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
+    if dates.outside {
+        return Err(ExportError::DatesOutside);
+    }
+    Ok(container::write(CLASS, out, &["   214"]))
+}
+
+fn project(root: &Node, dates: &mut Dates) -> Vec<u8> {
+    let calendar =
+        root.list("Calendars", "Calendar").find(|c| c.text("UID") == root.text("CalendarUID")).and_then(|c| c.text("Name")).unwrap_or("Standard");
+    let short = |key: u32, v: u16| (key, true, v.to_le_bytes().to_vec());
+    let named = |key: u32, name: &str, default: u16| short(key, root.num(name).unwrap_or(default));
+    let long = |key: u32, name: &str, default: i32| (key, true, root.num(name).unwrap_or(default).to_le_bytes().to_vec());
+    let mut date = |key: u32, name: &str| (key, true, dates.stamp(root.text(name)).to_vec());
+    let text = |key: u32, v: &str| (key, false, utf16(v));
+    props(&[
+        date(0x0240_0002, "StartDate"),
+        date(0x0240_0003, "FinishDate"),
+        date(0x0240_0006, "StartDate"),
+        text(0x0240_0008, root.text("Title").unwrap_or("")),
+        text(0x0240_000E, calendar),
+        text(0x0240_0010, root.text("CurrencySymbol").unwrap_or("")),
+        short(0x0240_0011, 0),
+        named(0x0240_0012, "CurrencyDigits", 2),
+        (0x0240_0014, true, vec![0; 4]),
+        // Durations show in days, work in hours.
+        short(0x0240_0015, 7),
+        short(0x0240_0016, 5),
+        short(0x0240_0017, 0),
+        short(0x0240_001A, 1),
+        short(0x0240_001C, 4800),
+        long(0x0240_001D, "MinutesPerDay", 480),
+        long(0x0240_001E, "MinutesPerWeek", 2400),
+        short(0x0240_0021, 10_200),
+        short(0x0240_0025, 1),
+        short(0x0240_002C, 1),
+        named(0x0240_0031, "DefaultTaskType", 0),
+        named(0x0240_0032, "NewTasksEffortDriven", 0),
+        short(0x0240_003A, 1),
+        date(0x0240_0045, "StatusDate"),
+        short(0x0240_0047, 3),
+        short(0x0240_138A, 0),
+        named(0x0240_138F, "DaysPerMonth", 20),
+        text(0x0240_13BB, root.text("CurrencyCode").unwrap_or("")),
+        short(0x0240_13C8, 0),
+        text(0x0240_03E8, "TBkndTask,TBkndRsc,TBkndAssn,TBkndCons,TBkndCal"),
+    ])
+}
+
+/// Work, actual work and actual cost of a task's work assignments, rolled up to its summaries.
+fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
+    let staff: HashSet<&str> = root
+        .list("Resources", "Resource")
+        .filter(|r| r.text("Type") == Some("1") && !r.yes("IsCostResource"))
+        .filter_map(|r| r.text("UID"))
+        .collect();
+    let mut own: HashMap<&str, (f64, f64)> = HashMap::new();
+    for a in root.list("Assignments", "Assignment").filter(|a| a.text("ResourceUID").is_some_and(|r| staff.contains(r))) {
+        let sum = own.entry(a.text("TaskUID").unwrap_or("")).or_default();
+        sum.0 += a.work("Work");
+        sum.1 += a.work("ActualWork");
+    }
+    let mut out: Vec<(f64, f64)> = tasks.iter().map(|t| t.text("UID").and_then(|u| own.get(u)).copied().unwrap_or_default()).collect();
+    // The rows above that are still open, by outline level.
+    let mut open: Vec<(u32, usize)> = Vec::new();
+    for (row, t) in tasks.iter().enumerate() {
+        let level = t.num("OutlineLevel").unwrap_or(1);
+        while open.last().is_some_and(|(l, _)| *l >= level) {
+            open.pop();
+        }
+        let mine = t.text("UID").and_then(|u| own.get(u)).copied().unwrap_or_default();
+        for (_, above) in &open {
+            if let Some(sum) = out.get_mut(*above) {
+                sum.0 += mine.0;
+                sum.1 += mine.1;
+            }
+        }
+        open.push((level, row));
+    }
+    out
+}
+
+fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
+    let mut table = Table::new(Shape { meta: 47, meta2: 96, second: 64, placeholders: 3 });
+    let tasks: Vec<&Node> = root.list("Tasks", "Task").collect();
+    let work = work_by_task(root, &tasks);
+
+    // Row 0 is the project itself, a fixed-duration summary of everything.
+    let top = |f: &dyn Fn(&(&&Node, &(f64, f64))) -> f64| -> f64 {
+        tasks.iter().zip(&work).filter(|(t, _)| t.num::<u32>("OutlineLevel").unwrap_or(1) <= 1).map(|p| f(&p)).sum()
+    };
+    let mut r = table.row(202);
+    let total = (top(&|(_, w)| w.0), top(&|(_, w)| w.1));
+    let cost = (top(&|(t, _)| t.float("Cost")), top(&|(t, _)| t.float("ActualCost")));
+    amounts(&mut r.fixed, total, cost, 0.0);
+    r.fixed.u16(0x4E, 500);
+    let (start, finish) = (dates.stamp(root.text("StartDate")), dates.stamp(root.text("FinishDate").or_else(|| root.text("StartDate"))));
+    // The longest any task reaches isn't in the XML: the top level's longest duration stands in.
+    let longest = tasks.iter().filter_map(|t| t.tenths("Duration")).max().unwrap_or(0);
+    span(&mut r.fixed, [start, finish], [0, longest, longest], NA);
+    r.fixed.u16(0x8C, 1);
+    r.fixed.u16(0xA4, 7);
+    r.meta.bit((0x0C, 3), true);
+    finish_task(&mut table, r, 0, 0, None);
+    table.text(0, TASK | 0x0E, root.text("Title"));
+
+    let mut open: Vec<(u32, u32)> = Vec::new();
+    for (t, w) in tasks.iter().zip(&work) {
+        let (uid, id) = (t.num("UID").unwrap_or(0), t.num("ID").unwrap_or(0));
+        let mut r = table.row(202);
+        amounts(&mut r.fixed, *w, (t.float("Cost"), t.float("ActualCost")), t.float("FixedCost"));
+        r.fixed.u16(0x40, t.num("ConstraintType").unwrap_or(0));
+        r.fixed.put(0x42, &dates.stamp(t.text("ConstraintDate")));
+        // Project counts a leveling delay in elapsed time: a working day of it is a day.
+        let per_day = root.num::<i64>("MinutesPerDay").unwrap_or(480).max(1);
+        let delay = t.num::<i64>("LevelingDelay").unwrap_or(0).saturating_mul(1440) / per_day;
+        r.fixed.u32(0x46, u32::try_from(delay).unwrap_or(0));
+        let slack = t.num::<i32>("TotalSlack").unwrap_or(0).to_le_bytes();
+        for at in [0x4A, 0xBA, 0xBE] {
+            r.fixed.put(at, &slack);
+        }
+        r.fixed.u16(0x4E, t.num("Priority").unwrap_or(500));
+        r.fixed.u16(0x5C, t.num("PercentComplete").unwrap_or(0));
+        if w.0 > 0.0 {
+            // A share between 0 and 100.
+            r.fixed.u16(0x5E, (w.1 / w.0 * 100.0).clamp(0.0, 100.0) as u16);
+        }
+        let ends = [dates.stamp(t.text("Start")), dates.stamp(t.text("Finish"))];
+        let spans = ["ActualDuration", "Duration", "RemainingDuration"].map(|n| t.tenths(n).unwrap_or(0));
+        span(&mut r.fixed, ends, spans, dates.stamp(t.text("ActualStart")));
+        r.fixed.u16(0x8C, t.num("Type").unwrap_or(0));
+        r.fixed.u16(0xA4, t.num("DurationFormat").unwrap_or(7));
+        r.fixed.put(0xB6, &dates.stamp(t.text("Deadline")));
+        let level = t.num("OutlineLevel").unwrap_or(1);
+        r.fixed.u16(0xAC, level);
+        for (flag, name) in [((0x09, 6), "Critical"), ((0x0A, 1), "Milestone"), ((0x0C, 3), "Summary"), ((0x0D, 3), "EffortDriven")] {
+            r.meta.bit(flag, t.yes(name));
+        }
+        let level = u32::from(level);
+        while open.last().is_some_and(|(l, _)| *l >= level) {
+            open.pop();
+        }
+        let parent = open.last().map(|(_, uid)| *uid);
+        open.push((level, uid));
+        finish_task(&mut table, r, uid, id, parent);
+        table.text(uid, TASK | 0x0E, t.text("Name"));
+        for a in t.all("ExtendedAttribute") {
+            // ProjectCraft's own field, a text one.
+            table.text(uid, a.num("FieldID").unwrap_or(0), a.text("Value"));
+        }
+        for b in t.all("Baseline") {
+            let [start, finish, cost, work, duration, format] = super::xml_out::baseline_fields(b.num("Number").unwrap_or(0));
+            for (field, v) in [
+                (start, dates.stamp(b.text("Start")).to_vec()),
+                (finish, dates.stamp(b.text("Finish")).to_vec()),
+                (cost, b.float("Cost").to_le_bytes().to_vec()),
+                (work, b.work("Work").to_le_bytes().to_vec()),
+                (duration, b.tenths("Duration").unwrap_or(0).to_le_bytes().to_vec()),
+                (format, b.num::<u16>("DurationFormat").unwrap_or(7).to_le_bytes().to_vec()),
+            ] {
+                table.var.push((uid, TASK | field, v));
+            }
+        }
+    }
+    table.streams("TBkndTask", out);
+    let own: Vec<&Node> = root.list("ExtendedAttributes", "ExtendedAttribute").collect();
+    if !own.is_empty() {
+        out.push(("   114/TBkndTask/Props".to_string(), props(&[(0x0440_0001, false, definitions(&own))])));
+    }
+}
+
+/// Work, cost and what remains of each, on a task record.
+fn amounts(f: &mut Record, work: (f64, f64), cost: (f64, f64), fixed_cost: f64) {
+    f.f64(0x08, work.0);
+    f.f64(0x10, work.1);
+    f.f64(0x18, work.0 - work.1);
+    f.f64(0x20, cost.0);
+    f.f64(0x28, cost.1);
+    f.f64(0x30, fixed_cost);
+    f.f64(0x38, cost.0 - cost.1);
+}
+
+/// A task's dates and its actual, whole and remaining durations.
+fn span(f: &mut Record, [start, finish]: [[u8; 4]; 2], [actual, whole, left]: [u32; 3], actual_start: [u8; 4]) {
+    f.u32(0x50, actual);
+    f.u32(0x54, whole);
+    f.u32(0x58, left);
+    // Scheduled, early and late; ProjectCraft's slack is written beside them.
+    for (at, v) in [(0x60, start), (0x64, finish), (0x68, start), (0x6C, finish), (0x70, start), (0x74, finish)] {
+        f.put(at, &v);
+    }
+    f.put(0x78, &actual_start);
+}
+
+/// The fields every task record has.
+fn finish_task(table: &mut Table, mut r: Row, uid: u32, id: u32, parent: Option<u32>) {
+    r.fixed.put(0, &u32s(&[id, uid]));
+    if uid == 0 {
+        for at in [0x42, 0xB6] {
+            r.fixed.put(at, &NA);
+        }
+    }
+    // No split, and no calendar of its own.
+    for at in [0x80, 0x84, 0x88, 0xB2] {
+        r.fixed.put(at, &NA);
+    }
+    r.fixed.u16(0xA6, 3);
+    // Levelling may split it and move its assignments one by one.
+    r.meta.bit((0x10, 1), true);
+    r.meta.bit((0x10, 2), true);
+    r.meta2.bit((0x08, 6), true);
+    r.second.put(0, &guid(TASK, uid));
+    r.second.f64(0x10, f64::from(id) + 1.0);
+    if let Some(p) = parent {
+        r.second.put(0x18, &guid(TASK, p));
+    }
+    r.second.u16(0x28, 3);
+    for at in [0x32, 0x36, 0x3A] {
+        r.second.put(at, &NA);
+    }
+    table.rows.push(r);
+}
+
+/// The custom field definitions (layout §12): the aliases, then a record a field.
+fn definitions(fields: &[&Node]) -> Vec<u8> {
+    let n = u32::try_from(fields.len()).unwrap_or(0);
+    let (mut index, mut names, mut records) = (Vec::new(), Vec::new(), Vec::new());
+    let base = 12 + 8 * fields.len();
+    for (i, f) in fields.iter().enumerate() {
+        let field = f.num("FieldID").unwrap_or(0);
+        index.extend(u32s(&[field, u32::try_from(base + names.len()).unwrap_or(0)]));
+        names.extend([0u8; 4]);
+        names.extend(utf16(f.text("Alias").unwrap_or("")));
+        let mut r = Record::new(80);
+        r.u32(4, field);
+        r.put(0x18, &guid(0x0440_0000, u32::try_from(i).unwrap_or(0)));
+        records.extend(r.0);
+    }
+    let length = u32::try_from(base + names.len()).unwrap_or(0);
+    [u32s(&[length, length, n]), index, names, u32s(&[8, 8, 0, 0, n]), records].concat()
+}
+
+fn links(root: &Node) -> Table {
+    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 48, placeholders: 0 });
+    let mut uid = 0;
+    for t in root.list("Tasks", "Task") {
+        for l in t.all("PredecessorLink") {
+            uid += 1;
+            let mut r = table.row(20);
+            r.fixed.put(0, &u32s(&[uid, l.num("PredecessorUID").unwrap_or(0), t.num("UID").unwrap_or(0)]));
+            r.fixed.u16(0x0C, l.num("Type").unwrap_or(1));
+            r.fixed.put(0x0E, &l.num::<i32>("LinkLag").unwrap_or(0).to_le_bytes());
+            r.fixed.u16(0x12, l.num("LagFormat").unwrap_or(7));
+            r.second.put(0, &guid(0x1000_0000, uid));
+            table.rows.push(r);
+        }
+    }
+    table
+}
+
+/// Each resource's calendar UID: its own, or a new one that follows the project calendar.
+fn calendar_uids(root: &Node) -> BTreeMap<u32, u32> {
+    let mut next = root.list("Calendars", "Calendar").filter_map(|c| c.num::<u32>("UID")).max().unwrap_or(1);
+    root.list("Resources", "Resource")
+        .filter_map(|r| {
+            let calendar = r.num("CalendarUID").unwrap_or_else(|| {
+                next = next.saturating_add(1);
+                next
+            });
+            Some((r.num("UID")?, calendar))
+        })
+        .collect()
+}
+
+fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
+    let mut table = Table::new(Shape { meta: 37, meta2: 51, second: 40, placeholders: 3 });
+    // Cost, work and actual work by resource.
+    let mut totals: HashMap<&str, [f64; 3]> = HashMap::new();
+    for a in root.list("Assignments", "Assignment") {
+        let sum = totals.entry(a.text("ResourceUID").unwrap_or("")).or_default();
+        for (s, v) in sum.iter_mut().zip([a.float("Cost"), a.work("Work"), a.work("ActualWork")]) {
+            *s += v;
+        }
+    }
+    for n in root.list("Resources", "Resource") {
+        let uid = n.num("UID").unwrap_or(0);
+        let mut r = table.row(172);
+        r.fixed.put(0, &u32s(&[n.num("ID").unwrap_or(0), uid]));
+        r.fixed.f64(0x08, n.float("MaxUnits") * 10_000.0);
+        r.fixed.f64(0x10, n.float("StandardRate"));
+        r.fixed.f64(0x18, n.float("OvertimeRate"));
+        let [cost, work, done] = n.text("UID").and_then(|u| totals.get(u)).copied().unwrap_or_default();
+        r.fixed.f64(0x28, cost);
+        r.fixed.f64(0x30, work);
+        r.fixed.f64(0x38, done);
+        r.fixed.f64(0x48, n.float("CostPerUse"));
+        r.fixed.u16(0x50, n.num("AccrueAt").unwrap_or(3));
+        r.fixed.u32(0x9A, calendars.get(&uid).copied().unwrap_or(0));
+        r.fixed.u16(0xA6, n.num("StandardRateFormat").unwrap_or(2));
+        r.fixed.u16(0xA8, 2);
+        let cost_resource = n.yes("IsCostResource");
+        r.meta.bit((0x0C, 2), n.yes("Type") && !cost_resource);
+        r.meta.bit((0x0E, 0), !n.yes("Type"));
+        r.meta2.bit((0x08, 4), cost_resource);
+        r.second.put(0, &guid(RESOURCE, uid));
+        r.second.f64(0x10, n.float("ID") + 1.0);
+        r.second.put(0x18, &guid(RESOURCE, uid));
+        table.rows.push(r);
+        for (field, name) in [(0x01, "Name"), (0x02, "Initials"), (0x03, "Group"), (0x012B, "MaterialLabel")] {
+            table.text(uid, RESOURCE | field, n.text(name));
+        }
+    }
+    table
+}
+
+fn assignments(root: &Node, dates: &mut Dates) -> Table {
+    let mut table = Table::new(Shape { meta: 34, meta2: 10, second: 48, placeholders: 0 });
+    let by_uid: HashMap<&str, &Node> = root.list("Tasks", "Task").filter_map(|t| Some((t.text("UID")?, t))).collect();
+    let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
+    let empty = Node::default();
+    let mut uid = 0u32;
+    let mut assigned: HashSet<&str> = HashSet::new();
+    let mut add = |table: &mut Table, task: &Node, resource: i32, a: &Node, is_material: bool| {
+        uid += 1;
+        let mut r = table.row(110);
+        r.fixed.put(0, &u32s(&[uid, task.num("UID").unwrap_or(0)]));
+        r.fixed.put(0x08, &resource.to_le_bytes());
+        let units = if resource == UNASSIGNED { 1.0 } else { a.float("Units") };
+        r.fixed.f64(0x0C, units * 10_000.0);
+        // A material's work is its quantity, an hour each.
+        let work = if is_material { units * 60_000.0 } else { a.work("Work") };
+        let done = a.work("ActualWork");
+        for (at, v) in [(0x14, work), (0x1C, done), (0x24, work), (0x2C, work - done)] {
+            r.fixed.f64(at, v);
+        }
+        r.fixed.put(0x34, &dates.stamp(task.text("Start")));
+        r.fixed.put(0x38, &dates.stamp(task.text("Finish")));
+        let (cost, spent) = (a.float("Cost"), a.float("ActualCost"));
+        for (at, v) in [(0x44, cost), (0x4C, spent), (0x54, cost - spent)] {
+            r.fixed.f64(at, v);
+        }
+        r.fixed.u16(0x5C, 7);
+        r.fixed.put(0x3C, &NA);
+        r.fixed.put(0x68, &NA);
+        r.second.put(0, &guid(ASSIGNMENT, uid));
+        table.rows.push(r);
+        // Baseline's work and cost; where the file keeps its dates, and Baseline 1–10, isn't known.
+        if let Some(b) = a.all("Baseline").find(|b| b.text("Number") == Some("0")) {
+            table.var.push((uid, ASSIGNMENT | 0x10, b.work("Work").to_le_bytes().to_vec()));
+            table.var.push((uid, ASSIGNMENT | 0x20, b.float("Cost").to_le_bytes().to_vec()));
+        }
+    };
+    for a in root.list("Assignments", "Assignment") {
+        let Some((key, task)) = a.text("TaskUID").and_then(|t| by_uid.get_key_value(t)) else { continue };
+        assigned.insert(key);
+        let resource = a.num("ResourceUID").unwrap_or(UNASSIGNED);
+        add(&mut table, task, resource, a, a.text("ResourceUID").is_some_and(|r| material.contains(r)));
+    }
+    for t in root.list("Tasks", "Task").filter(|t| !t.yes("Summary") && t.text("UID").is_some_and(|u| !assigned.contains(u))) {
+        add(&mut table, t, UNASSIGNED, &empty, false);
+    }
+    table
+}
+
+/// A 60-byte day block; `None` follows the calendar it is based on.
+fn day_block(day: Option<&Node>) -> Vec<u8> {
+    let mut b = Record::new(60);
+    let Some(day) = day else {
+        b.u16(0, 1);
+        return b.0;
+    };
+    let mut total = 0;
+    let mut n = 0u16;
+    // The format holds five periods a day.
+    for (i, t) in day.list("WorkingTimes", "WorkingTime").take(5).enumerate() {
+        let from = clock(t.text("FromTime").unwrap_or(""));
+        // Midnight at the end of the day.
+        let to = Some(clock(t.text("ToTime").unwrap_or(""))).filter(|&t| t > 0).unwrap_or(14_400);
+        let length = to.saturating_sub(from);
+        total += length;
+        n += 1;
+        b.u16(8 + 2 * i, u16::try_from(from).unwrap_or(0));
+        b.u32(0x14 + 4 * i, length);
+        b.u32(0x28 + 4 * i, total);
+    }
+    b.u16(2, n);
+    b.u32(4, total);
+    b.0
+}
+
+fn calendar_table(root: &Node, resources: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
+    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 48, placeholders: 4 });
+    let project: u32 = root.num("CalendarUID").unwrap_or(1);
+    let written: HashMap<u32, &Node> = root.list("Calendars", "Calendar").filter_map(|c| Some((c.num("UID")?, c))).collect();
+    let owners = resources.iter().map(|(resource, calendar)| (*calendar, Some(*resource)));
+    let mut exception = 0u32;
+    for (uid, resource) in std::iter::once((project, None)).chain(owners) {
+        let node = written.get(&uid);
+        let mut r = table.row(12);
+        let (base, owner) = match resource {
+            Some(resource) => (project, resource),
+            None => (u32::MAX, u32::MAX),
+        };
+        r.fixed.put(0, &u32s(&[base, owner, uid]));
+        r.second.put(0, &guid(CALENDAR, uid));
+        table.rows.push(r);
+        if resource.is_none() {
+            table.text(uid, CALENDAR | 0x01, node.and_then(|c| c.text("Name")));
+        }
+        let Some(c) = node else { continue };
+        let mut blob: Vec<u8> =
+            (1..=7u32).flat_map(|d| day_block(c.list("WeekDays", "WeekDay").find(|w| w.num::<u32>("DayType") == Some(d)))).collect();
+        let list: Vec<&Node> = c.list("Exceptions", "Exception").collect();
+        blob.extend(u32::try_from(list.len()).unwrap_or(0).to_le_bytes());
+        for e in list {
+            exception += 1;
+            let mut r = Record::new(0x5C);
+            if let Some(period) = e.all("TimePeriod").next() {
+                r.u16(0, dates.day(period.text("FromDate")));
+                r.u16(2, dates.day(period.text("ToDate")));
+            }
+            r.u32(4, e.num("Occurrences").unwrap_or(1));
+            r.put(0x0C, &day_block(Some(e)));
+            r.u32(0x48, 1);
+            r.u32(0x50, exception);
+            // No name: only the string's end, padded to 4 bytes.
+            r.u32(0x58, 2);
+            blob.extend(r.0);
+            blob.extend([0u8; 4]);
+        }
+        blob.extend(0u32.to_le_bytes());
+        table.var.push((uid, CALENDAR | 0x08, blob));
+    }
+    table
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_the_readers_backwards() {
+        let mut d = Dates::default();
+        for text in ["1984-01-01T00:00:00", "2000-02-29T17:00:00", "2027-01-04T08:00:00", "2149-12-31T23:59:00"] {
+            let b = d.stamp(Some(text));
+            assert_eq!(super::super::bin::stamp_at(&b, 0).map(super::super::bin::Stamp::iso).as_deref(), Some(text));
+        }
+        assert!(!d.outside && d.stamp(None) == NA && !d.outside);
+        assert!(d.stamp(Some("1983-12-31T08:00:00")) == NA && d.outside);
+    }
+}

@@ -13,9 +13,10 @@ use crate::interchange::{self, Export, Format, Report, Table};
 use crate::{CmdError, Session};
 
 impl Session {
-    /// The project as a file in `format`, with the schedule's dates when it has one.
+    /// The project as text in `format`, with the schedule's dates when it has one. An `.mpp`
+    /// isn't text: [`Self::exported`] has its bytes.
     pub fn export(&self, format: Format) -> Result<String, CmdError> {
-        self.exported(format, None).map(|e| e.text)
+        String::from_utf8(self.exported(format, None)?.bytes).map_err(|_| CmdError::Params(format!("a {} file isn't text", format.name())))
     }
 
     /// The project as a file in `format` (a CSV of `table`'s columns; Entry when `None`) and the
@@ -35,13 +36,13 @@ impl Session {
     /// Returns the export's report.
     pub fn export_to(&self, path: &Path, format: Format) -> Result<Report, CmdError> {
         let e = self.exported(format, None)?;
-        write_export(path, format, &e.text)?;
+        write_export(path, format, &e.bytes)?;
         Ok(e.report)
     }
 
     /// The task sheet as a CSV of `table`'s columns (Entry: the shown columns, as [`Self::export`]).
     pub fn export_table(&self, table: Table) -> String {
-        interchange::export_csv(&self.project, self.schedule.as_ref().ok(), &table.columns(&self.project)).text
+        interchange::export_csv(&self.project, self.schedule.as_ref().ok(), &table.columns(&self.project)).text()
     }
 
     /// The report of the last `file.export` or `file.exportCheck`, until the next one.
@@ -69,17 +70,17 @@ impl Session {
         check_export_path(path, format)?;
         let e = self.exported(format, table)?;
         if write {
-            write_export(path, format, &e.text)?;
+            write_export(path, format, &e.bytes)?;
         }
         self.export_report = Some(e.report);
         Ok(())
     }
 }
 
-/// Writes `text` to `path` atomically, once the name is checked for `format`.
-fn write_export(path: &Path, format: Format, text: &str) -> Result<(), CmdError> {
+/// Writes `bytes` to `path` atomically, once the name is checked for `format`.
+fn write_export(path: &Path, format: Format, bytes: &[u8]) -> Result<(), CmdError> {
     check_export_path(path, format)?;
-    crate::file::replace_file(path, false, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
+    crate::file::replace_file(path, false, |f| f.write_all(bytes)).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
 }
 
 /// Refuses a path whose name doesn't end in the format's extension: an export is a copy for

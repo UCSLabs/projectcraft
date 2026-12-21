@@ -6,7 +6,7 @@
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
 
-use projectcraft_interchange::{Format, ImportError, Outcome, detect, import};
+use projectcraft_interchange::{Format, ImportError, Outcome, detect, export, import};
 use projectcraft_model as model;
 use proptest::prelude::*;
 
@@ -80,6 +80,11 @@ fn each_mpp_imports_as_projects_own_xml_of_it() {
         let xml = String::from_utf8(xml).unwrap();
         let xml = if name.starts_with("Fixture") && name != "FixtureF" { without_stub_calendars(&xml) } else { xml };
         let b = import(Format::Mspdi, xml.as_bytes()).unwrap();
+        // Written again as an `.mpp`, nothing changes that isn't known.
+        let lost: Vec<String> = losses(&a.project).into_iter().filter(|l| !l.starts_with("Converted")).collect();
+        // The Microsoft Project XML export of these plans has the same line about durations.
+        let known = ["Dropped Assignment baselines", "ChangedOnExport assignments.duration"];
+        assert!(lost.iter().all(|l| known.contains(&l.as_str())), "{name} written again: {lost:?}");
         assert_eq!(a.report.format, Format::Mpp);
         if name == "Sample" {
             // The total Microsoft Project shows for this plan: £9,850.00.
@@ -283,6 +288,41 @@ fn a_plan_written_from_the_layout_imports() {
 #[test]
 fn an_older_mpp_says_what_to_do() {
     assert_eq!(import(Format::Mpp, &container("   19", &[])).unwrap_err(), ImportError::MppTooOld);
+}
+
+/// The export's report, but for the warning each one has.
+fn losses(p: &model::Project) -> Vec<String> {
+    let e = export(Format::Mpp, p, model::schedule(p).ok().as_ref()).unwrap();
+    assert_eq!(e.report.lines[0].feature, "Microsoft Project file");
+    e.report.lines[1..].iter().map(|l| format!("{:?} {}", l.outcome, l.feature)).collect()
+}
+
+/// Plans with links, constraints, calendars, resources, costs and progress come back the same.
+#[test]
+fn an_exported_mpp_imports_as_the_same_project() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (name, want) in [
+        ("garden-studio.xml", vec![]),
+        ("patio-costs.xml", vec![]),
+        ("parity/village-hall-kitchen.xml", vec![]),
+        ("parity/garden-drainage.xml", vec!["Dropped Assignment baselines"]),
+    ] {
+        let p = import(Format::Mspdi, &std::fs::read(dir.join(name)).unwrap()).unwrap().project;
+        assert_eq!(losses(&p), want, "{name}");
+    }
+    let empty = model::Project { tasks: vec![], assignments: vec![], ..import(Format::Mpp, &container("   114", &plan())).unwrap().project };
+    assert_eq!(losses(&empty), Vec::<String>::new());
+}
+
+#[test]
+fn an_export_is_the_same_each_time_and_keeps_to_the_formats_dates() {
+    let mut p = import(Format::Mpp, &container("   114", &plan())).unwrap().project;
+    let s = model::schedule(&p).unwrap();
+    let file = || export(Format::Mpp, &p, Some(&s)).unwrap().bytes;
+    assert_eq!(file(), file());
+    p.start = "1983-12-30".parse().unwrap();
+    let e = export(Format::Mpp, &p, model::schedule(&p).ok().as_ref()).unwrap_err();
+    assert!(e.to_string().contains("1984-01-01"), "{e}");
 }
 
 proptest! {

@@ -82,7 +82,7 @@ impl Format {
     }
 
     /// The formats ProjectCraft exports to so far.
-    pub const EXPORTS: [Format; 2] = [Format::Mspdi, Format::Csv];
+    pub const EXPORTS: [Format; 3] = [Format::Mspdi, Format::Csv, Format::Mpp];
 
     /// Whether the project can be exported in this format yet.
     pub fn exports(self) -> bool {
@@ -99,24 +99,31 @@ impl Format {
     }
 }
 
-/// Why a project couldn't be exported. Every format ProjectCraft has exports; a format added
-/// before its export is written is refused with this.
+/// Why a project couldn't be exported.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExportError {
-    #[error("ProjectCraft doesn't export {} yet", .0.name())]
-    NotYet(Format),
+    #[error("a Microsoft Project file holds dates from 1984-01-01 to 2149-12-31 only, and this project has one outside them")]
+    DatesOutside,
+    #[error("the Microsoft Project file couldn't be written: {0}")]
+    Mpp(String),
 }
 
 /// A project as a file's text, and the report of what the file can't hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Export {
-    pub text: String,
+    /// The file: UTF-8 text, or a Microsoft Project file's bytes.
+    pub bytes: Vec<u8>,
     pub report: Report,
 }
 
 impl Export {
+    /// A text format's file as text.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+
     fn new(format: Format, project: &Project, text: String, lines: Vec<ReportLine>) -> Export {
-        Export { text, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } }
+        Export { bytes: text.into_bytes(), report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } }
     }
 }
 
@@ -131,7 +138,11 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
             Ok(Export::new(format, project, text, lines))
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
-        Format::Mpp => Err(ExportError::NotYet(format)),
+        Format::Mpp => {
+            let bytes = mpp::write(&mspdi_export::export(project, schedule))?;
+            let lines = mspdi_check::check_mpp(project, &bytes);
+            Ok(Export { bytes, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } })
+        }
     }
 }
 

@@ -30,6 +30,8 @@ A Microsoft Project file (`.mpp`, Project 2007 and later) is a Compound File, op
 ## Exporting
 `file.export` (`format`, `path`), File › Export and `projectcraft-cli export` write a copy with `interchange::export`: the project and its schedule in, text out, pure and deterministic (no clock, fixed order). The copy is written atomically; the project, its file and its undo history are unchanged. Only the format's own extension is accepted, so an export never writes a `.projectcraft` file. Every export comes with a report of what the file loses or changes, in the import report's shape (`interchange::Report`): a Microsoft Project XML export is imported again and compared with the project field by field, and a CSV lists what its table leaves out. `file.exportCheck` (the same params) works out the report and writes nothing; `projectcraft-cli export --no-loss` refuses an export with a loss.
 
+A Microsoft Project file (`.mpp`, Project 2010's format) is written from scratch: the project's Microsoft Project XML put into the file's tables (`interchange::mpp`), in a container of ProjectCraft's own writing, with no times or random IDs, so the same project gives the same bytes. Project shows the dates and costs a file stores, so these are ProjectCraft's. Its report comes from importing the file again. It is experimental until Microsoft Project is known to open it: `file.export` and the CLI write it, and File › Export doesn't offer it yet.
+
 The task sheet's text comes from one place, `model::SheetText`: the whole project read once (rows, summaries, rolled-up work and cost, each task's assignments), then each cell as the sheet shows it. The Gantt Chart's sheet draws those cells and the CSV export writes them, so a CSV is always what the sheet shows.
 
 ## Scheduling
@@ -60,3 +62,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-10-17 | minor | CSV export; the sheet's text in one place, `model::SheetText` (#104) |
 | 2026-12-20 | minor | Export reports and `file.exportCheck` (M4b) |
 | 2026-12-21 | minor | Importing Microsoft Project files (`.mpp`) through `interchange::mpp` and `cfb` |
+| 2026-12-21 | minor | Microsoft Project files written (experimental) |

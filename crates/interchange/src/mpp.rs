@@ -15,9 +15,13 @@
 //! outline codes, and timephased work beyond its contour.
 
 mod bin;
+mod container;
+mod write;
 mod xml_out;
 
 use std::io::{Cursor, Read};
+
+pub(crate) use write::write;
 
 use crate::{Format, Import, ImportError, MAX_IMPORT_BYTES, mspdi};
 
