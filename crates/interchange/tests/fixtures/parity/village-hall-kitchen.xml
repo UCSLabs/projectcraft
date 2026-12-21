@@ -194,7 +194,7 @@
       <DurationFormat>7</DurationFormat>
       <Type>1</Type>
       <EffortDriven>0</EffortDriven>
-      <FixedCost>60</FixedCost>
+      <FixedCost>6000</FixedCost>
       <PredecessorLink><PredecessorUID>5</PredecessorUID><Type>1</Type><LinkLag>0</LinkLag><LagFormat>7</LagFormat></PredecessorLink>
     </Task>
     <Task>
@@ -259,7 +259,7 @@
       <MaxUnits>1.00</MaxUnits>
       <StandardRate>32</StandardRate>
       <StandardRateFormat>2</StandardRateFormat>
-      <CostPerUse>25</CostPerUse>
+      <CostPerUse>2500</CostPerUse>
       <AccrueAt>3</AccrueAt>
       <CalendarUID>3</CalendarUID>
     </Resource>
@@ -289,13 +289,13 @@
   </Resources>
   <Assignments>
     <Assignment><UID>1</UID><TaskUID>2</TaskUID><ResourceUID>1</ResourceUID><Units>1</Units><Work>PT24H0M0S</Work></Assignment>
-    <Assignment><UID>2</UID><TaskUID>2</TaskUID><ResourceUID>4</ResourceUID><Cost>250</Cost></Assignment>
+    <Assignment><UID>2</UID><TaskUID>2</TaskUID><ResourceUID>4</ResourceUID><Cost>25000</Cost></Assignment>
     <Assignment><UID>3</UID><TaskUID>3</TaskUID><ResourceUID>2</ResourceUID><Units>1</Units><Work>PT24H0M0S</Work></Assignment>
     <Assignment><UID>4</UID><TaskUID>4</TaskUID><ResourceUID>1</ResourceUID><Units>1</Units><Work>PT16H0M0S</Work></Assignment>
     <Assignment><UID>5</UID><TaskUID>4</TaskUID><ResourceUID>2</ResourceUID><Units>0.5</Units><Work>PT12H0M0S</Work></Assignment>
     <Assignment><UID>6</UID><TaskUID>5</TaskUID><ResourceUID>1</ResourceUID><Units>1</Units><Work>PT16H0M0S</Work></Assignment>
     <Assignment><UID>7</UID><TaskUID>5</TaskUID><ResourceUID>3</ResourceUID><Units>12</Units><Work>PT12H0M0S</Work></Assignment>
-    <Assignment><UID>8</UID><TaskUID>6</TaskUID><ResourceUID>5</ResourceUID><Cost>95</Cost></Assignment>
+    <Assignment><UID>8</UID><TaskUID>6</TaskUID><ResourceUID>5</ResourceUID><Cost>9500</Cost></Assignment>
     <Assignment><UID>9</UID><TaskUID>7</TaskUID><ResourceUID>1</ResourceUID><Units>1</Units><Work>PT8H0M0S</Work></Assignment>
     <Assignment><UID>10</UID><TaskUID>7</TaskUID><ResourceUID>2</ResourceUID><Units>1</Units><Work>PT8H0M0S</Work></Assignment>
   </Assignments>

@@ -193,10 +193,10 @@ fn an_assignment_on_another_rate_table_is_costed_at_table_a() {
 #[test]
 fn the_currency_comes_in_with_its_decimal_places() {
     let extra = "<CurrencySymbol>¥</CurrencySymbol><CurrencyDigits>0</CurrencyDigits><CurrencyCode>JPY</CurrencyCode>";
-    let resources = resource(1, "Kenji", "<StandardRate>1500</StandardRate><CostPerUse>250.5</CostPerUse>");
+    let resources = resource(1, "Kenji", "<StandardRate>1500</StandardRate><CostPerUse>25050</CostPerUse>");
     let i = mspdi(
         &plan(extra, &[(1, "Survey", 8)], &resources, &assignment(1, 1, ""))
-            .replace("<Name>Survey</Name>", "<Name>Survey</Name><FixedCost>99.4</FixedCost>"),
+            .replace("<Name>Survey</Name>", "<Name>Survey</Name><FixedCost>9940</FixedCost>"),
     );
     let p = &i.project;
     assert_eq!((p.currency.code.as_str(), p.currency.symbol.as_str(), p.currency.digits), ("JPY", "¥", 0));
@@ -347,8 +347,8 @@ fn initials_are_the_file_s_even_when_empty() {
 #[test]
 fn fixed_costs_are_imported_and_hostile_ones_clamped() {
     let file = plan("", &[(1, "Dig", 8), (2, "Fill", 8), (3, "Level", 8)], "", "")
-        .replace("<Name>Dig</Name>", "<Name>Dig</Name><FixedCost>1099.5</FixedCost>")
-        .replace("<Name>Fill</Name>", "<Name>Fill</Name><FixedCost>-20</FixedCost><FixedCostAccrual>1</FixedCostAccrual>")
+        .replace("<Name>Dig</Name>", "<Name>Dig</Name><FixedCost>109950</FixedCost>")
+        .replace("<Name>Fill</Name>", "<Name>Fill</Name><FixedCost>-2000</FixedCost><FixedCostAccrual>1</FixedCostAccrual>")
         .replace("<Name>Level</Name>", "<Name>Level</Name><FixedCost>1e40</FixedCost>");
     let i = mspdi(&file);
     let fixed: Vec<i64> = i.project.tasks.iter().map(|t| t.fixed_cost).collect();

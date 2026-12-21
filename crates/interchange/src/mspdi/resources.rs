@@ -6,7 +6,8 @@
 //!
 //! - A resource's `Type` is 0 material, 1 work, 2 cost (newer files also mark a cost resource with
 //!   `IsCostResource`). `MaxUnits` is a share of full time (`1` is 100%). `StandardRate`,
-//!   `OvertimeRate` and `CostPerUse` are decimal amounts of the project currency; a work
+//!   and `OvertimeRate` are decimal amounts of the project currency, but `CostPerUse` and every
+//!   `Cost` are in hundredths of it (as files Project wrote have them: 25000 is £250.00); a work
 //!   resource's rates are per hour, as Microsoft's Project Server reference has the same fields
 //!   ("the rate of pay per hour", `RES_STD_RATE`), `StandardRateFormat` being only the unit they
 //!   are shown in. A material's rate is per unit of its `MaterialLabel`. `AccrueAt` is 1 start,
@@ -516,10 +517,9 @@ const LEFT_OUT: [&str; 6] = [
     "a project holds at most 1,000,000 assignments",
 ];
 
-/// An amount of a resource in minor units of a currency with `digits` places (0 when absent), noting a rounding or a clamp.
-fn money(text: Option<&str>, digits: u32, notes: &mut u32) -> i64 {
-    let Some(text) = text else { return 0 };
-    let (v, read) = number::within(text, digits, MAX_MONEY, 0);
+/// A rate or a cost of a resource, `read` into minor units (0 when absent), noting a rounding or a clamp.
+fn money(read: Option<(i64, Read)>, notes: &mut u32) -> i64 {
+    let Some((v, read)) = read else { return 0 };
     match read {
         Read::Exact => {}
         Read::Rounded => *notes |= ResNote::Rounded.bit(),
@@ -665,9 +665,10 @@ pub(super) fn apply(
         let standard = r.standard_rate.as_deref().or_else(|| table_a.and_then(|a| a.standard.as_deref()));
         let overtime = r.overtime_rate.as_deref().or_else(|| table_a.and_then(|a| a.overtime.as_deref()));
         let per_use = r.cost_per_use.as_deref().or_else(|| table_a.and_then(|a| a.per_use.as_deref()));
-        res.standard_rate = money(standard, digits, &mut n);
-        res.overtime_rate = money(overtime, digits, &mut n);
-        res.cost_per_use = money(per_use, digits, &mut n);
+        let rate = |t: &str| number::within(t, digits, MAX_MONEY, 0);
+        res.standard_rate = money(standard.map(rate), &mut n);
+        res.overtime_rate = money(overtime.map(rate), &mut n);
+        res.cost_per_use = money(per_use.map(|t| number::cost_within(t, digits, MAX_MONEY)), &mut n);
         res.accrue_at = match r.accrue_at.as_deref().map(int) {
             None | Some(Some(3)) => AccrueAt::Prorated,
             Some(Some(1)) => AccrueAt::Start,
@@ -884,7 +885,7 @@ fn assign(
                 let c = match a.cost.as_deref() {
                     None => 0,
                     Some(text) => {
-                        let (c, read) = number::within(text, p.currency.digits, MAX_MONEY, 0);
+                        let (c, read) = number::cost_within(text, p.currency.digits, MAX_MONEY);
                         match read {
                             Read::OutOfRange => note(AsgNote::Cost),
                             Read::Rounded => note(AsgNote::Rounded),

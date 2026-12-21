@@ -240,7 +240,7 @@ fn common(b: &FileBaseline, digits: u32, seen: &mut [bool; BASELINE_SLOTS as usi
     let cost = match b.cost.as_deref() {
         None => 0,
         Some(text) => {
-            let (v, read) = number::within(text, digits, MAX_MONEY, 0);
+            let (v, read) = number::cost_within(text, digits, MAX_MONEY);
             if read == Read::OutOfRange {
                 *n |= Note::BaselineAmounts.bit();
             }
@@ -405,7 +405,7 @@ fn work_differs(text: Option<&str>, kind: ResourceType, ours: i64) -> bool {
 }
 
 fn cost_differs(text: Option<&str>, digits: u32, ours: i64) -> bool {
-    text.is_some_and(|t| number::scaled(t, digits).is_none_or(|(v, _)| v != i128::from(ours)))
+    text.is_some_and(|t| number::cost(t, digits).is_none_or(|(v, _)| v != i128::from(ours)))
 }
 
 /// Compares the file's `ActualWork` and `ActualCost` of tasks (by row) and assignments with the

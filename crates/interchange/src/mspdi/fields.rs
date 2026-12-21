@@ -253,7 +253,7 @@ pub(super) fn apply(f: &TaskFields, t: &mut Task, start: Date, digits: u32, cale
         note(Note::Split);
     }
     if let Some(text) = f.fixed_cost.as_deref() {
-        let (minor, read) = number::within(text, digits, MAX_MONEY, 0);
+        let (minor, read) = number::cost_within(text, digits, MAX_MONEY);
         match read {
             Read::Exact => {}
             Read::Rounded => note(Note::FixedCostRounded),
@@ -262,7 +262,7 @@ pub(super) fn apply(f: &TaskFields, t: &mut Task, start: Date, digits: u32, cale
         t.fixed_cost = minor;
     }
     // 1 start, 2 end, 3 prorated (Project's default); only of a task with a fixed cost.
-    let has_cost = f.fixed_cost.as_deref().and_then(|t| number::scaled(t, digits)).is_some_and(|(v, _)| v != 0);
+    let has_cost = f.fixed_cost.as_deref().and_then(|t| number::cost(t, digits)).is_some_and(|(v, _)| v != 0);
     if has_cost && f.fixed_cost_accrual.as_deref().map(int).is_some_and(|a| matches!(a, Some(1 | 2))) {
         note(Note::FixedCostAccrual);
     }

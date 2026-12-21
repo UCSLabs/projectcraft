@@ -14,7 +14,7 @@
 //!   to an `Exception` (daily, `Type` 1). A `ToTime` of midnight is the end of the day.
 //! - Each task with its Unique ID as `UID` and its row as `ID`: name, outline level, duration
 //!   (an `xs:duration` of working time, `PT16H0M0S`) in its unit (`DurationFormat` 3 m, 5 h,
-//!   7 d, 9 w, 11 mo), task type, effort-driven, fixed cost (a decimal amount of the currency),
+//!   7 d, 9 w, 11 mo), task type, effort-driven, fixed cost (every cost is in hundredths of the currency, every rate a plain amount),
 //!   constraint and its date, deadline, priority (0 to 1,000), leveling delay (`LevelingDelay`
 //!   in tenths of a minute, as MSPDI's other spans and Project Server's `ASSN_LEVELING_DELAY`,
 //!   shown in days), and its links (`PredecessorLink`: `Type` 0 FF, 1 FS,
@@ -191,6 +191,15 @@ fn decimal(value: i64, places: u32, keep: bool) -> String {
         f = f.trim_end_matches('0').to_owned();
     }
     if f.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}.{f}") }
+}
+
+/// An amount of a currency with `digits` places as Project's XML writes a cost: in hundredths of
+/// the currency (£250.00 is `25000`), whatever its places. Rates are plain amounts ([`decimal`]).
+fn cost(value: i64, digits: u32) -> String {
+    match digits.checked_sub(2) {
+        Some(finer) => decimal(value, finer, false),
+        None => decimal(value.saturating_mul(10i64.pow(2 - digits)), 0, false),
+    }
 }
 
 /// The `DurationFormat` and `LagFormat` code of a working-time unit.
@@ -431,9 +440,9 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.flag("Critical", d.critical);
             w.field("TotalSlack", d.slack.saturating_mul(10));
         }
-        w.field("FixedCost", decimal(t.fixed_cost, p.currency.digits, true));
+        w.field("FixedCost", cost(t.fixed_cost, p.currency.digits));
         w.field("PercentComplete", dates.map_or_else(|| t.percent_complete(), |d| d.percent_complete));
-        w.field("Cost", decimal(costs.get(&t.id).copied().unwrap_or(0), p.currency.digits, true));
+        w.field("Cost", cost(costs.get(&t.id).copied().unwrap_or(0), p.currency.digits));
         progress(w, p, t, dates);
         let (code, date) = constraint(p, t.constraint);
         w.field("ConstraintType", code);
@@ -470,7 +479,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("Duration", duration(b.duration));
             w.field("DurationFormat", format_code(t.duration_unit));
             w.field("Work", duration(b.work));
-            w.field("Cost", decimal(b.cost, p.currency.digits, true));
+            w.field("Cost", cost(b.cost, p.currency.digits));
             w.close("Baseline");
         }
         w.close("Task");
@@ -491,7 +500,7 @@ fn progress(w: &mut Writer, p: &Project, t: &crate::model::Task, dates: Option<&
     let (done, left) = dates.map_or((t.actual_duration, t.remaining_duration()), |d| (d.actual_duration, d.remaining_duration));
     w.field("ActualDuration", duration(done));
     if let Some(d) = dates {
-        w.field("ActualCost", decimal(d.amounts.actual_cost, p.currency.digits, true));
+        w.field("ActualCost", cost(d.amounts.actual_cost, p.currency.digits));
         w.field("ActualWork", duration(d.amounts.actual_work));
     }
     w.field("RemainingDuration", duration(left));
@@ -537,7 +546,7 @@ fn resources(w: &mut Writer, p: &Project) {
         w.field("StandardRateFormat", if r.kind == ResourceType::Material { 8 } else { 2 });
         w.field("OvertimeRate", decimal(r.overtime_rate, digits, true));
         w.field("OvertimeRateFormat", 2);
-        w.field("CostPerUse", decimal(r.cost_per_use, digits, true));
+        w.field("CostPerUse", cost(r.cost_per_use, digits));
         if let Some((_, uid)) = calendars.iter().find(|(c, _)| c.id == r.id) {
             w.field("CalendarUID", uid);
         }
@@ -561,14 +570,14 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.field("ResourceUID", a.resource.0);
         let kind = p.resources.iter().find(|r| r.id == a.resource).map(|r| r.kind);
         if let Some(amounts) = schedule.and_then(|s| s.assignment_amounts.get(&(a.task, a.resource))) {
-            w.field("ActualCost", decimal(amounts.actual_cost, digits, true));
+            w.field("ActualCost", cost(amounts.actual_cost, digits));
             match kind {
                 Some(ResourceType::Work) => w.field("ActualWork", self::duration(amounts.actual_work)),
                 Some(ResourceType::Material) => w.field("ActualWork", quantity_duration(amounts.actual_work)),
                 _ => {}
             }
         }
-        w.field("Cost", decimal(p.assignment_cost(a), digits, true));
+        w.field("Cost", cost(p.assignment_cost(a), digits));
         match a.units {
             Units::Work(u) => {
                 w.field("Units", decimal(i64::from(u), 4, false));
@@ -592,7 +601,7 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                 Some(ResourceType::Material) => w.field("Work", quantity_duration(b.work)),
                 _ => w.field("Work", self::duration(b.work)),
             }
-            w.field("Cost", decimal(b.cost, digits, true));
+            w.field("Cost", cost(b.cost, digits));
             w.close("Baseline");
         }
         w.close("Assignment");
@@ -615,6 +624,13 @@ mod tests {
         assert_eq!(decimal(5_000, 4, false), "0.5");
         assert_eq!(decimal(12_345, 4, false), "1.2345");
         assert_eq!(decimal(i64::MIN, 2, true), "-92233720368547758.08");
+    }
+
+    #[test]
+    fn costs_are_written_in_hundredths() {
+        assert_eq!(cost(25_000, 2), "25000");
+        assert_eq!(cost(250, 0), "25000");
+        assert_eq!(cost(250_005, 3), "25000.5");
     }
 
     #[test]

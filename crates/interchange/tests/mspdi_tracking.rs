@@ -179,7 +179,7 @@ fn task_and_assignment_baselines_are_imported() {
     let task = [
         baseline(
             "0",
-            "<Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Duration>PT24H0M0S</Duration><Work>PT24H0M0S</Work><Cost>720.5</Cost>",
+            "<Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Duration>PT24H0M0S</Duration><Work>PT24H0M0S</Work><Cost>72050</Cost>",
         ),
         baseline("10", "<Start>2026-03-09T08:00:00</Start><Finish>2026-03-09T24:00:00</Finish>"),
         baseline("3", "<Start>2026-03-09T08:00:00</Start><Finish>2026-03-09T17:00:00</Finish><Work>-PT8H0M0S</Work>"),
@@ -197,7 +197,7 @@ fn task_and_assignment_baselines_are_imported() {
     let after = "<Resources><Resource><UID>1</UID><ID>1</ID><Name>Ada Quill</Name><Type>1</Type><StandardRate>30</StandardRate></Resource>\
 <Resource><UID>2</UID><ID>2</ID><Name>Gravel</Name><Type>0</Type><MaterialLabel>t</MaterialLabel></Resource></Resources>\
 <Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><Units>1</Units><Work>PT24H0M0S</Work>\
-<Baseline><Number>0</Number><Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Work>PT24H0M0S</Work><Cost>720</Cost></Baseline>\
+<Baseline><Number>0</Number><Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Work>PT24H0M0S</Work><Cost>72000</Cost></Baseline>\
 <Baseline><Number>99</Number></Baseline></Assignment>\
 <Assignment><UID>2</UID><TaskUID>1</TaskUID><ResourceUID>2</ResourceUID><Units>2.5</Units>\
 <Baseline><Number>1</Number><Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Work>PT2H30M0S</Work><Cost>0</Cost></Baseline>\
@@ -237,10 +237,10 @@ fn actual_work_and_cost_are_compared_with_ours() {
     // Half of 4 days at £30/h: 16h and £480 done; the file says otherwise for the task's cost and
     // the assignment's work.
     let after = "<Resources><Resource><UID>1</UID><ID>1</ID><Name>Ada Quill</Name><Type>1</Type><StandardRate>30</StandardRate></Resource></Resources>\
-<Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><ActualCost>480</ActualCost><ActualWork>PT20H0M0S</ActualWork>\
+<Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><ActualCost>48000</ActualCost><ActualWork>PT20H0M0S</ActualWork>\
 <Units>1</Units><Work>PT32H0M0S</Work></Assignment></Assignments>";
     let inside = "<PercentComplete>50</PercentComplete><ActualStart>2026-03-02T08:00:00</ActualStart><ActualDuration>PT16H0M0S</ActualDuration>\
-<ActualWork>PT16H0M0S</ActualWork><ActualCost>500.00</ActualCost>";
+<ActualWork>PT16H0M0S</ActualWork><ActualCost>50000</ActualCost>";
     let i = mspdi(&plan_with("", &[(1, "Dig", 32, inside)], after));
     let l = find(&i, "Actual cost");
     assert_eq!((l.outcome, l.place.as_str()), (Outcome::Converted, "ID 1 Dig"));

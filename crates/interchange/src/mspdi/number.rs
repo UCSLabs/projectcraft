@@ -19,9 +19,25 @@ pub(super) enum Read {
     OutOfRange,
 }
 
+/// A cost as Project's XML writes it, in hundredths of the currency whatever its decimal places
+/// (`25000` is £250.00; a rate is a plain amount, for [`scaled`]), in minor units of a currency
+/// with `digits` places. As [`scaled`] otherwise.
+pub(super) fn cost(text: &str, digits: u32) -> Option<(i128, bool)> {
+    shifted(text, i64::from(digits) - 2)
+}
+
+/// [`cost`] between 0 and `max`; 0 when unreadable.
+pub(super) fn cost_within(text: &str, digits: u32, max: i64) -> (i64, Read) {
+    clamped(cost(text, digits), max, 0)
+}
+
 /// `text` in whole units of `10^-places` (`"42.37"` with 2 places is 4237), and whether it was
 /// rounded (half to even) to get there. A huge value saturates; `None` when unreadable.
 pub(super) fn scaled(text: &str, places: u32) -> Option<(i128, bool)> {
+    shifted(text, i64::from(places))
+}
+
+fn shifted(text: &str, places: i64) -> Option<(i128, bool)> {
     let t = text.trim();
     let (negative, t) = match t.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -46,7 +62,7 @@ pub(super) fn scaled(text: &str, places: u32) -> Option<(i128, bool)> {
     let dropped = digits.len().saturating_sub(kept.len());
     let mut rounded = digits.get(MAX_DIGITS..).is_some_and(|rest| rest.bytes().any(|b| b != b'0'));
     let m: i128 = kept.parse().ok()?;
-    let shift = i64::from(exponent) - i64::try_from(frac.len()).ok()? + i64::try_from(dropped).ok()? + i64::from(places);
+    let shift = i64::from(exponent) - i64::try_from(frac.len()).ok()? + i64::try_from(dropped).ok()? + places;
     let value = if shift >= 0 {
         u32::try_from(shift).ok().and_then(|s| 10i128.checked_pow(s)).and_then(|p| m.checked_mul(p)).unwrap_or(i128::MAX)
     } else {
@@ -67,7 +83,11 @@ pub(super) fn scaled(text: &str, places: u32) -> Option<(i128, bool)> {
 
 /// `text` as whole units of `10^-places` between 0 and `max`; `default` when unreadable.
 pub(super) fn within(text: &str, places: u32, max: i64, default: i64) -> (i64, Read) {
-    match scaled(text, places) {
+    clamped(scaled(text, places), max, default)
+}
+
+fn clamped(read: Option<(i128, bool)>, max: i64, default: i64) -> (i64, Read) {
+    match read {
         None => (default, Read::OutOfRange),
         Some((v, _)) if v < 0 => (0, Read::OutOfRange),
         Some((v, _)) if v > i128::from(max) => (max, Read::OutOfRange),
@@ -111,6 +131,16 @@ mod tests {
         ] {
             assert_eq!(scaled(text, places), want, "{text}");
         }
+    }
+
+    #[test]
+    fn costs_are_in_hundredths_of_the_currency() {
+        // Project shows 25000 as £250.00 (25,000 pence), whatever the currency's places.
+        assert_eq!(cost("25000", 2), Some((25_000, false)));
+        assert_eq!(cost("25000", 0), Some((250, false)));
+        assert_eq!(cost("25000", 3), Some((250_000, false)));
+        assert_eq!(cost("37944.5", 2), Some((37_944, true)));
+        assert_eq!(cost_within("-1", 2, 100), (0, Read::OutOfRange));
     }
 
     #[test]

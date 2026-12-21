@@ -81,6 +81,10 @@ fn each_mpp_imports_as_projects_own_xml_of_it() {
         let xml = if name.starts_with("Fixture") && name != "FixtureF" { without_stub_calendars(&xml) } else { xml };
         let b = import(Format::Mspdi, xml.as_bytes()).unwrap();
         assert_eq!(a.report.format, Format::Mpp);
+        if name == "Sample" {
+            // The total Microsoft Project shows for this plan: £9,850.00.
+            assert_eq!(a.project.total_cost(), 985_000);
+        }
         let mut lines = Vec::new();
         diff("", &serde_json::to_value(&a.project).unwrap(), &serde_json::to_value(&b.project).unwrap(), &mut lines);
         lines.retain(|l| !l.starts_with(".name:"));
