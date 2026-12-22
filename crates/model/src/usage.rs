@@ -140,6 +140,7 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
     // The tasks with a calendar of their own: their work falls in the time both work.
     let own: HashMap<TaskId, &crate::Task> =
         p.tasks.iter().filter(|t| t.calendar.is_some() || t.duration_unit.is_elapsed()).map(|t| (t.id, t)).collect();
+    let splits: HashMap<TaskId, &crate::Task> = p.tasks.iter().filter(|t| !t.splits.is_empty()).map(|t| (t.id, t)).collect();
     let mut resources = Vec::new();
     // Each resource's assignments, in the project's order: one pass, however many resources.
     let mut by_resource: HashMap<ResourceId, Vec<&crate::Assignment>> = HashMap::new();
@@ -160,12 +161,17 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
                     .or_insert_with(|| p.working_time_for(t, Some(r))),
                 None => &cal,
             };
+            let split = splits.get(&a.task);
+            let length = split.map_or(a.duration, |t| t.with_splits(a.duration));
             let minutes = match s.assignments.get(&(a.task, r.id)) {
                 Some((from, to)) => walk(cal, *from, Some(*to), MAX_MINUTES, &mut steps),
-                None => walk(cal, dates.start_at, None, a.duration, &mut steps),
+                None => walk(cal, dates.start_at, None, length, &mut steps),
             }
             .ok_or_else(too_big)?;
-            let days = spread(a.work, &minutes);
+            let days = match split {
+                Some(t) => spread(a.work, &worked_days(t, &minutes)),
+                None => spread(a.work, &minutes),
+            };
             for (d, w) in &days {
                 let e = u.days.entry(*d).or_insert(0);
                 *e = e.saturating_add(*w);
@@ -182,6 +188,21 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
         resources.push(u);
     }
     Ok(Usage { resources })
+}
+
+/// Each day's minutes of a split task's span less those in its gaps.
+fn worked_days(t: &crate::Task, days: &[(Date, i64)]) -> Vec<(Date, i64)> {
+    let (mut span, mut worked) = (0i64, 0i64);
+    let mut out = Vec::with_capacity(days.len());
+    for (d, m) in days {
+        span = span.saturating_add(*m);
+        let now = t.without_splits(span);
+        if now > worked {
+            out.push((*d, now - worked));
+        }
+        worked = now;
+    }
+    out
 }
 
 impl Project {

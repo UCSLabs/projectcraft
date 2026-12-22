@@ -346,6 +346,8 @@ pub struct App {
     baseline: Option<tracking::BaselineForm>,
     update: Option<tracking::UpdateForm>,
     status_date: Option<tracking::StatusForm>,
+    /// Split Task, while open.
+    split: Option<tracking::SplitForm>,
     /// Project Information, while open.
     project_dates: Option<tracking::ProjectDatesForm>,
     /// Today, from the shell's clock: where the Status Date picker starts and when a baseline is
@@ -406,6 +408,7 @@ impl App {
             update: None,
             status_date: None,
             project_dates: None,
+            split: None,
             today: None,
         }
     }
@@ -572,6 +575,19 @@ impl App {
                         self.run("task.respectLinks", json!({"ids": ids}));
                         ui.close();
                     }
+                    if ui
+                        .add_enabled(can, egui::Button::new(tl!("Split Task…")))
+                        .on_hover_text(tl!("Stop the work part way and resume it later"))
+                        .clicked()
+                    {
+                        self.open_split();
+                        ui.close();
+                    }
+                    let split = self.sel.cursor.and_then(|id| self.session.project.task(id).ok()).is_some_and(|t| !t.splits.is_empty());
+                    if ui.add_enabled(can && split, egui::Button::new(tl!("Remove Splits"))).clicked() {
+                        self.run("task.removeSplits", json!({"ids": ids}));
+                        ui.close();
+                    }
                     let off = self.sel.cursor.is_some_and(|id| self.is_inactive(id));
                     let label = if off { tl!("Activate") } else { tl!("Inactivate") };
                     let tip = tl!("An inactive task stays in the plan but isn't counted: it drives no other task and adds no work or cost");
@@ -662,6 +678,7 @@ impl App {
         self.update_project_dialog(&ctx);
         self.status_date_dialog(&ctx);
         self.project_dates_dialog(&ctx);
+        self.split_dialog(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
         self.update_title(&ctx);
@@ -685,6 +702,7 @@ impl App {
             || self.update.is_some()
             || self.status_date.is_some()
             || self.project_dates.is_some()
+            || self.split.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -1067,6 +1085,7 @@ impl App {
         // The chart reaches past the last deadline it can draw, too.
         // And past the status date and every Baseline finish.
         let p = &self.session.project;
+        let parts = self.session.schedule.as_ref().map(|s| s.segments.clone()).unwrap_or_default();
         let baselines = p.tasks.iter().flat_map(|t| t.baselines.iter().map(|b| b.finish.date));
         let reach = p.tasks.iter().filter_map(|t| t.deadline).chain(p.status_date).chain(baselines);
         let finish = reach.filter(|d| timescale::in_range(scale, *d)).fold(finish, Date::max);
@@ -1161,7 +1180,18 @@ impl App {
                     _ => Bar::Task,
                 };
                 let names = self.session.project.resource_names(id);
-                gantt_bar(ui, &chart, &RowBar { dates, shape, deadline, names: &names, baseline: baselines.get(i).copied().flatten() });
+                gantt_bar(
+                    ui,
+                    &chart,
+                    &RowBar {
+                        dates,
+                        shape,
+                        deadline,
+                        names: &names,
+                        baseline: baselines.get(i).copied().flatten(),
+                        parts: parts.get(&id).map_or(&[], Vec::as_slice),
+                    },
+                );
                 ui.end_row();
             }
         });
@@ -1347,6 +1377,8 @@ struct RowBar<'a> {
     deadline: Option<Date>,
     names: &'a str,
     baseline: Option<(Moment, Moment)>,
+    /// A split task's stretches; empty for a task worked straight through.
+    parts: &'a [(Moment, Moment)],
 }
 
 /// A diamond centred on `c`, `r` from centre to each point.
@@ -1395,6 +1427,9 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
     // where the work really got to.
     let done = d.complete_through.map_or(x0, |m| x(m).clamp(x0, x1));
     let colour = if d.critical { t.bar_critical } else { t.bar };
+    // A split task's bar in pieces; any other's whole.
+    let parts: Vec<(f32, f32)> =
+        if row.parts.is_empty() { vec![(x0, x1)] } else { row.parts.iter().map(|(a, b)| (x(*a), x(*b).max(x(*a) + 1.0))).collect() };
     let base = row.baseline.map(|(s, f)| (x(s), x(f).max(x(s) + 2.0)));
     let top = rect.top();
     match (row.shape, chart.tracking) {
@@ -1408,11 +1443,15 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
         (Bar::Summary, false) => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, t.bar_summary),
         (Bar::Milestone, false) => diamond(p, egui::pos2(x0, rect.center().y), ROW_H * 0.3, colour, Stroke::NONE),
         (Bar::Task, false) => {
-            let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 5.0..=rect.bottom() - 5.0);
-            p.rect_filled(bar, 2.0, colour);
-            if done > x0 {
-                p.rect_filled(egui::Rect::from_x_y_ranges(x0..=done, bar.center().y - 1.5..=bar.center().y + 1.5), 0.0, t.bar_progress);
+            let y = egui::Rangef::new(top + 5.0, rect.bottom() - 5.0);
+            for &(a, b) in &parts {
+                p.rect_filled(egui::Rect::from_x_y_ranges(a..=b, y), 2.0, colour);
+                if done > a {
+                    let c = y.center();
+                    p.rect_filled(egui::Rect::from_x_y_ranges(a..=done.min(b), c - 1.5..=c + 1.5), 0.0, t.bar_progress);
+                }
             }
+            gaps(p, &parts, y.center(), colour);
         }
         (Bar::Summary, true) => {
             if let Some((b0, b1)) = base {
@@ -1431,11 +1470,15 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
                 p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 12.0..=top + 18.0), 1.0, t.bar_baseline);
             }
             let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 3.0..=top + 11.0);
-            p.rect_filled(bar, 1.0, colour.linear_multiply(0.35));
-            if done > x0 {
-                p.rect_filled(egui::Rect::from_x_y_ranges(x0..=done, bar.y_range()), 1.0, colour);
+            for &(a, b) in &parts {
+                let bar = egui::Rect::from_x_y_ranges(a..=b, bar.y_range());
+                p.rect_filled(bar, 1.0, colour.linear_multiply(0.35));
+                if done > a {
+                    p.rect_filled(egui::Rect::from_x_y_ranges(a..=done.min(b), bar.y_range()), 1.0, colour);
+                }
+                p.rect_stroke(bar, 1.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
             }
-            p.rect_stroke(bar, 1.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
+            gaps(p, &parts, bar.center().y, colour);
         }
     }
     // A manually scheduled task: a square bracket at each end of its bar.
@@ -1460,6 +1503,15 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
         // The deadline marker sits at the end of its day, as a finish does; a date off the chart
         // (a hostile one in year 9999) isn't drawn.
         deadline_marker(p, egui::pos2(rect.left() + dx, rect.top()), &t, d.deadline_missed);
+    }
+}
+
+/// A dotted line across each gap between a split task's pieces.
+fn gaps(p: &egui::Painter, parts: &[(f32, f32)], y: f32, colour: theme::Colour) {
+    for w in parts.windows(2) {
+        if let [(_, a), (b, _)] = w {
+            p.extend(egui::Shape::dashed_line(&[egui::pos2(*a, y), egui::pos2(*b, y)], Stroke::new(1.5, colour), 2.0, 3.0));
+        }
     }
 }
 

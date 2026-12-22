@@ -448,6 +448,13 @@ pub(crate) struct UpdateForm {
     pub selected: bool,
 }
 
+/// The Split Task dialog's own state: the task, and the days its work stops and resumes.
+pub(crate) struct SplitForm {
+    pub task: TaskId,
+    pub stop: jiff::civil::Date,
+    pub resume: jiff::civil::Date,
+}
+
 /// The Project Information dialog's own state: which end it is scheduled from, and that date.
 pub(crate) struct ProjectDatesForm {
     pub from_finish: bool,
@@ -661,6 +668,62 @@ impl App {
 
     /// Status Date: the date progress is reported as of, picked (it starts at the status date, or
     /// today); OK runs `project.setStatusDate`, No Status Date clears it.
+    /// Opens Split Task on the focused row, with its second day to stop on.
+    pub fn open_split(&mut self) {
+        self.commit_editing();
+        let Some(task) = self.sel.cursor else { return };
+        let start = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&task)).map_or(self.session.project.start, |d| d.start);
+        let day = |n: i64| to_picker(start.add_days(n).unwrap_or(start));
+        self.split = Some(SplitForm { task, stop: day(1), resume: day(2) });
+        self.status.clear();
+    }
+
+    /// Split Task: the day the work stops and the day it goes on.
+    pub(crate) fn split_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.split.take() else { return };
+        let Ok(name) = self.session.project.task(form.task).map(|t| t.name.clone()) else { return };
+        let t = Tokens::get(ctx);
+        let (mut ok, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("split_task")).show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.heading(tl!("Split Task"));
+            ui.label(RichText::new(name.as_str()).color(t.text_dim));
+            ui.add_space(4.0);
+            egui::Grid::new("split_task_days").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                for (label, id, date) in [("Work stops on", "split_stop", &mut form.stop), ("Work resumes on", "split_resume", &mut form.resume)] {
+                    let label = ui.label(tl!(label));
+                    let picker =
+                        egui_extras::DatePickerButton::new(date).id_salt(id).calendar_week(false).highlight_weekends(false).format("%Y-%m-%d");
+                    ui.add(picker).labelled_by(label.id);
+                    ui.end_row();
+                }
+            });
+            ui.label(RichText::new(tl!("Each from the start of the working day; the work and its cost don't change")).color(t.text_dim));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            match (from_picker(form.stop), from_picker(form.resume)) {
+                (Some(stop), Some(resume)) => {
+                    if self.run("task.split", json!({"id": form.task.0, "stop": stop.to_string(), "resume": resume.to_string()})) {
+                        return;
+                    }
+                }
+                _ => self.status = tl!("Pick a date from year 1 to 9999.").to_owned(),
+            }
+        }
+        self.split = Some(form);
+    }
+
     /// Opens Project Information on the project's start, or the finish it is scheduled from.
     pub fn open_project_dates(&mut self) {
         self.commit_editing();

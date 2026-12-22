@@ -23,6 +23,8 @@ mod resource_calendar;
 mod rows;
 mod schedule;
 mod sheet;
+mod split;
+pub use split::{MAX_SPLITS, Split};
 mod task_type;
 mod tracking;
 mod usage;
@@ -297,6 +299,9 @@ pub struct Task {
     /// Manually scheduled, at these dates; none: automatically scheduled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual: Option<Manual>,
+    /// Where its work stops and resumes, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub splits: Vec<Split>,
     /// Notes, hyperlink and WBS code. A file without them has none.
     #[serde(default, skip_serializing_if = "Details::is_empty")]
     pub details: Details,

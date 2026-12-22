@@ -193,6 +193,7 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
         model::check_priority(i64::from(t.priority)).map_err(|e| bad(format!("task {}: {e}", t.id)))?;
         model::check_minutes(t.leveling_delay).map_err(|e| bad(format!("task {}: leveling delay: {e}", t.id)))?;
         t.details.check().map_err(|e| bad(format!("task {}: {e}", t.id)))?;
+        t.check_splits().map_err(|e| bad(format!("task {}: {e}", t.id)))?;
     }
     for t in &p.tasks {
         for l in &t.preds {
@@ -461,6 +462,7 @@ mod tests {
                 estimated: false,
                 inactive: false,
                 manual: None,
+                splits: Vec::new(),
                 details: model::Details::default(),
             },
             // A subtask of task 2, which is a summary storing its rolled-up duration.
@@ -506,6 +508,7 @@ mod tests {
                 estimated: true,
                 inactive: false,
                 manual: None,
+                splits: Vec::new(),
                 details: model::Details { notes: "Ask first\nThen dig".into(), wbs: "CIV-2".into(), ..Default::default() },
             },
             Task {
@@ -532,6 +535,7 @@ mod tests {
                 estimated: false,
                 inactive: false,
                 manual: None,
+                splits: Vec::new(),
                 details: model::Details::default(),
             },
         ];
@@ -1141,6 +1145,19 @@ mod tests {
 #[cfg(test)]
 mod rule_day_tests {
     use serde_json::json;
+
+    /// A split task that gains subtasks takes their duration: its splits go, or the file its plan
+    /// saves to would be refused.
+    #[test]
+    fn a_split_task_made_a_summary_opens_again() {
+        let mut s = crate::sample();
+        s.run("task.split", &json!({"id": 4, "stop": "2026-11-12", "resume": "2026-11-13"})).unwrap();
+        assert_eq!(s.project.tasks[3].splits.len(), 1);
+        assert_eq!(crate::Session::load_json(&s.save_json().unwrap()).unwrap().project, s.project);
+        s.run("task.indent", &json!({"ids": [5]})).unwrap();
+        assert!(s.project.tasks[3].splits.is_empty());
+        assert_eq!(crate::Session::load_json(&s.save_json().unwrap()).unwrap().project, s.project);
+    }
 
     /// Every plan the commands can make opens again: past the days a file may hold, the edit is
     /// refused and changes nothing.

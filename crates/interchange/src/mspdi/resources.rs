@@ -29,8 +29,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::model::{
     AccrueAt, Assignment, CalendarId, FULL_TIME, MAX_ASSIGNMENTS, MAX_EXCEPTIONS, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_RESOURCE_TEXT,
-    MAX_RESOURCES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Outline, Project, Resource, ResourceCalendar, ResourceId, ResourceType, TaskId, Units,
-    check_name, default_units,
+    MAX_RESOURCES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Moment, Outline, Project, Resource, ResourceCalendar, ResourceId, ResourceType, Split,
+    TaskId, Units, check_name, default_units,
 };
 use crate::{Outcome, ReportLine};
 
@@ -120,10 +120,23 @@ struct FileAssignment {
     overtime: bool,
     delay: bool,
     timephased: bool,
+    /// The periods with work in them, as far as [`MAX_PERIODS`]; and the one being read, with
+    /// whether it has any.
+    periods: Vec<(Moment, Moment)>,
+    period: Period,
     /// `ActualWork` and `ActualCost`, compared with ProjectCraft's ([`super::tracking`]).
     actual_work: Option<String>,
     actual_cost: Option<String>,
     baselines: super::tracking::Baselines,
+}
+
+/// A `TimephasedData` element as it is read.
+#[derive(Debug, Default)]
+struct Period {
+    kind: Option<i64>,
+    start: Option<Moment>,
+    finish: Option<Moment>,
+    works: bool,
 }
 
 /// Reads the `Resources` and `Assignments` collections as the file is walked.
@@ -140,7 +153,12 @@ pub(super) struct Reader {
     assignment: Option<FileAssignment>,
     /// Assignments past [`MAX_ASSIGNMENTS`], only counted.
     assignment_overflow: usize,
+    /// The work periods of tasks with no resource, by the task's UID.
+    alone: Vec<(i64, Vec<(Moment, Moment)>)>,
 }
+
+/// The most timephased periods kept for one assignment: over ten years of days.
+const MAX_PERIODS: usize = 4_000;
 
 /// Whether `path` is inside `Resources` or `Assignments`.
 fn ours(path: &[String]) -> bool {
@@ -167,6 +185,7 @@ impl Reader {
             && let Some(a) = self.assignment.as_mut()
         {
             a.timephased = true;
+            a.period = Period::default();
         } else if let Some(a) = self.assignment.as_mut() {
             if is(path, ASSIGNMENT_BASELINE) {
                 a.baselines.open();
@@ -212,6 +231,28 @@ impl Reader {
             if let Some(a) = self.assignment.take() {
                 self.keep_assignment(a);
             }
+        } else if let [.., parent, name] = path
+            && parent == "TimephasedData"
+            && path.len() == ASSIGNMENT.len() + 2
+        {
+            if let Some(a) = self.assignment.as_mut() {
+                match name.as_str() {
+                    "Type" => a.period.kind = int(text),
+                    "Start" => a.period.start = super::tracking::moment(text),
+                    "Finish" => a.period.finish = super::tracking::moment(text),
+                    "Value" => a.period.works = super::duration_minutes(text).is_some_and(|m| m > 0),
+                    _ => {}
+                }
+            }
+        } else if child(path, ASSIGNMENT) == Some("TimephasedData") {
+            if let Some(a) = self.assignment.as_mut()
+                // Remaining and actual work; the rest are overtime, costs and baselines.
+                && let Period { kind: Some(1 | 2), start: Some(s), finish: Some(f), works: true } = a.period
+                && s < f
+                && a.periods.len() < MAX_PERIODS
+            {
+                a.periods.push((s, f));
+            }
         } else if is(path, ASSIGNMENT_BASELINE) {
             if let Some(a) = self.assignment.as_mut() {
                 a.baselines.close();
@@ -245,6 +286,9 @@ impl Reader {
     fn keep_assignment(&mut self, a: FileAssignment) {
         // A task without resources has an assignment to resource -65535.
         if a.resource.is_some_and(|r| r < 0) {
+            if let Some(t) = a.task.filter(|_| !a.periods.is_empty() && self.alone.len() < MAX_ASSIGNMENTS) {
+                self.alone.push((t, a.periods));
+            }
             return;
         }
         if self.assignments.len() < MAX_ASSIGNMENTS {
@@ -575,7 +619,7 @@ pub(super) fn apply(
     calendars: &BTreeMap<i64, BuiltCalendar>,
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
-    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, .. } = reader;
+    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, .. } = reader;
     let digits = p.currency.digits;
     if blank > 0 {
         lines.push(line(Outcome::Dropped, "Blank resource rows", &plural(blank, "row"), "ProjectCraft has no blank rows"));
@@ -723,7 +767,7 @@ pub(super) fn apply(
     }
     p.next_resource_id = ids.iter().map(|r| r.0).max().unwrap_or(0).saturating_add(1);
     p.resources = out;
-    let (assign_lines, actuals) = assign(p, assignments, assignment_overflow, task_uids, &by_uid, &ids);
+    let (assign_lines, actuals) = assign(p, assignments, alone, assignment_overflow, task_uids, &by_uid, &ids);
     lines.extend(assign_lines);
     if let Err(e) = p.check_resources() {
         // Only a bug could get here: everything above is within the model's checks.
@@ -761,6 +805,7 @@ fn rate_notes(rates: &[FileRate], digits: u32) -> u32 {
 fn assign(
     p: &mut Project,
     file: Vec<FileAssignment>,
+    alone: Vec<(i64, Vec<(Moment, Moment)>)>,
     overflow: usize,
     task_uids: &[Option<i64>],
     by_uid: &HashMap<i64, usize>,
@@ -782,7 +827,14 @@ fn assign(
     let mut made: Vec<Assignment> = Vec::new();
     let mut notes: Vec<u32> = Vec::new();
     let mut labels: Vec<(usize, usize)> = Vec::new();
-    for a in file {
+    // By row: the longest assignment's splits.
+    let mut splits: HashMap<usize, (i64, Vec<Split>)> = HashMap::new();
+    for (uid, mut periods) in alone {
+        if let Some((row, t)) = task_row.get(&uid).and_then(|&row| Some((row, p.tasks.get(row)?))) {
+            splits.insert(row, (0, p.splits_between(t.id, None, &mut periods)));
+        }
+    }
+    for mut a in file {
         let Some(row) = a.task.and_then(|t| task_row.get(&t).copied()) else {
             let i = if a.task == Some(0) { 0 } else { 1 };
             left_out[i] += 1;
@@ -897,6 +949,13 @@ fn assign(
         if a.table.is_some_and(|t| t != 0) {
             note(AsgNote::CostTable);
         }
+        // As it is scheduled: on the calendar of its longest working assignment, else its own.
+        let drives = matches!(units, Units::Work(_)) && work > 0 && length > 0;
+        let own = p.splits_between(task.id, drives.then_some(rid), &mut a.periods);
+        let rank = if drives { length } else { 0 };
+        if !own.is_empty() && splits.get(&row).is_none_or(|(l, _)| rank > *l) {
+            splits.insert(row, (rank, own));
+        }
         let (baselines, noted) = super::tracking::assignment_baselines(&a.baselines, res.kind, p.currency.digits);
         for (flag, x) in [(a.overtime, AsgNote::Overtime), (a.delay, AsgNote::Delay), (noted, AsgNote::Baseline), (a.timephased, AsgNote::Timephased)]
         {
@@ -910,6 +969,12 @@ fn assign(
         made.push(Assignment { task: task.id, resource: rid, units, work, duration: length, baselines });
         notes.push(n);
         labels.push((res_index, row));
+    }
+    // The breaks are what ProjectCraft keeps of a split task's, so nothing is said to be dropped.
+    for (n, (_, row)) in notes.iter_mut().zip(&labels) {
+        if splits.get(row).is_some_and(|(_, s)| !s.is_empty()) {
+            *n &= !AsgNote::Timephased.bit();
+        }
     }
     for (i, why) in LEFT_OUT.iter().enumerate() {
         let count = left_out.get(i).copied().unwrap_or(0);
@@ -934,7 +999,13 @@ fn assign(
     // A task's duration is its longest work assignment's, as every edit keeps it.
     let before: Vec<i64> = p.tasks.iter().map(|t| t.duration).collect();
     p.assignments = made;
+    for (row, (_, s)) in splits {
+        if let Some(t) = p.tasks.get_mut(row).filter(|_| !outline.is_summary(row)) {
+            t.splits = s;
+        }
+    }
     p.fill_assignment_work();
+    p.normalize_splits();
     let changed: Vec<usize> = p.tasks.iter().zip(&before).enumerate().filter(|(_, (t, b))| t.duration != **b).map(|(i, _)| i).collect();
     if !changed.is_empty() {
         lines.push(line(
@@ -950,6 +1021,31 @@ fn assign(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Project's day-by-day work of a split task, invented: worked Monday and Thursday. The
+    /// baseline's work on the days between is not work now.
+    #[test]
+    fn a_gap_in_the_work_is_a_split() {
+        let period = |kind: u8, day: u8, value: &str| {
+            format!(
+                "<TimephasedData><Type>{kind}</Type><UID>1</UID><Start>2026-01-{day:02}T08:00:00</Start><Finish>2026-01-{:02}T08:00:00</Finish><Unit>2</Unit><Value>{value}</Value></TimephasedData>",
+                day + 1
+            )
+        };
+        let xml = |resource: &str, data: String| {
+            format!(
+                "<Project xmlns=\"http://schemas.microsoft.com/project\"><StartDate>2026-01-05T08:00:00</StartDate>\
+                 <Tasks><Task><UID>1</UID><ID>1</ID><Name>Wire</Name><Duration>PT16H0M0S</Duration></Task></Tasks>\
+                 <Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>{resource}</ResourceUID>{data}</Assignment></Assignments></Project>"
+            )
+        };
+        let worked = [period(2, 5, "PT8H0M0S"), period(1, 6, "PT0H0M0S"), period(1, 8, "PT8H0M0S"), period(4, 6, "PT8H0M0S")].concat();
+        let p = crate::import(crate::Format::Mspdi, xml("-65535", worked).as_bytes()).unwrap().project;
+        assert_eq!(p.tasks[0].splits, [Split { after: 480, gap: 960 }]);
+        // Junk periods are no splits.
+        let junk = "<TimephasedData><Type>1</Type><Start>x</Start><Finish/><Value>PT8H</Value></TimephasedData>".repeat(3);
+        assert!(crate::import(crate::Format::Mspdi, xml("-65535", junk).as_bytes()).unwrap().project.tasks[0].splits.is_empty());
+    }
 
     #[test]
     fn every_note_has_its_own_bit_and_line() {

@@ -272,7 +272,7 @@ impl Project {
             return Err(ModelError::Invalid("the actual finish is before the actual start".into()));
         }
         let unit: DurationUnit = t.duration_unit;
-        let dur = check_minutes(self.working_time_of(id, start, f)?)?;
+        let dur = check_minutes(t.without_splits(self.working_time_of(id, start, f)?))?;
         self.task_mut(id)?.actual_duration = 0;
         self.set_duration(id, dur, unit)?;
         let t = self.task_mut(id)?;

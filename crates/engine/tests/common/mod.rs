@@ -131,6 +131,9 @@ pub fn generated(seed: u64) -> Session {
             t.priority = if rng.chance(30) { rng.below(1001) as u32 } else { 500 };
             t.leveling_delay = if rng.chance(20) { rng.below(5_000) as i64 } else { 0 };
             t.estimated = rng.chance(20);
+            if t.duration > 120 && rng.chance(15) {
+                t.splits = vec![model::Split { after: t.duration / 3, gap: 60 + rng.below(3_000) as i64 }];
+            }
             t.inactive = rng.chance(12);
             if rng.chance(20) {
                 let at = |days: i64, minute: u16| Some(Moment { date: start.add_days(days).unwrap(), minute });
@@ -237,6 +240,12 @@ pub fn generated(seed: u64) -> Session {
     }
     track(&mut p, &mut Lcg(seed ^ 0x7ac4));
     // As an edit leaves it.
+    let _ = p.settle_start();
+    // A manual finish before the work resumes hides a split; a file can't hold it, and its export
+    // report says so.
+    let shown = model::schedule(&p).map(|s| s.segments).unwrap_or_default();
+    p.tasks.iter_mut().filter(|t| !shown.contains_key(&t.id)).for_each(|t| t.splits.clear());
+    p.normalize_splits();
     let _ = p.settle_start();
     let s = Session::new(p);
     Session::load_json(&s.save_json().unwrap()).unwrap()

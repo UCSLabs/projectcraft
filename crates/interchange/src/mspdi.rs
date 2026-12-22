@@ -1180,6 +1180,7 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             estimated,
             inactive: t.inactive,
             manual: t.manual(),
+            splits: Vec::new(),
             details: std::mem::take(&mut t.details),
         };
         if let Some(text) = t.priority.as_deref() {

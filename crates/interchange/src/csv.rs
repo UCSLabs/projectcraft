@@ -802,6 +802,7 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
             estimated: r.get(Field::Duration).is_some_and(|t| model::split_estimate(t).1),
             inactive: false,
             manual: None,
+            splits: Vec::new(),
             details: model::Details::default(),
         });
         notes.push(n);

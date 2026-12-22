@@ -206,6 +206,8 @@ pub struct Schedule {
     pub assignment_amounts: BTreeMap<(TaskId, ResourceId), Amounts>,
     /// The project's: every task's own, once.
     pub totals: Amounts,
+    /// The stretches a split task is worked in, in order; only tasks with a break in them.
+    pub segments: BTreeMap<TaskId, Vec<(Moment, Moment)>>,
 }
 
 /// The outline as the scheduler uses it: each row's direct subtasks, its summary, and where its
@@ -1069,7 +1071,11 @@ impl<'a> Crews<'a> {
                     continue;
                 }
                 if let Some(row) = rows.get_mut(i) {
-                    row.get_or_insert_with(Vec::new).push((worked.index(t, Some(a.resource)), a.duration.clamp(0, MAX_MINUTES), Some(a.resource)));
+                    row.get_or_insert_with(Vec::new).push((
+                        worked.index(t, Some(a.resource)),
+                        t.with_splits(a.duration.clamp(0, MAX_MINUTES)),
+                        Some(a.resource),
+                    ));
                 }
             }
             for (i, (row, t)) in rows.iter_mut().zip(&p.tasks).enumerate() {
@@ -1081,14 +1087,14 @@ impl<'a> Crews<'a> {
                     && let Some(c) = worked.index(t, None)
                 {
                     // No resource works on it: the task on its own calendar.
-                    *row = Some(vec![(Some(c), t.duration.clamp(0, MAX_MINUTES), None)]);
+                    *row = Some(vec![(Some(c), t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)]);
                 }
             }
         }
         if walk_all {
             for (i, t) in p.tasks.iter().enumerate() {
                 if let Some(row) = rows.get_mut(i).filter(|r| r.is_none() && tree.summary(i).is_none() && t.duration > 0) {
-                    *row = Some(vec![(None, t.duration.clamp(0, MAX_MINUTES), None)]);
+                    *row = Some(vec![(None, t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)]);
                 }
             }
         }
@@ -1264,7 +1270,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
                 return match (m.start.map(at), finish) {
                     (Some(start), Some(f)) => Some(Pin { start, finish: Some(f.max(start)), manual: true }),
                     (Some(start), None) if leaf => Some(Pin { start, finish: None, manual: true }),
-                    (None, Some(f)) if leaf => Some(Pin { start: f.saturating_sub(t.duration).max(0), finish: None, manual: true }),
+                    (None, Some(f)) if leaf => Some(Pin { start: f.saturating_sub(t.with_splits(t.duration)).max(0), finish: None, manual: true }),
                     _ => None,
                 };
             };
@@ -1283,7 +1289,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
         .zip(&pins)
         .map(|(t, pin)| match pin {
             Some(Pin { start, finish: Some(f), .. }) => f - start,
-            _ => t.duration.clamp(0, MAX_MINUTES),
+            _ => t.with_splits(t.duration.clamp(0, MAX_MINUTES)),
         })
         .collect();
     let crews = Crews::of(p, &tree, &worked, &base, line, plan.is_some(), &fixed);
@@ -1361,6 +1367,17 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d);
     let mut tasks = HashMap::with_capacity(n);
     let mut assignments = BTreeMap::new();
+    let mut segments = BTreeMap::new();
+    // The longest work assignment of each task, the first of equals; only wanted for split tasks.
+    let mut longest: HashMap<TaskId, (i64, ResourceId)> = HashMap::new();
+    if p.tasks.iter().any(|t| !t.splits.is_empty()) {
+        for a in p.assignments.iter().filter(|a| works(a)) {
+            let e = longest.entry(a.task).or_insert((a.duration, a.resource));
+            if a.duration > e.0 {
+                *e = (a.duration, a.resource);
+            }
+        }
+    }
     // What counts to the project finish: every active task's.
     let counted = (0..n).filter(|&i| !tree.inactive(i)).filter_map(|i| ef.get(i).copied()).max().unwrap_or(0);
     let mut finish_all = last(0, if tree.inactive.contains(&true) { counted } else { last_off })?;
@@ -1414,7 +1431,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
         } else if complete {
             Some(finish_at)
         } else {
-            let k = t.actual_duration;
+            let k = t.with_splits(t.actual_duration);
             let at = |w: &dyn Work| moment_at(w, p.start, count_to(w, p.start, start_at).saturating_add(k), false);
             let m = match crews.crew(i) {
                 Some(crew) => crew.iter().filter_map(|(c, _, _)| crews.on(*c, at)).max(),
@@ -1422,6 +1439,27 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
             };
             m.map(|m| m.clamp(start_at, finish_at))
         };
+        if leaf && !t.splits.is_empty() {
+            // On the calendar of its longest assignment, else its own; a finished task's too, which
+            // has no crew.
+            let longest = worked.index(t, longest.get(&t.id).map(|(_, r)| *r));
+            // Counted from its own first day: it can have started before the project does.
+            let day = start_at.date;
+            let parts: Vec<(Moment, Moment)> = t
+                .stretches()
+                .into_iter()
+                .filter_map(|(a, b)| {
+                    let at = |k: i64, start: bool| {
+                        crews.on(longest, |w: &dyn Work| moment_at(w, day, count_to(w, day, start_at).saturating_add(k), start))
+                    };
+                    let (a, b) = (at(a, true)?.clamp(start_at, finish_at), at(b, false)?.clamp(start_at, finish_at));
+                    (a < b).then_some((a, b))
+                })
+                .collect();
+            if parts.len() > 1 {
+                segments.insert(t.id, parts);
+            }
+        }
         let finish = finish_at.date;
         if !tree.inactive(i) {
             finish_all = finish_all.max(finish);
@@ -1475,7 +1513,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
             p.tasks.get(i).map(|t| (t.id, if lags.project.is_some() { on_project(f, false) - on_project(s, true) } else { d(i) }))
         })
         .collect();
-    Ok(Schedule { tasks, finish: finish_all, rolled_up, assignments, assignment_amounts: BTreeMap::new(), totals: Amounts::default() })
+    Ok(Schedule { tasks, finish: finish_all, rolled_up, segments, assignments, assignment_amounts: BTreeMap::new(), totals: Amounts::default() })
 }
 
 /// The late dates from one backward pass, by row (summaries rolled up), and each row's duration

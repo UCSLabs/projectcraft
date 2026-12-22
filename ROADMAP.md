@@ -67,7 +67,7 @@ Import gaps, until later work closes them (each is a line in the import report):
 - Converted, dates unaffected: a variable-rate material becomes a fixed quantity; an assignment on rate table B–E is costed at table A; budget resources become ordinary resources; inserted projects come in as ordinary tasks; a deadline is held to the day
 - Dropped: rate tables B–E, rates and availability that change over time, overtime work, assignment delays, fixed-cost accrual at the start or end, timephased data
 - Dropped since tracking (M3): interim plans, timephased actuals and baselines, Physical % Complete, actual overtime; actual work and cost are worked out by ProjectCraft and compared (a Converted line where the file's differ); a summary's progress comes from its subtasks; a baseline's saved date and a Milestone mark, which MSPDI has no field for, travel in a custom field of ProjectCraft's own (Text30, aliased ProjectCraft), so ProjectCraft round trips keep them
-- Dropped for now: custom fields, outline codes, resource contact details, task splits, recurring tasks (their occurrences come in as ordinary tasks)
+- Dropped for now: custom fields, outline codes, resource contact details, recurring tasks (their occurrences come in as ordinary tasks)
 - Read by the published schema, not yet checked against a file saved by Microsoft Project (a file the owner makes in Project with invented tasks settles each): a percent lag's `LinkLag` read as tenths of a percent; `LevelingDelay` read as tenths of a minute, like `LinkLag` (Microsoft's element page shows `3` with the days format for three days); rates read per hour of work (per unit for a material) and every amount as a plain decimal of the currency; an `xs:duration` day (`P1D`) read as 24 hours (Project writes hours, `PT24H0M0S`); the Duration Project writes for a task whose assignments are on different calendars
 - CSV: a file with no `Start`, `Actual Start` or constraint date starts on 1970-01-01, with a line saying so; since M3 the Tracking and Variance tables' columns and Milestone come in and go out (Actual Cost, Actual Work and Start, Finish and Duration Variance are worked out, so not read; only Baseline, slot 0, has columns); CSV export writes no constraints (the task sheet has no constraint column) and no calendar
 - Not yet: appending or merging into the open project; a CSV column-mapping wizard
@@ -111,7 +111,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Manually scheduled tasks: typed dates that links and calendars don't move, Respect Links, and an option for new tasks
 - [x] Elapsed durations and lags (`3ed`: nights and days off included) and percent lags (`+50%` of the predecessor's duration)
 - [x] Schedule from the project finish date: tasks as late as possible, the start worked out; Project Information sets either date
-- [ ] Split tasks
+- [x] Split tasks: the work stops and resumes, bars in pieces, no work in the gaps; Microsoft Project XML keeps them both ways, an `.mpp` file doesn't yet
 - [ ] Project summary task, Move Project, Mark on Track
 
 ## Later
@@ -207,6 +207,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | M8: manually scheduled tasks and summaries (`task.setMode`, `task.setDates`, `task.respectLinks`, the `newTasksManual` option): the dates typed hold and successors follow them; Microsoft Project XML and `.mpp` keep them both ways, a CSV export says it can't |
 | 2026-12-22 | M8: elapsed durations and lags (`em`, `eh`, `ed`, `ew`, `emo`) count calendar time and percent lags (`%`, `e%`) follow the predecessor's duration, in the sheet, the commands, Microsoft Project XML, `.mpp` and CSV; a task that can work through the night starts with the project's working day, not at midnight |
 | 2026-12-22 | M8: a project can be scheduled from its finish date (`project.setFinish`, Project ▸ Project Information…): the start is the latest that meets it, and tasks begin as late as possible; Microsoft Project XML keeps it both ways, an `.mpp` file keeps the dates |
+| 2026-12-22 | M8: split tasks (`task.split`, `task.removeSplits`, Project ▸ Split Task…): the rest of the work moves later with no work or cost added; kept in Microsoft Project XML as day-by-day work with a gap, left out of `.mpp` and CSV files with a line in the export report |
 
 ## Revision history
 | Date | Change | Summary |
@@ -278,3 +279,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | minor | M8: manually scheduled tasks |
 | 2026-12-22 | minor | M8: elapsed durations and lags, percent lags |
 | 2026-12-22 | minor | M8: scheduling from the finish date |
+| 2026-12-22 | minor | M8: split tasks |

@@ -52,7 +52,8 @@ impl Project {
             } else {
                 count_to(&cal, s.date, f) - count_to(&cal, s.date, s)
             };
-            self.set_duration(id, length, unit)?;
+            let worked = self.task(id)?.without_splits(length);
+            self.set_duration(id, worked, unit)?;
         }
         self.task_mut(id)?.manual = Some(new);
         Ok(())
@@ -87,7 +88,7 @@ impl Project {
         }
         let old: HashMap<TaskId, &Task> = before.tasks.iter().map(|t| (t.id, t)).collect();
         for t in &mut self.tasks {
-            let same = old.get(&t.id).is_some_and(|o| o.manual == t.manual && o.duration != t.duration);
+            let same = old.get(&t.id).is_some_and(|o| o.manual == t.manual && (o.duration != t.duration || o.splits != t.splits));
             if let Some(m) = t.manual.as_mut().filter(|m| same && m.start.is_some()) {
                 m.finish = None;
             }

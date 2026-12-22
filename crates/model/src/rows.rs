@@ -132,6 +132,7 @@ impl Project {
             estimated: false,
             inactive: false,
             manual: self.options.manual.then(crate::Manual::default),
+            splits: Vec::new(),
             details: crate::Details::default(),
         })
     }

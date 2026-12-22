@@ -120,6 +120,7 @@ impl Session {
     fn reschedule(&mut self) {
         self.project.normalize_outline();
         self.project.normalize_progress();
+        self.project.normalize_splits();
         self.rescheduled();
         if let Ok(s) = &self.schedule {
             self.project.set_rolled_up(&s.rolled_up);
@@ -1186,6 +1187,27 @@ const COMMANDS: &[CommandSpec] = &[
         effect: Effect::Edit,
         schema: || object(json!({"ids": ids_for("manually scheduled tasks to move to where their links put them; others are left")}), &["ids"]),
         run: |p, v| Ok(p.respect_links(&ids_param(v)?)?),
+    },
+    CommandSpec {
+        id: "task.split",
+        label: "Split Task",
+        effect: Effect::Edit,
+        schema: || {
+            let day = |what: &str| json!({"type": "string", "description": format!("when the work {what}: YYYY-MM-DD HH:MM, or YYYY-MM-DD alone for the start of that day's working time")});
+            object(json!({"id": task_id(), "stop": day("stops"), "resume": day("goes on, later than it stops")}), &["id", "stop", "resume"])
+        },
+        run: |p, v| {
+            let at = |k: &str| moment_param(p, v, k, false)?.ok_or_else(|| CmdError::Params(format!("`{k}` is required")));
+            let (stop, resume) = (at("stop")?, at("resume")?);
+            Ok(p.split_task(id_param(v)?, stop, resume)?)
+        },
+    },
+    CommandSpec {
+        id: "task.removeSplits",
+        label: "Remove Splits",
+        effect: Effect::Edit,
+        schema: || object(json!({"ids": ids_for("the tasks to work without a break again")}), &["ids"]),
+        run: |p, v| Ok(p.remove_splits(&ids_param(v)?)?),
     },
     CommandSpec {
         id: "task.setNotes",
@@ -2304,6 +2326,8 @@ mod tests {
             "task.setMode" => vec![json!({"ids": [4], "manual": true})],
             "task.setDates" => vec![json!({"id": 6, "start": "2026-11-10"}), json!({"id": 6, "finish": "2026-11-12 12:00"})],
             "task.respectLinks" => vec![json!({"ids": [6]})],
+            "task.split" => vec![json!({"id": 5, "stop": "2026-11-11", "resume": "2026-11-12 10:00"})],
+            "task.removeSplits" => vec![json!({"ids": [4]})],
             "task.setNotes" => vec![json!({"id": 4, "notes": "Ring first\nAsk for Jo"})],
             "task.setHyperlink" => vec![json!({"id": 4, "address": "https://example.org", "display": "Supplier", "subAddress": "top"})],
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
@@ -2356,6 +2380,7 @@ mod tests {
             ("task.setLevelingDelay", json!({"id": 4, "delay": "4h"})),
             ("task.setMode", json!({"ids": [6], "manual": true})),
             ("task.setDates", json!({"id": 6, "start": "2026-11-04"})),
+            ("task.split", json!({"id": 4, "stop": "2026-11-12", "resume": "2026-11-13"})),
             ("baseline.set", json!({"slot": 0})),
             ("project.setStatusDate", json!({"date": "2026-11-06"})),
         ] {

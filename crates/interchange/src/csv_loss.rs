@@ -131,6 +131,10 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
             "a CSV has no column for it; they import as automatically scheduled",
         ));
     }
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.splits.is_empty()).map(|(r, _)| r).collect();
+    if !rows.is_empty() {
+        lines.push(line("Split tasks", &rows_named(&p.tasks, &rows), "a CSV has no column for it; they import without the breaks"));
+    }
     let rows: Vec<usize> = p.inactive_rows().iter().enumerate().filter(|(_, off)| **off).map(|(r, _)| r).collect();
     if !rows.is_empty() {
         lines.push(line("Inactive tasks", &rows_named(&p.tasks, &rows), "a CSV has no column for it; they import as active tasks"));

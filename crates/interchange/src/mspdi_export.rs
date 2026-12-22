@@ -698,7 +698,12 @@ fn resources(w: &mut Writer, p: &Project) {
 }
 
 fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
-    if p.assignments.is_empty() {
+    // A split task no work resource is on has an assignment to no resource, as Project writes it.
+    let staffed: std::collections::HashSet<crate::model::TaskId> =
+        p.assignments.iter().filter(|a| matches!(a.units, Units::Work(_))).map(|a| a.task).collect();
+    let split = |t: &&crate::model::Task| !t.splits.is_empty() && !staffed.contains(&t.id);
+    let alone: Vec<&crate::model::Task> = p.tasks.iter().filter(split).collect();
+    if p.assignments.is_empty() && alone.is_empty() {
         return;
     }
     let digits = p.currency.digits;
@@ -733,6 +738,9 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             }
             Units::Cost(_) => {}
         }
+        if let (Units::Work(_), Some(s)) = (a.units, schedule) {
+            stretches(w, s, a.task, n.saturating_add(1), a.work);
+        }
         for b in &a.baselines {
             w.open("Baseline");
             w.field("Number", b.slot);
@@ -747,7 +755,38 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         }
         w.close("Assignment");
     }
+    for (t, uid) in alone.into_iter().zip(p.assignments.len().saturating_add(1)..) {
+        w.open("Assignment");
+        w.field("UID", uid);
+        w.field("TaskUID", t.id.0);
+        w.field("ResourceUID", UNASSIGNED);
+        if let Some(s) = schedule {
+            stretches(w, s, t.id, uid, t.duration);
+        }
+        w.close("Assignment");
+    }
     w.close("Assignments");
+}
+
+/// The resource of an assignment to none.
+const UNASSIGNED: i32 = -65535;
+
+/// A split task's work as timephased data, a period for each stretch: the time between is its
+/// splits, the only place the published format has them.
+fn stretches(w: &mut Writer, s: &Schedule, task: crate::model::TaskId, uid: usize, work: i64) {
+    let Some(parts) = s.segments.get(&task) else { return };
+    let count = i64::try_from(parts.len()).unwrap_or(1).max(1);
+    for (a, b) in parts {
+        w.open("TimephasedData");
+        w.field("Type", 1);
+        w.field("UID", uid);
+        w.field("Start", date_time(*a));
+        w.field("Finish", date_time(*b));
+        w.field("Unit", 3);
+        // lean: an even share; by each stretch's length once Project is seen to use it.
+        w.field("Value", duration((work / count).max(1)));
+        w.close("TimephasedData");
+    }
 }
 
 #[cfg(test)]

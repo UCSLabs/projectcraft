@@ -47,6 +47,17 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
     let mut p = std::borrow::Cow::Borrowed(p);
     unused_fields(&mut p, &mut lines);
     midnights(&mut p, &mut lines);
+    // lean: how the file holds a break in the work is read but not yet proven for writing.
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.splits.is_empty()).map(|(i, _)| i).collect();
+    if !rows.is_empty() {
+        lines.push(line(
+            Outcome::Dropped,
+            "Split tasks",
+            &rows_named(&p.tasks, &rows),
+            "written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
+        ));
+        p.to_mut().tasks.iter_mut().for_each(|t| t.splits.clear());
+    }
     // lean: where the file says it is scheduled from its finish isn't known; the dates are kept.
     if p.finish.is_some() {
         p.to_mut().finish = None;
