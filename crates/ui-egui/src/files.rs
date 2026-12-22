@@ -317,7 +317,7 @@ impl App {
         let name =
             self.path.as_deref().and_then(Path::file_name).map_or_else(|| self.session.project.name.clone(), |n| n.to_string_lossy().into_owned());
         let mut answer = None;
-        egui::Modal::new(egui::Id::new("unsaved-changes")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("unsaved-changes")).show(ctx, |ui| {
             ui.heading(tl!("Save changes?"));
             ui.label(i18n::fmt(tl!("Do you want to save the changes you made to {name}?"), &[("name", &name)]));
             ui.add_space(8.0);

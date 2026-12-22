@@ -221,7 +221,7 @@ impl App {
         };
         let name = self.path.as_deref().and_then(Path::file_name).map_or_else(|| tl!("Untitled").to_owned(), |n| n.to_string_lossy().into_owned());
         let mut restore = None;
-        egui::Modal::new(egui::Id::new("recovery-copy")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("recovery-copy")).show(ctx, |ui| {
             ui.set_max_width(420.0);
             ui.heading(tl!("Recover unsaved changes?"));
             ui.label(i18n::fmt(

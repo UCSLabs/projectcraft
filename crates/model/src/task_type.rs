@@ -365,7 +365,7 @@ impl Project {
     pub(crate) fn crew(&self, task: TaskId) -> Result<Crew, ModelError> {
         let t = self.task(task)?;
         let summary = self.is_summary(task);
-        let (slots, list) = self.assignments.iter().enumerate().filter(|(_, a)| a.task == task).map(|(i, a)| (i, *a)).unzip();
+        let (slots, list) = self.assignments.iter().enumerate().filter(|(_, a)| a.task == task).map(|(i, a)| (i, a.clone())).unzip();
         Ok(Crew {
             task,
             ty: if summary { TaskType::FixedDuration } else { t.task_type },
@@ -438,6 +438,14 @@ impl Project {
             return Err(ModelError::Invalid("a summary task's duration is rolled up from its subtasks and can't be set".into()));
         }
         let duration = check_minutes(duration)?;
+        // A started task keeps the work already done: its actual duration.
+        let done = self.task(id)?.actual_duration;
+        if duration < done {
+            return Err(ModelError::Invalid(format!(
+                "the duration can't be less than the {} already done (its actual duration); change the progress first",
+                crate::duration_text(done, crate::DurationUnit::Days, &self.options)
+            )));
+        }
         let mut crew = self.crew(id)?;
         crew.set_duration(duration)?;
         self.put_crew(crew);

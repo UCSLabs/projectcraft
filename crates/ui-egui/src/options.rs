@@ -149,7 +149,7 @@ impl App {
         let error = self.status.clone();
         let t = Tokens::get(ctx);
         let (mut apply, mut cancel) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("project_options")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("project_options")).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.heading(tl!("Project Options"));
             ui.label(

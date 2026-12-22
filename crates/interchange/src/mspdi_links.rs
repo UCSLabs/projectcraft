@@ -362,14 +362,19 @@ fn lag(p: &Project, l: &FileLink, from: usize, to: usize, options: &Options, n: 
     (lag.clamp(-MAX_MINUTES, MAX_MINUTES), unit)
 }
 
-/// Schedules `p` and compares each task's Start and Finish with the file's (where the file gives
+/// Whether the file gives any task's Start or Finish.
+pub(crate) fn has_dates(rows: &[FileRow]) -> bool {
+    rows.iter().any(|r| r.start.is_some() || r.finish.is_some())
+}
+
+/// Compares each task's Start and Finish in `s`, the schedule of `p`, with the file's (where the file gives
 /// them), a line for each task whose dates differ, up to [`MAX_EACH_LINES`] and a line for the rest.
-pub(crate) fn date_lines(p: &Project, rows: &[FileRow]) -> Vec<ReportLine> {
+pub(crate) fn date_lines(p: &Project, rows: &[FileRow], s: &Result<model::Schedule, model::ModelError>) -> Vec<ReportLine> {
     const FEATURE: &str = "Start and finish";
-    if rows.iter().all(|r| r.start.is_none() && r.finish.is_none()) {
+    if !has_dates(rows) {
         return Vec::new();
     }
-    let s = match model::schedule(p) {
+    let s = match s {
         Ok(s) => s,
         Err(e) => {
             return vec![line(

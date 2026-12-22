@@ -9,6 +9,12 @@ updates:
     # A new release waits a week before it is proposed, so a compromised one has time to be noticed.
     cooldown:
       default-days: 7
+    # egui moves in step with MailCraft and Veil, by hand: hold it at 0.37 until they move.
+    ignore:
+      - dependency-name: "egui*"
+        versions: [">=0.38"]
+      - dependency-name: "eframe"
+        versions: [">=0.38"]
     groups:
       cargo:
         patterns: ["*"]

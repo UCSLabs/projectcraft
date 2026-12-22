@@ -1,0 +1,626 @@
+//! Tracking in the task sheet: the Entry, Tracking and Variance tables (View › Table), the
+//! tracking cells and what typing in them runs, and Task Information's Milestone mark. Every
+//! change is a command (`task.setProgress`, `task.setMilestone`), so each is one undo step and a
+//! refused one changes nothing.
+
+use egui::RichText;
+use projectcraft_engine::model::{Columns, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
+use projectcraft_engine::time::Date;
+use serde_json::json;
+
+use crate::theme::Tokens;
+use crate::{App, Field, i18n, shown_fields, typed_yes_no};
+
+/// The task sheet's table, as Microsoft Project's View › Tables: view state, not saved.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Table {
+    /// The project's own columns (the Columns dialog chooses them).
+    #[default]
+    Entry,
+    /// Progress: actual dates, % complete, actual and remaining duration, actual cost and work.
+    Tracking,
+    /// The current dates against Baseline, and the variances.
+    Variance,
+}
+
+impl Table {
+    pub const ALL: [Table; 3] = [Table::Entry, Table::Tracking, Table::Variance];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Table::Entry => "Entry",
+            Table::Tracking => "Tracking",
+            Table::Variance => "Variance",
+        }
+    }
+
+    /// Its columns, left to right; the cursor moves across these.
+    pub(crate) fn fields(self, columns: &Columns) -> Vec<Field> {
+        match self {
+            Table::Entry => shown_fields(columns),
+            Table::Tracking => vec![
+                Field::Name,
+                Field::ActualStart,
+                Field::ActualFinish,
+                Field::PercentComplete,
+                Field::ActualDuration,
+                Field::RemainingDuration,
+                Field::ActualCost,
+                Field::ActualWork,
+                Field::Milestone,
+            ],
+            Table::Variance => vec![
+                Field::Name,
+                Field::Start,
+                Field::Finish,
+                Field::BaselineStart,
+                Field::BaselineFinish,
+                Field::StartVariance,
+                Field::FinishVariance,
+                Field::DurationVariance,
+                Field::WorkVariance,
+                Field::CostVariance,
+            ],
+        }
+    }
+}
+
+/// A Tracking or Variance table cell of a row (0-based), and whether it can be typed in. A date
+/// not set shows NA, as Microsoft Project; a variance without a baseline is blank, so it is never
+/// read as "on plan". A summary's progress is rolled up, so it can't be typed in.
+pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: usize, field: Field) -> (String, bool) {
+    let Some(t) = p.tasks.get(row) else { return (String::new(), false) };
+    let summary = sheet.is_summary(row);
+    let d = s.and_then(|s| s.tasks.get(&t.id));
+    let day = |m: Option<Moment>| m.map_or_else(|| tl!("NA").to_owned(), |m| m.date.to_string());
+    let unit = if summary { DurationUnit::Days } else { t.duration_unit };
+    let base = t.baselines.iter().find(|b| b.slot == 0);
+    let var = d.and_then(|d| d.variance);
+    let amounts = d.map(|d| d.amounts).unwrap_or_default();
+    let days = |m: i64| duration_text(m, DurationUnit::Days, &p.options);
+    // As the Work column: hours.
+    let work_text = |m: i64, p: &Project| duration_text(m, DurationUnit::Hours, &p.options);
+    let text = match field {
+        Field::ActualStart => day(d.map_or(t.actual_start, |d| d.actual_start)),
+        Field::ActualFinish => day(d.map_or(t.actual_finish, |d| d.actual_finish)),
+        Field::PercentComplete => format!("{}%", d.map_or(0, |d| d.percent_complete)),
+        Field::ActualDuration => duration_text(d.map_or(t.actual_duration, |d| d.actual_duration), unit, &p.options),
+        Field::RemainingDuration => duration_text(d.map_or(0, |d| d.remaining_duration), unit, &p.options),
+        Field::ActualCost => p.currency.format(amounts.actual_cost),
+        Field::ActualWork => work_text(amounts.actual_work, p),
+        Field::Milestone => tl!(if !summary && t.milestone.unwrap_or(t.duration == 0) { "Yes" } else { "No" }).to_owned(),
+        Field::BaselineStart => day(base.map(|b| b.start)),
+        Field::BaselineFinish => day(base.map(|b| b.finish)),
+        Field::StartVariance => var.map(|v| days(v.start)).unwrap_or_default(),
+        Field::FinishVariance => var.map(|v| days(v.finish)).unwrap_or_default(),
+        Field::DurationVariance => var.map(|v| duration_text(v.duration, unit, &p.options)).unwrap_or_default(),
+        Field::WorkVariance => var.map(|v| work_text(v.work, p)).unwrap_or_default(),
+        Field::CostVariance => var.map(|v| p.currency.format(v.cost)).unwrap_or_default(),
+        _ => return (String::new(), false),
+    };
+    (text, !summary && typed_in(field))
+}
+
+/// Whether a tracking column takes typing (on a task that isn't a summary).
+fn typed_in(field: Field) -> bool {
+    matches!(
+        field,
+        Field::ActualStart | Field::ActualFinish | Field::PercentComplete | Field::ActualDuration | Field::RemainingDuration | Field::Milestone
+    )
+}
+
+/// Why a tracking cell can't be typed in, for its tooltip.
+pub(crate) fn read_only_reason(field: Field) -> Option<&'static str> {
+    match field {
+        Field::ActualCost | Field::ActualWork => Some(tl!("Worked out from % complete and the resources' rates")),
+        Field::Milestone => Some(tl!("A summary task is never a milestone")),
+        Field::BaselineStart
+        | Field::BaselineFinish
+        | Field::StartVariance
+        | Field::FinishVariance
+        | Field::DurationVariance
+        | Field::WorkVariance
+        | Field::CostVariance => Some(tl!("From the baseline: Project › Set Baseline… saves one; blank without it")),
+        f if typed_in(f) => Some(tl!("A summary task's progress is rolled up from its subtasks")),
+        _ => None,
+    }
+}
+
+/// Typed % complete: a whole number from 0 to 100, with or without `%`.
+fn typed_percent(text: &str) -> Option<i64> {
+    text.trim().trim_end_matches('%').trim().parse::<i64>().ok().filter(|n| (0..=100).contains(n))
+}
+
+/// Typed Milestone text: yes, no or auto (or the start of one), any case.
+fn typed_mark(text: &str) -> Option<&'static str> {
+    let t = text.trim().to_lowercase();
+    if !t.is_empty() && "auto".starts_with(&t) {
+        return Some("auto");
+    }
+    typed_yes_no(&t).map(|on| if on { "yes" } else { "no" })
+}
+
+/// The command typing `text` into a tracking cell runs, or what to tell the owner instead.
+/// Actual dates and durations go as typed: the command reads them and says what it can't.
+fn typed(field: Field, id: TaskId, text: &str) -> Result<(&'static str, serde_json::Value), &'static str> {
+    let text = text.trim();
+    let key = match field {
+        Field::PercentComplete => {
+            let n = typed_percent(text).ok_or(tl!("Type a % complete from 0 to 100."))?;
+            return Ok(("task.setProgress", json!({"id": id.0, "percent": n})));
+        }
+        Field::Milestone => {
+            let value = typed_mark(text).ok_or(tl!("Type Yes, No or Auto."))?;
+            return Ok(("task.setMilestone", json!({"id": id.0, "value": value})));
+        }
+        // No actual start: no progress, as % complete 0.
+        Field::ActualStart if text.is_empty() || text.eq_ignore_ascii_case("NA") => {
+            return Ok(("task.setProgress", json!({"id": id.0, "percent": 0})));
+        }
+        Field::ActualStart => "actualStart",
+        Field::ActualFinish if text.is_empty() || text.eq_ignore_ascii_case("NA") => {
+            return Err(tl!("To take the actual finish away, type a % complete below 100."));
+        }
+        Field::ActualFinish => "actualFinish",
+        Field::ActualDuration => "actualDuration",
+        Field::RemainingDuration => "remainingDuration",
+        _ => return Err(""),
+    };
+    Ok(("task.setProgress", json!({"id": id.0, key: text})))
+}
+
+/// The Task Information dialog's own state: the task it shows, the tab, and General's fields as
+/// typed (`None`: not editable, as a summary's duration).
+pub(crate) struct InfoForm {
+    pub task: TaskId,
+    pub advanced: bool,
+    pub general: Vec<(Field, Option<String>)>,
+}
+
+/// General's editable fields, in order; each runs its command as the sheet's cell does.
+const GENERAL: [(Field, &str); 4] =
+    [(Field::Name, "Name"), (Field::Duration, "Duration"), (Field::PercentComplete, "% Complete"), (Field::Priority, "Priority")];
+
+impl App {
+    /// The columns of the table showing, left to right.
+    pub(crate) fn fields(&self) -> Vec<Field> {
+        self.table.fields(&self.session.project.columns)
+    }
+
+    /// Switches the task sheet's table. An edit in progress is committed first, as its column may go.
+    pub fn set_table(&mut self, table: Table) {
+        if let Some((id, field, text)) = self.editing.take() {
+            self.commit(id, field, text);
+        }
+        self.table = table;
+    }
+
+    /// The table showing.
+    pub fn table(&self) -> Table {
+        self.table
+    }
+
+    /// Issues the command for a tracking cell's new text.
+    pub(crate) fn commit_tracking(&mut self, id: TaskId, field: Field, text: &str) {
+        match typed(field, id, text) {
+            Ok((cmd, params)) => {
+                self.run(cmd, params);
+            }
+            Err(why) => self.status = why.to_owned(),
+        }
+    }
+
+    /// Opens Task Information on the focused row.
+    pub fn open_task_information(&mut self) {
+        if let Some(task) = self.sel.cursor {
+            if let Some((id, field, text)) = self.editing.take() {
+                self.commit(id, field, text);
+            }
+            let general = GENERAL.iter().map(|(f, _)| (*f, self.cell_text(task, *f))).collect();
+            self.info = Some(InfoForm { task, advanced: false, general });
+            self.status.clear();
+        }
+    }
+
+    /// Task Information. General: name, duration, % complete and priority, typed and run on OK
+    /// (each changed field its own command and undo step, as typing it in the sheet; the first
+    /// refused keeps the dialog open and says why), start and finish shown, never typed (dates
+    /// come from the scheduler). Advanced: the Milestone mark, each choice runs
+    /// `task.setMilestone` at once; a summary can't be marked.
+    pub(crate) fn task_information(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.info.take() else { return };
+        let Ok(task) = self.session.project.task(form.task) else { return };
+        let t = Tokens::get(ctx);
+        let (name, mark, row) = (task.name.clone(), task.milestone, self.session.project.row_of(form.task));
+        let summary = row.is_some_and(|r| projectcraft_engine::model::Outline::of(&self.session.project).is_summary(r.saturating_sub(1)));
+        let dates: Vec<(&str, String)> = row
+            .map(|r| {
+                let p = &self.session.project;
+                let sched = self.session.schedule.as_ref().ok();
+                let sheet = SheetText::new(p, sched);
+                [(Field::Start, "Start"), (Field::Finish, "Finish")]
+                    .into_iter()
+                    .map(|(f, label)| (label, crate::shown_cell(&sheet, p, sched, r.saturating_sub(1), f).0))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut chosen: Option<&str> = None;
+        let (mut ok, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("task_information")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(tl!("Task Information"));
+            ui.label(RichText::new(name.as_str()).strong());
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut form.advanced, false, tl!("General"));
+                ui.selectable_value(&mut form.advanced, true, tl!("Advanced"));
+            });
+            ui.separator();
+            if form.advanced {
+                ui.label(tl!("Milestone"));
+                ui.add_enabled_ui(!summary, |ui| {
+                    for (value, now, label) in [
+                        ("auto", mark.is_none(), "Automatic: a milestone when its duration is 0"),
+                        ("yes", mark == Some(true), "Yes: shown as a milestone whatever its duration"),
+                        ("no", mark == Some(false), "No: shown as a task, even with no duration"),
+                    ] {
+                        if ui.radio(now, tl!(label)).clicked() && !now {
+                            chosen = Some(value);
+                        }
+                    }
+                });
+                if summary {
+                    ui.label(RichText::new(tl!("A summary task is never a milestone")).color(t.text_dim));
+                }
+            } else {
+                egui::Grid::new("task_information_general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for ((_, label), (_, text)) in GENERAL.iter().zip(form.general.iter_mut()) {
+                        let l = ui.label(tl!(label));
+                        match text {
+                            Some(text) => {
+                                ui.add(egui::TextEdit::singleline(text).desired_width(220.0)).labelled_by(l.id);
+                            }
+                            None => {
+                                ui.label(RichText::new(tl!("Rolled up from its subtasks")).color(t.text_dim));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                    for (label, text) in &dates {
+                        let l = ui.label(tl!(label));
+                        ui.label(text.as_str()).labelled_by(l.id);
+                        ui.end_row();
+                    }
+                });
+                ui.label(RichText::new(tl!("Dates come from the schedule: set them with links, constraints or actual dates")).color(t.text_dim));
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if let Some(value) = chosen {
+            self.run("task.setMilestone", json!({"id": form.task.0, "value": value}));
+        }
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            self.status.clear();
+            for (field, text) in &form.general {
+                if let Some(text) = text {
+                    self.commit(form.task, *field, text.clone());
+                    if !self.status.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if self.status.is_empty() {
+                return;
+            }
+        }
+        self.info = Some(form);
+    }
+}
+
+/// Set Baseline or Clear Baseline's own state: the slot, whether only the selected tasks, and
+/// (Set Baseline) whether the owner is being asked before a used slot is overwritten.
+pub(crate) struct BaselineForm {
+    pub clear: bool,
+    pub slot: u8,
+    pub selected: bool,
+    pub confirm: bool,
+}
+
+/// Update Project's own state: whether only the selected tasks.
+pub(crate) struct UpdateForm {
+    pub selected: bool,
+}
+
+/// The Status Date dialog's own state: the date picked.
+pub(crate) struct StatusForm {
+    pub date: jiff::civil::Date,
+}
+
+/// `d` for the date picker (its first day if out of the picker's range, which never happens for a
+/// date the model holds).
+pub(crate) fn to_picker(d: Date) -> jiff::civil::Date {
+    let (y, m, day) = d.ymd();
+    let ymd = i16::try_from(y).ok().zip(i8::try_from(m).ok()).zip(i8::try_from(day).ok());
+    ymd.and_then(|((y, m), day)| jiff::civil::Date::new(y, m, day).ok()).unwrap_or_default()
+}
+
+/// The date picked, as the model's date; `None` outside its range.
+pub(crate) fn from_picker(d: jiff::civil::Date) -> Option<Date> {
+    Date::from_ymd(d.year().into(), u32::try_from(d.month()).ok()?, u32::try_from(d.day()).ok()?)
+}
+
+/// A baseline slot's name: Baseline, Baseline 1 … Baseline 10.
+fn slot_name(slot: u8) -> String {
+    if slot == 0 { tl!("Baseline").to_owned() } else { i18n::fmt(tl!("Baseline {n}"), &[("n", &slot.to_string())]) }
+}
+
+/// A slot as the picker lists it: its name and when it was saved, or that it is empty.
+fn slot_text(p: &Project, slot: u8) -> String {
+    let name = slot_name(slot);
+    match p.baselines_saved.get(&slot) {
+        Some(d) => i18n::fmt(tl!("{name} (last saved {date})"), &[("name", &name), ("date", &d.to_string())]),
+        None if p.baseline_used(slot, None) => i18n::fmt(tl!("{name} (saved)"), &[("name", &name)]),
+        None => i18n::fmt(tl!("{name} (not set)"), &[("name", &name)]),
+    }
+}
+
+/// "Entire project" or "Selected tasks", the second only with a selection.
+fn scope_radios(ui: &mut egui::Ui, selected: &mut bool, any: bool) {
+    if ui.radio(!*selected, tl!("Entire project")).clicked() {
+        *selected = false;
+    }
+    if ui.add_enabled(any, egui::RadioButton::new(*selected, tl!("Selected tasks"))).clicked() {
+        *selected = true;
+    }
+}
+
+impl App {
+    /// The selected rows' Unique IDs for a `tasks` param, when the scope is the selected tasks.
+    fn scope(&self, selected: bool) -> Option<Vec<TaskId>> {
+        selected.then(|| self.sel.ids(&self.order()))
+    }
+
+    /// Opens Set Baseline (`clear` false) or Clear Baseline on Baseline, for the whole project.
+    pub fn open_baseline(&mut self, clear: bool) {
+        self.commit_editing();
+        self.baseline = Some(BaselineForm { clear, slot: 0, selected: false, confirm: false });
+        self.status.clear();
+    }
+
+    /// Opens Update Project, for the whole project.
+    pub fn open_update_project(&mut self) {
+        self.commit_editing();
+        self.update = Some(UpdateForm { selected: false });
+        self.status.clear();
+    }
+
+    /// Opens Status Date on the project's status date, or today (the shell's clock) without one.
+    pub fn open_status_date(&mut self) {
+        self.commit_editing();
+        let date = self.session.project.status_date.or(self.today).unwrap_or(self.session.project.start);
+        self.status_date = Some(StatusForm { date: to_picker(date) });
+        self.status.clear();
+    }
+
+    fn commit_editing(&mut self) {
+        if let Some((id, field, text)) = self.editing.take() {
+            self.commit(id, field, text);
+        }
+    }
+
+    /// Set Baseline: a slot (each listed with when it was saved), the whole project or the
+    /// selected tasks; `baseline.set` with today as when it was saved. A slot already holding a
+    /// baseline for those tasks asks first. Clear Baseline: the same choices, `baseline.clear`.
+    pub(crate) fn baseline_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.baseline.take() else { return };
+        let t = Tokens::get(ctx);
+        let any = self.sel.cursor.is_some();
+        form.selected &= any;
+        let (mut ok, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("baseline")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            let p = &self.session.project;
+            if form.confirm {
+                ui.heading(tl!("Set Baseline"));
+                let msg = i18n::fmt(tl!("{slot} is already saved. Overwrite it with the current schedule?"), &[("slot", &slot_name(form.slot))]);
+                ui.label(msg);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ok = ui.button(tl!("Overwrite")).clicked();
+                    cancel = ui.button(tl!("Cancel")).clicked();
+                });
+                return;
+            }
+            ui.heading(if form.clear { tl!("Clear Baseline") } else { tl!("Set Baseline") });
+            ui.add_space(4.0);
+            let combo = egui::ComboBox::from_id_salt("baseline_slot").selected_text(slot_text(p, form.slot)).width(300.0).show_ui(ui, |ui| {
+                for slot in 0..projectcraft_engine::model::BASELINE_SLOTS {
+                    ui.selectable_value(&mut form.slot, slot, slot_text(p, slot));
+                }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, tl!("Baseline slot")));
+            ui.add_space(4.0);
+            ui.label(if form.clear { tl!("Clear for") } else { tl!("Save for") });
+            scope_radios(ui, &mut form.selected, any);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            let tasks = self.scope(form.selected);
+            let ids: Option<Vec<u32>> = tasks.as_ref().map(|v| v.iter().map(|t| t.0).collect());
+            let mut params = json!({"slot": form.slot});
+            if let Some(ids) = ids {
+                params["tasks"] = json!(ids);
+            }
+            let ran = if form.clear {
+                self.run("baseline.clear", params)
+            } else if !form.confirm && self.session.project.baseline_used(form.slot, tasks.as_deref()) {
+                form.confirm = true;
+                false
+            } else {
+                if let Some(today) = self.today {
+                    params["saved"] = json!(today.to_string());
+                }
+                form.confirm = false;
+                self.run("baseline.set", params)
+            };
+            if ran {
+                return;
+            }
+        }
+        self.baseline = Some(form);
+    }
+
+    /// Update Project: shows the status date and runs `project.update` for the whole project or
+    /// the selected tasks. Without a status date it says to set one, and offers Status Date….
+    pub(crate) fn update_project_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.update.take() else { return };
+        let t = Tokens::get(ctx);
+        let any = self.sel.cursor.is_some();
+        form.selected &= any;
+        let status = self.session.project.status_date;
+        let (mut ok, mut cancel, mut set_date) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::unique("update_project")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.heading(tl!("Update Project"));
+            ui.add_space(4.0);
+            match status {
+                Some(d) => {
+                    ui.label(i18n::fmt(tl!("Update work as complete through {date}, the status date."), &[("date", &d.to_string())]));
+                    ui.label(RichText::new(tl!("Progress already entered is never lowered.")).color(t.text_dim));
+                    ui.add_space(4.0);
+                    scope_radios(ui, &mut form.selected, any);
+                }
+                None => {
+                    ui.label(tl!("There is no status date to update the project to. Set one first."));
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if status.is_some() {
+                    ok = ui.button(tl!("OK")).clicked();
+                } else {
+                    set_date = ui.button(tl!("Status Date…")).clicked();
+                }
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if set_date {
+            self.open_status_date();
+            return;
+        }
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            let mut params = json!({});
+            if let Some(ids) = self.scope(form.selected) {
+                params["tasks"] = json!(ids.iter().map(|t| t.0).collect::<Vec<_>>());
+            }
+            if self.run("project.update", params) {
+                return;
+            }
+        }
+        self.update = Some(form);
+    }
+
+    /// Status Date: the date progress is reported as of, picked (it starts at the status date, or
+    /// today); OK runs `project.setStatusDate`, No Status Date clears it.
+    pub(crate) fn status_date_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.status_date.take() else { return };
+        let t = Tokens::get(ctx);
+        let today = self.today;
+        let (mut ok, mut none, mut cancel) = (false, false, false);
+        let modal = egui::Modal::new(egui::Id::unique("status_date")).show(ctx, |ui| {
+            ui.set_width(300.0);
+            ui.heading(tl!("Status Date"));
+            ui.label(RichText::new(tl!("The date progress is reported as of; saved with the project")).color(t.text_dim));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let label = ui.label(tl!("Status date"));
+                let picker = egui_extras::DatePickerButton::new(&mut form.date)
+                    .id_salt("status_date_picker")
+                    .calendar_week(false)
+                    .highlight_weekends(false)
+                    .format("%Y-%m-%d");
+                ui.add(picker).labelled_by(label.id);
+                if let Some(d) = today
+                    && ui.button(tl!("Today")).clicked()
+                {
+                    form.date = to_picker(d);
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                none = ui.button(tl!("No Status Date")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            return;
+        }
+        let ran = if none {
+            self.run("project.setStatusDate", json!({}))
+        } else if ok {
+            match from_picker(form.date) {
+                Some(d) => self.run("project.setStatusDate", json!({"date": d.to_string()})),
+                None => {
+                    self.status = tl!("Pick a date from year 1 to 9999.").to_owned();
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if !ran {
+            self.status_date = Some(form);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_tracking_text_becomes_its_command() {
+        let id = TaskId(3);
+        assert_eq!(typed(Field::PercentComplete, id, " 50% ").unwrap(), ("task.setProgress", json!({"id": 3, "percent": 50})));
+        assert_eq!(typed(Field::PercentComplete, id, "100").unwrap().1["percent"], 100);
+        assert!(typed(Field::PercentComplete, id, "101").is_err());
+        assert!(typed(Field::PercentComplete, id, "half").is_err());
+        assert_eq!(typed(Field::ActualStart, id, "2026-11-04").unwrap().1, json!({"id": 3, "actualStart": "2026-11-04"}));
+        assert_eq!(typed(Field::ActualStart, id, "NA").unwrap().1, json!({"id": 3, "percent": 0}));
+        assert!(typed(Field::ActualFinish, id, "").is_err());
+        assert_eq!(typed(Field::RemainingDuration, id, "4d").unwrap().1, json!({"id": 3, "remainingDuration": "4d"}));
+        assert_eq!(typed(Field::Milestone, id, "y").unwrap(), ("task.setMilestone", json!({"id": 3, "value": "yes"})));
+        assert_eq!(typed(Field::Milestone, id, "No").unwrap().1["value"], "no");
+        assert_eq!(typed(Field::Milestone, id, "AUTO").unwrap().1["value"], "auto");
+        assert!(typed(Field::Milestone, id, "maybe").is_err());
+    }
+}

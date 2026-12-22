@@ -1,7 +1,14 @@
 //! CSV export: the task sheet as a spreadsheet opens it. The heading row is `ID`, `Task Name` and
-//! the sheet's shown columns, left to right as the column chooser has them, with their headings;
-//! each row is a task, every cell exactly as the sheet shows it ([`SheetText`]). A plan with
-//! summary tasks gets an `Outline Level` column last, since a CSV can't indent a name.
+//! a table's columns ([`Table`]): the Entry table's are the sheet's shown columns, left to right as
+//! the column chooser has them; each row is a task, every cell exactly as the sheet shows it
+//! ([`SheetText`]). A plan with summary tasks gets an `Outline Level` column last, since a CSV
+//! can't indent a name.
+//!
+//! The Tracking and Variance columns ([`TrackingColumn`]) are written as Microsoft Project shows
+//! them: dates as `YYYY-MM-DD` (empty for none), % complete as `45%`, durations in the task's unit
+//! (a summary's in days), work in hours, money in the project's currency, a start or finish
+//! variance in days of working time and a variance empty without a baseline (Baseline, slot 0),
+//! Milestone as Yes or No.
 //!
 //! The file is what the CSV importer and spreadsheet programs read best: UTF-8 with a byte order
 //! mark (without one, Excel reads a double-clicked CSV in the machine's legacy code page and
@@ -14,11 +21,13 @@
 //! Name and Resource Names, are written with an apostrophe in front when they start like that,
 //! after any apostrophes of their own; spreadsheets show such a cell as text and hide the
 //! apostrophe, and the CSV importer takes it off again ([`unguard`]). Every other cell is
-//! written by ProjectCraft from a number or a date and can't start like a formula.
+//! written by ProjectCraft from a number or a date and can't start like a formula (a negative
+//! variance starts with a minus sign, but is ProjectCraft's own number, never the owner's text).
 
 use std::borrow::Cow;
 
-use crate::model::{Column, Project, Schedule, SheetText};
+use crate::model::{Column, DurationUnit, Outline, Project, Schedule, SheetText, duration_text};
+use crate::table::{SheetColumn, Table, TrackingColumn};
 
 /// The byte order mark the file starts with.
 const BOM: char = '\u{FEFF}';
@@ -26,8 +35,13 @@ const BOM: char = '\u{FEFF}';
 const FORMULA_START: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
 
 pub(crate) fn export(p: &Project, schedule: Option<&Schedule>) -> String {
+    export_columns(p, schedule, &Table::Entry.columns(p))
+}
+
+/// The sheet as a CSV of `columns` after ID and Task Name.
+pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> String {
     let sheet = SheetText::new(p, schedule);
-    let columns = p.columns.shown();
+    let tracking = Tracking { p, schedule, outline: Outline::of(p) };
     let outline = (0..sheet.len()).any(|row| sheet.level(row) > 1);
     let mut out = String::new();
     out.push(BOM);
@@ -42,8 +56,11 @@ pub(crate) fn export(p: &Project, schedule: Option<&Schedule>) -> String {
         cells.push(Cow::Owned(row.saturating_add(1).to_string()));
         cells.push(guard(sheet.name(row).to_owned()));
         for &c in columns {
-            let text = sheet.cell(row, c);
-            cells.push(if c == Column::ResourceNames { guard(text) } else { Cow::Owned(text) });
+            cells.push(match c {
+                SheetColumn::Entry(Column::ResourceNames) => guard(sheet.cell(row, Column::ResourceNames)),
+                SheetColumn::Entry(c) => Cow::Owned(sheet.cell(row, c)),
+                SheetColumn::Tracking(c) => Cow::Owned(tracking.cell(row, c)),
+            });
         }
         if outline {
             cells.push(Cow::Owned(sheet.level(row).to_string()));
@@ -51,6 +68,49 @@ pub(crate) fn export(p: &Project, schedule: Option<&Schedule>) -> String {
         record(&mut out, cells.into_iter());
     }
     out
+}
+
+/// The Tracking and Variance columns' cells.
+struct Tracking<'a> {
+    p: &'a Project,
+    schedule: Option<&'a Schedule>,
+    outline: Outline,
+}
+
+impl Tracking<'_> {
+    /// A cell of a row (0-based) as the sheet shows it; empty past the last row.
+    fn cell(&self, row: usize, c: TrackingColumn) -> String {
+        let Some(t) = self.p.tasks.get(row) else { return String::new() };
+        let p = self.p;
+        let summary = self.outline.is_summary(row);
+        let d = self.schedule.and_then(|s| s.tasks.get(&t.id));
+        let date = |m: Option<crate::model::Moment>| m.map_or_else(String::new, |m| m.date.to_string());
+        let unit = if summary { DurationUnit::Days } else { t.duration_unit };
+        let baseline = t.baselines.iter().find(|b| b.slot == 0);
+        let variance = d.and_then(|d| d.variance);
+        let money = |n: Option<i64>| n.map_or_else(String::new, |n| p.currency.format(n));
+        let span = |n: Option<i64>, unit| n.map_or_else(String::new, |n| duration_text(n, unit, &p.options));
+        match c {
+            TrackingColumn::ActualStart => date(d.map_or(t.actual_start, |d| d.actual_start)),
+            TrackingColumn::ActualFinish => date(d.map_or(t.actual_finish, |d| d.actual_finish)),
+            TrackingColumn::PercentComplete => format!("{}%", d.map_or_else(|| t.percent_complete(), |d| d.percent_complete)),
+            TrackingColumn::ActualDuration => span(Some(d.map_or(t.actual_duration, |d| d.actual_duration)), unit),
+            TrackingColumn::RemainingDuration => span(Some(d.map_or_else(|| t.remaining_duration(), |d| d.remaining_duration)), unit),
+            TrackingColumn::ActualCost => money(d.map(|d| d.amounts.actual_cost)),
+            TrackingColumn::ActualWork => span(d.map(|d| d.amounts.actual_work), DurationUnit::Hours),
+            TrackingColumn::BaselineStart => date(baseline.map(|b| b.start)),
+            TrackingColumn::BaselineFinish => date(baseline.map(|b| b.finish)),
+            TrackingColumn::StartVariance => span(variance.map(|v| v.start), DurationUnit::Days),
+            TrackingColumn::FinishVariance => span(variance.map(|v| v.finish), DurationUnit::Days),
+            TrackingColumn::DurationVariance => span(variance.map(|v| v.duration), unit),
+            TrackingColumn::WorkVariance => span(variance.map(|v| v.work), DurationUnit::Hours),
+            TrackingColumn::CostVariance => money(variance.map(|v| v.cost)),
+            TrackingColumn::Milestone => {
+                let shown = d.map_or_else(|| !summary && t.milestone.unwrap_or(t.duration == 0), |d| d.milestone);
+                if shown { "Yes" } else { "No" }.to_owned()
+            }
+        }
+    }
 }
 
 /// One record: the cells, quoted where they need it, separated by commas, ending with CRLF.

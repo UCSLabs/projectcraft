@@ -34,12 +34,14 @@ use crate::model::{
 use crate::{Outcome, ReportLine};
 
 use super::number::{self, Read};
+use super::tracking::AssignmentActuals;
 use super::{child, duration_minutes, int, is, line, named_list, plural, truthy};
 
 const RESOURCE: &[&str] = &["Project", "Resources", "Resource"];
 const RATE: &[&str] = &["Project", "Resources", "Resource", "Rates", "Rate"];
 const AVAILABILITY: &[&str] = &["Project", "Resources", "Resource", "AvailabilityPeriods", "AvailabilityPeriod"];
 const ASSIGNMENT: &[&str] = &["Project", "Assignments", "Assignment"];
+const ASSIGNMENT_BASELINE: &[&str] = &["Project", "Assignments", "Assignment", "Baseline"];
 
 /// Rates kept of one resource; the schema allows 25 (five tables of five periods).
 const MAX_RATES: usize = 25;
@@ -116,8 +118,11 @@ struct FileAssignment {
     fixed_material: Option<bool>,
     overtime: bool,
     delay: bool,
-    progress: bool,
     timephased: bool,
+    /// `ActualWork` and `ActualCost`, compared with ProjectCraft's ([`super::tracking`]).
+    actual_work: Option<String>,
+    actual_cost: Option<String>,
+    baselines: super::tracking::Baselines,
 }
 
 /// Reads the `Resources` and `Assignments` collections as the file is walked.
@@ -161,6 +166,14 @@ impl Reader {
             && let Some(a) = self.assignment.as_mut()
         {
             a.timephased = true;
+        } else if let Some(a) = self.assignment.as_mut() {
+            if is(path, ASSIGNMENT_BASELINE) {
+                a.baselines.open();
+            } else if child(path, ASSIGNMENT_BASELINE) == Some("TimephasedData")
+                && let Some(b) = a.baselines.current()
+            {
+                b.timephased();
+            }
         }
         true
     }
@@ -197,6 +210,14 @@ impl Reader {
         } else if is(path, ASSIGNMENT) {
             if let Some(a) = self.assignment.take() {
                 self.keep_assignment(a);
+            }
+        } else if is(path, ASSIGNMENT_BASELINE) {
+            if let Some(a) = self.assignment.as_mut() {
+                a.baselines.close();
+            }
+        } else if let Some(name) = child(path, ASSIGNMENT_BASELINE) {
+            if let Some(b) = self.assignment.as_mut().and_then(|a| a.baselines.current()) {
+                b.read(name, text);
             }
         } else if let Some(name) = child(path, ASSIGNMENT)
             && let Some(a) = self.assignment.as_mut()
@@ -277,9 +298,10 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "FixedMaterial" => a.fixed_material = Some(truthy(text)),
         "OvertimeWork" => a.overtime |= nonzero_work(),
         "Delay" | "LevelingDelay" => a.delay |= nonzero(),
-        "ActualWork" | "ActualOvertimeWork" => a.progress |= nonzero_work(),
-        "ActualCost" | "ActualOvertimeCost" | "PercentWorkComplete" => a.progress |= nonzero(),
-        "ActualStart" | "ActualFinish" => a.progress |= !text.trim().is_empty(),
+        "ActualOvertimeWork" => a.overtime |= nonzero_work(),
+        "ActualOvertimeCost" => a.overtime |= nonzero(),
+        "ActualWork" => a.actual_work = kept(text),
+        "ActualCost" => a.actual_cost = kept(text),
         _ => {}
     }
 }
@@ -402,7 +424,7 @@ enum AsgNote {
     VariableMaterial,
     Overtime,
     Delay,
-    Progress,
+    Baseline,
     Timephased,
 }
 
@@ -424,7 +446,7 @@ impl AsgNote {
         AsgNote::VariableMaterial,
         AsgNote::Overtime,
         AsgNote::Delay,
-        AsgNote::Progress,
+        AsgNote::Baseline,
         AsgNote::Timephased,
     ];
 
@@ -464,8 +486,12 @@ impl AsgNote {
             ),
             AsgNote::Overtime => (Dropped, "Overtime work", "ProjectCraft doesn't schedule overtime yet; all the work is regular work"),
             AsgNote::Delay => (Dropped, "Assignment delay", "each assignment starts with its task in ProjectCraft"),
-            AsgNote::Progress => (Dropped, "Assignment progress", "tracking comes in a later version"),
-            AsgNote::Timephased => (Dropped, "Assignment timephased data", "ProjectCraft works out each day's work itself"),
+            AsgNote::Baseline => (
+                Dropped,
+                "Assignment baselines",
+                "a baseline numbered outside 0 to 10 or repeated, an interim plan, one without a start and finish that can be read in order (dropped), timephased values (dropped), or an amount out of range (brought within it)",
+            ),
+            AsgNote::Timephased => (Dropped, "Assignment timephased data", "ProjectCraft works out each day's work, actual and remaining, itself"),
         };
         (outcome, feature.to_owned(), why)
     }
@@ -549,7 +575,12 @@ fn names(file: &[FileResource], ids: &[ResourceId]) -> Vec<(String, bool)> {
 /// Builds the project's resources and assignments from what was read, with their report lines.
 /// `task_uids` is each task's Unique ID in the file, by row; `calendars` the resource calendars
 /// the resources name, built; amounts are in the project's currency.
-pub(super) fn apply(p: &mut Project, reader: Reader, task_uids: &[Option<i64>], calendars: &BTreeMap<i64, BuiltCalendar>) -> Vec<ReportLine> {
+pub(super) fn apply(
+    p: &mut Project,
+    reader: Reader,
+    task_uids: &[Option<i64>],
+    calendars: &BTreeMap<i64, BuiltCalendar>,
+) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
     let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, .. } = reader;
     let digits = p.currency.digits;
@@ -699,14 +730,15 @@ pub(super) fn apply(p: &mut Project, reader: Reader, task_uids: &[Option<i64>], 
     }
     p.next_resource_id = ids.iter().map(|r| r.0).max().unwrap_or(0).saturating_add(1);
     p.resources = out;
-    lines.extend(assign(p, assignments, assignment_overflow, task_uids, &by_uid, &ids));
+    let (assign_lines, actuals) = assign(p, assignments, assignment_overflow, task_uids, &by_uid, &ids);
+    lines.extend(assign_lines);
     if let Err(e) = p.check_resources() {
         // Only a bug could get here: everything above is within the model's checks.
         p.resources.clear();
         p.assignments.clear();
         lines.push(line(Outcome::Dropped, "Resources", "All resources", &format!("they couldn't be imported: {e}")));
     }
-    lines
+    (lines, actuals)
 }
 
 /// Notes about a resource's rate tables: B to E with any amount, and table A changing over time.
@@ -740,8 +772,9 @@ fn assign(
     task_uids: &[Option<i64>],
     by_uid: &HashMap<i64, usize>,
     ids: &[ResourceId],
-) -> Vec<ReportLine> {
+) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
+    let mut actuals = Vec::new();
     let mut task_row: HashMap<i64, usize> = HashMap::new();
     for (row, uid) in task_uids.iter().enumerate() {
         if let Some(u) = uid {
@@ -871,14 +904,17 @@ fn assign(
         if a.table.is_some_and(|t| t != 0) {
             note(AsgNote::CostTable);
         }
-        for (flag, x) in
-            [(a.overtime, AsgNote::Overtime), (a.delay, AsgNote::Delay), (a.progress, AsgNote::Progress), (a.timephased, AsgNote::Timephased)]
+        let (baselines, noted) = super::tracking::assignment_baselines(&a.baselines, res.kind, p.currency.digits);
+        for (flag, x) in [(a.overtime, AsgNote::Overtime), (a.delay, AsgNote::Delay), (noted, AsgNote::Baseline), (a.timephased, AsgNote::Timephased)]
         {
             if flag {
                 note(x);
             }
         }
-        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length });
+        if a.actual_work.is_some() || a.actual_cost.is_some() {
+            actuals.push(AssignmentActuals { task: task.id, resource: rid, kind: res.kind, work: a.actual_work, cost: a.actual_cost });
+        }
+        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length, baselines });
         notes.push(n);
         labels.push((res_index, row));
     }
@@ -915,7 +951,7 @@ fn assign(
             "ProjectCraft holds a task's duration as its longest assignment's (work ÷ units, worked on the resource's calendar); worked out from the file's work and units",
         ));
     }
-    lines
+    (lines, actuals)
 }
 
 #[cfg(test)]
