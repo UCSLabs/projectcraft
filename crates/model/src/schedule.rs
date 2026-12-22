@@ -111,6 +111,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
+use crate::base_calendar::Worked;
 use crate::resource_calendar::{Counted, OnProject, ResView, Work, count_to, counts_to, moment_at, moment_from, plan_time};
 use crate::{Amounts, Constraint, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Project, ResourceId, Task, TaskId, Units, Variance};
 
@@ -882,8 +883,9 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
 /// The tasks worked on resource calendars: those with a work assignment whose resource has a
 /// calendar of its own ([`crate::ResourceCalendar`]). Each assignment of such a task is worked
 /// on its resource's calendar from the task's start, for its own duration; the task spans its
-/// earliest assignment's start to its latest's finish, as Microsoft Project schedules tasks
-/// without a task calendar (its Ignore Resource Calendar field is No by default:
+/// earliest assignment's start to its latest's finish, as Microsoft Project does. A task with a
+/// calendar of its own is worked in the time it shares with each resource, or on it alone (see
+/// [`Worked`]; its Ignore Resource Calendar field is No by default:
 /// <https://support.microsoft.com/en-us/project/ignore-resource-calendar-task-field>). A resource
 /// may work outside the project calendar's working time, so the forward and backward passes count
 /// offsets on the plan's working time ([`plan_time`]), which holds every minute any of these
@@ -932,72 +934,50 @@ struct Walk {
 /// One walk of a task on its resources' calendars: its calendar, its duration, its resource.
 type Crew = (Option<usize>, i64, Option<ResourceId>);
 
-/// The work resources with a calendar of their own that works some weekday, by Unique ID.
-fn own_calendars(p: &Project) -> HashMap<ResourceId, &crate::ResourceCalendar> {
-    p.resources
-        .iter()
-        .filter(|r| r.kind == crate::ResourceType::Work && !r.calendar.is_empty() && r.calendar.works_a_weekday(&p.calendar))
-        .map(|r| (r.id, &r.calendar))
-        .collect()
-}
-
 /// Whether an assignment is worked on its resource's calendar when it has one: it does work (one
 /// at 0% holds nothing, as for the task's duration).
 pub(crate) fn works(a: &crate::Assignment) -> bool {
     matches!(a.units, Units::Work(_)) && a.work > 0 && a.duration > 0
 }
 
-/// The calendars of their own that reach outside the project calendar's working time and that the
-/// schedule walks assignments on: each resource's once, in Unique ID order. Most plans have none,
-/// found without looking at the assignments.
-fn reaching_outside<'p>(p: &'p Project, tree: &Tree) -> Vec<&'p crate::ResourceCalendar> {
-    let mut own = own_calendars(p);
-    own.retain(|_, c| !c.within(&p.calendar));
-    if own.is_empty() {
-        return Vec::new();
-    }
-    let index: HashMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
-    let mut used: Vec<ResourceId> = p
-        .assignments
-        .iter()
-        .filter(|a| works(a) && own.contains_key(&a.resource) && index.get(&a.task).is_some_and(|&i| tree.summary(i).is_none()))
-        .map(|a| a.resource)
-        .collect::<std::collections::HashSet<_>>()
-        .into_iter()
-        .collect();
-    used.sort();
-    used.iter().filter_map(|r| own.get(r).copied()).collect()
-}
-
 impl<'a> Crews<'a> {
     /// `line` is the plan's working time; when it isn't `base` (`walk_all`), every task with
     /// duration is walked.
     /// A complete task (`done`) runs between its actual dates, so it is never walked.
-    fn of(p: &'a Project, tree: &Tree, base: &'a Counted<'a>, line: &'a Counted<'a>, walk_all: bool, done: &[bool]) -> Crews<'a> {
+    fn of(
+        p: &'a Project,
+        tree: &Tree,
+        worked: &'a Worked<'a>,
+        base: &'a Counted<'a>,
+        line: &'a Counted<'a>,
+        walk_all: bool,
+        done: &[bool],
+    ) -> Crews<'a> {
         let n = p.tasks.len();
         let mut rows: Vec<Option<Vec<Crew>>> = vec![None; n];
         let mut views = Vec::new();
-        let own = own_calendars(p);
-        if !own.is_empty() {
-            let index: HashMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
-            // Each resource's view, made the first time one of its assignments needs it.
-            let mut made: HashMap<ResourceId, Option<usize>> = HashMap::new();
+        if !worked.each().is_empty() {
+            views = worked.each().iter().map(|c| ResView::new(base, c)).collect();
+            let index: HashMap<TaskId, (usize, &crate::Task)> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, (i, t))).collect();
             for a in p.assignments.iter().filter(|a| works(a)) {
-                let Some(&i) = index.get(&a.task) else { continue };
+                let Some(&(i, t)) = index.get(&a.task) else { continue };
                 if tree.summary(i).is_some() {
                     continue;
                 }
-                let cal = *made.entry(a.resource).or_insert_with(|| {
-                    views.push(ResView::new(base, own.get(&a.resource)?));
-                    Some(views.len() - 1)
-                });
                 if let Some(row) = rows.get_mut(i) {
-                    row.get_or_insert_with(Vec::new).push((cal, a.duration.clamp(0, MAX_MINUTES), Some(a.resource)));
+                    row.get_or_insert_with(Vec::new).push((worked.index(t, Some(a.resource)), a.duration.clamp(0, MAX_MINUTES), Some(a.resource)));
                 }
             }
-            for row in &mut rows {
+            for (i, (row, t)) in rows.iter_mut().zip(&p.tasks).enumerate() {
                 if row.as_ref().is_some_and(|crew| crew.iter().all(|(c, _, _)| c.is_none())) {
                     *row = None;
+                } else if row.is_none()
+                    && tree.summary(i).is_none()
+                    && t.duration > 0
+                    && let Some(c) = worked.index(t, None)
+                {
+                    // No resource works on it: the task on its own calendar.
+                    *row = Some(vec![(Some(c), t.duration.clamp(0, MAX_MINUTES), None)]);
                 }
             }
         }
@@ -1150,8 +1130,10 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     let tree = Tree::of(p);
     let order = order_with(p, &tree)?;
     let base = Counted::new(&p.calendar);
-    // The plan's working time: the project calendar, unless a resource works outside it.
-    let plan = plan_time(&p.calendar, &reaching_outside(p, &tree));
+    let worked = Worked::of(p, |i| tree.summary(i).is_none())?;
+    // The plan's working time: the project calendar, unless a resource or a task works outside it.
+    let outside: Vec<&crate::ResourceCalendar> = worked.each().iter().map(AsRef::as_ref).filter(|c| !c.within(&p.calendar)).collect();
+    let plan = plan_time(&p.calendar, &outside);
     let plan = plan.as_ref().map(Counted::new);
     let line = plan.as_ref().unwrap_or(&base);
     let lags = Lags { r: p.start, line, project: plan.as_ref().map(|_| &base) };
@@ -1184,7 +1166,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
             _ => t.duration.clamp(0, MAX_MINUTES),
         })
         .collect();
-    let crews = Crews::of(p, &tree, &base, line, plan.is_some(), &done);
+    let crews = Crews::of(p, &tree, &worked, &base, line, plan.is_some(), &done);
     // The finish the late dates count back from: the latest of the tasks not yet complete, so a
     // complete task's finish drives nothing (all of them when every task is complete).
     let any_done = done.contains(&true);

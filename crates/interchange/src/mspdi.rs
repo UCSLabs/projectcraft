@@ -899,7 +899,7 @@ impl FileProject {
             let each = if c.exceptions.is_empty() { &c.old_exceptions } else { &c.exceptions };
             built.lines.extend(exception_days(&mut scratch, each, c.overflow, week_start, &mut steps));
             let exceptions = scratch.exceptions.keys().map(|d| (*d, scratch.times_on(*d).to_vec())).collect();
-            built.calendar = ResourceCalendar { week, exceptions };
+            built.calendar = ResourceCalendar::new(week, exceptions);
             out.insert(uid, built);
         }
         out
@@ -1248,6 +1248,8 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             actual_finish: None,
             actual_duration: 0,
             baselines: Vec::new(),
+            calendar: None,
+            ignore_resource_calendar: false,
         };
         if let Some(text) = t.priority.as_deref() {
             match int(text).map(|p| p.clamp(0, i64::from(model::MAX_PRIORITY))) {

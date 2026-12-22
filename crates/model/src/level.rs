@@ -40,7 +40,6 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::schedule::schedule_dates;
-use crate::usage::calendar_of;
 use crate::{Calendar, Constraint, Date, FULL_TIME, MAX_MINUTES, ModelError, Moment, Project, ResourceId, ResourceType, TaskId, usage};
 
 /// A new task's priority, as in Microsoft Project.
@@ -141,9 +140,8 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
     let size = u64::try_from(p.tasks.len().saturating_add(p.assignments.len())).unwrap_or(u64::MAX).max(1);
     let rounds = usize::try_from(LEVEL_BUDGET / size).unwrap_or(MAX_LEVEL_ROUNDS).clamp(1, MAX_LEVEL_ROUNDS);
     // Each work resource's calendar and Max Units: levelling changes neither.
-    let off: Vec<&str> = p.resources_on_the_project_calendar();
     let room: BTreeMap<ResourceId, (u32, Calendar)> =
-        p.resources.iter().filter(|r| r.kind == ResourceType::Work).map(|r| (r.id, (r.max_units, calendar_of(p, r, &off).into_owned()))).collect();
+        p.resources.iter().filter(|r| r.kind == ResourceType::Work).map(|r| (r.id, (r.max_units, p.calendar_of(r).into_owned()))).collect();
     let has_succs: BTreeSet<TaskId> = p.tasks.iter().flat_map(|t| t.preds.iter().map(|l| l.pred)).collect();
     let row: BTreeMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let outline = crate::Outline::of(p);

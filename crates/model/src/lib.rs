@@ -5,7 +5,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod assignment;
+mod base_calendar;
 mod baseline;
+mod calendar_rules;
 mod cost;
 mod duration;
 mod level;
@@ -31,7 +33,9 @@ pub use assignment::{
     Assignment, AssignmentWork, MAX_ASSIGNMENTS, MAX_NAMES_TEXT, MAX_QUANTITY, MAX_TASK_ASSIGNMENTS, Units, assignment_work, default_units,
     parse_assignment_units, quantity_text,
 };
+pub use base_calendar::{BaseCalendar, CalendarId, CalendarOf, MAX_CALENDARS, NewCalendar};
 pub use baseline::{AssignmentBaseline, BASELINE_SLOTS, Baseline, check_baselines};
+pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
 pub use cost::{Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, assignment_cost, div_half_even};
 pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work};
 pub use level::{DEFAULT_PRIORITY, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority, level};
@@ -269,6 +273,13 @@ pub struct Task {
     /// Its saved baselines, by slot, at most one per slot ([`Baseline`]). A file without them has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baselines: Vec<Baseline>,
+    /// A base calendar of its own, as Microsoft Project's Task Calendar field: it is worked only
+    /// in that calendar's time, and in its resources' too. A file without one has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<CalendarId>,
+    /// With a calendar of its own: its resources' calendars don't count (Ignore Resource Calendar).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ignore_resource_calendar: bool,
 }
 
 fn default_priority() -> u32 {
@@ -316,7 +327,8 @@ pub const MAX_EXCEPTIONS: usize = 100_000;
 ///
 /// Work resources have calendars of their own on top of this one ([`ResourceCalendar`]).
 ///
-/// ponytail: work weeks and task calendars come later.
+/// Named exceptions, recurring ones included, and work weeks are its [`Rules`]: the days they
+/// work out to are in `exceptions` with the single days set by hand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(into = "CalendarFile", try_from = "CalendarFile")]
 pub struct Calendar {
@@ -328,6 +340,7 @@ pub struct Calendar {
     week_times: [Vec<WorkingTime>; 7],
     /// A working exception's times when they differ from the default.
     exception_times: BTreeMap<Date, Vec<WorkingTime>>,
+    rules: Rules,
 }
 
 /// The calendar as the file holds it.
@@ -343,6 +356,11 @@ struct CalendarFile {
     /// Before exceptions: non-working days. Read, never written.
     #[serde(default, skip_serializing)]
     holidays: BTreeSet<Date>,
+    /// Named and recurring exceptions, in order; `exceptions` has only the single days.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<CalendarException>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    work_weeks: Vec<WorkWeek>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -389,6 +407,7 @@ impl TryFrom<CalendarFile> for Calendar {
                 c.exception_times.insert(e.date, times);
             }
         }
+        c.set_rules(f.rules, f.work_weeks, None)?;
         Ok(c)
     }
 }
@@ -399,13 +418,21 @@ impl From<Calendar> for CalendarFile {
         let exceptions = c
             .exceptions
             .iter()
+            .filter(|(d, _)| c.rules.source(**d).is_none())
             .map(|(&date, &working)| ExceptionFile {
                 date,
                 working,
                 times: c.exception_times.get(&date).filter(|_| working).cloned().unwrap_or_default(),
             })
             .collect();
-        CalendarFile { working: c.working, times: Some(times), exceptions, holidays: BTreeSet::new() }
+        CalendarFile {
+            working: c.working,
+            times: Some(times),
+            exceptions,
+            holidays: BTreeSet::new(),
+            rules: c.rules.exceptions().to_vec(),
+            work_weeks: c.rules.work_weeks().to_vec(),
+        }
     }
 }
 
@@ -416,11 +443,38 @@ impl Default for Calendar {
             exceptions: BTreeMap::new(),
             week_times: Default::default(),
             exception_times: BTreeMap::new(),
+            rules: Rules::default(),
         }
     }
 }
 
+impl calendar_rules::Days for Calendar {
+    fn has(&self, d: Date) -> bool {
+        self.exceptions.contains_key(&d)
+    }
+
+    fn count(&self) -> usize {
+        self.exceptions.len()
+    }
+
+    fn put(&mut self, d: Date, times: &[WorkingTime]) {
+        self.exceptions.insert(d, !times.is_empty());
+        self.exception_times.remove(&d);
+        let times = own_times(times.to_vec());
+        if !times.is_empty() {
+            self.exception_times.insert(d, times);
+        }
+    }
+
+    fn take(&mut self, d: Date) {
+        self.exceptions.remove(&d);
+        self.exception_times.remove(&d);
+    }
+}
+
 impl Calendar {
+    calendar_rules::rule_edits!();
+
     pub fn is_workday(&self, d: Date) -> bool {
         self.exceptions.get(&d).copied().unwrap_or_else(|| self.works_weekday(d))
     }
@@ -494,19 +548,21 @@ impl Calendar {
         if self.exceptions.len() >= MAX_EXCEPTIONS && !self.exceptions.contains_key(&date) {
             return Err(ModelError::Invalid(format!("a calendar holds at most {MAX_EXCEPTIONS} exceptions")));
         }
-        self.exceptions.insert(date, !times.is_empty());
-        self.exception_times.remove(&date);
-        let times = own_times(times);
-        if !times.is_empty() {
-            self.exception_times.insert(date, times);
-        }
+        calendar_rules::Days::put(self, date, &times);
+        self.rules.release(date);
         Ok(())
     }
 
-    /// Removes the exception on `date`; the day goes back to its weekday.
+    /// Removes the single-day exception on `date`; the day goes back to what its rules or its
+    /// weekday say. Refused on a day a rule decides.
     pub fn remove_exception(&mut self, date: Date) -> Result<(), ModelError> {
+        self.rules.refuse_removing(date)?;
         self.exception_times.remove(&date);
-        self.exceptions.remove(&date).map(|_| ()).ok_or_else(|| ModelError::Invalid(format!("there is no exception on {date}")))
+        self.exceptions.remove(&date).map(|_| ()).ok_or_else(|| ModelError::Invalid(format!("there is no exception on {date}")))?;
+        let mut rules = std::mem::take(&mut self.rules);
+        let done = rules.restore(self, date);
+        self.rules = rules;
+        done
     }
 
     /// Working minutes on `d`: none on a day off.
@@ -573,6 +629,15 @@ pub struct Project {
     pub start: Date,
     #[serde(default)]
     pub calendar: Calendar,
+    /// The project calendar's name.
+    #[serde(default = "base_calendar::standard_name", skip_serializing_if = "base_calendar::is_standard_name")]
+    pub calendar_name: String,
+    /// The project calendar's Unique ID among the base calendars.
+    #[serde(default = "base_calendar::first_calendar", skip_serializing_if = "base_calendar::is_first_calendar")]
+    pub calendar_id: CalendarId,
+    /// The other base calendars. A file without them has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calendars: Vec<BaseCalendar>,
     #[serde(default)]
     pub tasks: Vec<Task>,
     #[serde(default)]
@@ -616,6 +681,9 @@ impl Project {
             name: name.into(),
             start,
             calendar: Calendar::default(),
+            calendar_name: base_calendar::standard_name(),
+            calendar_id: base_calendar::first_calendar(),
+            calendars: Vec::new(),
             tasks: Vec::new(),
             next_id: 1,
             resources: Vec::new(),

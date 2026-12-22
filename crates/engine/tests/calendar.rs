@@ -99,3 +99,37 @@ fn working_weekdays_move_dates_and_a_week_with_none_is_refused() {
     assert_eq!(s.project, before);
     assert!(s.schedule.is_ok());
 }
+
+#[test]
+fn a_named_exception_covers_its_days_and_is_changed_and_removed_as_one() {
+    let mut s = Session::new(Project::new("t", date("2026-01-05")));
+    run(&mut s, "task.add", json!({"name": "A", "duration": 5}));
+    let finish = |s: &Session| s.schedule.as_ref().unwrap().finish;
+    run(&mut s, "calendar.addException", json!({"date": "2026-01-06", "finish": "2026-01-07", "name": "Stocktake"}));
+    assert_eq!(finish(&s), date("2026-01-13"));
+    // Every Friday from the 9th, twice.
+    let fridays = json!({"date": "2026-01-05", "occurrences": 2, "name": "Short week", "recurrence": {"type": "weekly", "days": ["Fri"]}});
+    run(&mut s, "calendar.addException", fridays);
+    assert_eq!(s.project.calendar.rules().exceptions()[1].finish, date("2026-01-16"));
+    assert_eq!(finish(&s), date("2026-01-14"));
+    run(&mut s, "calendar.addException", json!({"date": "2026-01-06", "name": "Stocktake", "index": 1}));
+    assert_eq!(finish(&s), date("2026-01-13"));
+    run(&mut s, "calendar.removeException", json!({"index": 2}));
+    run(&mut s, "calendar.removeException", json!({"index": 1}));
+    assert_eq!(finish(&s), date("2026-01-09"));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(finish(&s), date("2026-01-12"));
+}
+
+#[test]
+fn tasks_and_resources_use_other_base_calendars() {
+    let mut s = Session::new(Project::new("t", date("2026-01-05")));
+    run(&mut s, "task.add", json!({"name": "Cure", "duration": 3}));
+    run(&mut s, "calendar.add", json!({"name": "Round the clock", "preset": "24 Hours"}));
+    run(&mut s, "task.setCalendar", json!({"id": 1, "calendar": 2}));
+    assert_eq!(s.schedule.as_ref().unwrap().finish, date("2026-01-05"), "24 hours on one day");
+    assert!(s.run("calendar.delete", &json!({"calendar": 2})).is_err(), "in use");
+    run(&mut s, "task.setCalendar", json!({"id": 1}));
+    run(&mut s, "calendar.delete", json!({"calendar": 2}));
+    assert_eq!(s.schedule.as_ref().unwrap().finish, date("2026-01-07"));
+}

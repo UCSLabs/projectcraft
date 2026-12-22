@@ -280,21 +280,17 @@ impl Project {
     }
 
     /// Working minutes of task `id` from `a` to `b` on the calendars the scheduler works it on:
-    /// each work assignment's resource calendar, else the project calendar. With several, the
+    /// each work assignment's, else the task's own ([`Project::working_time_for`]). With several, the
     /// fewest: the duration whose last assignment finishes at `b`.
     fn working_time_of(&self, id: TaskId, a: Moment, b: Moment) -> Result<i64, ModelError> {
         let span = |c: &crate::Calendar| count_to(c, self.start, b).saturating_sub(count_to(c, self.start, a)).max(0);
         let mut fewest: Option<i64> = None;
+        let t = self.task(id)?;
         for x in self.assignments.iter().filter(|x| x.task == id && crate::schedule::works(x)) {
-            // A resource left with no working weekday is worked on the project calendar.
-            let n = if self.resource(x.resource)?.calendar.works_a_weekday(&self.calendar) {
-                span(&self.resource_calendar(x.resource)?)
-            } else {
-                span(&self.calendar)
-            };
+            let n = span(&self.working_time_for(t, Some(self.resource(x.resource)?)));
             fewest = Some(fewest.map_or(n, |f| f.min(n)));
         }
-        Ok(fewest.unwrap_or_else(|| span(&self.calendar)))
+        Ok(fewest.unwrap_or_else(|| span(&self.working_time_for(t, None))))
     }
 
     /// The task's dates as the plan schedules now.

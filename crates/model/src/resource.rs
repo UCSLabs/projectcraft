@@ -159,6 +159,9 @@ pub struct Resource {
     /// leave). A file without one follows the project calendar.
     #[serde(default, skip_serializing_if = "ResourceCalendar::is_empty")]
     pub calendar: ResourceCalendar,
+    /// Work resources: the base calendar its own is based on; none for the project calendar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<crate::CalendarId>,
 }
 
 fn full_time() -> u32 {
@@ -221,6 +224,7 @@ impl Resource {
             cost_per_use: 0,
             accrue_at: AccrueAt::default(),
             calendar: ResourceCalendar::default(),
+            base: None,
         }
     }
 

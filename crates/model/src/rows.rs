@@ -127,6 +127,8 @@ impl Project {
             actual_finish: None,
             actual_duration: 0,
             baselines: Vec::new(),
+            calendar: None,
+            ignore_resource_calendar: false,
         })
     }
 

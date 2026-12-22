@@ -83,7 +83,7 @@ fn the_status_date_survives_a_save_and_open() {
     s.run("project.setStatusDate", &json!({"date": "2026-01-07"})).unwrap();
     let text = s.save_json().unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!((v["format_version"].clone(), v["status_date"].clone()), (json!(3), json!("2026-01-07")));
+    assert_eq!((v["format_version"].clone(), v["status_date"].clone()), (json!(4), json!("2026-01-07")));
     let opened = Session::load_json(&text).unwrap();
     assert_eq!(opened.project, s.project);
 }

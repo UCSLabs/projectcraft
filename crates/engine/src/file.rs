@@ -22,7 +22,10 @@ use crate::{CmdError, Session};
 /// The extension of a ProjectCraft project file.
 pub(crate) const EXTENSION: &str = "projectcraft";
 /// The version this build writes and the newest it reads.
-pub const FORMAT_VERSION: u64 = 3;
+pub const FORMAT_VERSION: u64 = 4;
+/// Most days the named exceptions and work weeks of all a file's calendars cover together, so a
+/// small hostile file can't fill memory.
+const MAX_RULE_DAYS: u64 = 2_000_000;
 /// Largest file read, so a hostile file can't exhaust memory. ponytail: about 1,000 bytes a task at `MAX_TASKS`.
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -51,6 +54,7 @@ impl Session {
             )));
         }
         migrate(&mut v, version)?;
+        check_rule_days(&v)?;
         let mut p: Project = serde_json::from_value(v).map_err(|e| bad(e.to_string()))?;
         validate(&mut p)?;
         Ok(Session::new(p))
@@ -82,6 +86,28 @@ impl Session {
     }
 }
 
+/// Refuses calendars whose exceptions and work weeks cover more days together than
+/// [`MAX_RULE_DAYS`], before any is worked out. One that can't be read is left for loading to refuse.
+fn check_rule_days(v: &Value) -> Result<(), CmdError> {
+    let each = |key: &str| v.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(|x| x.get("calendar"));
+    let days: u64 = v
+        .get("calendar")
+        .into_iter()
+        .chain(each("calendars"))
+        .chain(each("resources"))
+        .flat_map(|c| {
+            let of = |key: &str| c.get(key).and_then(Value::as_array).into_iter().flatten().cloned();
+            let rules = of("rules").filter_map(|r| serde_json::from_value::<model::CalendarException>(r).ok()).map(|r| r.most_days());
+            let weeks = of("work_weeks").filter_map(|w| serde_json::from_value::<model::WorkWeek>(w).ok()).map(|w| w.most_days());
+            rules.chain(weeks).collect::<Vec<_>>()
+        })
+        .fold(0, u64::saturating_add);
+    if days > MAX_RULE_DAYS {
+        return Err(CmdError::Io(format!("not a valid ProjectCraft project: its calendars' exceptions cover more than {MAX_RULE_DAYS} days")));
+    }
+    Ok(())
+}
+
 /// Brings a file of an older `version` up to [`FORMAT_VERSION`], one step at a time.
 /// Migration code stays forever for every released version.
 ///
@@ -99,6 +125,7 @@ fn migrate(v: &mut Value, version: u64) -> Result<(), CmdError> {
         days_to_minutes(v)?;
     }
     // 2 → 3: same fields; a version-2 file has no tracking data, so it reads with no status date.
+    // 3 → 4: same fields; a version-3 file has one base calendar and no named exceptions or work weeks.
     Ok(())
 }
 
@@ -144,6 +171,7 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
     if p.calendar.exceptions.len() > model::MAX_EXCEPTIONS {
         return Err(bad(format!("more than {} calendar exceptions", model::MAX_EXCEPTIONS)));
     }
+    p.check_calendars().map_err(|e| bad(e.to_string()))?;
     let mut ids = HashSet::with_capacity(p.tasks.len());
     for t in &p.tasks {
         if t.id.0 == 0 || !ids.insert(t.id) {
@@ -415,6 +443,8 @@ mod tests {
                 actual_finish: None,
                 actual_duration: 0,
                 baselines: vec![],
+                calendar: None,
+                ignore_resource_calendar: false,
             },
             // A subtask of task 2, which is a summary storing its rolled-up duration.
             Task {
@@ -454,6 +484,8 @@ mod tests {
                         cost: 0,
                     },
                 ],
+                calendar: Some(model::CalendarId(4)),
+                ignore_resource_calendar: true,
             },
             Task {
                 id: TaskId(5),
@@ -474,9 +506,13 @@ mod tests {
                 actual_finish: None,
                 actual_duration: 0,
                 baselines: vec![],
+                calendar: None,
+                ignore_resource_calendar: false,
             },
         ];
         p.next_id = 9;
+        p.calendar_name = "Site hours".into();
+        p.calendars = vec![model::BaseCalendar { id: model::CalendarId(4), name: "Crane".into(), calendar: model::Calendar::default() }];
         p.resources = vec![
             Resource {
                 id: ResourceId(3),
@@ -490,10 +526,11 @@ mod tests {
                 overtime_rate: 6_000,
                 cost_per_use: 1_000,
                 accrue_at: AccrueAt::Start,
-                calendar: model::ResourceCalendar {
-                    week: [None, None, None, None, Some(vec![]), None, None],
-                    exceptions: [(Date::from_ymd(2026, 3, 10).unwrap(), vec![])].into(),
-                },
+                calendar: model::ResourceCalendar::new(
+                    [None, None, None, None, Some(vec![]), None, None],
+                    [(Date::from_ymd(2026, 3, 10).unwrap(), vec![])].into(),
+                ),
+                base: Some(model::CalendarId(4)),
             },
             Resource {
                 material_label: "tons".into(),
@@ -549,8 +586,8 @@ mod tests {
     /// status date and saves as version 3; a project without a status date writes none; a
     /// version-3 file reads its status date back; a bad one is refused.
     #[test]
-    fn a_version_2_file_opens_unchanged_and_saves_as_version_3() {
-        assert_eq!(FORMAT_VERSION, 3);
+    fn a_version_2_file_opens_unchanged_and_saves_as_the_newest() {
+        assert_eq!(FORMAT_VERSION, 4);
         let v2 = json!({"name": "Old", "start": "2026-01-05", "format_version": 2,
             "tasks": [{"id": 1, "name": "A", "duration": 960}, {"id": 2, "name": "B", "duration": 480, "preds": [{"pred": 1, "kind": "FS", "lag": 480}]}],
             "next_id": 3});
@@ -565,7 +602,7 @@ mod tests {
         assert_eq!((sch.tasks[&TaskId(2)].start, sch.tasks[&TaskId(2)].finish), (d("2026-01-08"), d("2026-01-08")));
         let text = s.save_json().unwrap();
         let saved = serde_json::from_str::<Value>(&text).unwrap();
-        assert_eq!(saved["format_version"], json!(3));
+        assert_eq!(saved["format_version"], json!(4));
         assert!(saved.get("status_date").is_none(), "no status date, none written");
         assert_eq!(Session::load_json(&text).unwrap().project, s.project);
 
@@ -1050,5 +1087,28 @@ mod tests {
             let at = text.char_indices().map(|(i, _)| i).nth(cut).unwrap_or(text.len());
             let _ = Session::load_json(&format!("{}{junk}{}", &text[..at], &text[at..]));
         }
+    }
+
+    #[test]
+    fn a_small_file_whose_calendars_cover_too_many_days_is_refused() {
+        let mut p = Project::new("x", Date::EPOCH);
+        let (start, finish) = model::rule_dates();
+        p.calendar
+            .add_rule(model::CalendarException {
+                name: "Always".into(),
+                start,
+                finish,
+                occurrences: None,
+                recurrence: Default::default(),
+                times: vec![],
+            })
+            .unwrap();
+        let text = Session::new(p.clone()).save_json().unwrap();
+        assert_eq!(Session::load_json(&text).unwrap().project, p, "one is fine");
+        let mut v = serde_json::from_str::<Value>(&text).unwrap();
+        let rule = v["calendar"]["rules"][0].clone();
+        v["resources"] = (1..=100).map(|i| json!({"id": i, "name": format!("R{i}"), "calendar": {"rules": [rule]}})).collect();
+        let e = Session::load_json(&v.to_string()).err().unwrap().to_string();
+        assert!(e.contains("cover more than"), "{e}");
     }
 }

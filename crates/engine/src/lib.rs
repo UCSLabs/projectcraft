@@ -8,6 +8,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
+mod calendars;
 mod export;
 mod file;
 mod import;
@@ -24,7 +25,7 @@ pub use projectcraft_time as time;
 pub use export::check_export_path;
 pub use file::{FORMAT_VERSION, TempSweep, create_private_dir_all, sweep_stale_temps, write_private};
 
-use model::{Date, ModelError, Project, ResourceField, ResourceId, Schedule, TaskId, Usage};
+use model::{CalendarOf, Date, ModelError, Project, ResourceField, ResourceId, Schedule, TaskId, Usage};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CmdError {
@@ -376,6 +377,10 @@ fn check_value(k: &str, p: &Value, v: &Value) -> Result<(), CmdError> {
 
 fn str_param<'a>(v: &'a Value, k: &str) -> Result<&'a str, CmdError> {
     v.get(k).and_then(Value::as_str).ok_or_else(|| CmdError::Params(format!("`{k}` (text) is required")))
+}
+
+fn opt_str_param<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
 }
 
 fn int_param(v: &Value, k: &str) -> Result<i64, CmdError> {
@@ -1192,15 +1197,16 @@ const COMMANDS: &[CommandSpec] = &[
                         "description": "the weekdays worked, e.g. [\"Mon\", \"Tue\", \"Wed\", \"Thu\", \"Fri\"]; at least one (a week with none is refused)",
                     },
                     "resource": calendar_resource(),
+                    "calendar": calendars::calendar_id(" to change; absent, the project calendar"),
                 }),
                 &["weekdays"],
             )
         },
         run: |p, v| {
-            match opt_resource_param(v, "resource")? {
-                Some(r) => p.set_resource_working(r, weekdays_param(v)?)?,
-                None => {
-                    p.calendar.set_working(weekdays_param(v)?)?;
+            match calendars::target(p, v)? {
+                CalendarOf::Resource(r) => p.set_resource_working(r, weekdays_param(v)?)?,
+                CalendarOf::Base(c) => {
+                    p.base_calendar_mut(c)?.set_working(weekdays_param(v)?)?;
                     p.check_resource_weeks()?;
                 }
             }
@@ -1217,7 +1223,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "weekday": {"type": "string", "enum": WEEKDAYS},
                     "times": times("the weekday's working times, e.g. [\"8:00-12:00\", \"13:00-17:00\"]; none makes it non-working (a week with no working day is refused). Required unless `fromProject`"),
                     "resource": calendar_resource(),
-                    "fromProject": {"type": "boolean", "description": "with `resource` and without `times`: the weekday follows the project calendar's working times again"},
+                    "calendar": calendars::calendar_id(" to change; absent, the project calendar"),
+                    "fromProject": {"type": "boolean", "description": "with `resource` and without `times`: the weekday follows its base calendar's working times again"},
                 }),
                 &["weekday"],
             )
@@ -1229,13 +1236,13 @@ const COMMANDS: &[CommandSpec] = &[
                 .position(|w| *w == day)
                 .ok_or_else(|| CmdError::Params(format!("`weekday` must be one of {}", WEEKDAYS.join(", "))))?;
             let from_project = v.get("fromProject").and_then(Value::as_bool).unwrap_or(false);
-            match (opt_resource_param(v, "resource")?, from_project, v.get("times").is_some()) {
+            match (calendars::target(p, v)?, from_project, v.get("times").is_some()) {
                 (_, true, true) => return Err(CmdError::Params("give `times` or `fromProject`, not both".into())),
-                (Some(r), true, false) => p.set_resource_weekday_times(r, i, None)?,
-                (None, true, false) => return Err(CmdError::Params("`fromProject` is for a resource's calendar".into())),
-                (Some(r), false, _) => p.set_resource_weekday_times(r, i, Some(times_param(v)?))?,
-                (None, false, _) => {
-                    p.calendar.set_weekday_times(i, times_param(v)?)?;
+                (CalendarOf::Resource(r), true, false) => p.set_resource_weekday_times(r, i, None)?,
+                (CalendarOf::Base(_), true, false) => return Err(CmdError::Params("`fromProject` is for a resource's calendar".into())),
+                (CalendarOf::Resource(r), false, _) => p.set_resource_weekday_times(r, i, Some(times_param(v)?))?,
+                (CalendarOf::Base(c), false, _) => {
+                    p.base_calendar_mut(c)?.set_weekday_times(i, times_param(v)?)?;
                     p.check_resource_weeks()?;
                 }
             }
@@ -1246,17 +1253,7 @@ const COMMANDS: &[CommandSpec] = &[
         id: "calendar.addException",
         label: "Add Exception",
         effect: Effect::Edit,
-        schema: || {
-            object(
-                json!({
-                    "date": date(),
-                    "working": {"type": "boolean", "description": "true makes the day worked (an overtime Saturday); false makes it non-working (a holiday); absent, the day is worked if it has times"},
-                    "times": times("a working day's times, e.g. [\"9:00-13:00\"]; absent, the default 8:00-12:00 and 13:00-17:00"),
-                    "resource": calendar_resource(),
-                }),
-                &["date"],
-            )
-        },
+        schema: || calendars::exception_schema(calendar_resource()),
         run: |p, v| {
             let date = date_param(v, "date")?;
             let times = if v.get("times").is_some() { Some(times_param(v)?) } else { None };
@@ -1268,9 +1265,11 @@ const COMMANDS: &[CommandSpec] = &[
                 (true, None) => model::DEFAULT_WORKING_TIMES.to_vec(),
                 (false, _) => Vec::new(),
             };
-            match opt_resource_param(v, "resource")? {
-                Some(r) => p.set_resource_exception(r, date, times)?,
-                None => p.calendar.set_exception(date, times)?,
+            let on = calendars::target(p, v)?;
+            match (calendars::rule_param(v, times.clone())?, on) {
+                (Some(e), _) => p.put_exception(on, calendars::index_param(v)?, e)?,
+                (None, CalendarOf::Resource(r)) => p.set_resource_exception(r, date, times)?,
+                (None, CalendarOf::Base(c)) => p.base_calendar_mut(c)?.set_exception(date, times)?,
             }
             Ok(())
         },
@@ -1279,14 +1278,124 @@ const COMMANDS: &[CommandSpec] = &[
         id: "calendar.removeException",
         label: "Remove Exception",
         effect: Effect::Edit,
-        schema: || object(json!({"date": date(), "resource": calendar_resource()}), &["date"]),
+        schema: || {
+            object(
+                json!({
+                    "date": {"type": "string", "format": "date", "description": "YYYY-MM-DD: a single day's exception; give this or `index`"},
+                    "index": {"type": "integer", "minimum": 1, "maximum": model::MAX_RULES, "description": "the position of a named exception, 1 first"},
+                    "resource": calendar_resource(),
+                    "calendar": calendars::calendar_id(" to change; absent, the project calendar"),
+                }),
+                &[],
+            )
+        },
         run: |p, v| {
-            match opt_resource_param(v, "resource")? {
-                Some(r) => p.remove_resource_exception(r, date_param(v, "date")?)?,
-                None => p.calendar.remove_exception(date_param(v, "date")?)?,
+            let on = calendars::target(p, v)?;
+            match (calendars::index_param(v)?, v.get("date"), on) {
+                (Some(_), Some(_), _) => return Err(CmdError::Params("give `date` or `index`, not both".into())),
+                (Some(i), None, _) => p.remove_named_exception(on, i)?,
+                (None, _, CalendarOf::Resource(r)) => p.remove_resource_exception(r, date_param(v, "date")?)?,
+                (None, _, CalendarOf::Base(c)) => p.base_calendar_mut(c)?.remove_exception(date_param(v, "date")?)?,
             }
             Ok(())
         },
+    },
+    CommandSpec {
+        id: "calendar.setWorkWeeks",
+        label: "Work Weeks",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "weeks": calendars::work_weeks(),
+                    "resource": calendar_resource(),
+                    "calendar": calendars::calendar_id(" to change; absent, the project calendar"),
+                }),
+                &["weeks"],
+            )
+        },
+        run: |p, v| Ok(p.set_work_weeks(calendars::target(p, v)?, calendars::work_weeks_param(v)?)?),
+    },
+    CommandSpec {
+        id: "calendar.add",
+        label: "New Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "unique (any case)"},
+                    "preset": {"type": "string", "enum": ["Standard", "24 Hours", "Night Shift"], "description": "what it starts as: Standard (the default) is Monday to Friday, 8:00-12:00 and 13:00-17:00"},
+                    "copyOf": calendars::calendar_id(" to copy instead: its working week and work weeks, not its exceptions"),
+                }),
+                &["name"],
+            )
+        },
+        run: |p, v| {
+            let new = match (opt_str_param(v, "preset"), calendars::opt_calendar_param(v, "copyOf")?) {
+                (Some(_), Some(_)) => return Err(CmdError::Params("give `preset` or `copyOf`, not both".into())),
+                (_, Some(id)) => model::NewCalendar::CopyOf(id),
+                (Some("24 Hours"), _) => model::NewCalendar::AllHours,
+                (Some("Night Shift"), _) => model::NewCalendar::NightShift,
+                _ => model::NewCalendar::Standard,
+            };
+            p.add_calendar(str_param(v, "name")?, new)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "calendar.rename",
+        label: "Rename Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            let name = json!({"type": "string", "description": "unique (any case)"});
+            object(json!({"calendar": calendars::calendar_id(""), "name": name}), &["calendar", "name"])
+        },
+        run: |p, v| Ok(p.rename_calendar(calendars::calendar_param(v, "calendar")?, str_param(v, "name")?)?),
+    },
+    CommandSpec {
+        id: "calendar.delete",
+        label: "Delete Calendar",
+        effect: Effect::Destructive,
+        schema: || object(json!({"calendar": calendars::calendar_id(": not the project calendar, nor one a task or resource uses")}), &["calendar"]),
+        run: |p, v| Ok(p.delete_calendar(calendars::calendar_param(v, "calendar")?)?),
+    },
+    CommandSpec {
+        id: "calendar.setProject",
+        label: "Project Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            let what = " to make the project calendar. Resources that followed the old one stay on it";
+            object(json!({"calendar": calendars::calendar_id(what)}), &["calendar"])
+        },
+        run: |p, v| Ok(p.set_project_calendar(calendars::calendar_param(v, "calendar")?)?),
+    },
+    CommandSpec {
+        id: "task.setCalendar",
+        label: "Task Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "calendar": calendars::calendar_id(" the task is worked on; absent, none: its resources' calendars, or the project calendar"),
+                    "ignoreResourceCalendars": {"type": "boolean", "description": "with a calendar: true schedules on it alone; false (the default) only in time the task's calendar and each resource's share"},
+                }),
+                &["id"],
+            )
+        },
+        run: |p, v| {
+            let ignore = v.get("ignoreResourceCalendars").and_then(Value::as_bool).unwrap_or(false);
+            Ok(p.set_task_calendar(id_param(v)?, calendars::opt_calendar_param(v, "calendar")?, ignore)?)
+        },
+    },
+    CommandSpec {
+        id: "resource.setBaseCalendar",
+        label: "Base Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            object(json!({"id": resource_id(": a work resource"), "calendar": calendars::calendar_id(" its own is based on")}), &["id", "calendar"])
+        },
+        run: |p, v| Ok(p.set_resource_base(resource_param(v)?, calendars::calendar_param(v, "calendar")?)?),
     },
     CommandSpec {
         id: "resource.add",
@@ -1672,7 +1781,7 @@ mod tests {
     fn commands_take_unique_ids_that_survive_deletes_and_save() {
         for c in commands() {
             for (k, p) in (c.schema)()["properties"].as_object().unwrap() {
-                if ["id", "ids", "text", "before", "to", "task", "resource"].contains(&k.as_str()) {
+                if ["id", "ids", "text", "before", "to", "task", "resource", "calendar"].contains(&k.as_str()) {
                     assert!(p["description"].as_str().unwrap().contains("Unique ID"), "{}.{k}", c.id);
                 }
             }
@@ -2031,6 +2140,7 @@ mod tests {
             "task.outdent" => vec![json!({"ids": [3]})],
             "task.setFixedCost" => vec![json!({"id": 1, "amount": 2500})],
             "task.setConstraint" => vec![json!({"id": 4, "type": "ALAP"}), json!({"id": 5, "type": "SNET", "date": "2026-11-09"})],
+            "calendar.setWorking" => vec![json!({"weekdays": ["Mon"], "resource": 1}), json!({"weekdays": ["Mon", "Sat"], "calendar": 2})],
             "calendar.setWorkingTimes" => vec![
                 json!({"weekday": "Tue", "times": ["9:00-12:00", "13:00-16:00"]}),
                 json!({"weekday": "Fri", "times": [], "resource": 2}),
@@ -2040,8 +2150,21 @@ mod tests {
                 json!({"date": "2026-11-07", "working": true, "times": ["9:00-13:00"]}),
                 json!({"date": "2026-11-10", "resource": 2}),
                 json!({"date": "2026-11-14", "working": true, "times": ["9:00-13:00"], "resource": 1}),
+                json!({"date": "2026-12-24", "finish": "2027-01-01", "name": "Shutdown", "calendar": 2}),
+                json!({"date": "2026-11-02", "occurrences": 6, "recurrence": {"type": "weekly", "every": 2, "days": ["Tue", "Fri"]}, "resource": 2}),
+                json!({"date": "2026-11-02", "finish": "2028-12-31", "index": 1, "recurrence": {"type": "yearly", "month": 5, "nth": "first", "item": "Mon"}}),
             ],
-            "calendar.removeException" => vec![json!({"date": "2026-11-05"}), json!({"date": "2026-11-04", "resource": 1})],
+            "calendar.removeException" => vec![json!({"date": "2026-11-05"}), json!({"date": "2026-11-04", "resource": 1}), json!({"index": 1})],
+            "calendar.setWorkWeeks" => vec![
+                json!({"weeks": [{"name": "Summer", "start": "2026-07-01", "finish": "2026-08-31", "days": {"Mon": ["7:00-13:00"], "Fri": []}}]}),
+                json!({"weeks": [{"start": "2026-11-09", "finish": "2026-11-15", "days": {"Mon": []}}], "resource": 1}),
+            ],
+            "calendar.add" => vec![json!({"name": "Nights", "preset": "Night Shift"}), json!({"name": "Copy", "copyOf": 1})],
+            "calendar.rename" => vec![json!({"calendar": 1, "name": "Office"}), json!({"calendar": 3, "name": "Vans"})],
+            "calendar.delete" => vec![json!({"calendar": 3})],
+            "calendar.setProject" => vec![json!({"calendar": 2})],
+            "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],
+            "resource.setBaseCalendar" => vec![json!({"id": 2, "calendar": 2})],
             "resource.set" => vec![
                 json!({"id": 1, "type": "Work", "initials": "PS", "group": "Ops", "maxUnits": 50, "standardRate": 5000, "overtimeRate": 7000, "costPerUse": 100, "accrueAt": "Start"}),
                 json!({"id": 4, "type": "Material", "materialLabel": "crates", "standardRate": 300, "costPerUse": 0, "accrueAt": "End"}),
@@ -2082,6 +2205,9 @@ mod tests {
             ("task.indent", json!({"ids": [3]})),
             ("calendar.addException", json!({"date": "2026-11-05"})),
             ("calendar.addException", json!({"date": "2026-11-04", "resource": 1})),
+            ("calendar.addException", json!({"date": "2026-12-25", "name": "Christmas"})),
+            ("calendar.add", json!({"name": "All hours", "preset": "24 Hours"})),
+            ("calendar.add", json!({"name": "Spare"})),
             ("calendar.setWorkingTimes", json!({"weekday": "Mon", "times": ["8:00-12:00"], "resource": 1})),
             ("task.setLevelingDelay", json!({"id": 4, "delay": "4h"})),
             ("baseline.set", json!({"slot": 0})),
