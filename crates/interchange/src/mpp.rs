@@ -16,6 +16,7 @@
 
 mod bin;
 mod container;
+mod layout;
 mod write;
 mod xml_out;
 

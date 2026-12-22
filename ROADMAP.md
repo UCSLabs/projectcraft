@@ -220,6 +220,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | M8: the project summary task (`view.setProjectSummary`), Move Project (`project.move`: constraint and manual dates go with the plan, deadlines if asked, actual dates and baselines stay), Mark on Track for the selected tasks, and the option New tasks have estimated durations |
 | 2026-12-22 | M9: resource details (Resource ▸ Resource Information…, `resource.set`): email, code, booking type, generic, budget and inactive marks, notes and a hyperlink, kept in Microsoft Project XML and read from `.mpp` files; an inactive resource can't be given new work |
 | 2026-12-22 | M9: cost rate tables A to E (`resource.setRates`, Resource Information's Costs tab) and the table each assignment is costed with (`assignment.setRateTable`, Assign Resources): rates change on a date, work costs its day's rate; kept in Microsoft Project XML and read from `.mpp` files |
+| 2026-12-22 | M6: `.mpp` export writes what Project looks for to open a file: each table's counts and field lists, empty view tables, the document type and summary information. Still experimental: trial files built this way open in Project; the export itself is being tested |
 
 ## Revision history
 | Date | Change | Summary |
@@ -295,3 +296,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | minor | M8: project summary task, Move Project, Mark on Track |
 | 2026-12-22 | minor | M9: resource details |
 | 2026-12-22 | minor | M9: cost rate tables |
+| 2026-12-22 | minor | M6: field lists and document streams in `.mpp` export |

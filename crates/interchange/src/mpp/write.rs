@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::container;
+use super::{container, layout};
 use crate::mspdi::duration_ms;
 use crate::xml::{self, Visitor};
 use crate::{ExportError, ImportError};
@@ -173,11 +173,11 @@ fn clock(time: &str) -> u32 {
     (h * 600 + m * 10 + s / 6).min(14_400)
 }
 
-fn utf16(s: &str) -> Vec<u8> {
+pub(super) fn utf16(s: &str) -> Vec<u8> {
     s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
 }
 
-fn u32s(v: &[u32]) -> Vec<u8> {
+pub(super) fn u32s(v: &[u32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
@@ -265,7 +265,7 @@ impl Table {
 
 /// A property list; `true` marks a value of fixed size, whose size its entry repeats. Values pad to
 /// an even length.
-fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
     let mut b = Vec::new();
     for (key, fixed, v) in entries {
         let len = u32::try_from(v.len()).unwrap_or(0);
@@ -283,20 +283,27 @@ pub(crate) fn write(mspdi: &str) -> Result<Vec<u8>, ExportError> {
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
     let root = tree.0.pop().unwrap_or_default();
     let mut dates = Dates::default();
-    let mut out = vec![("Props14".to_string(), props(&[])), ("   114/Props".to_string(), project(&root, &mut dates))];
+    let mut out = Vec::new();
     let calendars = calendar_uids(&root);
     tasks(&root, &mut dates, &mut out);
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars).streams("TBkndRsc", &mut out);
     assignments(&root, &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
+    let mut settings = project(&root, &mut dates);
+    settings.extend(layout::entries(&out));
+    out.extend([("Props14".to_string(), props(&[])), ("   114/Props".to_string(), props(&settings))]);
+    out.extend(layout::empty_streams());
+    out.push(("\u{1}CompObj".to_string(), layout::document_type(CLASS)));
+    out.extend(layout::summary(root.text("Title").unwrap_or("")));
     if dates.outside {
         return Err(ExportError::DatesOutside);
     }
-    Ok(container::write(CLASS, out, &["   214"]))
+    Ok(container::write(CLASS, out, &[layout::MACROS]))
 }
 
-fn project(root: &Node, dates: &mut Dates) -> Vec<u8> {
+/// The project's settings.
+fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
     let calendar =
         root.list("Calendars", "Calendar").find(|c| c.text("UID") == root.text("CalendarUID")).and_then(|c| c.text("Name")).unwrap_or("Standard");
     let short = |key: u32, v: u16| (key, true, v.to_le_bytes().to_vec());
@@ -304,7 +311,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<u8> {
     let long = |key: u32, name: &str, default: i32| (key, true, root.num(name).unwrap_or(default).to_le_bytes().to_vec());
     let mut date = |key: u32, name: &str| (key, true, dates.on_day(root.text(name)).to_vec());
     let text = |key: u32, v: &str| (key, false, utf16(v));
-    props(&[
+    vec![
         date(0x0240_0002, "StartDate"),
         date(0x0240_0003, "FinishDate"),
         date(0x0240_0006, "StartDate"),
@@ -335,7 +342,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<u8> {
         text(0x0240_13BB, root.text("CurrencyCode").unwrap_or("")),
         named(0x0240_13C8, "NewTasksAreManual", 0),
         text(0x0240_03E8, "TBkndTask,TBkndRsc,TBkndAssn,TBkndCons,TBkndCal"),
-    ])
+    ]
 }
 
 /// Work, actual work and actual cost of a task's work assignments, rolled up to its summaries.
