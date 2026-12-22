@@ -114,7 +114,7 @@ impl Project {
             duration,
             duration_unit: DurationUnit::Days,
             preds: Vec::new(),
-            constraint: Constraint::Asap,
+            constraint: if self.finish.is_some() { Constraint::AsLateAsPossible } else { Constraint::Asap },
             outline_level,
             deadline: None,
             fixed_cost: 0,

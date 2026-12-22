@@ -448,6 +448,12 @@ pub(crate) struct UpdateForm {
     pub selected: bool,
 }
 
+/// The Project Information dialog's own state: which end it is scheduled from, and that date.
+pub(crate) struct ProjectDatesForm {
+    pub from_finish: bool,
+    pub date: jiff::civil::Date,
+}
+
 /// The Status Date dialog's own state: the date picked.
 pub(crate) struct StatusForm {
     pub date: jiff::civil::Date,
@@ -655,6 +661,67 @@ impl App {
 
     /// Status Date: the date progress is reported as of, picked (it starts at the status date, or
     /// today); OK runs `project.setStatusDate`, No Status Date clears it.
+    /// Opens Project Information on the project's start, or the finish it is scheduled from.
+    pub fn open_project_dates(&mut self) {
+        self.commit_editing();
+        let p = &self.session.project;
+        self.project_dates = Some(ProjectDatesForm { from_finish: p.finish.is_some(), date: to_picker(p.finish.unwrap_or(p.start)) });
+        self.status.clear();
+    }
+
+    /// Project Information: which end the project is scheduled from, and that date.
+    pub(crate) fn project_dates_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.project_dates.take() else { return };
+        let t = Tokens::get(ctx);
+        let (mut ok, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("project_dates")).show(ctx, |ui| {
+            ui.set_width(320.0);
+            ui.heading(tl!("Project Information"));
+            ui.add_space(4.0);
+            ui.label(tl!("Schedule from"));
+            let now = self.session.schedule.as_ref().map_or(self.session.project.start, |s| s.finish);
+            if ui.radio(!form.from_finish, tl!("Project start date: tasks begin as soon as possible")).clicked() && form.from_finish {
+                form = ProjectDatesForm { from_finish: false, date: to_picker(self.session.project.start) };
+            }
+            if ui.radio(form.from_finish, tl!("Project finish date: tasks begin as late as possible")).clicked() && !form.from_finish {
+                form = ProjectDatesForm { from_finish: true, date: to_picker(now) };
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let label = ui.label(if form.from_finish { tl!("Finish date") } else { tl!("Start date") });
+                let picker = egui_extras::DatePickerButton::new(&mut form.date)
+                    .id_salt("project_date_picker")
+                    .calendar_week(false)
+                    .highlight_weekends(false)
+                    .format("%Y-%m-%d");
+                ui.add(picker).labelled_by(label.id);
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            match from_picker(form.date) {
+                Some(d) => {
+                    let cmd = if form.from_finish { "project.setFinish" } else { "project.setStart" };
+                    if self.run(cmd, json!({"date": d.to_string()})) {
+                        return;
+                    }
+                }
+                None => self.status = tl!("Pick a date from year 1 to 9999.").to_owned(),
+            }
+        }
+        self.project_dates = Some(form);
+    }
+
     pub(crate) fn status_date_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.status_date.take() else { return };
         let t = Tokens::get(ctx);

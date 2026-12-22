@@ -63,7 +63,7 @@ Imports open as a new project, dates recomputed by ProjectCraft's scheduler, wit
 - [x] Acceptance (#105): parity fixtures in `crates/interchange/tests/fixtures/parity/`, each with the Start and Finish dates Microsoft Project works out written in it and a `.expected` list of the "Dates differ" lines accepted as gaps below (any other difference fails the test, and so does a listed one that stops happening); a fixture made in Microsoft Project, ProjectLibre or GanttProject with invented tasks is added by dropping it and its `.expected` in the folder, with an `ATTRIBUTION.md` row. Three hand-written from Microsoft's published schema and scheduling rules: summaries, all four link types with lags and a lead, every constraint type, a deadline, holidays and a working Saturday morning (dates all match); resources on their own calendars, assignments, each task type and costs (dates all match); and each conversion below that moves dates (five accepted differences; As Late As Possible, the sixth, matches since #122). Every import fixture also round-trips through export. `cargo xtask perf` gates importing a 2,000-task Microsoft Project XML file under 1 s (about 20 ms)
 
 Import gaps, until later work closes them (each is a line in the import report):
-- Converted, and the task's dates can differ from the file's: elapsed leveling delays become the same number of working units (`3ed` is `3d`); a constraint is held to the day, its time of day left (a start constraint starts at the day's first working minute, a finish constraint ends at its last; reported when that moves the task); a project scheduled from its finish date is scheduled from its start; contours other than flat become flat (a contoured assignment may finish sooner); a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's
+- Converted, and the task's dates can differ from the file's: elapsed leveling delays become the same number of working units (`3ed` is `3d`); a constraint is held to the day, its time of day left (a start constraint starts at the day's first working minute, a finish constraint ends at its last; reported when that moves the task); contours other than flat become flat (a contoured assignment may finish sooner); a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's
 - Converted, dates unaffected: a variable-rate material becomes a fixed quantity; an assignment on rate table B–E is costed at table A; budget resources become ordinary resources; inserted projects come in as ordinary tasks; a deadline is held to the day
 - Dropped: rate tables B–E, rates and availability that change over time, overtime work, assignment delays, fixed-cost accrual at the start or end, timephased data
 - Dropped since tracking (M3): interim plans, timephased actuals and baselines, Physical % Complete, actual overtime; actual work and cost are worked out by ProjectCraft and compared (a Converted line where the file's differ); a summary's progress comes from its subtasks; a baseline's saved date and a Milestone mark, which MSPDI has no field for, travel in a custom field of ProjectCraft's own (Text30, aliased ProjectCraft), so ProjectCraft round trips keep them
@@ -110,7 +110,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Inactive tasks: kept in the plan, counted for nothing
 - [x] Manually scheduled tasks: typed dates that links and calendars don't move, Respect Links, and an option for new tasks
 - [x] Elapsed durations and lags (`3ed`: nights and days off included) and percent lags (`+50%` of the predecessor's duration)
-- [ ] Schedule from the project finish date
+- [x] Schedule from the project finish date: tasks as late as possible, the start worked out; Project Information sets either date
 - [ ] Split tasks
 - [ ] Project summary task, Move Project, Mark on Track
 
@@ -206,6 +206,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | M8: inactive tasks (`task.setActive`, Project ▸ Inactivate, Task Information): their links drive no active task, and they add no work, cost or time; Microsoft Project XML and `.mpp` keep them both ways, a CSV export says it can't |
 | 2026-12-22 | M8: manually scheduled tasks and summaries (`task.setMode`, `task.setDates`, `task.respectLinks`, the `newTasksManual` option): the dates typed hold and successors follow them; Microsoft Project XML and `.mpp` keep them both ways, a CSV export says it can't |
 | 2026-12-22 | M8: elapsed durations and lags (`em`, `eh`, `ed`, `ew`, `emo`) count calendar time and percent lags (`%`, `e%`) follow the predecessor's duration, in the sheet, the commands, Microsoft Project XML, `.mpp` and CSV; a task that can work through the night starts with the project's working day, not at midnight |
+| 2026-12-22 | M8: a project can be scheduled from its finish date (`project.setFinish`, Project ▸ Project Information…): the start is the latest that meets it, and tasks begin as late as possible; Microsoft Project XML keeps it both ways, an `.mpp` file keeps the dates |
 
 ## Revision history
 | Date | Change | Summary |
@@ -276,3 +277,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | minor | M8: task details and inactive tasks |
 | 2026-12-22 | minor | M8: manually scheduled tasks |
 | 2026-12-22 | minor | M8: elapsed durations and lags, percent lags |
+| 2026-12-22 | minor | M8: scheduling from the finish date |

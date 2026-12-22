@@ -197,6 +197,8 @@ impl Session {
         let result = catch_unwind(AssertUnwindSafe(|| {
             edit(&mut self.project)?;
             self.project.settle_manual(&before);
+            // One that can't be scheduled keeps its start; the schedule says why.
+            let _ = self.project.settle_start();
             // Else the saved plan would be refused on opening.
             if file::rule_days(&self.project) > file::MAX_RULE_DAYS {
                 return Err(CmdError::Params(format!(
@@ -734,8 +736,20 @@ const COMMANDS: &[CommandSpec] = &[
         effect: Effect::Edit,
         schema: || object(json!({"date": date()}), &["date"]),
         run: |p, v| {
-            p.start = date_param(v, "date")?;
+            let start = date_param(v, "date")?;
+            p.schedule_from_finish(None)?;
+            p.start = start;
             Ok(())
+        },
+    },
+    CommandSpec {
+        id: "project.setFinish",
+        label: "Project Finish Date",
+        effect: Effect::Edit,
+        schema: || object(json!({"date": date()}), &["date"]),
+        run: |p, v| {
+            let finish = date_param(v, "date")?;
+            Ok(p.schedule_from_finish(Some(finish))?)
         },
     },
     CommandSpec {
@@ -2247,6 +2261,7 @@ mod tests {
                 "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal"}),
             ],
             "project.setStart" => vec![json!({"date": "2026-11-09"})],
+            "project.setFinish" => vec![json!({"date": "2026-12-18"})],
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
             "project.update" => vec![json!({}), json!({"tasks": [2, 4]})],
             "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],

@@ -172,6 +172,10 @@ pub fn generated(seed: u64) -> Session {
     // A summary's own mark isn't read or kept: it is inactive when its subtasks are.
     let outline = Outline::of(&p);
     p.tasks.iter_mut().enumerate().filter(|(row, _)| outline.is_summary(*row)).for_each(|(_, t)| t.inactive = false);
+    if rng.chance(15) {
+        let finish = start.add_days(rng.signed(40) + 60);
+        let _ = p.schedule_from_finish(finish);
+    }
     let mut people: Vec<ResourceId> = Vec::new();
     for k in 0..rng.below(6) {
         let kind = *rng.pick(&[ResourceType::Work, ResourceType::Work, ResourceType::Material, ResourceType::Cost]);
@@ -232,6 +236,8 @@ pub fn generated(seed: u64) -> Session {
         let _ = p.assign(t, r, Some(units));
     }
     track(&mut p, &mut Lcg(seed ^ 0x7ac4));
+    // As an edit leaves it.
+    let _ = p.settle_start();
     let s = Session::new(p);
     Session::load_json(&s.save_json().unwrap()).unwrap()
 }

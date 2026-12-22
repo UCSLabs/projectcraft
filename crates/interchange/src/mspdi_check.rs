@@ -47,6 +47,16 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
     let mut p = std::borrow::Cow::Borrowed(p);
     unused_fields(&mut p, &mut lines);
     midnights(&mut p, &mut lines);
+    // lean: where the file says it is scheduled from its finish isn't known; the dates are kept.
+    if p.finish.is_some() {
+        p.to_mut().finish = None;
+        lines.push(line(
+            Outcome::Converted,
+            "Scheduled from the finish date",
+            "Project",
+            "written as scheduled from its start, with the same dates; Microsoft Project XML keeps it",
+        ));
+    }
     if names.is_empty() {
         return (p, lines);
     }

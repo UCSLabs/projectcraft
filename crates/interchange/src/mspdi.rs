@@ -274,6 +274,7 @@ struct Fields {
     minutes_per_day: Option<i64>,
     minutes_per_week: Option<i64>,
     days_per_month: Option<i64>,
+    finish: Option<String>,
     from_finish: bool,
     currency: Option<String>,
     currency_symbol: Option<String>,
@@ -626,6 +627,7 @@ impl FileProject {
             "Name" => f.name = text_field(text),
             "Title" => f.title = text_field(text),
             "StartDate" => f.start = text_field(text),
+            "FinishDate" => f.finish = text_field(text),
             "CalendarUID" => f.calendar_uid = int(text),
             "MinutesPerDay" => f.minutes_per_day = int(text),
             "MinutesPerWeek" => f.minutes_per_week = int(text),
@@ -755,12 +757,13 @@ impl FileProject {
         p.status_date = f.status_date.as_deref().and_then(date_of);
         p.options = options(f, &mut lines);
         f.defaults.apply(&mut p.options, &mut lines);
-        if f.from_finish {
+        p.finish = f.finish.as_deref().filter(|_| f.from_finish).and_then(date_of);
+        if f.from_finish && p.finish.is_none() {
             lines.push(line(
                 Outcome::Converted,
                 "Scheduled from the finish date",
                 "Project",
-                "scheduled from the start date instead; scheduling from the finish comes later",
+                "the file gives no finish date; scheduled from the start date instead",
             ));
         }
         p.currency = currency(f, &mut lines);
@@ -814,6 +817,8 @@ impl FileProject {
         if let Some(u) = units {
             p.options.units_format = u;
         }
+        // One that can't be scheduled keeps the file's start: scheduling says why.
+        let _ = p.settle_start();
         // Scheduled once, to compare the file's dates and actual amounts with ProjectCraft's.
         let compare_amounts = tracking::has_actual_amounts(&tracked, &actuals);
         if compare_amounts || mspdi_links::has_dates(&rows) {

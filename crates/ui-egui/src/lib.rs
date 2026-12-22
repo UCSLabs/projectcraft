@@ -346,6 +346,8 @@ pub struct App {
     baseline: Option<tracking::BaselineForm>,
     update: Option<tracking::UpdateForm>,
     status_date: Option<tracking::StatusForm>,
+    /// Project Information, while open.
+    project_dates: Option<tracking::ProjectDatesForm>,
     /// Today, from the shell's clock: where the Status Date picker starts and when a baseline is
     /// saved. The project itself never reads the clock; `None` (tests, screenshots) leaves both out.
     pub today: Option<Date>,
@@ -403,6 +405,7 @@ impl App {
             baseline: None,
             update: None,
             status_date: None,
+            project_dates: None,
             today: None,
         }
     }
@@ -515,6 +518,10 @@ impl App {
             ui.horizontal(|ui| {
                 self.file_menu(ui);
                 ui.menu_button(tl!("Project"), |ui| {
+                    if ui.button(tl!("Project Information…")).on_hover_text(tl!("The date the project is scheduled from")).clicked() {
+                        self.open_project_dates();
+                        ui.close();
+                    }
                     if ui.button(tl!("Change Working Time…")).clicked() {
                         self.open_change_working_time();
                     }
@@ -654,6 +661,7 @@ impl App {
         self.baseline_dialog(&ctx);
         self.update_project_dialog(&ctx);
         self.status_date_dialog(&ctx);
+        self.project_dates_dialog(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
         self.update_title(&ctx);
@@ -676,6 +684,7 @@ impl App {
             || self.baseline.is_some()
             || self.update.is_some()
             || self.status_date.is_some()
+            || self.project_dates.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -2463,6 +2472,22 @@ mod tests {
         assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().percent_complete(), 50, "the fields before it ran");
         click(&mut h, "Cancel", Modifiers::NONE);
         assert!(h.state().info.is_none());
+    }
+
+    /// Project ▸ Project Information… schedules from a finish date, and OK on the start goes back.
+    #[test]
+    fn project_information_schedules_from_the_finish() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Project Information…", Modifiers::NONE);
+        click(&mut h, "Project finish date: tasks begin as late as possible", Modifiers::NONE);
+        h.state_mut().project_dates.as_mut().unwrap().date = jiff::civil::date(2026, 12, 18);
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().project_dates.is_none());
+        let finish = Date::from_ymd(2026, 12, 18);
+        assert_eq!((h.state().session.project.finish, h.state().session.schedule.as_ref().ok().map(|s| s.finish)), (finish, finish));
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(h.state().session.project.finish, None, "one undo step");
     }
 
     /// Project ▸ Inactivate leaves the task out of the finish; Activate counts it again.

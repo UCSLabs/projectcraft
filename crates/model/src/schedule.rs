@@ -335,7 +335,7 @@ impl<'a> Days<'a> {
     /// search however many exceptions the calendar has.
     fn of(p: &Project, tree: &Tree, lags: Lags<'a>) -> Days<'a> {
         let mut at = HashMap::new();
-        for cd in p.tasks.iter().flat_map(|t| t.constraint.date().into_iter().chain(t.deadline)).filter(|cd| *cd >= p.start) {
+        for cd in p.tasks.iter().flat_map(|t| t.constraint.date().into_iter().chain(t.deadline)).chain(p.finish).filter(|cd| *cd >= p.start) {
             at.entry(cd).or_insert_with(|| {
                 let start = lags.line.minutes_between(p.start, cd);
                 (start, start + lags.line.cal.minutes_on(cd))
@@ -1292,9 +1292,12 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     // Nor does an inactive one.
     let aside: Vec<bool> = done.iter().enumerate().map(|(i, d)| *d || tree.inactive(i)).collect();
     let any_done = aside.contains(&true);
+    // A project scheduled from its finish counts back from that, or from later work it can't avoid.
+    let least = p.finish.map_or(0, |f| finish_offset(o, f));
     let end_of = |fw: &Forward| -> i64 {
         let live = fw.ef.iter().zip(&aside).filter(|(_, d)| !**d).map(|(f, _)| *f).max();
-        if any_done { live.unwrap_or_else(|| fw.ef.iter().copied().max().unwrap_or(0)) } else { fw.ef.iter().copied().max().unwrap_or(0) }
+        let end = if any_done { live.unwrap_or_else(|| fw.ef.iter().copied().max().unwrap_or(0)) } else { fw.ef.iter().copied().max().unwrap_or(0) };
+        end.max(least)
     };
 
     // Forward and backward passes; again with each As Late As Possible task held at its late

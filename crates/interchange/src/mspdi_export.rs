@@ -238,12 +238,13 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     w.field("SaveVersion", SAVE_VERSION);
     let name = text(&p.name);
     w.field("Title", if name.is_empty() { UNNAMED } else { name.as_str() });
-    w.flag("ScheduleFromStart", true);
+    w.flag("ScheduleFromStart", p.finish.is_none());
     let (from, _) = day_bounds(p, p.start);
     w.field("StartDate", date_time(Moment { date: p.start, minute: from }));
-    if let Some(s) = schedule {
-        let (_, to) = day_bounds(p, s.finish);
-        w.field("FinishDate", date_time(Moment { date: s.finish, minute: to }));
+    // Entered, when the project is scheduled from it.
+    if let Some(finish) = p.finish.or(schedule.map(|s| s.finish)) {
+        let (_, to) = day_bounds(p, finish);
+        w.field("FinishDate", date_time(Moment { date: finish, minute: to }));
     }
     w.field("CurrencyDigits", p.currency.digits);
     w.field("CurrencySymbol", &p.currency.symbol);

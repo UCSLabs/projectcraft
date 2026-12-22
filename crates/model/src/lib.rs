@@ -11,6 +11,7 @@ mod calendar_rules;
 mod cost;
 mod details;
 mod duration;
+mod from_finish;
 mod inactive;
 mod manual;
 pub use manual::Manual;
@@ -646,6 +647,10 @@ impl Calendar {
 pub struct Project {
     pub name: String,
     pub start: Date,
+    /// Scheduled from this finish date: `start` is worked out from it
+    /// ([`Project::settle_start`]). None: scheduled from `start`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<Date>,
     #[serde(default)]
     pub calendar: Calendar,
     /// The project calendar's name.
@@ -699,6 +704,7 @@ impl Project {
         Project {
             name: name.into(),
             start,
+            finish: None,
             calendar: Calendar::default(),
             calendar_name: base_calendar::standard_name(),
             calendar_id: base_calendar::first_calendar(),
