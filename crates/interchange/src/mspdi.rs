@@ -83,7 +83,6 @@ enum Note {
     BadDuration,
     NegativeDuration,
     LongDuration,
-    Elapsed,
     Outline,
     Manual,
     Recurring,
@@ -97,12 +96,11 @@ enum Note {
 }
 
 impl Note {
-    const ALL: [Note; 15] = [
+    const ALL: [Note; 14] = [
         Note::NoDuration,
         Note::BadDuration,
         Note::NegativeDuration,
         Note::LongDuration,
-        Note::Elapsed,
         Note::Outline,
         Note::Manual,
         Note::Recurring,
@@ -127,11 +125,6 @@ impl Note {
             Note::BadDuration => (Converted, "Duration", "unreadable; 1 day used"),
             Note::NegativeDuration => (Converted, "Duration", "negative; read as 0 (a milestone)"),
             Note::LongDuration => (Converted, "Duration", "longer than ProjectCraft holds; cut to 100,000 days"),
-            Note::Elapsed => (
-                Converted,
-                "Elapsed duration",
-                "ProjectCraft counts durations in working time, so the elapsed span is the same number of working units (3ed becomes 3d, for example)",
-            ),
             Note::Outline => (Converted, "Outline level", "deeper than the row above allows; moved up to fit the outline"),
             Note::Manual => (Converted, "Manually scheduled", "its dates are out of order or over a century from the project start; auto-scheduled"),
             Note::Recurring => {
@@ -1058,25 +1051,27 @@ fn thousandths(number: &str, fraction: bool) -> Option<i128> {
     whole.checked_mul(1000)?.checked_add(digits.parse::<i128>().ok()?)
 }
 
-/// The unit a `DurationFormat` shows, whether it is elapsed, and whether estimated
+/// The unit a `DurationFormat` or `LagFormat` shows, and whether it is an estimate; none or
+/// unknown as days
 /// (<https://learn.microsoft.com/office-project/xml-data-interchange/durationformat-element>).
-fn unit_of(format: Option<i64>) -> (DurationUnit, bool, bool) {
-    let Some(f) = format else { return (DurationUnit::Days, false, false) };
+pub(crate) fn unit_of(format: Option<i64>) -> (DurationUnit, bool) {
+    let Some(f) = format else { return (DurationUnit::Days, false) };
     let estimated = (35..=52).contains(&f);
-    let base = if estimated { f - 32 } else { f };
-    let (unit, elapsed) = match base {
-        3 => (DurationUnit::Minutes, false),
-        4 => (DurationUnit::Minutes, true),
-        5 => (DurationUnit::Hours, false),
-        6 => (DurationUnit::Hours, true),
-        8 => (DurationUnit::Days, true),
-        9 => (DurationUnit::Weeks, false),
-        10 => (DurationUnit::Weeks, true),
-        11 => (DurationUnit::Months, false),
-        12 => (DurationUnit::Months, true),
-        _ => (DurationUnit::Days, false),
+    let unit = match if estimated { f - 32 } else { f } {
+        3 => DurationUnit::Minutes,
+        4 => DurationUnit::ElapsedMinutes,
+        5 => DurationUnit::Hours,
+        6 => DurationUnit::ElapsedHours,
+        8 => DurationUnit::ElapsedDays,
+        9 => DurationUnit::Weeks,
+        10 => DurationUnit::ElapsedWeeks,
+        11 => DurationUnit::Months,
+        12 => DurationUnit::ElapsedMonths,
+        19 => DurationUnit::Percent,
+        20 => DurationUnit::ElapsedPercent,
+        _ => DurationUnit::Days,
     };
-    (unit, elapsed, estimated)
+    (unit, estimated)
 }
 
 /// The project's tasks, the report lines about them, and by row each one's own calendar and its
@@ -1125,9 +1120,10 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
     let mut rows = Vec::with_capacity(kept.len());
     let mut tracked = Vec::with_capacity(kept.len());
     for (row, mut t) in kept.into_iter().enumerate() {
-        let (unit, elapsed, estimated) = unit_of(t.format);
-        let read =
-            t.duration.as_deref().map(|d| duration_minutes(d).map(|m| if elapsed { mspdi_links::elapsed_to_working(m, unit, options) } else { m }));
+        let (unit, estimated) = unit_of(t.format);
+        // A duration is never a percentage.
+        let unit = if unit.is_percent() { DurationUnit::Days } else { unit };
+        let read = t.duration.as_deref().map(duration_minutes);
         let duration = match read {
             None => {
                 t.note(Note::NoDuration);
@@ -1147,9 +1143,6 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             }
             Some(Some(m)) => m,
         };
-        if elapsed {
-            t.note(Note::Elapsed);
-        }
         if t.details.fit() {
             t.note(Note::Details);
         }
@@ -1228,7 +1221,8 @@ fn leveling_delay(text: &str, format: Option<i64>, options: &Options) -> (i64, b
     if matches!(base, Some(19 | 20)) {
         return (0, tenths == 0);
     }
-    let (unit, elapsed, _) = unit_of(base);
+    let (unit, _) = unit_of(base);
+    let elapsed = unit.is_elapsed();
     let working = if elapsed { mspdi_links::elapsed_to_working(minutes, unit, options) } else { minutes };
     let kept = working.clamp(0, MAX_MINUTES);
     (kept, kept == working && (!elapsed || minutes == 0))
@@ -1351,14 +1345,21 @@ mod tests {
 
     #[test]
     fn duration_formats_give_the_unit_shown() {
-        assert_eq!(unit_of(Some(7)), (DurationUnit::Days, false, false));
-        assert_eq!(unit_of(Some(39)), (DurationUnit::Days, false, true));
-        assert_eq!(unit_of(Some(5)), (DurationUnit::Hours, false, false));
-        assert_eq!(unit_of(Some(8)), (DurationUnit::Days, true, false));
-        assert_eq!(unit_of(Some(44)), (DurationUnit::Months, true, true));
-        assert_eq!(unit_of(Some(53)), (DurationUnit::Days, false, false));
-        assert_eq!(unit_of(None), (DurationUnit::Days, false, false));
-        assert_eq!(unit_of(Some(-4)), (DurationUnit::Days, false, false));
+        use DurationUnit::*;
+        for (format, unit) in [
+            (Some(7), (Days, false)),
+            (Some(39), (Days, true)),
+            (Some(5), (Hours, false)),
+            (Some(8), (ElapsedDays, false)),
+            (Some(44), (ElapsedMonths, true)),
+            (Some(51), (Percent, true)),
+            (Some(20), (ElapsedPercent, false)),
+            (Some(53), (Days, false)),
+            (None, (Days, false)),
+            (Some(-4), (Days, false)),
+        ] {
+            assert_eq!(unit_of(format), unit, "{format:?}");
+        }
     }
 
     #[test]

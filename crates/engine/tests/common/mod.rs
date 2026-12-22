@@ -111,7 +111,15 @@ pub fn generated(seed: u64) -> Session {
             _ => Constraint::Asap,
         };
         let deadline = rng.chance(20).then(|| near(&mut rng));
-        let unit = *rng.pick(&[DurationUnit::Minutes, DurationUnit::Hours, DurationUnit::Days, DurationUnit::Weeks, DurationUnit::Months]);
+        let unit = *rng.pick(&[
+            DurationUnit::Minutes,
+            DurationUnit::Hours,
+            DurationUnit::Days,
+            DurationUnit::Weeks,
+            DurationUnit::Months,
+            DurationUnit::ElapsedHours,
+            DurationUnit::ElapsedDays,
+        ]);
         let fixed_cost = if rng.chance(30) { rng.below(100_000_000) as i64 } else { 0 };
         {
             let t = p.task_mut(id).unwrap();
@@ -155,7 +163,8 @@ pub fn generated(seed: u64) -> Session {
                 continue;
             }
             let kind = *rng.pick(&[LinkKind::FS, LinkKind::SS, LinkKind::FF, LinkKind::SF]);
-            let lag_unit = *rng.pick(&[DurationUnit::Minutes, DurationUnit::Hours, DurationUnit::Days, DurationUnit::Weeks]);
+            let lag_unit =
+                *rng.pick(&[DurationUnit::Minutes, DurationUnit::Hours, DurationUnit::Days, DurationUnit::ElapsedDays, DurationUnit::Percent]);
             preds.push(Link { pred, kind, lag: rng.signed(4) * 240 + rng.signed(1) * 7, lag_unit });
         }
         let _ = p.set_preds(id, preds);

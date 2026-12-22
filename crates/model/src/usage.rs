@@ -138,7 +138,8 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
     let too_big = || ModelError::Invalid(format!("the resources' work spans more than {MAX_USAGE_DAYS} days: too much to show day by day"));
     let mut steps = MAX_USAGE_DAYS;
     // The tasks with a calendar of their own: their work falls in the time both work.
-    let own: HashMap<TaskId, &crate::Task> = p.tasks.iter().filter(|t| t.calendar.is_some()).map(|t| (t.id, t)).collect();
+    let own: HashMap<TaskId, &crate::Task> =
+        p.tasks.iter().filter(|t| t.calendar.is_some() || t.duration_unit.is_elapsed()).map(|t| (t.id, t)).collect();
     let mut resources = Vec::new();
     // Each resource's assignments, in the project's order: one pass, however many resources.
     let mut by_resource: HashMap<ResourceId, Vec<&crate::Assignment>> = HashMap::new();
@@ -148,13 +149,15 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
     }
     for r in p.resources.iter().filter(|r| r.kind == ResourceType::Work) {
         let cal = p.calendar_of(r);
-        let mut shared: HashMap<(Option<crate::CalendarId>, bool), Cow<'_, Calendar>> = HashMap::new();
+        let mut shared: HashMap<(Option<crate::CalendarId>, bool, bool), Cow<'_, Calendar>> = HashMap::new();
         let mut u = ResourceUsage { id: r.id, days: BTreeMap::new(), assignments: Vec::new(), over: BTreeSet::new() };
         for a in by_resource.get(&r.id).into_iter().flatten() {
             let Units::Work(_) = a.units else { continue };
             let Some(dates) = s.tasks.get(&a.task) else { continue };
             let cal = match own.get(&a.task) {
-                Some(t) => shared.entry((t.calendar, t.ignore_resource_calendar)).or_insert_with(|| p.working_time_for(t, Some(r))),
+                Some(t) => shared
+                    .entry((t.calendar, t.ignore_resource_calendar, t.duration_unit.is_elapsed()))
+                    .or_insert_with(|| p.working_time_for(t, Some(r))),
                 None => &cal,
             };
             let minutes = match s.assignments.get(&(a.task, r.id)) {

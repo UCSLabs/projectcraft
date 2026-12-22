@@ -147,54 +147,28 @@ fn start_to_finish_with_a_lag_of_three_days() {
 }
 
 #[test]
-fn an_elapsed_lag_becomes_the_same_span_of_working_time_and_is_reported() {
-    // FS+2ed: 2 elapsed days are 2,880 minutes, 28,800 tenths; read as 2 working days.
+fn an_elapsed_lag_counts_calendar_time() {
+    // FS+2ed: 2 elapsed days are 2,880 minutes, 28,800 tenths.
     let (start, finish, i) = b_dates(1, 28_800, 8);
     let l = i.project.tasks[1].preds[0];
-    assert_eq!((l.lag, l.lag_unit), (960, DurationUnit::Days));
-    // A finishes Tuesday; two working days on is Thursday evening; B works Friday.
+    assert_eq!((l.lag, l.lag_unit), (2_880, DurationUnit::ElapsedDays));
+    // A finishes on Tuesday evening; two days on is Thursday evening; B works Friday.
     assert_eq!((start, finish), (day(9), day(9)));
-    let r = lines(&i, "Elapsed lag");
-    assert_eq!(r.len(), 1, "{:#?}", i.report.lines);
-    assert_eq!(r[0].outcome, Outcome::Converted);
-    assert_eq!(r[0].place, "ID 1 A to ID 2 B");
-    assert!(r[0].why.contains("2ed") && r[0].why.contains("2d"), "{}", r[0].why);
-    // Elapsed hours and weeks keep their unit too.
+    // 4ed is Saturday evening: B works Monday.
+    assert_eq!(b_dates(1, 57_600, 8).0, day(12));
     let (_, _, h) = b_dates(1, 36_000, 6);
-    assert_eq!((h.project.tasks[1].preds[0].lag, h.project.tasks[1].preds[0].lag_unit), (3600, DurationUnit::Hours), "60eh is 60h");
-    let (_, _, w) = b_dates(1, 100_800, 10);
-    assert_eq!((w.project.tasks[1].preds[0].lag, w.project.tasks[1].preds[0].lag_unit), (2400, DurationUnit::Weeks), "1ew is 1w");
+    assert_eq!((h.project.tasks[1].preds[0].lag, h.project.tasks[1].preds[0].lag_unit), (3_600, DurationUnit::ElapsedHours));
 }
 
 #[test]
-fn a_percent_lag_becomes_working_time_from_the_predecessor_s_duration_and_is_reported() {
+fn a_percent_lag_is_a_share_of_the_predecessor_s_duration() {
     // FS+50%: half of A's 2 days is 1 day. LinkLag holds tenths of a percent.
     let (start, finish, i) = b_dates(1, 500, 19);
     let l = i.project.tasks[1].preds[0];
-    assert_eq!((l.lag, l.lag_unit), (480, DurationUnit::Days));
+    assert_eq!((l.lag, l.lag_unit), (500, DurationUnit::Percent));
     assert_eq!((start, finish), (day(8), day(8)));
-    let r = lines(&i, "Percent lag");
-    assert_eq!(r.len(), 1, "{:#?}", i.report.lines);
-    assert_eq!((r[0].outcome, r[0].place.as_str()), (Outcome::Converted, "ID 1 A to ID 2 B"));
-    assert!(r[0].why.contains("50%") && r[0].why.contains("1d"), "{}", r[0].why);
-    // An elapsed percent is a percent of the duration too.
     let (_, _, e) = b_dates(3, 250, 20);
-    assert_eq!(e.project.tasks[1].preds[0].lag, 240);
-    assert_eq!(lines(&e, "Percent lag").len(), 1);
-}
-
-#[test]
-fn one_report_line_per_converted_lag() {
-    let i = mspdi(&file(&[
-        t(1, "A", "PT16H0M0S"),
-        t(2, "B", "PT8H0M0S").link(1, 1, 28_800, 8),
-        t(3, "C", "PT8H0M0S").link(1, 3, 500, 19).link(2, 1, 600, 4),
-        t(4, "D", "PT8H0M0S").link(3, 1, 4800, 7),
-    ]))
-    .unwrap();
-    let places = |f| lines(&i, f).iter().map(|l| l.place.clone()).collect::<Vec<_>>();
-    assert_eq!(places("Elapsed lag"), ["ID 1 A to ID 2 B", "ID 2 B to ID 3 C"]);
-    assert_eq!(places("Percent lag"), ["ID 1 A to ID 3 C"]);
+    assert_eq!(e.project.tasks[1].preds[0].lag_unit, DurationUnit::ElapsedPercent);
 }
 
 #[test]
@@ -251,17 +225,16 @@ fn odd_link_fields_are_read_as_far_as_they_go_and_reported() {
 }
 
 #[test]
-fn an_elapsed_duration_becomes_the_same_span_of_working_time() {
-    // 3ed: Project writes the elapsed span, 72 hours; read as 3 working days.
+fn an_elapsed_duration_runs_through_nights_and_days_off() {
+    // 3ed: Project writes the elapsed span, 72 hours.
     let task = T { format: Some(8), ..t(1, "Cure", "PT72H0M0S") };
     let weeks = T { format: Some(10), ..t(2, "Settle", "PT168H0M0S") };
     let hours = T { format: Some(38), ..t(3, "Dry", "PT30H0M0S") };
     let i = mspdi(&file(&[task, weeks, hours])).unwrap();
     let d: Vec<(i64, DurationUnit)> = i.project.tasks.iter().map(|t| (t.duration, t.duration_unit)).collect();
-    assert_eq!(d, [(3 * 480, DurationUnit::Days), (2400, DurationUnit::Weeks), (30 * 60, DurationUnit::Hours)]);
-    let l = lines(&i, "Elapsed duration");
-    assert_eq!(l.len(), 1);
-    assert_eq!((l[0].outcome, l[0].place.as_str()), (Outcome::Converted, "ID 1 Cure, ID 2 Settle, ID 3 Dry"));
+    assert_eq!(d, [(4_320, DurationUnit::ElapsedDays), (10_080, DurationUnit::ElapsedWeeks), (30 * 60, DurationUnit::ElapsedHours)]);
+    let s = model::schedule(&i.project).unwrap();
+    assert_eq!((s.tasks[&TaskId(1)].start, s.tasks[&TaskId(1)].finish), (day(5), day(8)));
 }
 
 #[test]

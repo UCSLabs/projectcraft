@@ -262,7 +262,7 @@ fn duration() -> Value {
         "type": ["integer", "string"],
         "minimum": 0,
         "maximum": model::MAX_DAYS,
-        "description": "working days as a whole number (3), or text with a unit: 30m, 4h, 1.5d, 2w, 1mo (d, w and mo at the project's hours per day, hours per week and days per month; rounded to the minute; elapsed units are refused). Shown in the unit given. A `?` after it (3d?) marks it as an estimate.",
+        "description": "working days as a whole number (3), or text with a unit: 30m, 4h, 1.5d, 2w, 1mo (d, w and mo at the project's hours per day, hours per week and days per month; rounded to the minute); em, eh, ed, ew and emo are elapsed: calendar time, nights and days off included. Shown in the unit given. A `?` after it (3d?) marks it as an estimate.",
     })
 }
 
@@ -288,7 +288,9 @@ fn duration_at(p: &Project, v: &Value, k: &str) -> Result<(i64, model::DurationU
     match v.get(k) {
         Some(Value::String(text)) => {
             let text = if k == "duration" { model::split_estimate(text).0 } else { text };
-            Ok(model::parse_duration(text, &p.options)?)
+            // Progress on a task with an elapsed duration is elapsed too; on others, working time.
+            let elapsed = k == "duration" || opt_id_param(v, "id")?.and_then(|id| p.task(id).ok()).is_some_and(|t| t.duration_unit.is_elapsed());
+            Ok(if elapsed { model::parse_duration(text, &p.options)? } else { model::parse_working_duration(text, &p.options)? })
         }
         Some(n) => {
             let days = n.as_i64().ok_or_else(|| CmdError::Params(format!("`{k}` must be a whole number of days or text such as 4h")))?;
@@ -1054,7 +1056,7 @@ const COMMANDS: &[CommandSpec] = &[
         effect: Effect::Edit,
         schema: || {
             object(
-                json!({"id": task_id(), "text": {"type": "string", "description": "predecessors by Unique ID, e.g. 3, 5SS+2, 7FS+4h; a lag is a number with an optional sign and unit (m, h, d, w, mo; days when none; decimals allowed: 7FF-1.5d). Elapsed and percent lags are refused."}}),
+                json!({"id": task_id(), "text": {"type": "string", "description": "predecessors by Unique ID, e.g. 3, 5SS+2, 7FS+4h; a lag is a number with an optional sign and unit (m, h, d, w, mo; days when none; decimals allowed: 7FF-1.5d), an elapsed one for calendar time (2FS+2ed) or % of the predecessor's duration (2SS+50%)."}}),
                 &["id", "text"],
             )
         },
@@ -1248,7 +1250,7 @@ const COMMANDS: &[CommandSpec] = &[
                 return Err(CmdError::Params("a summary task is never delayed itself; delay its subtasks".into()));
             }
             let (delay, _) = match v.get("delay") {
-                Some(Value::String(text)) => model::parse_duration(text, &p.options)?,
+                Some(Value::String(text)) => model::parse_working_duration(text, &p.options)?,
                 Some(n) => {
                     let days = n.as_i64().ok_or_else(|| CmdError::Params("`delay` must be a whole number of days or text such as 4h".into()))?;
                     (p.days_to_minutes(days)?, model::DurationUnit::Days)
@@ -1888,7 +1890,7 @@ mod tests {
         assert!(s.run("task.setDuration", &json!({"id": 1})).unwrap_err().to_string().contains("`duration` is required"));
         assert!(s.run("task.setDuration", &json!({"id": 1, "duration": "5x"})).is_err());
         assert!(s.run("task.setDuration", &json!({"id": 1, "duration": 1.5})).unwrap_err().to_string().contains("whole number or text"));
-        assert!(s.run("task.setDuration", &json!({"id": 1, "duration": "3ed"})).unwrap_err().to_string().contains("elapsed durations"));
+        assert!(s.run("task.setDuration", &json!({"id": 1, "duration": "50%"})).unwrap_err().to_string().contains("not a duration"));
         assert!(s.run("task.setDuration", &json!({"id": 1, "duration": model::MAX_DAYS + 1})).is_err());
         let e = s.run("task.setConstraint", &json!({"id": 1, "type": "SOON"})).unwrap_err().to_string();
         assert!(e.contains("must be one of ASAP, SNET"), "{e}");

@@ -42,7 +42,7 @@ pub use baseline::{AssignmentBaseline, BASELINE_SLOTS, Baseline, check_baselines
 pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
 pub use cost::{Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, assignment_cost, div_half_even};
 pub use details::{Details, Hyperlink, MAX_DETAIL, MAX_NOTES, MAX_WBS, clean_notes};
-pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work, split_estimate};
+pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work, parse_working_duration, split_estimate};
 pub use level::{DEFAULT_PRIORITY, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority, level};
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
 pub use progress::{MAX_ACTUAL_DAYS, Progress};
@@ -111,7 +111,8 @@ pub struct Link {
     pub pred: TaskId,
     #[serde(default)]
     pub kind: LinkKind,
-    /// Working minutes; negative is lead.
+    /// Working minutes, or as its unit counts: calendar minutes for an elapsed one, tenths of a
+    /// percent of the predecessor's duration for a percentage. Negative is lead.
     #[serde(default)]
     pub lag: i64,
     /// The unit the lag was typed in, to show it the same way. A file without one has days.
@@ -914,8 +915,9 @@ mod tests {
         assert!(parse_preds("1d", &O).is_err(), "a unit needs a number");
         assert_eq!(parse_preds("1FS+999999999999999999999", &O).unwrap()[0].lag, MAX_MINUTES, "clamped, as a duration is");
         assert_eq!(parse_preds("", &O).unwrap(), vec![]);
-        assert!(parse_preds("1FS+3ed", &O).unwrap_err().to_string().contains("elapsed lags aren't supported yet"));
-        assert!(parse_preds("1SS+50%", &O).unwrap_err().to_string().contains("percent lags aren't supported yet"));
+        for text in ["1FS+3ed", "1SS+50%", "1FF-12.5e%"] {
+            assert_eq!(preds_text(&parse_preds(text, &O).unwrap(), &O), text);
+        }
         // Part-day lags keep the unit typed.
         let part = parse_preds("2SS+4h, 3FS-1.5d, 4FF+30m, 5SF+1w, 6+1mo, 7 FS + 2 hrs", &O).unwrap();
         assert_eq!(

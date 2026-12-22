@@ -46,7 +46,13 @@ impl Project {
         self.check_manual(&new)?;
         if let (Some(s), Some(f), false) = (new.start, new.finish, summary) {
             let cal = Counted::new(&self.calendar);
-            self.set_duration(id, count_to(&cal, s.date, f) - count_to(&cal, s.date, s), unit)?;
+            // An elapsed duration counts every minute between.
+            let length = if unit.is_elapsed() {
+                f.date.days_since(s.date).saturating_mul(1_440).saturating_add(i64::from(f.minute) - i64::from(s.minute))
+            } else {
+                count_to(&cal, s.date, f) - count_to(&cal, s.date, s)
+            };
+            self.set_duration(id, length, unit)?;
         }
         self.task_mut(id)?.manual = Some(new);
         Ok(())

@@ -100,17 +100,14 @@ fn worked_example_pd4_changing_hours_per_day_keeps_the_minutes() {
     assert_eq!([shown(&s, 1), shown(&s, 2)], ["2.67d", "4h"]);
 }
 
-/// Integer days still work in commands; elapsed units and junk are refused with the reason, and
-/// leave the project as it was.
+/// Integer days still work in commands; elapsed units are kept as typed.
 #[test]
-fn worked_example_pd5_whole_days_still_work_and_elapsed_is_refused() {
+fn worked_example_pd5_whole_days_and_elapsed_units() {
     let mut s = session(&[("A", json!(3), "")]);
     assert_eq!(shown(&s, 1), "3d");
+    s.run("task.setDuration", &json!({"id": 1, "duration": "7ed"})).unwrap();
+    assert_eq!(shown(&s, 1), "7ed");
     let before = s.project.clone();
-    let e = s.run("task.setDuration", &json!({"id": 1, "duration": "7ed"})).unwrap_err().to_string();
-    assert!(e.contains("elapsed durations aren't supported yet"), "{e}");
-    let e = s.run("task.setPredecessors", &json!({"id": 1, "text": "2FS+1ew"})).unwrap_err().to_string();
-    assert!(e.contains("elapsed lags aren't supported yet"), "{e}");
     assert!(s.run("task.setDuration", &json!({"id": 1, "duration": "-4h"})).is_err());
     assert_eq!(s.project, before);
     // A part-day duration and its unit survive a save and load.

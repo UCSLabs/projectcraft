@@ -2059,9 +2059,9 @@ mod tests {
         key(&mut h, Modifiers::NONE, Key::Enter);
         assert_eq!(h.state().cell_text(TaskId(3), Field::Duration).as_deref(), Some("4h"));
         key(&mut h, Modifiers::NONE, Key::ArrowUp);
-        typed(&mut h, "3ed");
+        typed(&mut h, "3x");
         key(&mut h, Modifiers::NONE, Key::Enter);
-        assert!(h.state().status.contains("elapsed durations aren't supported yet"), "{}", h.state().status);
+        assert!(h.state().status.contains("not a duration"), "{}", h.state().status);
         assert_eq!(h.state().cell_text(TaskId(3), Field::Duration).as_deref(), Some("4h"));
         // Enter alone moves down too.
         key(&mut h, Modifiers::NONE, Key::Enter);

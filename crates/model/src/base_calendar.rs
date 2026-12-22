@@ -274,8 +274,14 @@ impl Project {
     }
 
     /// The working time an assignment of `t` to `r` (none: the task's own) is scheduled in: the
-    /// resource's calendar, the task's, or the time both share.
+    /// resource's calendar, the task's, or the time both share; every minute for an elapsed
+    /// duration, which ignores calendars.
     pub(crate) fn working_time_for(&self, t: &Task, r: Option<&Resource>) -> Cow<'_, Calendar> {
+        if t.duration_unit.is_elapsed()
+            && let Ok(c) = all_hours()
+        {
+            return Cow::Owned(c);
+        }
         let own = r.filter(|r| r.kind == ResourceType::Work && !(t.ignore_resource_calendar && t.calendar.is_some()));
         let own = own.map(|r| self.calendar_of(r));
         let task = t.calendar.and_then(|id| self.base_calendar(id).ok()).filter(|c| c.works_a_weekday());
@@ -375,8 +381,9 @@ fn differs(r: &Resource) -> bool {
     r.base.is_some() || !r.calendar.is_empty()
 }
 
-/// Whose time an assignment works in: its resource's, its task's calendar, or both.
-type Key = (Option<ResourceId>, Option<CalendarId>);
+/// Whose time an assignment works in: its resource's, its task's calendar, or both; or every
+/// minute (`true`), for a task with an elapsed duration.
+type Key = (Option<ResourceId>, Option<CalendarId>, bool);
 
 /// The calendars a plan's tasks and assignments work on that differ from the project calendar,
 /// each once, as differences from it.
@@ -391,12 +398,12 @@ impl<'a> Worked<'a> {
     pub fn of(p: &'a Project, leaf: impl Fn(usize) -> bool) -> Result<Worked<'a>, ModelError> {
         let work = p.resources.iter().filter(|r| r.kind == ResourceType::Work);
         let mut w = Worked { each: Vec::new(), by: HashMap::new(), resources: work.map(|r| (r.id, r)).collect() };
-        if p.tasks.iter().all(|t| t.calendar.is_none()) && !w.resources.values().any(|r| differs(r)) {
+        if p.tasks.iter().all(|t| t.calendar.is_none() && !t.duration_unit.is_elapsed()) && !w.resources.values().any(|r| differs(r)) {
             return Ok(w);
         }
         let tasks: HashMap<TaskId, &Task> = p.tasks.iter().enumerate().filter(|(i, _)| leaf(*i)).map(|(_, t)| (t.id, t)).collect();
         let mut days = 0usize;
-        for t in tasks.values().filter(|t| t.calendar.is_some()) {
+        for t in tasks.values().filter(|t| t.calendar.is_some() || t.duration_unit.is_elapsed()) {
             w.add(p, t, None, &mut days)?;
         }
         for a in p.assignments.iter().filter(|a| crate::schedule::works(a)) {
@@ -408,17 +415,20 @@ impl<'a> Worked<'a> {
     }
 
     fn key(&self, t: &Task, r: Option<ResourceId>) -> Key {
+        if t.duration_unit.is_elapsed() {
+            return (None, None, true);
+        }
         let counts = |r: &ResourceId| match self.resources.get(r) {
             None => false,
             Some(_) if t.calendar.is_some() => !t.ignore_resource_calendar,
             Some(r) => differs(r),
         };
-        (r.filter(counts), t.calendar)
+        (r.filter(counts), t.calendar, false)
     }
 
     fn add(&mut self, p: &'a Project, t: &Task, r: Option<ResourceId>, days: &mut usize) -> Result<(), ModelError> {
         let key = self.key(t, r);
-        if key == (None, None) || self.by.contains_key(&key) {
+        if key == (None, None, false) || self.by.contains_key(&key) {
             return Ok(());
         }
         let r = key.0.and_then(|r| self.resources.get(&r).copied());
@@ -534,9 +544,9 @@ mod tests {
         let (mut p, t) = plan();
         let all = p.add_calendar("Curing", NewCalendar::AllHours).unwrap();
         p.set_task_calendar(t, Some(all), false).unwrap();
-        // 80 hours round the clock from midnight on Monday the 11th.
+        // 80 hours round the clock from 8:00, when the project's day starts, on Monday the 11th.
         let s = schedule(&p).unwrap();
-        assert_eq!((s.tasks[&t].start_at.minute, s.tasks[&t].finish_at.date, s.tasks[&t].finish_at.minute), (0, d("2027-01-14"), 480));
+        assert_eq!((s.tasks[&t].start_at.minute, s.tasks[&t].finish_at.date, s.tasks[&t].finish_at.minute), (480, d("2027-01-14"), 960));
         // With a resource, only the time both work: the resource's own.
         let mo = p.add_resource(Some("Mo"), ResourceType::Work, None).unwrap();
         p.assign(t, mo, Some(crate::Units::Work(10_000))).unwrap();

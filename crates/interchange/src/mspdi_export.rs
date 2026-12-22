@@ -201,7 +201,7 @@ fn cost(value: i64, digits: u32) -> String {
     }
 }
 
-/// The `DurationFormat` and `LagFormat` code of a working-time unit.
+/// The `DurationFormat` and `LagFormat` code of a unit.
 fn format_code(unit: DurationUnit) -> u8 {
     match unit {
         DurationUnit::Minutes => 3,
@@ -209,6 +209,13 @@ fn format_code(unit: DurationUnit) -> u8 {
         DurationUnit::Days => 7,
         DurationUnit::Weeks => 9,
         DurationUnit::Months => 11,
+        DurationUnit::ElapsedMinutes => 4,
+        DurationUnit::ElapsedHours => 6,
+        DurationUnit::ElapsedDays => 8,
+        DurationUnit::ElapsedWeeks => 10,
+        DurationUnit::ElapsedMonths => 12,
+        DurationUnit::Percent => 19,
+        DurationUnit::ElapsedPercent => 20,
     }
 }
 
@@ -593,7 +600,8 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("PredecessorUID", l.pred.0);
             w.field("Type", link_code(l.kind));
             w.flag("CrossProject", false);
-            w.field("LinkLag", l.lag.saturating_mul(10));
+            // A percentage in tenths of a percent, as it is held.
+            w.field("LinkLag", if l.lag_unit.is_percent() { l.lag } else { l.lag.saturating_mul(10) });
             w.field("LagFormat", format_code(l.lag_unit));
             w.close("PredecessorLink");
         }

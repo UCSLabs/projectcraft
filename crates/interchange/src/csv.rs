@@ -667,7 +667,7 @@ fn summaries(p: &mut Project, rows: &[Row], notes: &mut [u32]) {
         let differs = rows.get(i).is_some_and(|r| {
             r.get(Field::Type).is_some_and(|x| model::TaskType::from_name(x).ok() != Some(model::TaskType::FixedDuration))
                 || r.get(Field::EffortDriven).is_some_and(|x| yes_no(x) != Some(false))
-                || r.get(Field::LevelingDelay).is_some_and(|x| !matches!(model::parse_duration(&decimal_point(x), &options), Ok((0, _))))
+                || r.get(Field::LevelingDelay).is_some_and(|x| !matches!(model::parse_working_duration(&decimal_point(x), &options), Ok((0, _))))
         });
         if let Some(n) = notes.get_mut(i) {
             // Said once, as this line, rather than as the cells' own.
@@ -766,7 +766,7 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
                 model::DEFAULT_PRIORITY
             }
         };
-        let leveling_delay = match r.get(Field::LevelingDelay).map(|t| model::parse_duration(&decimal_point(t), options)) {
+        let leveling_delay = match r.get(Field::LevelingDelay).map(|t| model::parse_working_duration(&decimal_point(t), options)) {
             None => 0,
             Some(Ok((m, _))) => m.clamp(0, MAX_MINUTES),
             Some(Err(_)) => {

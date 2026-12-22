@@ -326,12 +326,14 @@ struct Days<'a> {
     /// Date on or after the start → (start of its working time, end of its working time).
     at: HashMap<Date, (i64, i64)>,
     lags: Lags<'a>,
+    /// By row: a task's duration, for percent lags; `None` for a summary.
+    lengths: Vec<Option<i64>>,
 }
 
 impl<'a> Days<'a> {
     /// Counted on `lags.line`, the plan's working time indexed once, so each date costs a binary
     /// search however many exceptions the calendar has.
-    fn of(p: &Project, lags: Lags<'a>) -> Days<'a> {
+    fn of(p: &Project, tree: &Tree, lags: Lags<'a>) -> Days<'a> {
         let mut at = HashMap::new();
         for cd in p.tasks.iter().flat_map(|t| t.constraint.date().into_iter().chain(t.deadline)).filter(|cd| *cd >= p.start) {
             at.entry(cd).or_insert_with(|| {
@@ -339,7 +341,24 @@ impl<'a> Days<'a> {
                 (start, start + lags.line.cal.minutes_on(cd))
             });
         }
-        Days { start: p.start, at, lags }
+        let lengths = p.tasks.iter().enumerate().map(|(i, t)| tree.summary(i).is_none().then_some(t.duration)).collect();
+        Days { start: p.start, at, lags, lengths }
+    }
+
+    /// The lag of a link from row `j`, which runs over `span`: a percent lag is its share of the
+    /// row's duration (a summary's, the working time it spans).
+    fn lag(&self, l: &crate::Link, j: usize, span: (i64, i64)) -> Lag {
+        let mut minutes = l.lag;
+        if l.lag_unit.is_percent() {
+            let on = |off: i64| match self.lags.project {
+                Some(pc) => moment_at(self.lags.line, self.lags.r, off, false).map_or(off, |m| count_to(pc, self.lags.r, m)),
+                None => off,
+            };
+            let length = self.lengths.get(j).copied().flatten().unwrap_or_else(|| on(span.1) - on(span.0));
+            let part = i128::from(length) * i128::from(l.lag);
+            minutes = i64::try_from((part + 500 * part.signum()) / 1_000).unwrap_or(0);
+        }
+        Lag { minutes: minutes.clamp(-MAX_MINUTES, MAX_MINUTES), elapsed: l.lag_unit.is_elapsed() }
     }
 }
 
@@ -354,24 +373,54 @@ struct Lags<'a> {
     project: Option<&'a Counted<'a>>,
 }
 
+/// A link's lag, in minutes of working time or, `elapsed`, of calendar time.
+#[derive(Clone, Copy)]
+struct Lag {
+    minutes: i64,
+    elapsed: bool,
+}
+
 impl Lags<'_> {
     /// The offset `lag` working minutes of the project calendar after the point at offset `off`:
     /// a finish (the end of the working minute before) when `finish`, else a start. On the
     /// project calendar's own line, `off + lag`.
     /// Where it lands is the earliest moment that far on (the end of the working minute before):
     /// a successor's earliest start or finish.
-    fn after(&self, off: i64, lag: i64, finish: bool) -> i64 {
+    fn after(&self, off: i64, lag: Lag, finish: bool) -> i64 {
         self.shift(off, lag, finish, false)
     }
 
     /// The offset `lag` working minutes of the project calendar before the point at offset `off`,
     /// landing on the latest moment that far back (the start of the next working minute): a
     /// predecessor's latest finish.
-    fn before(&self, off: i64, lag: i64, finish: bool) -> i64 {
-        self.shift(off, lag.saturating_neg(), finish, true)
+    fn before(&self, off: i64, lag: Lag, finish: bool) -> i64 {
+        self.shift(off, Lag { minutes: lag.minutes.saturating_neg(), ..lag }, finish, true)
     }
 
-    fn shift(&self, off: i64, lag: i64, finish: bool, late: bool) -> i64 {
+    /// Where an elapsed lag from offset `off` ends on the clock.
+    fn elapsed(&self, off: i64, minutes: i64, finish: bool) -> Option<Moment> {
+        let from = moment_at(self.line, self.r, off, !(finish && off > 0))?;
+        let day = i64::from(crate::MINUTES_IN_DAY);
+        let total = i64::from(from.minute).saturating_add(minutes);
+        let date = from.date.add_days(total.div_euclid(day))?;
+        Some(Moment { date, minute: u16::try_from(total.rem_euclid(day)).unwrap_or(0) })
+    }
+
+    /// [`Lags::after`] as a point: an elapsed lag that ends outside working time, or as it starts,
+    /// is the start of the next working minute; otherwise the side is `side`.
+    fn point(&self, off: i64, lag: Lag, side: bool) -> Point {
+        let k = self.after(off, lag, !side);
+        if !lag.elapsed || lag.minutes == 0 {
+            return (k, side);
+        }
+        (k, self.elapsed(off, lag.minutes, !side) != moment_at(self.line, self.r, k, false))
+    }
+
+    fn shift(&self, off: i64, lag: Lag, finish: bool, late: bool) -> i64 {
+        let Lag { minutes: lag, elapsed } = lag;
+        if elapsed && lag != 0 {
+            return self.elapsed(off, lag, finish).map_or(off.saturating_add(lag), |m| count_to(self.line, self.r, m));
+        }
         let Some(pc) = self.project.filter(|_| lag != 0) else { return off.saturating_add(lag) };
         let Some(from) = moment_at(self.line, self.r, off, !(finish && off > 0)) else { return off.saturating_add(lag) };
         let k = count_to(pc, self.r, from).saturating_add(lag);
@@ -424,7 +473,7 @@ fn link_start(t: &Task, o: &Days, index: &HashMap<TaskId, usize>, es: &[i64], ef
     for l in &t.preds {
         let Some(&j) = index.get(&l.pred) else { continue };
         let (pes, pef) = (es.get(j).copied().unwrap_or(0), ef.get(j).copied().unwrap_or(0));
-        let lag = l.lag.clamp(-MAX_MINUTES, MAX_MINUTES);
+        let lag = o.lag(l, j, (pes, pef));
         let s = match l.kind {
             LinkKind::FS => o.lags.after(pef, lag, true),
             LinkKind::SS => o.lags.after(pes, lag, false),
@@ -465,7 +514,7 @@ fn constrain(
         _ => start,
     };
     let undelayed = natural;
-    let natural = if delay > 0 { o.lags.after(natural, delay.min(MAX_MINUTES), false) } else { natural };
+    let natural = if delay > 0 { o.lags.after(natural, Lag { minutes: delay.min(MAX_MINUTES), elapsed: false }, false) } else { natural };
     let must = matches!(c, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_));
     let held = match c {
         Constraint::StartNoLaterThan(cd) => natural.min(start_offset(o, cd)),
@@ -644,9 +693,32 @@ impl Pass<'_> {
         }
         let late = self.alap.get(i).copied().flatten();
         let (held, soft_early, why, conflict) = constrain(self.o, t.constraint, start, why, &back, t.leveling_delay, late);
+        let held = self.opening(t, held, why);
         // On its resources' calendars it may start later than it is held (one on leave).
         let (es, ef) = crews.fwd(i, held).unwrap_or((held, held + d));
         self.set(i, (es, ef, soft_early.max(es), conflict, why, held));
+    }
+
+    /// A task that can work through the night (an elapsed duration, or a calendar of its own) held
+    /// to the first minute of a day by the project start or a start constraint begins when the
+    /// project's working day does, as those dates mean in Microsoft Project; otherwise `held`.
+    fn opening(&self, t: &Task, held: i64, why: Driver) -> i64 {
+        let dated = match why {
+            Driver::ProjectStart => true,
+            Driver::Constraint => {
+                matches!(t.constraint, Constraint::StartNoEarlierThan(_) | Constraint::MustStartOn(_) | Constraint::StartNoLaterThan(_))
+            }
+            _ => false,
+        };
+        if !dated || !(t.duration_unit.is_elapsed() || t.calendar.is_some()) {
+            return held;
+        }
+        let lags = &self.o.lags;
+        let first = |m: Moment| {
+            let on = self.p.calendar.times_on(m.date).first().or_else(|| (0..7).find_map(|d| self.p.calendar.weekday_times(d).first()));
+            on.map(|w| Moment { minute: w.from, ..m })
+        };
+        moment_at(lags.line, lags.r, held, true).filter(|m| m.minute == 0).and_then(first).map_or(held, |m| count_to(lags.line, lags.r, m).max(held))
     }
 
     /// Row `i`'s early start and finish, early start for slack, conflict, driver and hold.
@@ -686,7 +758,7 @@ impl Pass<'_> {
         for l in &t.preds {
             let Some(&j) = self.index.get(&l.pred) else { continue };
             let (pes, pef) = (self.f.es.get(j).copied().unwrap_or(0), self.f.ef.get(j).copied().unwrap_or(0));
-            let lag = l.lag.clamp(-MAX_MINUTES, MAX_MINUTES);
+            let lag = o.lag(l, j, (pes, pef));
             match l.kind {
                 LinkKind::FS | LinkKind::SS => {
                     let x = if l.kind == LinkKind::FS { o.lags.after(pef, lag, true) } else { o.lags.after(pes, lag, false) };
@@ -827,13 +899,13 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
             for l in &t.preds {
                 let Some(&j) = index.get(&l.pred) else { continue };
                 let (Some(&ps), Some(&pf)) = (start.get(j), finish.get(j)) else { continue };
-                let lag = l.lag.clamp(-MAX_MINUTES, MAX_MINUTES);
+                let lag = o.lag(l, j, (ps.0, pf.0));
                 // Only with no lag: a lag or lead is working time counted from the moment, so the
                 // finish it gives is the end of a working minute, as a file from M1 schedules
                 // (issue #60).
                 ask = ask.max(match l.kind {
-                    LinkKind::FF => (o.lags.after(pf.0, lag, !pf.1), pf.1 && lag == 0),
-                    LinkKind::SF => (o.lags.after(ps.0, lag, !ps.1), ps.1 && d(j) == 0 && lag == 0),
+                    LinkKind::FF => (o.lags.after(pf.0, lag, !pf.1), pf.1 && lag.minutes == 0),
+                    LinkKind::SF => (o.lags.after(ps.0, lag, !ps.1), ps.1 && d(j) == 0 && lag.minutes == 0),
                     LinkKind::FS | LinkKind::SS => continue,
                 });
             }
@@ -870,13 +942,13 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
         for l in &t.preds {
             let Some(&j) = index.get(&l.pred) else { continue };
             let (Some(&ps), Some(&pf)) = (start.get(j), finish.get(j)) else { continue };
-            let lag = l.lag.clamp(-MAX_MINUTES, MAX_MINUTES);
-            let (pf_lag, ps_lag) = (o.lags.after(pf.0, lag, !pf.1), o.lags.after(ps.0, lag, !ps.1));
+            let lag = o.lag(l, j, (ps.0, pf.0));
+            let (pf, ps) = (o.lags.point(pf.0, lag, pf.1), o.lags.point(ps.0, lag, ps.1));
             m = m.max(match l.kind {
-                LinkKind::FS => (pf_lag, pf.1),
-                LinkKind::SS => (ps_lag, ps.1),
-                LinkKind::FF => back(pf_lag - dur, pf.1, dur),
-                LinkKind::SF => back(ps_lag - dur, ps.1, dur),
+                LinkKind::FS => pf,
+                LinkKind::SS => ps,
+                LinkKind::FF => back(pf.0 - dur, pf.1, dur),
+                LinkKind::SF => back(ps.0 - dur, ps.1, dur),
             });
         }
         if let Some(&h) = tree.parent(i).and_then(|up| hold.get(up)) {
@@ -1172,7 +1244,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     let plan = plan.as_ref().map(Counted::new);
     let line = plan.as_ref().unwrap_or(&base);
     let lags = Lags { r: p.start, line, project: plan.as_ref().map(|_| &base) };
-    let o = Days::of(p, lags);
+    let o = Days::of(p, &tree, lags);
     let o = &o;
     let n = p.tasks.len();
     let index: HashMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
@@ -1456,6 +1528,8 @@ fn backward(
         _ => crews.back(i, lf).unwrap_or(lf - d(i)),
     };
 
+    let span = |j: usize| (es.get(j).copied().unwrap_or(0), ef.get(j).copied().unwrap_or(0));
+
     // Backward pass.
     let mut lf = vec![end; n];
     let mut start_cap = vec![i64::MAX; n];
@@ -1469,8 +1543,8 @@ fn backward(
             }
             let my_lf = tree.leaves(s).filter_map(|r| lf.get(r).copied()).max().unwrap_or(end);
             let my_ls = tree.leaves(s).filter_map(|r| lf.get(r).map(|x| late_start(r, *x))).min().unwrap_or(my_lf);
-            bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d);
-            cap_summary_preds(t, o, index, tree, &mut start_cap, my_ls, my_lf);
+            bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d, &span);
+            cap_summary_preds(t, o, index, tree, &mut start_cap, my_ls, my_lf, &span);
             continue;
         }
         let i = node;
@@ -1517,8 +1591,8 @@ fn backward(
         if pin.is_some_and(|x| x.finish.is_some() && !x.manual) || tree.inactive(i) {
             continue;
         }
-        bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d);
-        cap_summary_preds(t, o, index, tree, &mut start_cap, my_ls, my_lf);
+        bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d, &span);
+        cap_summary_preds(t, o, index, tree, &mut start_cap, my_ls, my_lf, &span);
     }
 
     let mut ls: Vec<i64> = (0..n).map(|i| late_start(i, lf.get(i).copied().unwrap_or(end))).collect();
@@ -1533,13 +1607,22 @@ fn backward(
 
 /// The latest start each summary predecessor of a task may have by its start-to-start and
 /// start-to-finish links, given the task's late start and finish: the start cap (see `backward`).
-fn cap_summary_preds(t: &Task, o: &Days, index: &HashMap<TaskId, usize>, tree: &Tree, cap: &mut [i64], my_ls: i64, my_lf: i64) {
+fn cap_summary_preds(
+    t: &Task,
+    o: &Days,
+    index: &HashMap<TaskId, usize>,
+    tree: &Tree,
+    cap: &mut [i64],
+    my_ls: i64,
+    my_lf: i64,
+    span: &impl Fn(usize) -> (i64, i64),
+) {
     for l in &t.preds {
         let Some(&j) = index.get(&l.pred) else { continue };
         if tree.summary(j).is_none() {
             continue;
         }
-        let lag = l.lag.clamp(-MAX_MINUTES, MAX_MINUTES);
+        let lag = o.lag(l, j, span(j));
         let bound = match l.kind {
             LinkKind::SS => o.lags.before(my_ls, lag, false),
             LinkKind::SF => o.lags.before(my_lf, lag, true),
@@ -1598,10 +1681,19 @@ impl Clock<'_> {
 }
 
 /// The late finish each of a task's predecessors may have, given the task's late start and finish.
-fn bound_preds(t: &Task, o: &Days, index: &HashMap<TaskId, usize>, lf: &mut [i64], my_ls: i64, my_lf: i64, d: &impl Fn(usize) -> i64) {
+fn bound_preds(
+    t: &Task,
+    o: &Days,
+    index: &HashMap<TaskId, usize>,
+    lf: &mut [i64],
+    my_ls: i64,
+    my_lf: i64,
+    d: &impl Fn(usize) -> i64,
+    span: &impl Fn(usize) -> (i64, i64),
+) {
     for l in &t.preds {
         let Some(&j) = index.get(&l.pred) else { continue };
-        let lag = l.lag.clamp(-MAX_MINUTES, MAX_MINUTES);
+        let lag = o.lag(l, j, span(j));
         let bound = match l.kind {
             LinkKind::FS => o.lags.before(my_ls, lag, false),
             LinkKind::SS => o.lags.before(my_ls, lag, false) + d(j),
@@ -1661,6 +1753,36 @@ mod tests {
         let first = p.add_task("Kick-off", 0).unwrap();
         assert_eq!(schedule(&p).unwrap().tasks[&first].start, date("2026-01-05"));
         assert_eq!(s.finish, date("2026-01-09"));
+    }
+
+    /// Thursday 8 January 2026: Pour 1d, then Cure 3ed from its finish at 17:00 to Sunday 17:00,
+    /// then Strike 1d on Monday. By lag instead: Pour → Strike FS+3ed gives the same Monday, and
+    /// FS+2ed a milestone on Saturday that shows on Monday morning. Half of Dig's 4 days is 2.
+    #[test]
+    fn elapsed_durations_and_lags_and_percent_lags() {
+        let mut p = Project::new("Slab", date("2026-01-08"));
+        let ids: Vec<TaskId> = [("Pour", 480), ("Cure", 0), ("Strike", 480), ("By lag", 480), ("Check", 0), ("Dig", 4 * 480), ("Fill", 480)]
+            .map(|(n, d)| p.add_task(n, d).unwrap())
+            .to_vec();
+        p.set_duration(ids[1], 3 * 1_440, crate::DurationUnit::ElapsedDays).unwrap();
+        for (i, text) in [(1, "1"), (2, "2"), (3, "1FS+3ed"), (4, "1FS+2ed"), (6, "6SS+50%")] {
+            let l = crate::parse_preds(text, &p.options).unwrap();
+            p.set_preds(ids[i], l).unwrap();
+        }
+        let s = schedule(&p).unwrap();
+        let t = |i: usize| &s.tasks[&ids[i]];
+        assert_eq!((t(1).start_at, t(1).finish_at), (at("2026-01-08", 17, 0), at("2026-01-11", 17, 0)));
+        assert_eq!((t(2).start_at, t(3).start_at), (at("2026-01-12", 8, 0), at("2026-01-12", 8, 0)));
+        assert_eq!(t(4).start_at.date, date("2026-01-10"));
+        assert_eq!(t(6).start_at, at("2026-01-12", 8, 0));
+
+        // With no task elapsed, the plan's time is the project calendar's: the same dates.
+        p.delete_tasks(&ids[1..=2]).unwrap();
+        let s = schedule(&p).unwrap();
+        assert_eq!(s.tasks[&ids[3]].start_at, at("2026-01-12", 8, 0));
+        assert_eq!(s.tasks[&ids[4]].start_at, at("2026-01-12", 8, 0));
+        // The late dates come back over the same weekend: no slack on the way.
+        assert_eq!((s.finish, s.tasks[&ids[0]].slack >= 0), (date("2026-01-13"), true));
     }
 
     #[test]

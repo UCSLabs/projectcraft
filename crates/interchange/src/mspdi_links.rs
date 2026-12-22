@@ -5,10 +5,7 @@
 //! tenths of a minute) and `LagFormat` (the duration formats of
 //! <https://learn.microsoft.com/office-project/xml-data-interchange/durationformat-element>).
 //!
-//! ProjectCraft counts durations and lags in working time only. An elapsed span (`2ed`, which
-//! counts every hour of the calendar) becomes the same number of working units (`2d`); a percent
-//! lag (`50%`, of the predecessor's duration) becomes that share of the predecessor's duration.
-//! Each is a report line. A percent lag's `LinkLag` holds tenths of a percent (`500` is 50%).
+//! A percent lag's `LinkLag` holds tenths of a percent (`500` is 50%).
 //!
 //! The file's Start and Finish of each task are never used for scheduling: once the project is
 //! built it is scheduled, and each task whose dates differ from the file's is a report line.
@@ -17,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::links::Refused;
 use crate::model::{self, Date, DurationUnit, Link, LinkKind, MAX_MINUTES, Options, Outline, Project};
-use crate::mspdi::{line, plural, rows_named};
+use crate::mspdi::{line, plural, rows_named, unit_of};
 use crate::{Outcome, ReportLine};
 
 /// Links read from one file; more are only counted.
@@ -113,53 +110,10 @@ fn saturate(n: i128) -> i64 {
     i64::try_from(n).unwrap_or(if n < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// Minutes of calendar time in one elapsed `unit`. An elapsed month is 30 elapsed days.
-fn elapsed_minutes_in(unit: DurationUnit) -> i64 {
-    match unit {
-        DurationUnit::Minutes => 1,
-        DurationUnit::Hours => 60,
-        DurationUnit::Days => 1_440,
-        DurationUnit::Weeks => 7 * 1_440,
-        DurationUnit::Months => 30 * 1_440,
-    }
-}
-
 /// An elapsed span of `minutes`, shown in `unit`, as the same number of working `unit`s at
 /// `options` (`2ed` is `2d`), rounded to the minute. Not clamped.
 pub(crate) fn elapsed_to_working(minutes: i64, unit: DurationUnit, options: &Options) -> i64 {
-    saturate(div_round(i128::from(minutes) * i128::from(options.minutes_in(unit)), i128::from(elapsed_minutes_in(unit))))
-}
-
-/// An elapsed span as Project shows it: `2ed`, `36eh`.
-fn elapsed_text(minutes: i64, unit: DurationUnit) -> String {
-    format!("{}e{}", model::days_text(minutes, elapsed_minutes_in(unit)), unit.suffix())
-}
-
-/// What a `LagFormat` says the lag is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LagForm {
-    Working(DurationUnit),
-    Elapsed(DurationUnit),
-    Percent,
-}
-
-/// A `LagFormat` read: estimated formats (35 to 52) as their plain ones; none or unknown as days.
-fn lag_form(format: Option<i64>) -> LagForm {
-    use DurationUnit::*;
-    let f = format.map(|f| if (35..=52).contains(&f) { f - 32 } else { f });
-    match f {
-        Some(3) => LagForm::Working(Minutes),
-        Some(4) => LagForm::Elapsed(Minutes),
-        Some(5) => LagForm::Working(Hours),
-        Some(6) => LagForm::Elapsed(Hours),
-        Some(8) => LagForm::Elapsed(Days),
-        Some(9) => LagForm::Working(Weeks),
-        Some(10) => LagForm::Elapsed(Weeks),
-        Some(11) => LagForm::Working(Months),
-        Some(12) => LagForm::Elapsed(Months),
-        Some(19 | 20) => LagForm::Percent,
-        _ => LagForm::Working(Days),
-    }
+    saturate(div_round(i128::from(minutes) * i128::from(options.minutes_in(unit.working())), i128::from(options.minutes_in(unit))))
 }
 
 /// Something about a task's links that the report mentions, one line per kind. The order is the
@@ -205,19 +159,10 @@ impl Note {
     }
 }
 
-/// A converted lag: the link's rows (predecessor, task) and why.
-struct Converted {
-    elapsed: bool,
-    from: usize,
-    to: usize,
-    why: String,
-}
-
-/// Builds each task's links from the file's, by row of `p` (whose outline is settled), with the
-/// report lines: one per converted lag, and one per kind of link dropped or changed. `overflow`
+/// Builds each task's links from the file's, by row of `p` (whose outline is settled), with a
+/// report line per kind of link dropped or changed. `overflow`
 /// links were past [`MAX_FILE_LINKS`] and never kept.
 pub(crate) fn links(p: &mut Project, rows: &[FileRow], overflow: usize) -> Vec<ReportLine> {
-    let options = p.options;
     let outline = Outline::of(p);
     // The first row with each Unique ID in the file.
     let mut row_of: HashMap<i64, usize> = HashMap::with_capacity(rows.len());
@@ -227,7 +172,6 @@ pub(crate) fn links(p: &mut Project, rows: &[FileRow], overflow: usize) -> Vec<R
         }
     }
     let mut notes = vec![0u32; p.tasks.len()];
-    let mut converted: Vec<Converted> = Vec::new();
     let mut all: Vec<Vec<Link>> = Vec::with_capacity(p.tasks.len());
     for (i, r) in rows.iter().enumerate().take(p.tasks.len()) {
         let mut n = 0u32;
@@ -257,7 +201,7 @@ pub(crate) fn links(p: &mut Project, rows: &[FileRow], overflow: usize) -> Vec<R
                             LinkKind::FS
                         }
                     };
-                    let (lag, lag_unit) = lag(p, l, j, i, &options, &mut n, &mut converted);
+                    let (lag, lag_unit) = lag(l, &mut n);
                     kept.insert(pred);
                     preds.push(Link { pred, kind, lag, lag_unit });
                 }
@@ -292,27 +236,11 @@ pub(crate) fn links(p: &mut Project, rows: &[FileRow], overflow: usize) -> Vec<R
             out.push(line(outcome, feature, &rows_named(&p.tasks, &named), why));
         }
     }
-    for elapsed in [true, false] {
-        let (feature, why) = if elapsed {
-            ("Elapsed lag", "converted to working time, as the lags before them")
-        } else {
-            ("Percent lag", "converted to working time from their predecessors' durations, as the lags before them")
-        };
-        let each: Vec<&Converted> = converted.iter().filter(|c| c.elapsed == elapsed).collect();
-        for c in each.iter().take(MAX_EACH_LINES) {
-            let place = format!("{} to {}", rows_named(&p.tasks, &[c.from]), rows_named(&p.tasks, &[c.to]));
-            out.push(line(Outcome::Converted, feature, &place, &c.why));
-        }
-        if each.len() > MAX_EACH_LINES {
-            out.push(line(Outcome::Converted, feature, &plural(each.len() - MAX_EACH_LINES, "more link"), why));
-        }
-    }
     out
 }
 
-/// The lag of link `l` from row `from` to row `to`, in working minutes (clamped) and its unit;
-/// an elapsed or percent lag is converted and noted in `converted`.
-fn lag(p: &Project, l: &FileLink, from: usize, to: usize, options: &Options, n: &mut u32, converted: &mut Vec<Converted>) -> (i64, DurationUnit) {
+/// The lag of link `l` as its unit counts it (clamped), and its unit.
+fn lag(l: &FileLink, n: &mut u32) -> (i64, DurationUnit) {
     let tenths = match l.lag {
         None => 0,
         Some(Some(t)) => t,
@@ -321,44 +249,8 @@ fn lag(p: &Project, l: &FileLink, from: usize, to: usize, options: &Options, n: 
             0
         }
     };
-    let minutes = saturate(div_round(i128::from(tenths), 10));
-    let (lag, unit) = match lag_form(l.format) {
-        LagForm::Working(unit) => (minutes, unit),
-        LagForm::Elapsed(unit) => {
-            let lag = elapsed_to_working(minutes, unit, options);
-            if lag != 0 {
-                let shown = model::duration_text(lag.clamp(-MAX_MINUTES, MAX_MINUTES), unit, options);
-                converted.push(Converted {
-                    elapsed: true,
-                    from,
-                    to,
-                    why: format!(
-                        "{} read as {shown}: ProjectCraft counts lags in working time, so the elapsed span is the same number of working units",
-                        elapsed_text(minutes, unit)
-                    ),
-                });
-            }
-            (lag, unit)
-        }
-        LagForm::Percent => {
-            let (duration, unit) = p.tasks.get(from).map_or((0, DurationUnit::Days), |t| (t.duration, t.duration_unit));
-            let lag = saturate(div_round(i128::from(duration) * i128::from(tenths), 1_000));
-            if tenths != 0 {
-                let percent = model::days_text(tenths, 10);
-                converted.push(Converted {
-                    elapsed: false,
-                    from,
-                    to,
-                    why: format!(
-                        "{percent}% of the predecessor's {} read as {}: ProjectCraft counts lags in working time",
-                        model::duration_text(duration, unit, options),
-                        model::duration_text(lag.clamp(-MAX_MINUTES, MAX_MINUTES), unit, options)
-                    ),
-                });
-            }
-            (lag, unit)
-        }
-    };
+    let (unit, _) = unit_of(l.format);
+    let lag = if unit.is_percent() { tenths } else { saturate(div_round(i128::from(tenths), 10)) };
     if !(-MAX_MINUTES..=MAX_MINUTES).contains(&lag) {
         *n |= Note::LongLag.bit();
     }
@@ -426,27 +318,14 @@ mod tests {
     #[test]
     fn elapsed_spans_become_the_same_number_of_working_units() {
         let o = Options::default();
-        assert_eq!(elapsed_to_working(2 * 1_440, DurationUnit::Days, &o), 2 * 480);
-        assert_eq!(elapsed_to_working(-1_440, DurationUnit::Days, &o), -480);
-        assert_eq!(elapsed_to_working(90, DurationUnit::Hours, &o), 90);
-        assert_eq!(elapsed_to_working(10_080, DurationUnit::Weeks, &o), 2_400);
-        assert_eq!(elapsed_to_working(30 * 1_440, DurationUnit::Months, &o), 20 * 480);
-        let huge = elapsed_to_working(i64::MAX, DurationUnit::Months, &o);
+        assert_eq!(elapsed_to_working(2 * 1_440, DurationUnit::ElapsedDays, &o), 2 * 480);
+        assert_eq!(elapsed_to_working(-1_440, DurationUnit::ElapsedDays, &o), -480);
+        assert_eq!(elapsed_to_working(90, DurationUnit::ElapsedHours, &o), 90);
+        assert_eq!(elapsed_to_working(10_080, DurationUnit::ElapsedWeeks, &o), 2_400);
+        assert_eq!(elapsed_to_working(30 * 1_440, DurationUnit::ElapsedMonths, &o), 20 * 480);
+        let huge = elapsed_to_working(i64::MAX, DurationUnit::ElapsedMonths, &o);
         assert!(huge > 0 && huge < i64::MAX, "no overflow: {huge}");
-        assert_eq!(elapsed_to_working(i64::MIN, DurationUnit::Days, &o), i64::MIN / 3 - 1, "a third (480 of 1,440), rounded away from zero");
-        assert_eq!(elapsed_text(2_880, DurationUnit::Days), "2ed");
-        assert_eq!(elapsed_text(90, DurationUnit::Hours), "1.5eh");
-    }
-
-    #[test]
-    fn lag_formats_read_as_their_form() {
-        assert_eq!(lag_form(Some(7)), LagForm::Working(DurationUnit::Days));
-        assert_eq!(lag_form(Some(8)), LagForm::Elapsed(DurationUnit::Days));
-        assert_eq!(lag_form(Some(40)), LagForm::Elapsed(DurationUnit::Days), "estimated elapsed days");
-        assert_eq!(lag_form(Some(51)), LagForm::Percent);
-        assert_eq!(lag_form(Some(20)), LagForm::Percent);
-        assert_eq!(lag_form(None), LagForm::Working(DurationUnit::Days));
-        assert_eq!(lag_form(Some(-3)), LagForm::Working(DurationUnit::Days));
+        assert_eq!(elapsed_to_working(i64::MIN, DurationUnit::ElapsedDays, &o), i64::MIN / 3 - 1, "a third (480 of 1,440), rounded away from zero");
     }
 
     #[test]

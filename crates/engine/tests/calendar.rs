@@ -127,7 +127,7 @@ fn tasks_and_resources_use_other_base_calendars() {
     run(&mut s, "task.add", json!({"name": "Cure", "duration": 3}));
     run(&mut s, "calendar.add", json!({"name": "Round the clock", "preset": "24 Hours"}));
     run(&mut s, "task.setCalendar", json!({"id": 1, "calendar": 2}));
-    assert_eq!(s.schedule.as_ref().unwrap().finish, date("2026-01-05"), "24 hours on one day");
+    assert_eq!(s.schedule.as_ref().unwrap().finish, date("2026-01-06"), "24 hours from 8:00");
     assert!(s.run("calendar.delete", &json!({"calendar": 2})).is_err(), "in use");
     run(&mut s, "task.setCalendar", json!({"id": 1}));
     run(&mut s, "calendar.delete", json!({"calendar": 2}));
