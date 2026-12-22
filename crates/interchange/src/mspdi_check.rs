@@ -23,8 +23,11 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::model::{AssignmentWork, Columns, Options, Outline, Project, Units, assignment_work};
-use crate::mspdi::{plural, rows_named};
+use crate::model::{
+    AssignmentWork, CalendarException, Columns, Date, DaySource, Moment, Options, Outline, Project, Recurrence, Resource, ResourceType, Rules, Task,
+    Units, assignment_work,
+};
+use crate::mspdi::{named_list, plural, rows_named};
 use crate::{Format, Outcome, ReportLine};
 
 /// The lines of what a Microsoft Project XML `text` of `p` loses or changes, measured by
@@ -33,7 +36,122 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
     check_as(Format::Mspdi, p, text.as_bytes())
 }
 
-/// The same of a Microsoft Project file, with the warning every one carries for now.
+/// `p` as an `.mpp` can hold its calendars, with a line about what that changes: the format has
+/// no exception every few days, so each such day is written by itself.
+pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<ReportLine>) {
+    let skips = |e: &CalendarException| matches!(e.recurrence, Recurrence::Daily { every } if every > 1);
+    let bases = || std::iter::once(&p.calendar).chain(p.calendars.iter().map(|c| &c.calendar)).map(|c| c.rules());
+    let all = bases().chain(p.resources.iter().map(|r| r.calendar.rules()));
+    let names: Vec<String> = { all }.flat_map(|r| r.exceptions()).filter(|e| skips(e)).map(|e| e.name.clone()).collect();
+    let mut lines = Vec::new();
+    let mut p = std::borrow::Cow::Borrowed(p);
+    unused_fields(&mut p, &mut lines);
+    midnights(&mut p, &mut lines);
+    if names.is_empty() {
+        return (p, lines);
+    }
+    let count = names.len();
+    let mut p = p.into_owned();
+    // Each day such a rule decides, set by hand; then the rule goes.
+    let split = |rules: &Rules, dates: Vec<Date>| {
+        let kept: Vec<CalendarException> = rules.exceptions().iter().filter(|e| !skips(e)).cloned().collect();
+        let decided = |d: &Date| match rules.source(*d) {
+            Some(DaySource::Exception(i)) => rules.exceptions().get(i).is_some_and(skips),
+            _ => false,
+        };
+        (kept, dates.into_iter().filter(decided).collect::<Vec<_>>())
+    };
+    for c in std::iter::once(&mut p.calendar).chain(p.calendars.iter_mut().map(|c| &mut c.calendar)) {
+        let (kept, days) = split(c.rules(), c.exceptions.keys().copied().collect());
+        for d in days {
+            let _ = c.set_exception(d, c.times_on(d).to_vec());
+        }
+        let weeks = c.rules().work_weeks().to_vec();
+        let _ = c.set_rules(kept, weeks, None);
+    }
+    for r in &mut p.resources {
+        let c = &mut r.calendar;
+        let (kept, days) = split(c.rules(), c.exceptions.keys().copied().collect());
+        for d in days {
+            let _ = c.set_day(d, c.exceptions.get(&d).cloned().unwrap_or_default());
+        }
+        let weeks = c.rules().work_weeks().to_vec();
+        let _ = c.set_rules(kept, weeks, None);
+    }
+    lines.push(line(
+        Outcome::Converted,
+        "Calendar exceptions",
+        &named_list(names, count, "more exception"),
+        "a Microsoft Project file has no exception every few days; written as single days, without the name",
+    ));
+    (std::borrow::Cow::Owned(p), lines)
+}
+
+/// Clears what a resource keeps, unshown, from when it was of another type: an `.mpp` holds only
+/// the fields of its type.
+fn unused_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
+    let clean = |r: &Resource| {
+        let new = Resource::new(r.id, r.name.clone(), r.kind);
+        let mut c = r.clone();
+        if r.kind != ResourceType::Work {
+            (c.max_units, c.overtime_rate) = (new.max_units, new.overtime_rate);
+        }
+        if r.kind == ResourceType::Cost {
+            (c.standard_rate, c.cost_per_use) = (new.standard_rate, new.cost_per_use);
+        }
+        c
+    };
+    let changed: Vec<usize> = p.resources.iter().enumerate().filter(|(_, r)| clean(r) != **r).map(|(i, _)| i).collect();
+    if changed.is_empty() {
+        return;
+    }
+    let names = changed.iter().filter_map(|&i| p.resources.get(i)).map(|r| r.name.clone()).collect();
+    lines.push(line(
+        Outcome::Dropped,
+        "Fields of another resource type",
+        &named_list(names, changed.len(), "more resource"),
+        "a material or cost resource's Max Units and rates, kept from when it had another type; the file has only the fields of its type",
+    ));
+    let p = p.to_mut();
+    for i in changed {
+        if let Some(r) = p.resources.get_mut(i) {
+            *r = clean(r);
+        }
+    }
+}
+
+/// Moves actual and baseline dates at the end of a day to the start of the next, the same moment, as
+/// an `.mpp` has them.
+fn midnights(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
+    let ends = |m: &Moment| m.minute >= crate::model::MINUTES_IN_DAY;
+    let any = |t: &Task| t.actual_start.iter().chain(&t.actual_finish).any(ends) || t.baselines.iter().any(|b| ends(&b.start) || ends(&b.finish));
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| any(t)).map(|(i, _)| i).collect();
+    if rows.is_empty() {
+        return;
+    }
+    lines.push(line(
+        Outcome::Converted,
+        "Dates at midnight",
+        &rows_named(&p.tasks, &rows),
+        "an actual or baseline date at the end of a day is written as the start of the next day, the same moment",
+    ));
+    let next = |m: &mut Moment| {
+        if ends(m)
+            && let Some(date) = m.date.add_days(1)
+        {
+            *m = Moment { date, minute: 0 };
+        }
+    };
+    for t in &mut p.to_mut().tasks {
+        t.actual_start.iter_mut().chain(&mut t.actual_finish).for_each(next);
+        for b in &mut t.baselines {
+            next(&mut b.start);
+            next(&mut b.finish);
+        }
+    }
+}
+
+/// [`check`] of a Microsoft Project file, with the warning every one carries for now.
 pub(crate) fn check_mpp(p: &Project, file: &[u8]) -> Vec<ReportLine> {
     let mut lines = vec![line(
         Outcome::Converted,
@@ -127,7 +245,7 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     }
     for (r, l) in b.resources.iter_mut().zip(&p.resources) {
         for (i, (day, want)) in r.calendar.week.iter_mut().zip(&l.calendar.week).enumerate() {
-            if day.is_none() && want.as_deref() == Some(p.calendar.weekday_times(i)) {
+            if day.is_none() && want.as_deref() == Some(p.base_of(l).weekday_times(i)) {
                 day.clone_from(want);
             }
         }

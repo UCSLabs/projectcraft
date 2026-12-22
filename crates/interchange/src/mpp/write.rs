@@ -125,7 +125,12 @@ impl Dates {
         let (date, time) = text.split_once('T').unwrap_or((text, "00:00:00"));
         match day_number(date) {
             Some(day) => {
-                let [a, b] = u16::try_from(clock(time)).unwrap_or(0).to_le_bytes();
+                // Midnight at the end of a day is the start of the next, as Project has it.
+                let (day, time) = match clock(time) {
+                    14_400.. => (day.saturating_add(1), 0),
+                    t => (day, u16::try_from(t).unwrap_or(0)),
+                };
+                let [a, b] = time.to_le_bytes();
                 let [c, d] = day.to_le_bytes();
                 [a, b, c, d]
             }
@@ -134,6 +139,10 @@ impl Dates {
                 NA
             }
         }
+    }
+    /// A date whose day is what counts (a deadline, a constraint): never the next day's midnight.
+    fn on_day(&mut self, text: Option<&str>) -> [u8; 4] {
+        self.stamp(text.map(|t| t.replace("T24:00", "T23:59")).as_deref())
     }
     fn day(&mut self, text: Option<&str>) -> u16 {
         let [.., c, d] = self.stamp(text);
@@ -290,7 +299,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<u8> {
     let short = |key: u32, v: u16| (key, true, v.to_le_bytes().to_vec());
     let named = |key: u32, name: &str, default: u16| short(key, root.num(name).unwrap_or(default));
     let long = |key: u32, name: &str, default: i32| (key, true, root.num(name).unwrap_or(default).to_le_bytes().to_vec());
-    let mut date = |key: u32, name: &str| (key, true, dates.stamp(root.text(name)).to_vec());
+    let mut date = |key: u32, name: &str| (key, true, dates.on_day(root.text(name)).to_vec());
     let text = |key: u32, v: &str| (key, false, utf16(v));
     props(&[
         date(0x0240_0002, "StartDate"),
@@ -311,7 +320,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<u8> {
         long(0x0240_001D, "MinutesPerDay", 480),
         long(0x0240_001E, "MinutesPerWeek", 2400),
         short(0x0240_0021, 10_200),
-        short(0x0240_0025, 1),
+        named(0x0240_0025, "WeekStartDay", 1),
         short(0x0240_002C, 1),
         named(0x0240_0031, "DefaultTaskType", 0),
         named(0x0240_0032, "NewTasksEffortDriven", 0),
@@ -380,7 +389,7 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
     r.fixed.u16(0x8C, 1);
     r.fixed.u16(0xA4, 7);
     r.meta.bit((0x0C, 3), true);
-    finish_task(&mut table, r, 0, 0, None);
+    finish_task(&mut table, r, 0, 0, None, None);
     table.text(0, TASK | 0x0E, root.text("Title"));
 
     let mut open: Vec<(u32, u32)> = Vec::new();
@@ -389,7 +398,7 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
         let mut r = table.row(202);
         amounts(&mut r.fixed, *w, (t.float("Cost"), t.float("ActualCost")), t.float("FixedCost"));
         r.fixed.u16(0x40, t.num("ConstraintType").unwrap_or(0));
-        r.fixed.put(0x42, &dates.stamp(t.text("ConstraintDate")));
+        r.fixed.put(0x42, &dates.on_day(t.text("ConstraintDate")));
         // Project counts a leveling delay in elapsed time: a working day of it is a day.
         let per_day = root.num::<i64>("MinutesPerDay").unwrap_or(480).max(1);
         let delay = t.num::<i64>("LevelingDelay").unwrap_or(0).saturating_mul(1440) / per_day;
@@ -409,10 +418,16 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
         span(&mut r.fixed, ends, spans, dates.stamp(t.text("ActualStart")));
         r.fixed.u16(0x8C, t.num("Type").unwrap_or(0));
         r.fixed.u16(0xA4, t.num("DurationFormat").unwrap_or(7));
-        r.fixed.put(0xB6, &dates.stamp(t.text("Deadline")));
+        r.fixed.put(0xB6, &dates.on_day(t.text("Deadline")));
         let level = t.num("OutlineLevel").unwrap_or(1);
         r.fixed.u16(0xAC, level);
-        for (flag, name) in [((0x09, 6), "Critical"), ((0x0A, 1), "Milestone"), ((0x0C, 3), "Summary"), ((0x0D, 3), "EffortDriven")] {
+        for (flag, name) in [
+            ((0x09, 6), "Critical"),
+            ((0x0A, 1), "Milestone"),
+            ((0x0C, 3), "Summary"),
+            ((0x0D, 3), "EffortDriven"),
+            ((0x11, 5), "IgnoreResourceCalendar"),
+        ] {
             r.meta.bit(flag, t.yes(name));
         }
         let level = u32::from(level);
@@ -421,7 +436,11 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
         }
         let parent = open.last().map(|(_, uid)| *uid);
         open.push((level, uid));
-        finish_task(&mut table, r, uid, id, parent);
+        let calendar = t.num::<u32>("CalendarUID");
+        finish_task(&mut table, r, uid, id, parent, calendar);
+        if let Some(c) = calendar {
+            table.var.push((uid, TASK | 0x0478, guid(CALENDAR, c).to_vec()));
+        }
         table.text(uid, TASK | 0x0E, t.text("Name"));
         for a in t.all("ExtendedAttribute") {
             // ProjectCraft's own field, a text one.
@@ -472,17 +491,18 @@ fn span(f: &mut Record, [start, finish]: [[u8; 4]; 2], [actual, whole, left]: [u
 }
 
 /// The fields every task record has.
-fn finish_task(table: &mut Table, mut r: Row, uid: u32, id: u32, parent: Option<u32>) {
+fn finish_task(table: &mut Table, mut r: Row, uid: u32, id: u32, parent: Option<u32>, calendar: Option<u32>) {
     r.fixed.put(0, &u32s(&[id, uid]));
     if uid == 0 {
         for at in [0x42, 0xB6] {
             r.fixed.put(at, &NA);
         }
     }
-    // No split, and no calendar of its own.
-    for at in [0x80, 0x84, 0x88, 0xB2] {
+    // No split.
+    for at in [0x80, 0x84, 0x88] {
         r.fixed.put(at, &NA);
     }
+    r.fixed.u32(0xB2, calendar.unwrap_or(u32::MAX));
     r.fixed.u16(0xA6, 3);
     // Levelling may split it and move its assignments one by one.
     r.meta.bit((0x10, 1), true);
@@ -585,9 +605,11 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
         r.second.f64(0x10, n.float("ID") + 1.0);
         r.second.put(0x18, &guid(RESOURCE, uid));
         table.rows.push(r);
-        for (field, name) in [(0x01, "Name"), (0x02, "Initials"), (0x03, "Group"), (0x012B, "MaterialLabel")] {
+        for (field, name) in [(0x01, "Name"), (0x03, "Group"), (0x012B, "MaterialLabel")] {
             table.text(uid, RESOURCE | field, n.text(name));
         }
+        // Written when empty too: a resource without any gets its name's first letter.
+        table.var.push((uid, RESOURCE | 0x02, utf16(n.text("Initials").unwrap_or(""))));
     }
     table
 }
@@ -667,17 +689,30 @@ fn day_block(day: Option<&Node>) -> Vec<u8> {
     b.0
 }
 
+/// Adds a record and its name (UTF-16 with its end, its length at `at`), padded to 4 bytes.
+fn put_name(blob: &mut Vec<u8>, mut r: Record, at: usize, name: Option<&str>) {
+    let name: Vec<u8> = name.unwrap_or("").encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+    r.u32(at, u32::try_from(name.len()).unwrap_or(0));
+    blob.extend(r.0);
+    let padding = name.len().next_multiple_of(4) - name.len();
+    blob.extend(name);
+    blob.extend(std::iter::repeat_n(0u8, padding));
+}
+
 fn calendar_table(root: &Node, resources: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 48, placeholders: 4 });
     let project: u32 = root.num("CalendarUID").unwrap_or(1);
     let written: HashMap<u32, &Node> = root.list("Calendars", "Calendar").filter_map(|c| Some((c.num("UID")?, c))).collect();
+    // The base calendars, the project calendar first, then each resource's.
+    let bases = root.list("Calendars", "Calendar").filter(|c| c.yes("IsBaseCalendar")).filter_map(|c| c.num("UID")).filter(|u| *u != project);
+    let bases = std::iter::once(project).chain(bases).map(|u| (u, None));
     let owners = resources.iter().map(|(resource, calendar)| (*calendar, Some(*resource)));
     let mut exception = 0u32;
-    for (uid, resource) in std::iter::once((project, None)).chain(owners) {
+    for (uid, resource) in bases.chain(owners) {
         let node = written.get(&uid);
         let mut r = table.row(12);
         let (base, owner) = match resource {
-            Some(resource) => (project, resource),
+            Some(resource) => (node.and_then(|c| c.num("BaseCalendarUID")).unwrap_or(project), resource),
             None => (u32::MAX, u32::MAX),
         };
         r.fixed.put(0, &u32s(&[base, owner, uid]));
@@ -699,15 +734,40 @@ fn calendar_table(root: &Node, resources: &BTreeMap<u32, u32>, dates: &mut Dates
                 r.u16(2, dates.day(period.text("ToDate")));
             }
             r.u32(4, e.num("Occurrences").unwrap_or(1));
+            r.u32(8, u32::from(e.yes("EnteredByOccurrences")));
             r.put(0x0C, &day_block(Some(e)));
-            r.u32(0x48, 1);
+            let kind = e.num("Type").unwrap_or(1u32);
+            r.u32(0x48, kind);
+            // Two bytes and a word, by type.
+            let fields = match kind {
+                2 => ["Month", "MonthDay", ""],
+                3 => ["Month", "MonthPosition", "MonthItem"],
+                4 => ["MonthDay", "", "Period"],
+                5 => ["MonthPosition", "MonthItem", "Period"],
+                6 => ["DaysOfWeek", "", "Period"],
+                _ => [""; 3],
+            };
+            let [a, b, c] = fields.map(|f| e.num::<u32>(f).unwrap_or(0));
+            r.put(0x4C, &a.to_le_bytes()[..1]);
+            r.put(0x4D, &b.to_le_bytes()[..1]);
+            r.u16(0x4E, u16::try_from(c).unwrap_or(u16::MAX));
             r.u32(0x50, exception);
-            // No name: only the string's end, padded to 4 bytes.
-            r.u32(0x58, 2);
-            blob.extend(r.0);
-            blob.extend([0u8; 4]);
+            put_name(&mut blob, r, 0x58, e.text("Name"));
         }
-        blob.extend(0u32.to_le_bytes());
+        let weeks: Vec<&Node> = c.list("WorkWeeks", "WorkWeek").collect();
+        blob.extend(u32::try_from(weeks.len()).unwrap_or(0).to_le_bytes());
+        for w in weeks {
+            let mut r = Record::new(436);
+            for d in 1..=7u32 {
+                let day = w.list("WeekDays", "WeekDay").find(|x| x.num::<u32>("DayType") == Some(d));
+                r.put(60 * (d as usize - 1), &day_block(day));
+            }
+            if let Some(period) = w.all("TimePeriod").next() {
+                r.u16(420, dates.day(period.text("FromDate")));
+                r.u16(422, dates.day(period.text("ToDate")));
+            }
+            put_name(&mut blob, r, 432, w.text("Name"));
+        }
         table.var.push((uid, CALENDAR | 0x08, blob));
     }
     table

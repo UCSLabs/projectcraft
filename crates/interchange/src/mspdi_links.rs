@@ -47,6 +47,8 @@ pub(crate) struct FileRow {
     link: Option<FileLink>,
     start: Option<Date>,
     finish: Option<Date>,
+    /// Whether each is at midnight, the start of its day.
+    midnight: (bool, bool),
 }
 
 impl FileRow {
@@ -82,9 +84,10 @@ impl FileRow {
     /// The task's `Start` or `Finish` in the file.
     pub(crate) fn date_field(&mut self, name: &str, text: &str) {
         let d = text.trim().get(..10).and_then(|d| d.parse().ok());
+        let midnight = text.contains("T00:00");
         match name {
-            "Start" => self.start = d,
-            "Finish" => self.finish = d,
+            "Start" => (self.start, self.midnight.0) = (d, midnight),
+            "Finish" => (self.finish, self.midnight.1) = (d, midnight),
             _ => {}
         }
     }
@@ -389,7 +392,12 @@ pub(crate) fn date_lines(p: &Project, rows: &[FileRow], s: &Result<model::Schedu
     let mut more = 0usize;
     for (row, (t, r)) in p.tasks.iter().zip(rows).enumerate() {
         let Some(ours) = s.tasks.get(&t.id) else { continue };
-        let differs = r.start.is_some_and(|d| d != ours.start) || r.finish.is_some_and(|d| d != ours.finish);
+        // Project writes midnight as the start of the next day, so that is the end of ours.
+        let same = |d: Date, midnight: bool, m: model::Moment| {
+            d == m.date || (midnight && m.minute >= model::MINUTES_IN_DAY && m.date.add_days(1) == Some(d))
+        };
+        let differs =
+            r.start.is_some_and(|d| !same(d, r.midnight.0, ours.start_at)) || r.finish.is_some_and(|d| !same(d, r.midnight.1, ours.finish_at));
         if !differs {
             continue;
         }

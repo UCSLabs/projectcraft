@@ -85,7 +85,6 @@ fn everything_else_is_a_report_line() {
         ("Blank rows", Outcome::Dropped, "1 row"),
         ("Notes", Outcome::Dropped, "ID 6 Frame and roof"),
         ("Estimated duration (?)", Outcome::Dropped, "ID 6 Frame and roof"),
-        ("Base calendar", Outcome::Dropped, "Night shift (UID 2)"),
         ("Start and finish", Outcome::DatesDiffer, "ID 1 Groundworks"),
     ];
     for (feature, outcome, place) in expect {

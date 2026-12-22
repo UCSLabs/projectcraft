@@ -19,21 +19,24 @@
 //! (`PT16H0M0S` is two 8-hour days). A day component (`P1D`) is 24 hours, as `xs:duration` has
 //! it; years and months are refused as unreadable, having no fixed length.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use crate::model::{
     self, Calendar, Constraint, Currency, DEFAULT_CURRENCY_CODE, Date, DurationUnit, MAX_CURRENCY_DIGITS, MAX_MINUTES, MAX_OUTLINE_LEVEL, MAX_TASKS,
-    MINUTES_IN_DAY, Options, Outline, Project, ResourceCalendar, Task, TaskId, TaskType, WorkingTime,
+    MINUTES_IN_DAY, Options, Outline, Project, Task, TaskId, TaskType, WorkingTime,
 };
 use crate::mspdi_links::{self, FileRow};
 use crate::xml::{self, Visitor};
 use crate::{Direction, Format, Import, ImportError, Outcome, Report, ReportLine};
 
+mod calendars;
 mod fields;
 mod number;
 pub(crate) mod own;
 mod resources;
 mod tracking;
+
+pub(crate) use calendars::ITEMS;
 
 #[cfg(test)]
 pub(crate) use tracking::quantity as quantity_of;
@@ -44,9 +47,6 @@ pub(crate) const NAMESPACE: &str = "http://schemas.microsoft.com/project";
 const MAX_CALENDARS: usize = 10_000;
 /// Exceptions kept for reading across the file's calendars; more are only counted.
 const MAX_STORED_EXCEPTIONS: usize = 2 * model::MAX_EXCEPTIONS;
-/// Days looked at while working out recurring exceptions' days, across the whole calendar. Keeps
-/// thousands of exceptions recurring over thousands of years from taking long.
-const MAX_EXCEPTION_STEPS: u64 = 2_000_000;
 /// Calendars named one to a report line before the rest share a line.
 const NAMED_CALENDARS: usize = 50;
 /// Tasks named in one report line before "and n more".
@@ -170,6 +170,8 @@ struct FileTask {
     null: bool,
     /// Its own calendar's UID (`-1`, none, is left out).
     calendar: Option<i64>,
+    /// `IgnoreResourceCalendar`.
+    ignore_resources: bool,
     /// [`Note`] bits.
     notes: u32,
     /// Constraint, deadline, task type and the like ([`fields`]).
@@ -241,7 +243,16 @@ struct FileCalendar {
     old_exceptions: Vec<FileException>,
     /// Exceptions past [`MAX_STORED_EXCEPTIONS`], only counted.
     overflow: usize,
-    work_weeks: usize,
+    work_weeks: Vec<FileWorkWeek>,
+}
+
+/// One `WorkWeek`: a week of its own between two dates.
+#[derive(Debug, Default)]
+struct FileWorkWeek {
+    name: String,
+    from: Option<Date>,
+    to: Option<Date>,
+    week: Vec<FileWeekDay>,
 }
 
 impl FileCalendar {
@@ -325,6 +336,9 @@ const EXCEPTION: &[&str] = &["Project", "Calendars", "Calendar", "Exceptions", "
 const EXCEPTION_PERIOD: &[&str] = &["Project", "Calendars", "Calendar", "Exceptions", "Exception", "TimePeriod"];
 const EXCEPTION_TIME: &[&str] = &["Project", "Calendars", "Calendar", "Exceptions", "Exception", "WorkingTimes", "WorkingTime"];
 const WORK_WEEK: &[&str] = &["Project", "Calendars", "Calendar", "WorkWeeks", "WorkWeek"];
+const WORK_WEEK_PERIOD: &[&str] = &["Project", "Calendars", "Calendar", "WorkWeeks", "WorkWeek", "TimePeriod"];
+const WORK_WEEK_DAY: &[&str] = &["Project", "Calendars", "Calendar", "WorkWeeks", "WorkWeek", "WeekDays", "WeekDay"];
+const WORK_WEEK_TIME: &[&str] = &["Project", "Calendars", "Calendar", "WorkWeeks", "WorkWeek", "WeekDays", "WeekDay", "WorkingTimes", "WorkingTime"];
 
 fn int(text: &str) -> Option<i64> {
     text.trim().parse().ok()
@@ -381,15 +395,18 @@ impl Visitor for FileProject {
             }
         } else if is(path, CALENDAR) {
             self.calendar = Some(FileCalendar::default());
-        } else if is(path, WEEKDAY) {
+        } else if is(path, WEEKDAY) || is(path, WORK_WEEK_DAY) {
             self.weekday = Some(FileWeekDay::default());
-        } else if is(path, WORKING_TIME) || is(path, EXCEPTION_TIME) {
+        } else if is(path, WORKING_TIME) || is(path, EXCEPTION_TIME) || is(path, WORK_WEEK_TIME) {
             self.time = Some(Default::default());
         } else if is(path, EXCEPTION) {
             self.exception = Some(FileException::default());
         } else if let Some(cal) = self.calendar.as_mut() {
             if is(path, WORK_WEEK) {
-                cal.work_weeks = cal.work_weeks.saturating_add(1);
+                // One past the limit, so the import can say some are left out.
+                if cal.work_weeks.len() <= model::MAX_RULES {
+                    cal.work_weeks.push(FileWorkWeek::default());
+                }
             }
         } else if is(path, DEFINITION) {
             self.definition = Some((None, String::new()));
@@ -449,7 +466,7 @@ impl Visitor for FileProject {
             }
         } else if let Some(name) = child(path, TASK) {
             self.task_field(name, text);
-        } else if is(path, WORKING_TIME) {
+        } else if is(path, WORKING_TIME) || is(path, WORK_WEEK_TIME) {
             if let (Some(t), Some(day)) = (self.time.take(), self.weekday.as_mut())
                 && day.times.len() <= model::MAX_WORKING_TIMES
             {
@@ -461,7 +478,7 @@ impl Visitor for FileProject {
             {
                 e.times.push(t);
             }
-        } else if let Some(name) = child(path, WORKING_TIME).or_else(|| child(path, EXCEPTION_TIME)) {
+        } else if let Some(name) = child(path, WORKING_TIME).or_else(|| child(path, EXCEPTION_TIME)).or_else(|| child(path, WORK_WEEK_TIME)) {
             if let Some(t) = self.time.as_mut() {
                 match name {
                     "FromTime" => t.0 = text.trim().to_owned(),
@@ -481,7 +498,27 @@ impl Visitor for FileProject {
             if let Some(d) = self.weekday.take() {
                 self.close_weekday(d);
             }
-        } else if let Some(name) = child(path, WEEKDAY) {
+        } else if is(path, WORK_WEEK_DAY) {
+            if let (Some(d), Some(w)) = (self.weekday.take(), self.calendar.as_mut().and_then(|c| c.work_weeks.last_mut()))
+                && w.week.len() < 14
+            {
+                w.week.push(d);
+            }
+        } else if let Some(name) = child(path, WORK_WEEK_PERIOD) {
+            if let Some(w) = self.calendar.as_mut().and_then(|c| c.work_weeks.last_mut()) {
+                match name {
+                    "FromDate" => w.from = date_of(text),
+                    "ToDate" => w.to = date_of(text),
+                    _ => {}
+                }
+            }
+        } else if let Some(name) = child(path, WORK_WEEK) {
+            if name == "Name"
+                && let Some(w) = self.calendar.as_mut().and_then(|c| c.work_weeks.last_mut())
+            {
+                w.name = text.trim().chars().take(255).collect();
+            }
+        } else if let Some(name) = child(path, WEEKDAY).or_else(|| child(path, WORK_WEEK_DAY)) {
             if let Some(d) = self.weekday.as_mut() {
                 match name {
                     "DayType" => d.day_type = int(text),
@@ -513,7 +550,7 @@ impl Visitor for FileProject {
             if let Some(c) = self.calendar.as_mut() {
                 match name {
                     "UID" => c.uid = int(text),
-                    "Name" => c.name = text_field(text).map(|n| n.chars().take(40).collect()),
+                    "Name" => c.name = text_field(text).map(|n| n.chars().take(255).collect()),
                     "IsBaseCalendar" => c.base = truthy(text),
                     "BaseCalendarUID" => c.base_uid = int(text),
                     _ => {}
@@ -528,7 +565,7 @@ impl Visitor for FileProject {
 
 fn exception_field(e: &mut FileException, name: &str, text: &str) {
     match name {
-        "Name" => e.name = text.trim().chars().take(40).collect(),
+        "Name" => e.name = text.trim().chars().take(255).collect(),
         "EnteredByOccurrences" => e.by_occurrences = truthy(text),
         "Occurrences" => e.occurrences = int(text),
         "Type" => e.kind = int(text),
@@ -571,14 +608,8 @@ impl FileProject {
         }
     }
 
-    /// Keeps a calendar read. A base calendar known not to be the project calendar keeps no
-    /// exceptions: they are never imported. A resource calendar keeps its own.
-    fn close_calendar(&mut self, mut c: FileCalendar) {
-        if c.base && self.fields.calendar_uid.is_some() && c.uid != self.fields.calendar_uid {
-            self.stored_exceptions = self.stored_exceptions.saturating_sub(c.stored());
-            c.exceptions = Vec::new();
-            c.old_exceptions = Vec::new();
-        }
+    /// Keeps a calendar read.
+    fn close_calendar(&mut self, c: FileCalendar) {
         if self.calendars.len() < MAX_CALENDARS {
             self.calendars.push(c);
         } else {
@@ -649,6 +680,10 @@ impl FileProject {
             "Manual" => truthy(text).then_some(Note::Manual),
             "Recurring" => truthy(text).then_some(Note::Recurring),
             "IsSubproject" => truthy(text).then_some(Note::Subproject),
+            "IgnoreResourceCalendar" => {
+                t.ignore_resources = truthy(text);
+                None
+            }
             "CalendarUID" => {
                 t.calendar = int(text).filter(|c| *c != -1);
                 None
@@ -700,7 +735,8 @@ impl FileProject {
             ));
         }
         p.currency = currency(f, &mut lines);
-        p.calendar = self.calendar(&mut lines);
+        let mut steps = 0;
+        let bases = self.base_calendars(&mut p, &mut steps, &mut lines);
         let mut saved = BTreeMap::new();
         let (mut columns, mut units) = (None, None);
         for t in &mut self.tasks {
@@ -726,11 +762,12 @@ impl FileProject {
         let (tasks, task_lines, on, rows, tracked) = tasks(std::mem::take(&mut self.tasks), &p.options, p.start, p.currency.digits, &p.calendar)?;
         lines.extend(task_lines);
         let resource_calendars = self.res.calendar_uids();
-        lines.extend(self.other_calendars(&tasks, &on, &resource_calendars));
-        let built = self.resource_calendars(&resource_calendars, &p.calendar);
+        lines.extend(self.unused_calendars(&resource_calendars));
+        let built = self.resource_calendars(&p, &resource_calendars, &bases, &mut steps);
         let count = tasks.len();
         p.next_id = tasks.iter().map(|t| t.id.0).max().unwrap_or(0).saturating_add(1);
         p.tasks = tasks;
+        FileProject::task_calendars(&mut p, &on, &bases, &mut lines);
         lines.extend(self.collections());
         lines.extend(outline_lines(&mut p));
         lines.extend(mspdi_links::links(&mut p, &rows, self.links_overflow));
@@ -759,150 +796,6 @@ impl FileProject {
         }
         lines.sort_by_key(|l| l.outcome);
         Ok(Import { project: p, report: Report { direction: Direction::Import, format: Format::Mspdi, tasks: count, lines } })
-    }
-
-    /// The index of the project calendar among the calendars read.
-    fn project_calendar(&self) -> Option<usize> {
-        let uid = self.fields.calendar_uid;
-        self.calendars.iter().position(|c| c.uid.is_some() && c.uid == uid)
-    }
-
-    /// The project calendar: its working week and exceptions, with report lines about them.
-    fn calendar(&self, lines: &mut Vec<ReportLine>) -> Calendar {
-        let Some(cal) = self.project_calendar().and_then(|i| self.calendars.get(i)) else {
-            lines.push(line(
-                Outcome::Converted,
-                "Project calendar",
-                "Project",
-                "the file names no project calendar it holds; the Standard week is used (Monday to Friday, 8:00–12:00 and 13:00–17:00)",
-            ));
-            return Calendar::default();
-        };
-        if cal.work_weeks > 0 {
-            lines.push(line(
-                Outcome::NotYetImported,
-                "Work weeks",
-                &plural(cal.work_weeks, "work week"),
-                "work weeks come in a later version; the default week is used all year",
-            ));
-        }
-        let mut c = week(cal, lines);
-        // Newer files write each exception twice, as an Exception and as a DayType 0 WeekDay.
-        let each = if cal.exceptions.is_empty() { &cal.old_exceptions } else { &cal.exceptions };
-        let week_start = self.fields.week_start.filter(|d| (0..7).contains(d)).unwrap_or(0);
-        let mut steps = 0u64;
-        lines.extend(exception_days(&mut c, each, cal.overflow, week_start, &mut steps));
-        c
-    }
-
-    /// A line for each calendar other than the project calendar: a task calendar names the tasks
-    /// on it; a base calendar no task uses is dropped, and so is a resource calendar no resource
-    /// uses. `on` is each task's calendar, by row; `resources` the calendars resources name.
-    fn other_calendars(&self, tasks: &[Task], on: &[Option<i64>], resources: &BTreeSet<i64>) -> Vec<ReportLine> {
-        let project = self.project_calendar();
-        let project_uid = project.and_then(|i| self.calendars.get(i)).and_then(|c| c.uid);
-        let label = |c: &FileCalendar| match c.uid {
-            Some(uid) => format!("{} (UID {uid})", c.name.as_deref().unwrap_or("Calendar")),
-            None => c.name.clone().unwrap_or_else(|| "A calendar".into()),
-        };
-        // Task calendars in the order of their first task, each with its tasks' rows.
-        let mut used: Vec<(i64, Vec<usize>)> = Vec::new();
-        for (row, uid) in on.iter().enumerate() {
-            let Some(uid) = uid.filter(|u| Some(*u) != project_uid) else { continue };
-            match used.iter_mut().find(|(u, _)| *u == uid) {
-                Some((_, rows)) => rows.push(row),
-                None => used.push((uid, vec![row])),
-            }
-        }
-        let mut task_lines = Vec::new();
-        for (uid, rows) in &used {
-            let cal = self.calendars.iter().find(|c| c.uid == Some(*uid));
-            let name = cal.map_or_else(|| format!("UID {uid}, not in the file"), label);
-            task_lines.push(line(
-                Outcome::Dropped,
-                "Task calendar",
-                &format!("{name}: {}", rows_named(tasks, rows)),
-                "ProjectCraft schedules every task on the project calendar; these tasks are scheduled on it",
-            ));
-        }
-        let others =
-            self.calendars.iter().enumerate().filter(|(i, c)| Some(*i) != project && !c.uid.is_some_and(|u| used.iter().any(|(x, _)| *x == u)));
-        let (mut base_lines, mut unused) = (Vec::new(), Vec::new());
-        for (_, c) in others {
-            if c.base {
-                base_lines.push(line(Outcome::Dropped, "Base calendar", &label(c), "only the project calendar is imported; no task uses this one"));
-            } else if !c.uid.is_some_and(|u| resources.contains(&u)) {
-                unused.push(line(Outcome::Dropped, "Resource calendars", &label(c), "no resource uses this calendar"));
-            }
-        }
-        let mut out = capped(task_lines, "Task calendar");
-        out.extend(capped(base_lines, "Base calendar"));
-        out.extend(capped(unused, "Resource calendars"));
-        out
-    }
-
-    /// Each resource calendar the resources name, built on the project calendar `base`: its own
-    /// weekdays (and those of another base calendar it is based on), and its exceptions worked
-    /// out to their days. Exceptions are worked out against one budget of steps for the file.
-    fn resource_calendars(&self, wanted: &BTreeSet<i64>, base: &Calendar) -> BTreeMap<i64, resources::BuiltCalendar> {
-        let project = self.project_calendar().and_then(|i| self.calendars.get(i)).and_then(|c| c.uid);
-        let week_start = self.fields.week_start.filter(|d| (0..7).contains(d)).unwrap_or(0);
-        let mut steps = 0u64;
-        let mut out = BTreeMap::new();
-        // Base calendars by UID, the first of any repeated.
-        let mut bases: HashMap<i64, &FileCalendar> = HashMap::new();
-        for c in self.calendars.iter().filter(|c| c.base) {
-            if let Some(u) = c.uid {
-                bases.entry(u).or_insert(c);
-            }
-        }
-        for c in self.calendars.iter().filter(|c| !c.base && c.uid.is_some_and(|u| wanted.contains(&u))) {
-            let Some(uid) = c.uid else { continue };
-            if out.contains_key(&uid) {
-                continue;
-            }
-            let mut built = resources::BuiltCalendar::default();
-            let mut week: [Option<Vec<WorkingTime>>; 7] = Default::default();
-            // Another base calendar's own weekdays first, then the calendar's own on top.
-            let other = c.base_uid.filter(|b| *b >= 0 && Some(*b) != project).and_then(|b| bases.get(&b).copied());
-            built.other_base = other.is_some();
-            for (inherited, cal) in other.into_iter().map(|o| (true, o)).chain(std::iter::once((false, c))) {
-                for d in &cal.week {
-                    let Some(i) = weekday_index(d) else { continue };
-                    match (day_times(d), week.get_mut(i)) {
-                        (Some(times), Some(slot)) => *slot = Some(times),
-                        _ if !inherited => built.lines.push(line(
-                            Outcome::Converted,
-                            "Working times",
-                            WEEKDAY_NAMES.get(i).copied().unwrap_or("A weekday"),
-                            "unreadable, overlapping or out of order; the day follows the project calendar",
-                        )),
-                        _ => {}
-                    }
-                }
-            }
-            // A weekday the same as the project's follows it, so a later change there reaches it.
-            for (i, day) in week.iter_mut().enumerate() {
-                if day.as_deref().is_some_and(|t| t == base.weekday_times(i)) {
-                    *day = None;
-                }
-            }
-            if c.work_weeks > 0 {
-                built.lines.push(line(
-                    Outcome::NotYetImported,
-                    "Work weeks",
-                    &plural(c.work_weeks, "work week"),
-                    "work weeks come in a later version; the default week is used all year",
-                ));
-            }
-            let mut scratch = Calendar::default();
-            let each = if c.exceptions.is_empty() { &c.old_exceptions } else { &c.exceptions };
-            built.lines.extend(exception_days(&mut scratch, each, c.overflow, week_start, &mut steps));
-            let exceptions = scratch.exceptions.keys().map(|d| (*d, scratch.times_on(*d).to_vec())).collect();
-            built.calendar = ResourceCalendar::new(week, exceptions);
-            out.insert(uid, built);
-        }
-        out
     }
 
     /// The project's custom field definitions, as report lines.
@@ -1152,7 +1045,7 @@ fn unit_of(format: Option<i64>) -> (DurationUnit, bool, bool) {
 
 /// The project's tasks, the report lines about them, and by row each one's own calendar and its
 /// links and dates in the file.
-type Tasks = (Vec<Task>, Vec<ReportLine>, Vec<Option<i64>>, Vec<FileRow>, Vec<tracking::TaskTracking>);
+type Tasks = (Vec<Task>, Vec<ReportLine>, Vec<(Option<i64>, bool)>, Vec<FileRow>, Vec<tracking::TaskTracking>);
 
 /// The file's tasks as the project's, in the file's ID order. An elapsed duration is read as the
 /// same number of working units.
@@ -1272,7 +1165,7 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
         field_notes.push(fields::apply(&t.fields, &mut task, start, digits, calendar));
         out.push(task);
         notes.push(t.notes);
-        on.push(t.calendar);
+        on.push((t.calendar, t.ignore_resources));
         t.row.uid = t.uid;
         rows.push(std::mem::take(&mut t.row));
         tracked.push(std::mem::take(&mut t.tracking));
@@ -1366,256 +1259,6 @@ fn thousands(n: usize) -> String {
         out.push(c);
     }
     out
-}
-
-/// Why an exception gave no more days.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
-    /// Its days ran out (or its occurrences).
-    Done,
-    /// Its pattern, dates or working times can't be read.
-    Unreadable,
-    /// The calendar holds [`model::MAX_EXCEPTIONS`] exception days.
-    Full,
-    /// [`MAX_EXCEPTION_STEPS`] days have been looked at.
-    OutOfSteps,
-}
-
-/// Sets each exception's days on `c`, in file order (a later one wins on a shared day), with
-/// report lines for those dropped. `overflow` exceptions were never kept; `week_start` is the
-/// file's first day of the week (0 Sunday), for weekly exceptions every n weeks; `steps` the days
-/// looked at so far, against [`MAX_EXCEPTION_STEPS`].
-fn exception_days(c: &mut Calendar, each: &[FileException], overflow: usize, week_start: i64, steps: &mut u64) -> Vec<ReportLine> {
-    let mut lines = Vec::new();
-    let mut unreadable = Vec::new();
-    let mut unreadable_count = 0usize;
-    let mut stopped = None;
-    for (n, e) in each.iter().enumerate() {
-        match expand(c, e, week_start, steps) {
-            Stop::Done => {}
-            Stop::Unreadable => {
-                unreadable_count += 1;
-                if unreadable.len() < NAMED_IN_LINE {
-                    unreadable.push(if e.name.is_empty() { format!("Exception {}", n + 1) } else { e.name.clone() });
-                }
-            }
-            s => {
-                stopped = Some((s, each.len() - n));
-                break;
-            }
-        }
-    }
-    if unreadable_count > 0 {
-        lines.push(line(
-            Outcome::Dropped,
-            "Calendar exceptions",
-            &named_list(unreadable, unreadable_count, "more exception"),
-            "their dates, recurrence or working times can't be read; those days follow the working week",
-        ));
-    }
-    match stopped {
-        Some((Stop::Full, left)) => lines.push(line(
-            Outcome::Dropped,
-            "Calendar exceptions",
-            &plural(left, "exception"),
-            &format!(
-                "a calendar holds at most {} exception days; the days after that are dropped and follow the working week",
-                thousands(model::MAX_EXCEPTIONS)
-            ),
-        )),
-        Some((_, left)) => lines.push(line(
-            Outcome::Dropped,
-            "Calendar exceptions",
-            &plural(left, "exception"),
-            "these recurring exceptions run too long to work out; their days follow the working week",
-        )),
-        None => {}
-    }
-    if overflow > 0 {
-        lines.push(line(
-            Outcome::Dropped,
-            "Calendar exceptions",
-            &plural(overflow, "exception"),
-            &format!("the file holds more than {} exceptions; the rest are dropped", thousands(MAX_STORED_EXCEPTIONS)),
-        ));
-    }
-    lines
-}
-
-/// The working times an exception gives its days (none: non-working), or `None` if unreadable.
-/// `DayWorking` missing means working when the exception has working times.
-fn exception_times(e: &FileException) -> Option<Vec<WorkingTime>> {
-    if !e.working.unwrap_or(!e.times.is_empty()) {
-        return Some(Vec::new());
-    }
-    if e.times.is_empty() {
-        return Some(model::DEFAULT_WORKING_TIMES.to_vec());
-    }
-    e.times
-        .iter()
-        .map(|(from, to)| WorkingTime::new(clock(from, false)?, clock(to, true)?).ok())
-        .collect::<Option<Vec<_>>>()
-        .filter(|t| model::check_working_times(t).is_ok())
-}
-
-/// MSPDI's weekday index: 0 Sunday … 6 Saturday.
-fn mspdi_weekday(d: Date) -> i64 {
-    (i64::from(d.weekday()) + 1) % 7
-}
-
-/// Months since year 0: `y * 12 + m - 1`.
-fn month_index(d: Date) -> i64 {
-    let (y, m, _) = d.ymd();
-    i64::from(y) * 12 + i64::from(m) - 1
-}
-
-/// The `position` (0 first … 3 fourth, 4 last) day of month `index` that is a `item` (0 day,
-/// 1 weekday, 2 weekend day, 3 Sunday … 9 Saturday). Looks at up to 31 days, counted in `steps`.
-fn nth_in_month(index: i64, item: i64, position: i64, steps: &mut u64) -> Option<Date> {
-    let y = i32::try_from(index.div_euclid(12)).ok()?;
-    let m = u32::try_from(index.rem_euclid(12) + 1).ok()?;
-    let fits = |d: Date| {
-        let w = mspdi_weekday(d);
-        match item {
-            0 => true,
-            1 => (1..=5).contains(&w),
-            2 => w == 0 || w == 6,
-            i => w == i - 3,
-        }
-    };
-    let mut found = None;
-    let mut seen = 0i64;
-    for day in 1..=31 {
-        let Some(d) = Date::from_ymd(y, m, day) else { break };
-        *steps = steps.saturating_add(1);
-        if fits(d) {
-            if seen == position {
-                return Some(d);
-            }
-            seen += 1;
-            found = Some(d);
-        }
-    }
-    if position == 4 { found } else { None }
-}
-
-/// Sets `e`'s days on `c`. Daily (types 1, 7 and 9) every `Period` days; weekly (6 and 8) on its
-/// `DaysOfWeek` every `Period` weeks; monthly (4, 5) every `Period` months; yearly (2, 3) every
-/// year; all within its `TimePeriod`, and no more than its `Occurrences` when entered by them.
-fn expand(c: &mut Calendar, e: &FileException, week_start: i64, steps: &mut u64) -> Stop {
-    let Some(times) = exception_times(e) else { return Stop::Unreadable };
-    let Some(from) = e.from else { return Stop::Unreadable };
-    let limit = e.occurrences.filter(|n| e.by_occurrences && *n >= 1).and_then(|n| usize::try_from(n).ok());
-    let to = match (e.to, limit) {
-        (Some(to), _) => to,
-        // Entered by occurrences without an end: as far as the occurrences go.
-        (None, Some(_)) => Date::from_ymd(9999, 12, 31).unwrap_or(from),
-        (None, None) => from,
-    };
-    if to < from {
-        return Stop::Unreadable;
-    }
-    let every = e.period.filter(|p| *p >= 1).unwrap_or(1);
-    let mut count = 0usize;
-    // Sets one day; `Some` stops the exception.
-    let mut emit = |d: Date, steps: &mut u64| -> Option<Stop> {
-        *steps = steps.saturating_add(1);
-        if *steps > MAX_EXCEPTION_STEPS {
-            return Some(Stop::OutOfSteps);
-        }
-        if d < from {
-            return None;
-        }
-        if d > to {
-            return Some(Stop::Done);
-        }
-        if c.set_exception(d, times.clone()).is_err() {
-            return Some(Stop::Full);
-        }
-        count += 1;
-        limit.is_some_and(|l| count >= l).then_some(Stop::Done)
-    };
-    match e.kind {
-        None | Some(1 | 7 | 9) => {
-            let mut d = from;
-            loop {
-                if let Some(s) = emit(d, steps) {
-                    return s;
-                }
-                match d.add_days(every) {
-                    Some(next) => d = next,
-                    None => return Stop::Done,
-                }
-            }
-        }
-        Some(6 | 8) => {
-            let mask = e.days_of_week.unwrap_or(1 << mspdi_weekday(from));
-            if !(1..=127).contains(&mask) {
-                return Stop::Unreadable;
-            }
-            let back = (mspdi_weekday(from) - week_start).rem_euclid(7);
-            let Some(mut week) = from.add_days(-back) else { return Stop::Unreadable };
-            loop {
-                for k in 0..7 {
-                    let Some(d) = week.add_days(k) else { return Stop::Done };
-                    if d > to {
-                        return Stop::Done;
-                    }
-                    if mask & (1 << mspdi_weekday(d)) != 0 {
-                        if let Some(s) = emit(d, steps) {
-                            return s;
-                        }
-                    } else {
-                        *steps = steps.saturating_add(1);
-                    }
-                }
-                match every.checked_mul(7).and_then(|n| week.add_days(n)) {
-                    Some(next) => week = next,
-                    None => return Stop::Done,
-                }
-            }
-        }
-        Some(kind @ 2..=5) => {
-            let yearly = kind <= 3;
-            let by_day = kind == 2 || kind == 4;
-            let day = e.month_day.filter(|d| (1..=31).contains(d));
-            let item = e.month_item.filter(|i| (0..=9).contains(i));
-            let position = e.month_position.filter(|p| (0..=4).contains(p));
-            if (by_day && day.is_none()) || (!by_day && (item.is_none() || position.is_none())) {
-                return Stop::Unreadable;
-            }
-            let (mut index, step) = if yearly {
-                let Some(month) = e.month.filter(|m| (0..=11).contains(m)) else { return Stop::Unreadable };
-                let (y, _, _) = from.ymd();
-                (i64::from(y) * 12 + month, 12)
-            } else {
-                (month_index(from), every)
-            };
-            let last = month_index(to);
-            while index <= last {
-                *steps = steps.saturating_add(1);
-                if *steps > MAX_EXCEPTION_STEPS {
-                    return Stop::OutOfSteps;
-                }
-                let d = match (day, item, position) {
-                    (Some(day), _, _) if by_day => i32::try_from(index.div_euclid(12))
-                        .ok()
-                        .and_then(|y| Date::from_ymd(y, u32::try_from(index.rem_euclid(12) + 1).ok()?, u32::try_from(day).ok()?)),
-                    (_, Some(item), Some(position)) => nth_in_month(index, item, position, steps),
-                    _ => None,
-                };
-                // A month without the day (the 31st of April) has no occurrence.
-                if let Some(d) = d
-                    && let Some(s) = emit(d, steps)
-                {
-                    return s;
-                }
-                index = index.saturating_add(step);
-            }
-            Stop::Done
-        }
-        Some(_) => Stop::Unreadable,
-    }
 }
 
 #[cfg(test)]

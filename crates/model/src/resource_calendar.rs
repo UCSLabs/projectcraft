@@ -128,6 +128,17 @@ impl ResourceCalendar {
         ResourceCalendar { week, exceptions, rules: Rules::default() }
     }
 
+    /// Makes `date` a single day of its own with these times (none: a day off).
+    pub fn set_day(&mut self, date: Date, times: Vec<WorkingTime>) -> Result<(), ModelError> {
+        check_working_times(&times)?;
+        if self.exceptions.len() >= MAX_EXCEPTIONS && !self.exceptions.contains_key(&date) {
+            return Err(ModelError::Invalid(format!("a calendar holds at most {MAX_EXCEPTIONS} exceptions")));
+        }
+        self.exceptions.insert(date, times);
+        self.rules.release(date);
+        Ok(())
+    }
+
     /// Nothing of its own: the project calendar as it is.
     pub fn is_empty(&self) -> bool {
         follows_the_project(&self.week) && self.exceptions.is_empty() && self.rules.is_empty()
@@ -350,14 +361,7 @@ impl Project {
     /// day off (leave). Replaces any it already had on that day.
     pub fn set_resource_exception(&mut self, id: ResourceId, date: Date, times: Vec<WorkingTime>) -> Result<(), ModelError> {
         check_working_times(&times)?;
-        self.edit_calendar(id, |c| {
-            if c.exceptions.len() >= MAX_EXCEPTIONS && !c.exceptions.contains_key(&date) {
-                return Err(ModelError::Invalid(format!("a calendar holds at most {MAX_EXCEPTIONS} exceptions")));
-            }
-            c.exceptions.insert(date, times);
-            c.rules.release(date);
-            Ok(())
-        })
+        self.edit_calendar(id, |c| c.set_day(date, times))
     }
 
     /// Removes a work resource's own exception on `date`: the day follows the project calendar.

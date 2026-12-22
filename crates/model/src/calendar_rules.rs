@@ -159,7 +159,6 @@ impl Recurrence {
 /// times (none: non-working).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CalendarException {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub start: Date,
     pub finish: Date,
@@ -176,7 +175,6 @@ pub struct CalendarException {
 /// (empty: non-working); `None` keeps the calendar's default week.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkWeek {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub start: Date,
     pub finish: Date,
@@ -184,8 +182,8 @@ pub struct WorkWeek {
 }
 
 fn check_span(name: &str, start: Date, finish: Date) -> Result<(), ModelError> {
-    if name.chars().count() > MAX_NAME {
-        return Err(ModelError::Invalid(format!("a name is at most {MAX_NAME} characters")));
+    if name.is_empty() || name.trim() != name || name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
+        return Err(ModelError::Invalid(format!("a named exception or work week needs a name of up to {MAX_NAME} characters")));
     }
     let (first, last) = rule_dates();
     if start < first || finish > last {
@@ -501,7 +499,7 @@ macro_rules! rule_edits {
 
         /// Sets the exceptions and work weeks together, as a file has them: single days set by
         /// hand still come first.
-        pub(crate) fn set_rules(
+        pub fn set_rules(
             &mut self,
             exceptions: Vec<crate::CalendarException>,
             weeks: Vec<crate::WorkWeek>,
@@ -537,7 +535,7 @@ mod tests {
 
     #[test]
     fn each_recurrence_picks_its_days() {
-        let pick = |start, finish, r| days(&rule("", start, finish, r));
+        let pick = |start, finish, r| days(&rule("Rule", start, finish, r));
         assert_eq!(pick("2026-12-24", "2026-12-26", Recurrence::default()), ["2026-12-24", "2026-12-25", "2026-12-26"]);
         assert_eq!(pick("2026-03-02", "2026-03-07", Recurrence::Daily { every: 2 }), ["2026-03-02", "2026-03-04", "2026-03-06"]);
         // Tuesdays and Thursdays every second week, weeks from Sunday.
@@ -555,7 +553,7 @@ mod tests {
         assert_eq!(pick("2026-01-01", "2032-12-31", Recurrence::YearlyDay { month: 2, day: 29 }), ["2028-02-29", "2032-02-29"]);
         let r = Recurrence::YearlyNth { month: 5, nth: Nth::First, item: DayItem::Monday };
         assert_eq!(pick("2026-01-01", "2027-12-31", r), ["2026-05-04", "2027-05-03"]);
-        let e = CalendarException { occurrences: Some(2), ..rule("", "2026-03-02", "2149-12-31", Recurrence::default()) };
+        let e = CalendarException { occurrences: Some(2), ..rule("Rule", "2026-03-02", "2149-12-31", Recurrence::default()) };
         assert_eq!(days(&e), ["2026-03-02", "2026-03-03"]);
     }
 
@@ -614,11 +612,12 @@ mod tests {
     #[test]
     fn hostile_rules_are_refused_quickly() {
         let mut c = Calendar::default();
-        let long = |r| rule("", "1984-01-01", "2149-12-31", r);
+        let long = |r| rule("Rule", "1984-01-01", "2149-12-31", r);
         for e in [
-            rule("", "2026-03-02", "2026-03-01", Recurrence::default()),
-            rule("", "1983-12-31", "2026-03-01", Recurrence::default()),
-            rule("", "2026-03-02", "2150-01-01", Recurrence::default()),
+            rule("Rule", "2026-03-02", "2026-03-01", Recurrence::default()),
+            rule("Rule", "1983-12-31", "2026-03-01", Recurrence::default()),
+            rule("Rule", "2026-03-02", "2150-01-01", Recurrence::default()),
+            rule("", "2026-03-02", "2026-03-02", Recurrence::default()),
             rule(&"x".repeat(300), "2026-03-02", "2026-03-02", Recurrence::default()),
             long(Recurrence::Daily { every: 0 }),
             long(Recurrence::Weekly { every: 1, days: [false; 7], week_start: 0 }),

@@ -48,6 +48,7 @@ struct TaskLayout {
     summary: (usize, u8),
     effort_driven: (usize, u8),
     hide_bar: (usize, u8),
+    ignore_calendars: (usize, u8),
 }
 
 /// How a version stores the finish.
@@ -90,6 +91,7 @@ const TASK14: TaskLayout = TaskLayout {
     summary: (0x0C, 3),
     effort_driven: (0x0D, 3),
     hide_bar: (0x0C, 7),
+    ignore_calendars: (0x11, 5),
 };
 
 const TASK12: TaskLayout = TaskLayout {
@@ -123,6 +125,7 @@ const TASK12: TaskLayout = TaskLayout {
     summary: (0x09, 2),
     effort_driven: (0x0B, 4),
     hide_bar: (0x0A, 7),
+    ignore_calendars: (0x0A, 1),
 };
 
 struct ResourceLayout {
@@ -670,6 +673,7 @@ fn tasks(o: &mut Out, s: &Storage) {
         o.el("Summary", u8::from(bit(&r.meta, l.summary.0, l.summary.1)));
         o.el("EffortDriven", u8::from(bit(&r.meta, l.effort_driven.0, l.effort_driven.1)));
         o.el("HideBar", u8::from(bit(&r.meta, l.hide_bar.0, l.hide_bar.1)));
+        o.el("IgnoreResourceCalendar", u8::from(bit(&r.meta, l.ignore_calendars.0, l.ignore_calendars.1)));
         o.el("FixedCost", money(f64_at(f, l.fixed_cost).unwrap_or(0.0)));
         o.el("FixedCostAccrual", u16_at(f, l.accrual).unwrap_or(3));
         let percent = u16_at(f, l.percent).unwrap_or(0).min(100);
@@ -928,7 +932,10 @@ fn resources(o: &mut Out, s: &Storage, start: Option<Stamp>) -> HashMap<u32, u8>
         }
         o.el("Type", kind);
         o.el("IsCostResource", u8::from(kind == 2));
-        for (field, name) in [(0x02, "Initials"), (0x03, "Group"), (0x0A, "Code"), (0x23, "EmailAddress"), (0x12B, "MaterialLabel")] {
+        if let Some(v) = s.resources.var(uid, RESOURCE | 0x02) {
+            o.text("Initials", &utf16(v));
+        }
+        for (field, name) in [(0x03, "Group"), (0x0A, "Code"), (0x23, "EmailAddress"), (0x12B, "MaterialLabel")] {
             if let Some(v) = text(field) {
                 o.text(name, &v);
             }

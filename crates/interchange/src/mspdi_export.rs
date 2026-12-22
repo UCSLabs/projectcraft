@@ -9,9 +9,10 @@
 //! - The project's name (`Title`), start, hours per day and week, days per month, default task
 //!   type, whether new tasks are effort-driven, and its currency (`CurrencyCode`,
 //!   `CurrencySymbol`, `CurrencyDigits`).
-//! - The project calendar (UID 1, `Standard`): its seven weekdays (`DayType` 1 Sunday … 7
-//!   Saturday) with their working times, and its exceptions, a run of days with the same times
-//!   to an `Exception` (daily, `Type` 1). A `ToTime` of midnight is the end of the day.
+//! - The base calendars, the project calendar first: their seven weekdays (`DayType` 1 Sunday …
+//!   7 Saturday) with their working times, their work weeks, and their exceptions: each named
+//!   one with its recurrence, and single days as a run of days with the same times to an
+//!   `Exception` (daily, `Type` 1). A `ToTime` of midnight is the end of the day.
 //! - Each task with its Unique ID as `UID` and its row as `ID`: name, outline level, duration
 //!   (an `xs:duration` of working time, `PT16H0M0S`) in its unit (`DurationFormat` 3 m, 5 h,
 //!   7 d, 9 w, 11 mo), task type, effort-driven, fixed cost (every cost is in hundredths of the currency, every rate a plain amount),
@@ -46,15 +47,13 @@
 use std::fmt::Write as _;
 
 use crate::model::{
-    AccrueAt, Constraint, DurationUnit, LinkKind, MINUTES_IN_DAY, Moment, Outline, Project, Resource, ResourceCalendar, ResourceType, Schedule,
-    TaskDates, TaskType, Units, WorkingTime, assignment_work,
+    AccrueAt, CalendarException, Constraint, DayItem, DurationUnit, LinkKind, MINUTES_IN_DAY, Moment, Nth, Outline, Project, Recurrence, Resource,
+    ResourceCalendar, ResourceType, Rules, Schedule, TaskDates, TaskType, Units, WorkWeek, WorkingTime, assignment_work,
 };
 use crate::mspdi::{NAMESPACE, own};
 
 /// The schema version written: Project 2007's, the one Microsoft documents.
 const SAVE_VERSION: u32 = 12;
-/// The project calendar's Unique ID; resource calendars follow it.
-const PROJECT_CALENDAR: u32 = 1;
 /// What the importer names a project whose file gives no title.
 const UNNAMED: &str = "Imported project";
 /// A day's start and end when it has no working time to take them from: 8:00 and 17:00.
@@ -242,10 +241,13 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     w.field("CurrencyDigits", p.currency.digits);
     w.field("CurrencySymbol", &p.currency.symbol);
     w.field("CurrencyCode", &p.currency.code);
-    w.field("CalendarUID", PROJECT_CALENDAR);
+    w.field("CalendarUID", p.calendar_id);
     w.field("MinutesPerDay", p.options.minutes_per_day);
     w.field("MinutesPerWeek", p.options.minutes_per_week);
     w.field("DaysPerMonth", p.options.days_per_month);
+    if let Some(start) = week_start(p) {
+        w.field("WeekStartDay", start);
+    }
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
     w.flag("NewTasksEffortDriven", p.options.effort_driven);
     if let Some(d) = p.status_date {
@@ -281,9 +283,22 @@ fn weekday(w: &mut Writer, i: usize, times: &[WorkingTime]) {
     w.close("WeekDay");
 }
 
-/// Exception days as runs of consecutive days with the same times, each an `Exception` from its
-/// first day to its last.
-fn exceptions<'a>(w: &mut Writer, days: impl Iterator<Item = (crate::model::Date, &'a [WorkingTime])>) {
+/// The project's first day of the week (0 Sunday), when an exception every few weeks needs one: the
+/// file has one for them all.
+fn week_start(p: &Project) -> Option<u8> {
+    let base = std::iter::once(&p.calendar).chain(p.calendars.iter().map(|c| &c.calendar)).map(|c| c.rules());
+    let all = base.chain(p.resources.iter().map(|r| r.calendar.rules()));
+    { all }.flat_map(|r| r.exceptions()).find_map(|e| match e.recurrence {
+        Recurrence::Weekly { every, week_start, .. } if every > 1 => Some((week_start + 1) % 7),
+        _ => None,
+    })
+}
+
+/// A calendar's exceptions: the named ones, in order, then the single days set by hand as runs
+/// of consecutive days with the same times, each an `Exception` from its first day to its last. On
+/// a shared day the later wins.
+fn exceptions<'a>(w: &mut Writer, rules: &Rules, days: impl Iterator<Item = (crate::model::Date, &'a [WorkingTime])>) {
+    let days = days.filter(|(d, _)| rules.source(*d).is_none());
     let mut runs: Vec<(crate::model::Date, crate::model::Date, u32, &[WorkingTime])> = Vec::new();
     for (d, times) in days {
         match runs.last_mut() {
@@ -294,17 +309,17 @@ fn exceptions<'a>(w: &mut Writer, days: impl Iterator<Item = (crate::model::Date
             _ => runs.push((d, d, 1, times)),
         }
     }
-    if runs.is_empty() {
+    if runs.is_empty() && rules.exceptions().is_empty() {
         return;
     }
     w.open("Exceptions");
+    for e in rules.exceptions() {
+        named_exception(w, e);
+    }
     for (from, to, n, times) in runs {
         w.open("Exception");
         w.flag("EnteredByOccurrences", false);
-        w.open("TimePeriod");
-        w.field("FromDate", date_time(Moment { date: from, minute: 0 }));
-        w.field("ToDate", format!("{to}T23:59:00"));
-        w.close("TimePeriod");
+        period(w, from, to);
         w.field("Occurrences", n);
         // Daily, every day of the period.
         w.field("Type", 1);
@@ -315,21 +330,115 @@ fn exceptions<'a>(w: &mut Writer, days: impl Iterator<Item = (crate::model::Date
     w.close("Exceptions");
 }
 
-/// The resources with a calendar of their own, each with the UID its calendar gets.
+fn period(w: &mut Writer, from: crate::model::Date, to: crate::model::Date) {
+    w.open("TimePeriod");
+    w.field("FromDate", date_time(Moment { date: from, minute: 0 }));
+    w.field("ToDate", format!("{to}T23:59:00"));
+    w.close("TimePeriod");
+}
+
+fn named_exception(w: &mut Writer, e: &CalendarException) {
+    let position = |n: Nth| match n {
+        Nth::First => 0,
+        Nth::Second => 1,
+        Nth::Third => 2,
+        Nth::Fourth => 3,
+        Nth::Last => 4,
+    };
+    let item = |i: DayItem| crate::mspdi::ITEMS.iter().position(|x| *x == i).unwrap_or(0);
+    w.open("Exception");
+    w.flag("EnteredByOccurrences", e.occurrences.is_some());
+    period(w, e.start, e.finish);
+    let days = e.days(&mut 0).map_or(1, |d| d.len());
+    w.field("Occurrences", e.occurrences.map_or(days, |n| usize::try_from(n).unwrap_or(days)));
+    w.field("Name", text(&e.name));
+    let kind = match e.recurrence {
+        Recurrence::Daily { .. } => 1,
+        Recurrence::YearlyDay { .. } => 2,
+        Recurrence::YearlyNth { .. } => 3,
+        Recurrence::MonthlyDay { .. } => 4,
+        Recurrence::MonthlyNth { .. } => 5,
+        Recurrence::Weekly { .. } => 6,
+    };
+    w.field("Type", kind);
+    match e.recurrence {
+        Recurrence::Daily { every } => {
+            if every > 1 {
+                w.field("Period", every);
+            }
+        }
+        Recurrence::Weekly { every, days, .. } => {
+            w.field("Period", every);
+            // Bit 0 is Sunday.
+            let mask: u32 = days.iter().enumerate().filter(|(_, on)| **on).map(|(i, _)| 1 << ((i + 1) % 7)).sum();
+            w.field("DaysOfWeek", mask);
+        }
+        Recurrence::MonthlyDay { every, day } => {
+            w.field("Period", every);
+            w.field("MonthDay", day);
+        }
+        Recurrence::MonthlyNth { every, nth, item: i } => {
+            w.field("Period", every);
+            w.field("MonthItem", item(i));
+            w.field("MonthPosition", position(nth));
+        }
+        Recurrence::YearlyDay { month, day } => {
+            w.field("Month", month.saturating_sub(1));
+            w.field("MonthDay", day);
+        }
+        Recurrence::YearlyNth { month, nth, item: i } => {
+            w.field("MonthItem", item(i));
+            w.field("MonthPosition", position(nth));
+            w.field("Month", month.saturating_sub(1));
+        }
+    }
+    w.flag("DayWorking", !e.times.is_empty());
+    working_times(w, &e.times);
+    w.close("Exception");
+}
+
+/// Weekdays with times, Sunday first, as `DayType` counts.
+fn weekdays<'a>(w: &mut Writer, times: impl Fn(usize) -> Option<&'a [WorkingTime]>) {
+    let days: Vec<(usize, &[WorkingTime])> = [6, 0, 1, 2, 3, 4, 5].into_iter().filter_map(|i| times(i).map(|t| (i, t))).collect();
+    if !days.is_empty() {
+        w.open("WeekDays");
+        for (i, t) in days {
+            weekday(w, i, t);
+        }
+        w.close("WeekDays");
+    }
+}
+
+fn work_weeks(w: &mut Writer, weeks: &[WorkWeek]) {
+    if weeks.is_empty() {
+        return;
+    }
+    w.open("WorkWeeks");
+    for week in weeks {
+        w.open("WorkWeek");
+        period(w, week.start, week.finish);
+        w.field("Name", text(&week.name));
+        weekdays(w, |i| week.week.get(i).and_then(Option::as_deref));
+        w.close("WorkWeek");
+    }
+    w.close("WorkWeeks");
+}
+
+/// The resources with a calendar of their own, or on another base calendar, each with the UID its calendar gets.
 fn resource_calendars(p: &Project) -> Vec<(&Resource, u32)> {
     p.resources
         .iter()
-        .filter(|r| r.kind == ResourceType::Work && !own_calendar(p, &r.calendar).is_empty())
-        .zip(PROJECT_CALENDAR.saturating_add(1)..)
+        .filter(|r| r.kind == ResourceType::Work && (r.base.is_some() || !own_calendar(p, r).is_empty()))
+        .zip(p.calendar_names().map(|(id, _)| id.0).max().unwrap_or(1).saturating_add(1)..)
         .collect()
 }
 
-/// A resource calendar as the importer builds it: a weekday with the project's own times follows
-/// the project calendar.
-fn own_calendar(p: &Project, c: &ResourceCalendar) -> ResourceCalendar {
-    let mut c = c.clone();
+/// A resource calendar as the importer builds it: a weekday with its base calendar's
+/// own times follows it.
+fn own_calendar(p: &Project, r: &Resource) -> ResourceCalendar {
+    let mut c = r.calendar.clone();
     for (i, day) in c.week.iter_mut().enumerate() {
-        if day.as_deref().is_some_and(|t| t == p.calendar.weekday_times(i)) {
+        if day.as_deref().is_some_and(|t| t == p.base_of(r).weekday_times(i)) {
             *day = None;
         }
     }
@@ -338,35 +447,27 @@ fn own_calendar(p: &Project, c: &ResourceCalendar) -> ResourceCalendar {
 
 fn calendars(w: &mut Writer, p: &Project) {
     w.open("Calendars");
-    w.open("Calendar");
-    w.field("UID", PROJECT_CALENDAR);
-    w.field("Name", "Standard");
-    w.flag("IsBaseCalendar", true);
-    w.open("WeekDays");
-    // Sunday first, as `DayType` counts.
-    for i in [6, 0, 1, 2, 3, 4, 5] {
-        weekday(w, i, p.calendar.weekday_times(i));
+    let others = p.calendars.iter().map(|c| (c.id, c.name.as_str(), &c.calendar));
+    for (id, name, c) in std::iter::once((p.calendar_id, p.calendar_name.as_str(), &p.calendar)).chain(others) {
+        w.open("Calendar");
+        w.field("UID", id);
+        w.field("Name", text(name));
+        w.flag("IsBaseCalendar", true);
+        weekdays(w, |i| Some(c.weekday_times(i)));
+        exceptions(w, c.rules(), c.exceptions.keys().map(|d| (*d, c.times_on(*d))));
+        work_weeks(w, c.rules().work_weeks());
+        w.close("Calendar");
     }
-    w.close("WeekDays");
-    exceptions(w, p.calendar.exceptions.keys().map(|d| (*d, p.calendar.times_on(*d))));
-    w.close("Calendar");
     for (r, uid) in resource_calendars(p) {
-        let c = own_calendar(p, &r.calendar);
+        let c = own_calendar(p, r);
         w.open("Calendar");
         w.field("UID", uid);
         w.field("Name", text(&r.name));
         w.flag("IsBaseCalendar", false);
-        w.field("BaseCalendarUID", PROJECT_CALENDAR);
-        let days: Vec<(usize, &Vec<WorkingTime>)> =
-            [6, 0, 1, 2, 3, 4, 5].into_iter().filter_map(|i| c.week.get(i).and_then(Option::as_ref).map(|t| (i, t))).collect();
-        if !days.is_empty() {
-            w.open("WeekDays");
-            for (i, t) in days {
-                weekday(w, i, t);
-            }
-            w.close("WeekDays");
-        }
-        exceptions(w, c.exceptions.iter().map(|(d, t)| (*d, t.as_slice())));
+        w.field("BaseCalendarUID", r.base.unwrap_or(p.calendar_id));
+        weekdays(w, |i| c.week.get(i).and_then(Option::as_deref));
+        exceptions(w, c.rules(), c.exceptions.iter().map(|(d, t)| (*d, t.as_slice())));
+        work_weeks(w, c.rules().work_weeks());
         w.close("Calendar");
     }
     w.close("Calendars");
@@ -454,6 +555,10 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("Deadline", date_time(Moment { date: d, minute: to }));
         }
         // Tenths of a minute, as MSPDI's other spans; shown in days.
+        if let Some(c) = t.calendar {
+            w.field("CalendarUID", c);
+            w.flag("IgnoreResourceCalendar", t.ignore_resource_calendar);
+        }
         w.field("LevelingDelay", t.leveling_delay.saturating_mul(10));
         w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
         for l in &t.preds {
@@ -526,7 +631,7 @@ fn resources(w: &mut Writer, p: &Project) {
     if p.resources.is_empty() {
         return;
     }
-    let calendars = resource_calendars(p);
+    let calendars: std::collections::HashMap<_, _> = resource_calendars(p).into_iter().map(|(r, uid)| (r.id, uid)).collect();
     let digits = p.currency.digits;
     w.open("Resources");
     for (row, r) in p.resources.iter().enumerate() {
@@ -547,7 +652,7 @@ fn resources(w: &mut Writer, p: &Project) {
         w.field("OvertimeRate", decimal(r.overtime_rate, digits, true));
         w.field("OvertimeRateFormat", 2);
         w.field("CostPerUse", cost(r.cost_per_use, digits));
-        if let Some((_, uid)) = calendars.iter().find(|(c, _)| c.id == r.id) {
+        if let Some(uid) = calendars.get(&r.id) {
             w.field("CalendarUID", uid);
         }
         w.flag("IsCostResource", r.kind == ResourceType::Cost);

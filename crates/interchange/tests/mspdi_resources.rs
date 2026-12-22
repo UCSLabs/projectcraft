@@ -230,7 +230,7 @@ fn the_currency_comes_in_with_its_decimal_places() {
 }
 
 #[test]
-fn a_resource_left_on_another_base_calendar_or_one_not_in_the_file_is_reported() {
+fn a_resource_keeps_its_base_calendar_and_one_not_in_the_file_is_reported() {
     let calendars = "<Calendars><Calendar><UID>1</UID><Name>Standard</Name><IsBaseCalendar>1</IsBaseCalendar></Calendar>\
 <Calendar><UID>7</UID><Name>Night shift</Name><IsBaseCalendar>1</IsBaseCalendar><WeekDays><WeekDay><DayType>7</DayType><DayWorking>1</DayWorking>\
 <WorkingTimes><WorkingTime><FromTime>08:00:00</FromTime><ToTime>12:00:00</ToTime></WorkingTime></WorkingTimes></WeekDay></WeekDays></Calendar>\
@@ -238,10 +238,10 @@ fn a_resource_left_on_another_base_calendar_or_one_not_in_the_file_is_reported()
 <Calendar><UID>9</UID><Name>Nobody</Name><IsBaseCalendar>0</IsBaseCalendar><BaseCalendarUID>1</BaseCalendarUID></Calendar></Calendars>";
     let resources = resource(1, "Cara", "<CalendarUID>8</CalendarUID>") + &resource(2, "Dev", "<CalendarUID>44</CalendarUID>");
     let i = mspdi(&plan(&format!("<CalendarUID>1</CalendarUID>{calendars}"), &[(1, "Dig", 8)], &resources, ""));
-    let cara = &i.project.resource(ResourceId(1)).unwrap().calendar;
-    assert_eq!(cara.week[5], Some(vec![t(480, 720)]), "the base calendar's own Saturday is copied");
-    let based = find(&i, "Resource calendar base");
-    assert_eq!((based.outcome, based.place.as_str()), (Outcome::Converted, "Cara"));
+    let cara = i.project.resource(ResourceId(1)).unwrap();
+    assert!(cara.calendar.is_empty());
+    assert_eq!(cara.base, Some(model::CalendarId(7)));
+    assert_eq!(i.project.resource_calendar(cara.id).unwrap().weekday_times(5), [t(480, 720)], "its base calendar's Saturday");
     let missing = find(&i, "Resource calendar");
     assert_eq!((missing.outcome, missing.place.as_str()), (Outcome::Converted, "Dev"));
     let unused = find(&i, "Resource calendars");

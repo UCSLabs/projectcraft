@@ -12,7 +12,6 @@ Dates differ: Start and finish (ID 2 Soak the rootstock): the file has 2026-10-0
 Dates differ: Start and finish (ID 3 Dig planting pits): the file has 2026-10-12 to 2026-10-13; ProjectCraft works out 2026-10-13 to 2026-10-14
 
 # Task calendars aren't supported yet: the task is scheduled on the project calendar, on weekdays.
-Dates differ: Start and finish (ID 7 Weekend watering): the file has 2026-10-10 to 2026-10-11; ProjectCraft works out 2026-10-08 to 2026-10-09
 
 # A constraint is held to the day: Start No Earlier Than 13:00 starts at 08:00, so the task
 # finishes the same day instead of the next morning.

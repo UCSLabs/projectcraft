@@ -4,7 +4,7 @@
 
 use projectcraft_engine::Session;
 use projectcraft_engine::model::{
-    AccrueAt, Constraint, Currency, Date, DurationUnit, Link, LinkKind, Moment, Outline, Progress, Project, ResourceId, ResourceType, TaskId,
+    self, AccrueAt, Constraint, Currency, Date, DurationUnit, Link, LinkKind, Moment, Outline, Progress, Project, ResourceId, ResourceType, TaskId,
     TaskType, Units, WorkingTime, schedule,
 };
 
@@ -89,6 +89,7 @@ pub fn generated(seed: u64) -> Session {
             }
         }
     }
+    calendars(&mut rng, &mut p);
     let n = rng.below(14) as usize;
     let mut levels: Vec<u32> = Vec::new();
     for row in 0..n {
@@ -161,12 +162,20 @@ pub fn generated(seed: u64) -> Session {
         r.cost_per_use = rng.below(100_000) as i64;
         r.accrue_at = *rng.pick(&[AccrueAt::Start, AccrueAt::End, AccrueAt::Prorated]);
         if kind == ResourceType::Work {
+            if rng.chance(40) {
+                let bases: Vec<_> = p.calendar_names().map(|(id, _)| id).collect();
+                let _ = p.set_resource_base(id, *rng.pick(&bases));
+            }
+            if rng.chance(20) {
+                let e = exception(&mut rng, start);
+                p.put_exception(model::CalendarOf::Resource(id), None, e).unwrap();
+            }
             for i in 0..7 {
                 // A weekday of the resource's own the same as the project's is read back as
                 // following the project's (`comparable`); the scheduler can give such a plan other
                 // slack, so the generated plans leave it out (see `a_resource_weekday_like_the_project_s`).
                 let t = times(&mut rng);
-                if rng.chance(20) && t != p.calendar.weekday_times(i) {
+                if rng.chance(20) && t != p.base_of(p.resource(id).unwrap()).weekday_times(i) {
                     let _ = p.set_resource_weekday_times(id, i, Some(t));
                 }
             }
@@ -176,6 +185,13 @@ pub fn generated(seed: u64) -> Session {
         }
     }
     let ids: Vec<TaskId> = p.tasks.iter().map(|t| t.id).collect();
+    let bases: Vec<_> = p.calendar_names().map(|(id, _)| id).collect();
+    for id in &ids {
+        if rng.chance(15) {
+            let (c, ignore) = (*rng.pick(&bases), rng.chance(50));
+            p.set_task_calendar(*id, Some(c), ignore).unwrap();
+        }
+    }
     for _ in 0..rng.below(12) {
         if ids.is_empty() || people.is_empty() {
             break;
@@ -233,5 +249,61 @@ fn track(p: &mut Project, rng: &mut Lcg) {
         if p.set_progress(id, &g).is_err() {
             *p = before;
         }
+    }
+}
+
+/// A named exception of any recurrence, about the start.
+pub fn exception(rng: &mut Lcg, start: Date) -> model::CalendarException {
+    use model::{DayItem, Nth, Recurrence};
+    let every = 1 + rng.below(3) as u32;
+    let nth = *rng.pick(&[Nth::First, Nth::Second, Nth::Third, Nth::Fourth, Nth::Last]);
+    let item = *rng.pick(&[DayItem::Day, DayItem::Weekday, DayItem::WeekendDay, DayItem::Sunday, DayItem::Monday, DayItem::Saturday]);
+    let (month, day) = (1 + rng.below(12) as u32, 1 + rng.below(31) as u32);
+    let mask = 1 + rng.below(127);
+    let recurrence = match rng.below(7) {
+        0 => Recurrence::Daily { every },
+        1 => Recurrence::Weekly { every, days: std::array::from_fn(|i| mask & (1 << i) != 0), week_start: 6 },
+        2 => Recurrence::MonthlyDay { every, day },
+        3 => Recurrence::MonthlyNth { every, nth, item },
+        4 => Recurrence::YearlyDay { month, day },
+        5 => Recurrence::YearlyNth { month, nth, item },
+        _ => Recurrence::default(),
+    };
+    let from = start.add_days(rng.signed(40)).unwrap();
+    model::CalendarException {
+        name: format!("Exception {}", rng.below(50)),
+        start: from,
+        finish: from.add_days(rng.below(500) as i64).unwrap(),
+        occurrences: rng.chance(30).then(|| 1 + rng.below(9) as u32),
+        recurrence,
+        times: times(rng),
+    }
+}
+
+/// Other base calendars, named exceptions and work weeks.
+fn calendars(rng: &mut Lcg, p: &mut Project) {
+    use model::NewCalendar;
+    let start = p.start;
+    for i in 0..rng.below(3) {
+        let new = *rng.pick(&[NewCalendar::Standard, NewCalendar::AllHours, NewCalendar::NightShift, NewCalendar::CopyOf(p.calendar_id)]);
+        p.add_calendar(&format!("Calendar {i}"), new).unwrap();
+    }
+    if rng.chance(20) {
+        p.rename_calendar(p.calendar_id, "Site hours").unwrap();
+    }
+    let ids: Vec<model::CalendarId> = p.calendar_names().map(|(id, _)| id).collect();
+    for id in ids {
+        let exceptions: Vec<_> = (0..rng.below(3)).map(|_| exception(rng, start)).collect();
+        let week = rng.chance(30).then(|| model::WorkWeek {
+            name: "Summer".into(),
+            start: start.add_days(3).unwrap(),
+            finish: start.add_days(30).unwrap(),
+            week: std::array::from_fn(|_| rng.chance(50).then(|| times(rng))),
+        });
+        let c = p.base_calendar_mut(id).unwrap();
+        for e in exceptions {
+            c.add_rule(e).unwrap();
+        }
+        c.set_work_weeks(week.into_iter().collect()).unwrap();
     }
 }

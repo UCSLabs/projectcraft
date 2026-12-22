@@ -98,6 +98,12 @@ fn recurrence_param(v: &Value) -> Result<Recurrence, CmdError> {
     })
 }
 
+/// The `name` param, `or` when absent or blank.
+fn name_param(v: &Value, or: &str) -> String {
+    let name = v.get("name").and_then(Value::as_str).unwrap_or("").trim();
+    if name.is_empty() { or.into() } else { name.into() }
+}
+
 /// The position param `index`, 1 first, as an index.
 pub(crate) fn index_param(v: &Value) -> Result<Option<usize>, CmdError> {
     match v.get("index") {
@@ -118,12 +124,12 @@ pub(crate) fn rule_param(v: &Value, times: Vec<model::WorkingTime>) -> Result<Op
         (Some(_), _) => date_param(v, "finish")?,
         (None, Some(_)) => {
             // Ended by its occurrences: the last one's day.
-            let e = CalendarException { name: String::new(), start, finish: model::rule_dates().1, occurrences, recurrence, times: Vec::new() };
+            let e = CalendarException { name: "Exception".into(), start, finish: model::rule_dates().1, occurrences, recurrence, times: Vec::new() };
             e.days(&mut 0)?.last().copied().unwrap_or(start)
         }
         (None, None) => start,
     };
-    let name = v.get("name").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+    let name = name_param(v, "Exception");
     Ok(Some(CalendarException { name, start, finish, occurrences, recurrence, times }))
 }
 
@@ -150,7 +156,7 @@ pub(crate) fn work_weeks_param(v: &Value) -> Result<Vec<WorkWeek>, CmdError> {
                 *slot.ok_or_else(|| CmdError::Params(format!("`days` is by weekday: {}", WEEKDAYS.join(", "))))? =
                     Some(times_param(&json!({"times": t}))?);
             }
-            let name = w.get("name").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+            let name = name_param(w, "Work week");
             Ok(WorkWeek { name, start: date_param(w, "start")?, finish: date_param(w, "finish")?, week })
         })
         .collect()

@@ -139,8 +139,10 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
         Format::Mpp => {
-            let bytes = mpp::write(&mspdi_export::export(project, schedule))?;
-            let lines = mspdi_check::check_mpp(project, &bytes);
+            let (held, changed) = mspdi_check::for_mpp(project);
+            let bytes = mpp::write(&mspdi_export::export(&held, schedule))?;
+            let mut lines = mspdi_check::check_mpp(&held, &bytes);
+            lines.extend(changed);
             Ok(Export { bytes, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } })
         }
     }

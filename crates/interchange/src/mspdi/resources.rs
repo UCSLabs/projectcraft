@@ -28,9 +28,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::model::{
-    AccrueAt, Assignment, FULL_TIME, MAX_ASSIGNMENTS, MAX_EXCEPTIONS, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_RESOURCE_TEXT, MAX_RESOURCES,
-    MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Outline, Project, Resource, ResourceCalendar, ResourceId, ResourceType, TaskId, Units, check_name,
-    default_units,
+    AccrueAt, Assignment, CalendarId, FULL_TIME, MAX_ASSIGNMENTS, MAX_EXCEPTIONS, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_RESOURCE_TEXT,
+    MAX_RESOURCES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Outline, Project, Resource, ResourceCalendar, ResourceId, ResourceType, TaskId, Units,
+    check_name, default_units,
 };
 use crate::{Outcome, ReportLine};
 
@@ -318,7 +318,6 @@ enum ResNote {
     Rounded,
     Accrue,
     Budget,
-    CalendarBase,
     CalendarMissing,
     NoWorkingWeekday,
     CalendarFull,
@@ -332,7 +331,7 @@ enum ResNote {
 }
 
 impl ResNote {
-    const ALL: [ResNote; 18] = [
+    const ALL: [ResNote; 17] = [
         ResNote::Name,
         ResNote::UnknownType,
         ResNote::MaxUnits,
@@ -340,7 +339,6 @@ impl ResNote {
         ResNote::Rounded,
         ResNote::Accrue,
         ResNote::Budget,
-        ResNote::CalendarBase,
         ResNote::CalendarMissing,
         ResNote::NoWorkingWeekday,
         ResNote::CalendarFull,
@@ -379,11 +377,6 @@ impl ResNote {
             }
             ResNote::Accrue => (Converted, "Accrue At", "the code isn't one of Project's (1 start, 2 end, 3 prorated); Prorated used"),
             ResNote::Budget => (Converted, "Budget resources", "ProjectCraft has no budget resources; imported as ordinary resources"),
-            ResNote::CalendarBase => (
-                Converted,
-                "Resource calendar base",
-                "the resource's calendar is based on another base calendar than the project's; that calendar's working week is copied (not its exceptions) and the rest follows the project calendar",
-            ),
             ResNote::CalendarMissing => {
                 (Converted, "Resource calendar", "the calendar the resource names isn't in the file; the resource follows the project calendar")
             }
@@ -498,12 +491,12 @@ impl AsgNote {
     }
 }
 
-/// A resource calendar as it is imported: its own week and exceptions, the name of another base
-/// calendar it was based on, and lines about its exceptions.
+/// A resource calendar as it is imported: its own week, exceptions and work weeks, the base
+/// calendar it is based on when that isn't the project calendar, and lines about it.
 #[derive(Debug, Clone, Default)]
 pub(super) struct BuiltCalendar {
     pub(super) calendar: ResourceCalendar,
-    pub(super) other_base: bool,
+    pub(super) base: Option<CalendarId>,
     pub(super) lines: Vec<ReportLine>,
 }
 
@@ -696,14 +689,13 @@ pub(super) fn apply(
                 Some(built) => {
                     let mut cal = built.calendar.clone();
                     if exception_days.saturating_add(cal.exceptions.len()) > MAX_RESOURCE_EXCEPTION_DAYS {
-                        cal.exceptions.clear();
+                        cal = ResourceCalendar::new(cal.week, BTreeMap::new());
                         n |= ResNote::CalendarFull.bit();
                     }
                     exception_days = exception_days.saturating_add(cal.exceptions.len());
-                    if built.other_base {
-                        n |= ResNote::CalendarBase.bit();
-                    }
-                    if !cal.is_empty() && !cal.works_a_weekday(&p.calendar) {
+                    res.base = built.base;
+                    let base = built.base.and_then(|b| p.base_calendar(b).ok()).unwrap_or(&p.calendar);
+                    if !cal.works_a_weekday(base) {
                         n |= ResNote::NoWorkingWeekday.bit();
                     }
                     for l in &built.lines {

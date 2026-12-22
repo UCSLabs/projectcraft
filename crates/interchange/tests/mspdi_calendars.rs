@@ -223,7 +223,7 @@ fn unreadable_exceptions_are_dropped_and_reported() {
 }
 
 #[test]
-fn each_dropped_base_calendar_and_task_calendar_has_a_line() {
+fn base_and_task_calendars_are_imported() {
     let calendars = "<Calendar><UID>2</UID><Name>Night shift</Name><IsBaseCalendar>1</IsBaseCalendar></Calendar>\
 <Calendar><UID>4</UID><Name>Weekend crew</Name><IsBaseCalendar>1</IsBaseCalendar></Calendar>\
 <Calendar><UID>5</UID><Name>Winter hours</Name><IsBaseCalendar>1</IsBaseCalendar></Calendar>\
@@ -239,19 +239,17 @@ fn each_dropped_base_calendar_and_task_calendar_has_a_line() {
     );
     let i = mspdi(&text);
     let got = |f: &str| lines(&i, f).iter().map(|l| (l.outcome, l.place.clone())).collect::<Vec<_>>();
-    assert_eq!(got("Base calendar"), [(Outcome::Dropped, "Night shift (UID 2)".to_string()), (Outcome::Dropped, "Winter hours (UID 5)".to_string())]);
-    assert_eq!(
-        got("Task calendar"),
-        [(Outcome::Dropped, "Weekend crew (UID 4): ID 2 B, ID 4 D".to_string()), (Outcome::Dropped, "UID 9, not in the file: ID 3 C".to_string())],
-        "a task on the project calendar (UID 1) or none (-1) has no line"
-    );
+    let id = |n| Some(model::CalendarId(n));
+    let names: Vec<(u32, &str)> = i.project.calendar_names().map(|(id, n)| (id.0, n)).collect();
+    assert_eq!(names, [(1, "Standard"), (2, "Night shift"), (4, "Weekend crew"), (5, "Winter hours")]);
+    assert_eq!(i.project.tasks.iter().map(|t| t.calendar).collect::<Vec<_>>(), [None, id(4), None, id(4), id(1)]);
+    assert_eq!(got("Task calendar"), [(Outcome::Dropped, "UID 9, not in the file: ID 3 C".to_string())]);
     assert_eq!(got("Resource calendars"), [(Outcome::Dropped, "Rhiannon Price (UID 3)".to_string())], "no resource uses it");
-    assert!(lines(&i, "Task calendar").iter().all(|l| l.why.contains("project calendar")));
 }
 
 #[test]
 fn a_huge_daily_exception_is_capped_quickly() {
-    let all = format!("<Name>Forever</Name>{}<Type>1</Type><DayWorking>0</DayWorking>", period("0001-01-01", "9999-12-31"));
+    let all = format!("{}<Type>1</Type><DayWorking>0</DayWorking>", period("0001-01-01", "9999-12-31"));
     let start = Instant::now();
     let i = mspdi(&plan(&format!("{}{}", week(DAY), exceptions(&[&all])), "", 8));
     assert_eq!(i.project.calendar.exceptions.len(), MAX_EXCEPTIONS);
@@ -275,6 +273,30 @@ fn many_recurring_exceptions_over_long_ranges_never_spin() {
     assert!(i.project.calendar.exceptions.len() <= MAX_EXCEPTIONS);
     assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
     model::schedule(&i.project).unwrap();
+}
+
+#[test]
+fn work_weeks_and_recurring_exceptions_are_kept_as_rules() {
+    let work_week = format!(
+        "<WorkWeeks><WorkWeek>{}<Name>Summer hours</Name><WeekDays><WeekDay><DayType>2</DayType><DayWorking>1</DayWorking>{MORNING}</WeekDay>\
+<WeekDay><DayType>6</DayType><DayWorking>0</DayWorking></WeekDay></WeekDays></WorkWeek>\
+<WorkWeek>{}<Name>Overlaps</Name></WorkWeek></WorkWeeks>",
+        period("2026-07-01", "2026-08-31"),
+        period("2026-08-31", "2026-09-30")
+    );
+    let e = format!(
+        "<Name>Inspection</Name>{}<Type>4</Type><Period>3</Period><MonthDay>10</MonthDay><DayWorking>0</DayWorking>",
+        period("2026-07-01", "2026-12-31")
+    );
+    let i = mspdi(&plan(&format!("{}{}{work_week}", week(DAY), exceptions(&[&e])), "", 8));
+    let c = &i.project.calendar;
+    assert_eq!(c.times_on(d(2026, 7, 6)), [t(480, 720)], "a summer Monday");
+    assert!(!c.is_workday(d(2026, 7, 3)) && c.is_workday(d(2026, 7, 2)));
+    let r = &c.rules().exceptions()[0];
+    assert_eq!((r.name.as_str(), r.recurrence), ("Inspection", model::Recurrence::MonthlyDay { every: 3, day: 10 }));
+    assert!(!c.is_workday(d(2026, 7, 10)) && !c.is_workday(d(2026, 10, 10)));
+    let l = lines(&i, "Work weeks");
+    assert_eq!((l.len(), l[0].place.as_str()), (1, "Overlaps"));
 }
 
 proptest::proptest! {
