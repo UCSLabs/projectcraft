@@ -272,6 +272,9 @@ pub fn generated(seed: u64) -> Session {
         };
         if p.assign(t, r, Some(units)).is_ok() && rng.chance(25) {
             let _ = p.set_assignment_rate_table(t, r, rng.below(5) as u8);
+            if rng.chance(25) {
+                let _ = p.set_contour(t, r, model::Contour::ALL[rng.below(8) as usize]);
+            }
         }
     }
     track(&mut p, &mut Lcg(seed ^ 0x7ac4));

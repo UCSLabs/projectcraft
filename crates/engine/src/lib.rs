@@ -1790,6 +1790,28 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "assignment.setContour",
+        label: "Work Contour",
+        effect: Effect::Edit,
+        schema: || {
+            assignment_schema(
+                "those it isn't assigned to are left alone",
+                json!({"contour": {"type": "string", "enum": model::Contour::NAMES, "description": "how a work resource's work is spread over the task: the work stays and the task's duration changes, or a Fixed Duration task's units"}}),
+                &["resource", "contour"],
+            )
+        },
+        run: |p, v| {
+            let (tasks, resource) = assignment_params(p, v)?;
+            let contour = model::Contour::from_name(str_param(v, "contour")?)?;
+            // Refused (as not assigned) only when no task has it.
+            let todo = holding(p, &tasks, resource, true);
+            for task in if todo.is_empty() { tasks } else { todo } {
+                p.set_contour(task, resource, contour)?;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "assignment.setRateTable",
         label: "Cost Rate Table of an Assignment",
         effect: Effect::Edit,
@@ -2516,6 +2538,9 @@ mod tests {
             "resource.setRates" => vec![
                 json!({"id": 1, "table": "A", "rates": [{"standardRate": 4500}, {"from": "2026-11-05", "standardRate": 5000, "costPerUse": 100}]}),
             ],
+            "assignment.setContour" => {
+                vec![json!({"task": 1, "resource": 1, "contour": "Back Loaded"}), json!({"tasks": [2, 5], "resource": 2, "contour": "Bell"})]
+            }
             "assignment.setRateTable" => vec![json!({"task": 1, "resource": 1, "table": "B"}), json!({"tasks": [2, 5], "resource": 2, "table": "E"})],
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
             "assignment.remove" => vec![json!({"task": 1, "resource": 1}), json!({"tasks": [1, 2, 3], "resource": 1})],

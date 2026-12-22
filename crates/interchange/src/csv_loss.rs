@@ -143,6 +143,9 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     if !rows.is_empty() {
         lines.push(line("Notes, hyperlinks and WBS codes", &rows_named(&p.tasks, &rows), "a CSV has no columns for them"));
     }
+    if p.assignments.iter().any(|a| !a.contour.is_flat() || a.rate_table > 0) {
+        lines.push(line("Work contours and cost rate tables", "Project", "a CSV has a row a task, none for assignments"));
+    }
     if p.assignments.iter().any(|a| !a.baselines.is_empty()) {
         lines.push(line("Assignment baselines", "Project", "a CSV has a row a task, none for assignments"));
     }
@@ -162,7 +165,7 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
             lines.push(line(
                 "Resource details",
                 &resources(&detailed),
-                "a CSV names resources only: rates, cost per use, max units, group and calendars are left out",
+                "a CSV names resources only: rates, cost per use, max units, availability, group and calendars are left out",
             ));
         }
     }

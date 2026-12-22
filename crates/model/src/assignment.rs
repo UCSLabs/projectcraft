@@ -103,6 +103,9 @@ pub struct Assignment {
     /// The cost rate table it is costed with: 0 is A, 4 is E.
     #[serde(default, skip_serializing_if = "is_table_a")]
     pub rate_table: u8,
+    /// How its work is spread over its duration; a work resource's `units` are then the peak.
+    #[serde(default, skip_serializing_if = "crate::Contour::is_flat")]
+    pub contour: crate::Contour,
 }
 
 /// Work or duration not in the file: filled on load.
@@ -327,11 +330,14 @@ impl Project {
         if crew.list.len() >= MAX_TASK_ASSIGNMENTS {
             return Err(ModelError::Invalid(format!("a task takes at most {MAX_TASK_ASSIGNMENTS} resources")));
         }
-        crew.add(Assignment { task: crew.task, resource, units, work: 0, duration: 0, baselines: Vec::new(), rate_table: 0 }, share)
+        crew.add(
+            Assignment { task: crew.task, resource, units, work: 0, duration: 0, baselines: Vec::new(), rate_table: 0, contour: Default::default() },
+            share,
+        )
     }
 
     /// Where a resource's assignment is in a crew; refused when it isn't assigned there.
-    fn position_in(crew: &Crew, resource: ResourceId) -> Result<usize, ModelError> {
+    pub(crate) fn position_in(crew: &Crew, resource: ResourceId) -> Result<usize, ModelError> {
         crew.list
             .iter()
             .position(|a| a.resource == resource)
@@ -525,7 +531,7 @@ impl Project {
         for a in &mut self.assignments {
             let d = durations.get(&a.task).copied().unwrap_or(0);
             let (work, duration) = match a.units {
-                Units::Work(u) => (crate::task_type::work_of(d, u), d),
+                Units::Work(u) => (crate::task_type::work_of(d, u, a.contour), d),
                 _ => (0, 0),
             };
             if a.work == UNSET {
@@ -563,7 +569,16 @@ mod tests {
 
     /// An assignment of these units, for [`assignment_work`].
     fn of(units: Units) -> Assignment {
-        Assignment { task: TaskId(1), resource: ResourceId(1), units, work: 0, duration: 0, baselines: Vec::new(), rate_table: 0 }
+        Assignment {
+            task: TaskId(1),
+            resource: ResourceId(1),
+            units,
+            work: 0,
+            duration: 0,
+            baselines: Vec::new(),
+            rate_table: 0,
+            contour: Default::default(),
+        }
     }
 
     fn project() -> (Project, TaskId) {
@@ -715,7 +730,7 @@ mod tests {
         p.indent(&[sub]).unwrap();
         p.set_resource_names(t, "Ann, Concrete[2 tons/d]").unwrap();
         p.set_resource_names(sub, "Ann[50%], Bob[25%]").unwrap();
-        assert_eq!(crate::task_type::work_of(5 * D, 5_000), 20 * 60);
+        assert_eq!(crate::task_type::work_of(5 * D, 5_000, crate::Contour::Flat), 20 * 60);
         let work = p.work_by_task();
         // The subtask: 2 days × 75% = 12 hours. The summary: 5 days of its own (the duration it
         // stores) at 100% plus its subtask's; the material adds no hours.
@@ -756,6 +771,7 @@ mod tests {
             duration: 0,
             baselines: Vec::new(),
             rate_table: 0,
+            contour: Default::default(),
         };
         for broken in [
             a(9, 1, Units::Work(1)),

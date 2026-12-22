@@ -132,8 +132,16 @@ impl AssignForm {
 /// A resource's default units, as the empty units field's hint: `100%`, `1 boxes`, `£0.00`.
 fn default_hint(project: &Project, id: ResourceId) -> String {
     let Ok(r) = project.resource(id) else { return String::new() };
-    let a =
-        Assignment { task: TaskId(0), resource: id, units: project.default_units_of(r), work: 0, duration: 0, baselines: Vec::new(), rate_table: 0 };
+    let a = Assignment {
+        task: TaskId(0),
+        resource: id,
+        units: project.default_units_of(r),
+        work: 0,
+        duration: 0,
+        baselines: Vec::new(),
+        rate_table: 0,
+        contour: Default::default(),
+    };
     project.units_text_full(&a)
 }
 
@@ -203,8 +211,8 @@ impl App {
                 );
             }
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                egui::Grid::new("assign_rows").striped(true).num_columns(7).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for h in ["", "Resource Name", "Type", "Units", "Work", "Rates", ""] {
+                egui::Grid::new("assign_rows").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for h in ["", "Resource Name", "Type", "Units", "Work", "Contour", "Rates", ""] {
                         ui.label(RichText::new(tl!(h)).strong());
                     }
                     ui.end_row();
@@ -239,6 +247,25 @@ impl App {
                         let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         ui.label(a.map(|a| assignment_work_text(&p, a)).unwrap_or_default());
                         let typed = text.trim().to_owned();
+                        // How the work is spread, for work already assigned.
+                        match a.filter(|a| all && matches!(a.units, projectcraft_engine::model::Units::Work(_))) {
+                            Some(a) => {
+                                let mut now = a.contour;
+                                egui::ComboBox::from_id_salt(("contour", id.0)).width(96.0).selected_text(tl!(now.name())).show_ui(ui, |ui| {
+                                    for c in projectcraft_engine::model::Contour::ALL {
+                                        ui.selectable_value(&mut now, c, tl!(c.name()));
+                                    }
+                                });
+                                if now != a.contour {
+                                    let mut params = form.target(*id);
+                                    params["contour"] = json!(now.name());
+                                    command = Some(("assignment.setContour", params));
+                                }
+                            }
+                            None => {
+                                ui.label("");
+                            }
+                        }
                         // Which cost rate table: only for a resource with more than A.
                         match a.filter(|a| a.rate_table > 0 || r.rates.iter().any(|x| x.table > 0)) {
                             Some(a) => {

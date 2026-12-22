@@ -589,6 +589,7 @@ mod tests {
             work: 2,
             duration: 4,
             rate_table: 1,
+            contour: model::Contour::Bell,
             baselines: vec![model::AssignmentBaseline {
                 slot: 3,
                 start: model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 },

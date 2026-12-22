@@ -144,13 +144,12 @@ fn a_resource_calendar_with_a_part_time_week_and_leave_is_imported() {
 }
 
 #[test]
-fn rate_tables_are_kept_and_flattened_contours_and_rounding_are_report_lines() {
+fn rate_tables_are_kept_and_work_edited_by_hand_and_rounding_are_report_lines() {
     let i = mspdi(PATIO);
     let ann = i.project.resources.iter().find(|r| r.name == "Ann Lee").unwrap();
     assert_eq!((ann.rates.len(), ann.rates[0].table, ann.rates[0].standard_rate), (1, 1, 5_500), "table B; C is all zeros");
-    let bell = find(&i, "Work contour: Bell");
-    assert_eq!((bell.outcome, bell.place.as_str()), (Outcome::Converted, "Ann Lee on ID 1 Dig the footings"));
-    assert!(bell.why.contains("flat"), "{}", bell.why);
+    let by_hand = find(&i, "Work contour: Contoured");
+    assert_eq!((by_hand.outcome, by_hand.place.as_str()), (Outcome::Converted, "Ann Lee on ID 1 Dig the footings"));
     let rounded = find(&i, "Amounts finer than the currency");
     assert_eq!((rounded.outcome, rounded.place.as_str()), (Outcome::Converted, "Ann Lee"));
     assert!(i.report.lines.iter().all(|l| l.outcome != Outcome::NotYetImported), "{:#?}", i.report.lines);
@@ -159,7 +158,7 @@ fn rate_tables_are_kept_and_flattened_contours_and_rounding_are_report_lines() {
 }
 
 #[test]
-fn every_contour_but_flat_has_its_own_line_and_every_table_is_kept() {
+fn every_contour_is_kept_but_one_edited_by_hand_and_every_table_is_kept() {
     let rates = |table: u8| {
         format!(
             "<Rate><RatesFrom>1984-01-01T00:00:00</RatesFrom><RatesTo>2049-12-31T23:59:00</RatesTo><RateTable>{table}</RateTable><StandardRate>1</StandardRate></Rate>"
@@ -170,10 +169,11 @@ fn every_contour_but_flat_has_its_own_line_and_every_table_is_kept() {
     let tasks: Vec<(i64, &str, u32)> = (1..=9).map(|n| (n, "T", 8)).collect();
     let assignments: String = (0..=8).map(|c| assignment(c + 1, 1, &format!("<WorkContour>{c}</WorkContour>"))).collect();
     let i = mspdi(&plan("", &tasks, &resources, &assignments));
-    for name in ["Back Loaded", "Front Loaded", "Double Peak", "Early Peak", "Late Peak", "Bell", "Turtle", "Contoured"] {
-        assert_eq!(find(&i, &format!("Work contour: {name}")).outcome, Outcome::Converted, "{name}");
-    }
-    assert!(lines(&i, "Work contour: Flat").is_empty());
+    let made: Vec<_> = i.project.assignments.iter().map(|a| a.contour).collect();
+    assert_eq!((&made[..8], made[8]), (model::Contour::ALL.as_slice(), model::Contour::Flat));
+    assert_eq!(find(&i, "Work contour: Contoured").outcome, Outcome::Converted);
+    // Without work in the file, the task's 8 hours hold what the shape does: 60% of them.
+    assert_eq!((i.project.assignments[1].work, i.project.assignments[1].duration), (288, 480));
     let tables = |r: usize| i.project.resources[r].rates.iter().map(|x| x.table).collect::<Vec<_>>();
     assert_eq!((tables(0), tables(1)), (vec![1, 2, 3, 4], vec![3]));
 }

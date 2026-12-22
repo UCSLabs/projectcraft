@@ -63,6 +63,23 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         ));
         p.to_mut().tasks.iter_mut().for_each(|t| t.splits.clear());
     }
+    // lean: the file keeps a contour with the work of each day, not yet proven for writing.
+    let shaped: Vec<crate::model::TaskId> = p.assignments.iter().filter(|a| !a.contour.is_flat()).map(|a| a.task).collect();
+    if !shaped.is_empty() {
+        let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| shaped.contains(&t.id)).map(|(i, _)| i).collect();
+        lines.push(line(
+            Outcome::Converted,
+            "Work contours",
+            &rows_named(&p.tasks, &rows),
+            "spread evenly at their average units, with the same work and dates; Microsoft Project XML keeps them",
+        ));
+        for a in &mut p.to_mut().assignments {
+            if let crate::model::Units::Work(u) = &mut a.units {
+                *u = u32::try_from(crate::model::div_half_even(i128::from(*u) * i128::from(a.contour.average()), 100)).unwrap_or(*u);
+            }
+            a.contour = Default::default();
+        }
+    }
     // lean: where the file says it is scheduled from its finish isn't known; the dates are kept.
     if p.finish.is_some() {
         p.to_mut().finish = None;

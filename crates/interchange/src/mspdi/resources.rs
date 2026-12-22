@@ -51,8 +51,6 @@ const MAX_FIELD: usize = 64;
 /// Exception days given to resources across the project; past it a resource's own exceptions are
 /// dropped (a file sharing one big calendar among many resources can't multiply it).
 const MAX_RESOURCE_EXCEPTION_DAYS: usize = 2 * MAX_EXCEPTIONS;
-/// Contour names by `WorkContour` code.
-const CONTOURS: [&str; 9] = ["Flat", "Back Loaded", "Front Loaded", "Double Peak", "Early Peak", "Late Peak", "Bell", "Turtle", "Contoured"];
 
 fn kept(text: &str) -> Option<String> {
     let t = text.trim();
@@ -463,7 +461,7 @@ impl ResNote {
 /// contours other than flat come first, by code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AsgNote {
-    Contour(usize),
+    Contour,
     Units,
     Work,
     Cost,
@@ -477,15 +475,8 @@ enum AsgNote {
 }
 
 impl AsgNote {
-    const ALL: [AsgNote; 18] = [
-        AsgNote::Contour(1),
-        AsgNote::Contour(2),
-        AsgNote::Contour(3),
-        AsgNote::Contour(4),
-        AsgNote::Contour(5),
-        AsgNote::Contour(6),
-        AsgNote::Contour(7),
-        AsgNote::Contour(8),
+    const ALL: [AsgNote; 11] = [
+        AsgNote::Contour,
         AsgNote::Units,
         AsgNote::Work,
         AsgNote::Cost,
@@ -507,13 +498,11 @@ impl AsgNote {
     fn line(self) -> (Outcome, String, &'static str) {
         use Outcome::*;
         let (outcome, feature, why) = match self {
-            AsgNote::Contour(c) => {
-                return (
-                    Converted,
-                    format!("Work contour: {}", CONTOURS.get(c).copied().unwrap_or("Unknown")),
-                    "ProjectCraft spreads an assignment's work evenly over its duration; made flat (Project stretches a contoured assignment, so it may now finish sooner)",
-                );
-            }
+            AsgNote::Contour => (
+                Converted,
+                "Work contour: Contoured",
+                "work edited by hand, day by day, is spread evenly over the time it takes at its units; its work and cost are kept",
+            ),
             AsgNote::Units => (
                 Converted,
                 "Assignment units",
@@ -921,6 +910,8 @@ fn assign(
         let mut n = 0u32;
         let mut note = |x: AsgNote| n |= x.bit();
         let duration = task.duration.clamp(0, MAX_MINUTES);
+        let contour = crate::model::Contour::from_code(a.contour.unwrap_or(0)).filter(|_| res.kind == ResourceType::Work).unwrap_or_default();
+        let (full, average) = (i64::from(FULL_TIME) * 100, contour.average());
         let (units, work, length) = match res.kind {
             ResourceType::Work => {
                 let units = match a.units.as_deref() {
@@ -936,7 +927,7 @@ fn assign(
                         u32::try_from(u).unwrap_or(FULL_TIME)
                     }
                 };
-                let from_duration = ratio(duration, i64::from(units), i64::from(FULL_TIME)).clamp(0, MAX_WORK);
+                let from_duration = ratio(duration, i64::from(units) * average, full).clamp(0, MAX_WORK);
                 let work = match a.work {
                     None => from_duration,
                     Some(None) => {
@@ -952,20 +943,21 @@ fn assign(
                 // Work is whole minutes, so work ÷ units can miss the duration it came from by a
                 // minute (53 minutes at 50% is 27 minutes' work, and 27 at 50% is 54; an
                 // effort-driven task's work is shared out rounded): work within a minute of what
-                // the task's duration gives at these units keeps that duration.
-                let near =
-                    (i128::from(work) * i128::from(FULL_TIME) - i128::from(duration) * i128::from(units)).abs() <= i128::from(units.max(FULL_TIME));
+                // the task's duration gives at these units keeps that duration. So does what the
+                // units' own rounding, to a hundredth of a percent, makes of a long task.
+                let near = (i128::from(work) * i128::from(full) - i128::from(duration) * i128::from(units) * i128::from(average)).abs()
+                    <= i128::from((i64::from(units) * average).max(full)) + i128::from(duration) * i128::from(average) / 2;
                 let length = if outline.is_summary(row) || units == 0 || near {
                     duration
                 } else {
-                    let l = ratio(work, i64::from(FULL_TIME), i64::from(units));
+                    let l = ratio(work, full, i64::from(units) * average);
                     if l > MAX_MINUTES {
                         note(AsgNote::Work);
                     }
                     l.clamp(0, MAX_MINUTES)
                 };
                 // The work that fits in that length at these units, when it was cut.
-                let work = if length == MAX_MINUTES && units > 0 { work.min(ratio(length, i64::from(units), i64::from(FULL_TIME))) } else { work };
+                let work = if length == MAX_MINUTES && units > 0 { work.min(ratio(length, i64::from(units) * average, full)) } else { work };
                 (Units::Work(units), work, length)
             }
             ResourceType::Material => {
@@ -1001,10 +993,8 @@ fn assign(
                 (Units::Cost(c), 0, 0)
             }
         };
-        if res.kind == ResourceType::Work
-            && let Some(c) = a.contour.filter(|c| (1..=8).contains(c))
-        {
-            note(AsgNote::Contour(usize::try_from(c).unwrap_or(0)));
+        if res.kind == ResourceType::Work && a.contour == Some(8) {
+            note(AsgNote::Contour);
         }
         let rate_table = a.table.unwrap_or(0);
         if !(0..=4).contains(&rate_table) {
@@ -1028,7 +1018,7 @@ fn assign(
         if a.actual_work.is_some() || a.actual_cost.is_some() {
             actuals.push(AssignmentActuals { task: task.id, resource: rid, kind: res.kind, work: a.actual_work, cost: a.actual_cost });
         }
-        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length, baselines, rate_table });
+        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length, baselines, rate_table, contour });
         notes.push(n);
         labels.push((res_index, row));
     }

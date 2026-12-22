@@ -4,7 +4,7 @@
 //! (<https://support.microsoft.com/en-US/project/view-resource-workloads-and-availability-in-project-desktop>),
 //! counted day by day.
 //!
-//! Work contours are flat: an assignment's work is spread over the working minutes it spans, each
+//! Without a contour ([`crate::Contour`]) an assignment's work is spread over the working minutes it spans, each
 //! day taking its share (rounded so the days add up to the assignment's work exactly). A work
 //! assignment worked on its resource's calendar spans what the schedule says
 //! ([`Schedule::assignments`]); any other runs from its task's start for its own duration.
@@ -112,8 +112,8 @@ fn walk(cal: &Calendar, from: Moment, to: Option<Moment>, budget: i64, steps: &m
     Some(out)
 }
 
-/// Spreads `work` over the days in proportion to their minutes, rounding so they add up to it.
-fn spread(work: i64, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
+/// Spreads `work` over the days in proportion to their minutes, as the contour shapes it, rounding so they add up to it.
+fn spread(work: i64, contour: crate::Contour, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
     let total: i128 = minutes.iter().map(|(_, m)| i128::from(*m)).sum();
     let mut out = BTreeMap::new();
     if total <= 0 {
@@ -122,7 +122,7 @@ fn spread(work: i64, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
     let (mut done, mut given) = (0i128, 0i64);
     for (d, m) in minutes {
         done += i128::from(*m);
-        let upto = i64::try_from(i128::from(work.max(0)) * done / total).unwrap_or(i64::MAX);
+        let upto = contour.work_after(work, done, total);
         let w = upto.saturating_sub(given);
         given = upto;
         if w > 0 {
@@ -174,8 +174,8 @@ impl<'a> Spreader<'a> {
         }
         .ok_or_else(|| ModelError::Invalid(format!("the resources' work spans more than {MAX_USAGE_DAYS} days: too much to show day by day")))?;
         Ok(Some(match split {
-            Some(t) => spread(a.work, &worked_days(t, &minutes)),
-            None => spread(a.work, &minutes),
+            Some(t) => spread(a.work, a.contour, &worked_days(t, &minutes)),
+            None => spread(a.work, a.contour, &minutes),
         }))
     }
 }
@@ -247,11 +247,11 @@ mod tests {
     #[test]
     fn work_is_spread_by_minutes_and_adds_up_exactly() {
         let days = [(d("2026-01-05"), 240), (d("2026-01-06"), 480), (d("2026-01-07"), 240)];
-        let w = spread(1000, &days);
+        let w = spread(1000, crate::Contour::Flat, &days);
         assert_eq!(w.values().sum::<i64>(), 1000);
         assert_eq!(w[&d("2026-01-06")], 500);
-        assert!(spread(100, &[]).is_empty());
-        assert_eq!(spread(-5, &days).values().sum::<i64>(), 0);
+        assert!(spread(100, crate::Contour::Flat, &[]).is_empty());
+        assert_eq!(spread(-5, crate::Contour::Flat, &days).values().sum::<i64>(), 0);
     }
 
     #[test]

@@ -118,7 +118,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Resource Information: email, code, booking type, generic, budget and inactive marks, notes and a hyperlink
 - [x] Cost rate tables A to E with effective dates: work costs the rate in force on its day, and each assignment picks a table
 - [x] Availability over time: periods with their own units, which overallocation and levelling follow
-- [ ] Work contours
+- [x] Work contours: the seven named shapes
 - [ ] Assignment delays and notes
 - [ ] Overtime work
 - [ ] Levelling options
@@ -223,6 +223,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | M6: `.mpp` export writes what Project looks for to open a file: each table's counts and field lists, empty view tables, the document type and summary information. Still experimental: trial files built this way open in Project; the export itself is being tested |
 | 2026-12-22 | M9: resource availability over time (`resource.setAvailability`, Resource Information): periods with their own units, and none outside them; overallocation and levelling follow them, and Max Units are the project start's; kept in Microsoft Project XML and `.mpp` files |
 | 2026-12-22 | M6: Microsoft Project opened exported `.mpp` files but showed no tasks: tasks, links, assignments and calendars now name each other by GUID as well as Unique ID, an unfinished task says it has no actual finish (a zero there is a date in 1983), and the project has its own duration; not yet checked in Microsoft Project |
+| 2026-12-22 | M9: work contours (`assignment.setContour`, Assign Resources): the seven shapes Microsoft Project names, each a tenth of the time at a share of the peak units; the work stays and the task takes longer, or a Fixed Duration task's units rise; day by day in overallocation, levelling and dated rates; kept in Microsoft Project XML and read from `.mpp` files; work edited by hand comes in flat with a report line |
 
 ## Revision history
 | Date | Change | Summary |
@@ -301,3 +302,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | minor | M6: field lists and document streams in `.mpp` export |
 | 2026-12-22 | minor | M9: availability over time |
 | 2026-12-22 | patch | M6: references and actual finish in `.mpp` export |
+| 2026-12-22 | minor | M9: work contours |

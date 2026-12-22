@@ -218,7 +218,7 @@
       <ResourceUID>1</ResourceUID>
       <Units>1</Units>
       <Work>PT24H0M0S</Work>
-      <WorkContour>6</WorkContour>
+      <WorkContour>8</WorkContour>
       <CostRateTable>0</CostRateTable>
     </Assignment>
     <Assignment>

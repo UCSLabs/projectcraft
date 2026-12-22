@@ -10,6 +10,8 @@ pub use availability::{Available, MAX_AVAILABILITY};
 mod base_calendar;
 mod baseline;
 mod calendar_rules;
+mod contour;
+pub use contour::Contour;
 mod cost;
 mod details;
 mod duration;

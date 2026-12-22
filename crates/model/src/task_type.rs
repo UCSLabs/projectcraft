@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Assignment, FULL_TIME, MAX_MINUTES, MAX_UNITS, ModelError, Project, TaskId, Units, check_minutes, resource::pick};
+use crate::{Assignment, Contour, FULL_TIME, MAX_MINUTES, MAX_UNITS, ModelError, Project, TaskId, Units, check_minutes, resource::pick};
 
 /// Most work one assignment holds, in working minutes: the longest duration at the highest units.
 pub const MAX_WORK: i64 = MAX_MINUTES * (MAX_UNITS / FULL_TIME) as i64;
@@ -92,13 +92,13 @@ fn ratio(amount: i64, num: i64, den: i64) -> Option<i64> {
 }
 
 /// Work of `units` over `duration` working minutes: duration × units.
-pub(crate) fn work_of(duration: i64, units: u32) -> i64 {
-    ratio(duration, i64::from(units), i64::from(FULL_TIME)).unwrap_or(MAX_WORK).clamp(0, MAX_WORK)
+pub(crate) fn work_of(duration: i64, units: u32, contour: Contour) -> i64 {
+    ratio(duration, i64::from(units) * contour.average(), i64::from(FULL_TIME) * 100).unwrap_or(MAX_WORK).clamp(0, MAX_WORK)
 }
 
 /// How long `work` takes at `units`: work ÷ units. Refused past [`MAX_MINUTES`]; `None` at 0%.
-fn duration_of(work: i64, units: u32) -> Result<Option<i64>, ModelError> {
-    match ratio(work, i64::from(FULL_TIME), i64::from(units)) {
+fn duration_of(work: i64, units: u32, contour: Contour) -> Result<Option<i64>, ModelError> {
+    match ratio(work, i64::from(FULL_TIME) * 100, i64::from(units) * contour.average()) {
         None => Ok(None),
         Some(d) if (0..=MAX_MINUTES).contains(&d) => Ok(Some(d)),
         Some(_) => Err(ModelError::Invalid(format!("that would make the task longer than {} days", crate::MAX_DAYS))),
@@ -107,8 +107,8 @@ fn duration_of(work: i64, units: u32) -> Result<Option<i64>, ModelError> {
 
 /// The units that do `work` in `duration`: work ÷ duration. Refused past [`MAX_UNITS`]; `None`
 /// over no duration.
-fn units_of(work: i64, duration: i64) -> Result<Option<u32>, ModelError> {
-    match ratio(work, i64::from(FULL_TIME), duration) {
+fn units_of(work: i64, duration: i64, contour: Contour) -> Result<Option<u32>, ModelError> {
+    match duration.checked_mul(contour.average()).and_then(|d| ratio(work, i64::from(FULL_TIME) * 100, d)) {
         None => Ok(None),
         Some(u) => u32::try_from(u)
             .ok()
@@ -202,7 +202,7 @@ impl Crew {
         for a in &mut self.list {
             let Some(u) = Crew::work_units(a) else { continue };
             if self.ty == TaskType::FixedWork {
-                match units_of(a.work, duration)? {
+                match units_of(a.work, duration, a.contour)? {
                     Some(units) => a.units = Units::Work(units),
                     None if a.work > 0 => {
                         return Err(ModelError::Invalid("a Fixed Work task with work can't have no duration; change its work or type first".into()));
@@ -210,7 +210,7 @@ impl Crew {
                     None => {}
                 }
             } else {
-                a.work = work_of(duration, u);
+                a.work = work_of(duration, u, a.contour);
             }
             a.duration = duration;
         }
@@ -231,17 +231,36 @@ impl Crew {
             let share = shares.next().unwrap_or(0);
             a.work = share;
             if self.ty == TaskType::FixedDuration {
-                match units_of(share, a.duration)? {
+                match units_of(share, a.duration, a.contour)? {
                     Some(units) => a.units = Units::Work(units),
                     None if share > 0 => return Err(ModelError::Invalid("a Fixed Duration task with no duration can't take work".into())),
                     None => {}
                 }
             } else {
-                match duration_of(share, u)? {
+                match duration_of(share, u, a.contour)? {
                     Some(d) => a.duration = d,
                     None if share > 0 => return Err(ModelError::Invalid("an assignment at 0% can't do work; give it units first".into())),
                     None => {}
                 }
+            }
+        }
+        self.settle();
+        Ok(())
+    }
+
+    /// Changes a work assignment's contour ([`crate::Contour`]): its work stays, and its duration
+    /// follows, or a Fixed Duration task's units do.
+    pub fn set_contour(&mut self, i: usize, contour: Contour) -> Result<(), ModelError> {
+        let keeps = self.summary || self.ty == TaskType::FixedDuration;
+        let a = self.list.get_mut(i).ok_or_else(|| ModelError::Invalid("no such assignment".into()))?;
+        a.contour = contour;
+        if let Some(u) = Crew::work_units(a).filter(|_| a.work > 0) {
+            if keeps {
+                if let Some(units) = units_of(a.work, a.duration, contour)? {
+                    a.units = Units::Work(units);
+                }
+            } else if let Some(d) = duration_of(a.work, u, contour)? {
+                a.duration = d;
             }
         }
         self.settle();
@@ -256,9 +275,9 @@ impl Crew {
         let ty = self.ty;
         let a = self.list.get_mut(i).ok_or_else(|| ModelError::Invalid("no such assignment".into()))?;
         if ty == TaskType::FixedDuration {
-            a.work = work_of(a.duration, units);
+            a.work = work_of(a.duration, units, a.contour);
         } else {
-            match duration_of(a.work, units)? {
+            match duration_of(a.work, units, a.contour)? {
                 Some(d) => a.duration = d,
                 None if ty == TaskType::FixedWork && a.work > 0 => {
                     return Err(ModelError::Invalid("a Fixed Work task keeps its work, so its units can't be 0%".into()));
@@ -278,7 +297,7 @@ impl Crew {
         let before = self.work_total();
         if let Some(u) = Crew::work_units(&a) {
             a.duration = self.duration;
-            a.work = work_of(self.duration, u);
+            a.work = work_of(self.duration, u, a.contour);
         }
         let work = Crew::work_units(&a).is_some();
         self.list.push(a);
@@ -307,18 +326,19 @@ impl Crew {
     }
 
     /// Effort-driven: `total` work shared among the work assignments in proportion to their
-    /// units. Fixed Units and Fixed Work: one duration for all, the total over the units added up.
+    /// average units (their contours'). Fixed Units and Fixed Work: one duration for all, the total
+    /// over those added up.
     /// Fixed Duration: the duration stays and the units are recalculated. Nothing changes when the
     /// units add up to 0%.
     fn share(&mut self, total: i64) -> Result<(), ModelError> {
-        let units: Vec<i64> = self.list.iter().filter_map(Crew::work_units).map(i64::from).collect();
+        let units: Vec<i64> = self.list.iter().filter_map(|a| Some(i64::from(Crew::work_units(a)?) * a.contour.average())).collect();
         let sum = units.iter().fold(0i64, |t, u| t.saturating_add(*u));
         if sum <= 0 {
             self.settle();
             return Ok(());
         }
         let (ty, duration) = (self.ty, self.duration);
-        let span = ratio(total, i64::from(FULL_TIME), sum).unwrap_or(i64::MAX);
+        let span = ratio(total, i64::from(FULL_TIME) * 100, sum).unwrap_or(i64::MAX);
         if ty != TaskType::FixedDuration && !(0..=MAX_MINUTES).contains(&span) {
             return Err(ModelError::Invalid(format!("that would make the task longer than {} days", crate::MAX_DAYS)));
         }
@@ -331,7 +351,7 @@ impl Crew {
             a.work = share;
             if ty == TaskType::FixedDuration {
                 a.duration = duration;
-                if let Some(u) = units_of(share, duration)? {
+                if let Some(u) = units_of(share, duration, a.contour)? {
                     a.units = Units::Work(u);
                 }
             } else {
@@ -506,7 +526,7 @@ impl Project {
         for a in &mut self.assignments {
             if let (Some(d), Units::Work(u)) = (rolled_up.get(&a.task), a.units) {
                 a.duration = (*d).clamp(0, MAX_MINUTES);
-                a.work = work_of(a.duration, u);
+                a.work = work_of(a.duration, u, a.contour);
             }
         }
     }
@@ -543,11 +563,11 @@ mod tests {
         assert_eq!(ratio(-5, 1, 2), Some(-3));
         assert_eq!(ratio(1, 1, 0), None);
         assert_eq!(ratio(i64::MAX, i64::MAX, 1), None);
-        assert_eq!(work_of(4800, FULL_TIME / 2), 2400);
-        assert_eq!(duration_of(4800, 0).unwrap(), None);
-        assert!(duration_of(MAX_WORK, 1).is_err());
-        assert!(units_of(MAX_WORK, 1).is_err());
-        assert_eq!(units_of(4800, 3840).unwrap(), Some(12_500));
+        assert_eq!(work_of(4800, FULL_TIME / 2, Contour::Flat), 2400);
+        assert_eq!(duration_of(4800, 0, Contour::Flat).unwrap(), None);
+        assert!(duration_of(MAX_WORK, 1, Contour::Flat).is_err());
+        assert!(units_of(MAX_WORK, 1, Contour::Flat).is_err());
+        assert_eq!(units_of(4800, 3840, Contour::Flat).unwrap(), Some(12_500));
     }
 
     #[test]

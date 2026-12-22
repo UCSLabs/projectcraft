@@ -589,6 +589,7 @@ fn hostile_staffed() -> Project {
                 duration: d,
                 baselines: Vec::new(),
                 rate_table: 0,
+                contour: Default::default(),
             });
         }
     }
@@ -622,6 +623,7 @@ fn staffed_to_the_cap() -> Project {
                 duration: DAY,
                 baselines: Vec::new(),
                 rate_table: 0,
+                contour: Default::default(),
             });
         }
     }
@@ -744,6 +746,7 @@ fn crowded() -> Project {
                 duration: DAY,
                 baselines: Vec::new(),
                 rate_table: 0,
+                contour: Default::default(),
             });
         }
     }

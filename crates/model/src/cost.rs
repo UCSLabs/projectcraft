@@ -358,7 +358,16 @@ mod tests {
         p.set_resource(boxes, &[ResourceField::StandardRate(33)]).unwrap();
         let units = Units::Rate { quantity: 250, per: DurationUnit::Hours };
         let used = assignment_work(
-            &Assignment { task: TaskId(0), resource: boxes, units, work: 0, duration: 0, baselines: Vec::new(), rate_table: 0 },
+            &Assignment {
+                task: TaskId(0),
+                resource: boxes,
+                units,
+                work: 0,
+                duration: 0,
+                baselines: Vec::new(),
+                rate_table: 0,
+                contour: Default::default(),
+            },
             180,
             &p.options,
         );

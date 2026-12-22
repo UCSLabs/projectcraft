@@ -791,6 +791,9 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             Units::Work(u) => {
                 w.field("Units", decimal(i64::from(u), 4, false));
                 w.field("Work", self::duration(a.work.max(0)));
+                if !a.contour.is_flat() {
+                    w.field("WorkContour", a.contour.code());
+                }
             }
             Units::Fixed(_) | Units::Rate { .. } => {
                 let q = match assignment_work(a, duration, &p.options) {
