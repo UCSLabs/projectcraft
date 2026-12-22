@@ -11,6 +11,7 @@ mod calendar_rules;
 mod cost;
 mod details;
 mod duration;
+mod inactive;
 mod level;
 mod outline;
 mod progress;
@@ -285,6 +286,10 @@ pub struct Task {
     /// Its duration is a guess, shown with a `?` (Microsoft Project's Estimated). It schedules the same.
     #[serde(default, skip_serializing_if = "is_false")]
     pub estimated: bool,
+    /// Kept but not counted: not scheduled against, no work, no cost ([`Project::inactive_rows`]).
+    /// A summary's own isn't read: it is inactive when all its subtasks are.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inactive: bool,
     /// Notes, hyperlink and WBS code. A file without them has none.
     #[serde(default, skip_serializing_if = "Details::is_empty")]
     pub details: Details,

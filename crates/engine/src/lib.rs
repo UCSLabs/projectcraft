@@ -1107,6 +1107,24 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.setActive",
+        label: "Inactivate",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks, a summary with its subtasks"),
+                    "active": {"type": "boolean", "description": "false keeps the tasks in the plan but counts them for nothing: their links drive no other task, and they add no work, cost or time; true counts them again"},
+                }),
+                &["ids", "active"],
+            )
+        },
+        run: |p, v| {
+            let active = v.get("active").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("`active` is required".into()))?;
+            Ok(p.set_active(&ids_param(v)?, active)?)
+        },
+    },
+    CommandSpec {
         id: "task.setNotes",
         label: "Task Notes",
         effect: Effect::Edit,
@@ -2218,6 +2236,7 @@ mod tests {
             "calendar.rename" => vec![json!({"calendar": 1, "name": "Office"}), json!({"calendar": 3, "name": "Vans"})],
             "calendar.delete" => vec![json!({"calendar": 3})],
             "calendar.setProject" => vec![json!({"calendar": 2})],
+            "task.setActive" => vec![json!({"ids": [4, 5], "active": false})],
             "task.setNotes" => vec![json!({"id": 4, "notes": "Ring first\nAsk for Jo"})],
             "task.setHyperlink" => vec![json!({"id": 4, "address": "https://example.org", "display": "Supplier", "subAddress": "top"})],
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],

@@ -263,15 +263,18 @@ impl Table {
     }
 }
 
-/// A property list; `true` marks a value of fixed size.
+/// A property list; `true` marks a value of fixed size, whose size its entry repeats. Values pad to
+/// an even length.
 fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
     let mut b = Vec::new();
     for (key, fixed, v) in entries {
-        b.extend(u32s(&[u32::try_from(v.len()).unwrap_or(0), *key, if *fixed { 4 } else { 0 }]));
+        let len = u32::try_from(v.len()).unwrap_or(0);
+        b.extend(u32s(&[len, *key, if *fixed { len } else { 0 }]));
         b.extend(v);
+        b.resize(b.len().next_multiple_of(2), 0);
     }
     let total = u32::try_from(b.len() + 12).unwrap_or(0);
-    [u32s(&[total, total, 0, u32::try_from(entries.len()).unwrap_or(0)]), b].concat()
+    [u32s(&[total, total, 0x0001_0000, u32::try_from(entries.len()).unwrap_or(0)]), b].concat()
 }
 
 /// The `.mpp` file of a project's Microsoft Project XML.
@@ -389,7 +392,7 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
     r.fixed.u16(0x8C, 1);
     r.fixed.u16(0xA4, 7);
     r.meta.bit((0x0C, 3), true);
-    finish_task(&mut table, r, 0, 0, None, None);
+    finish_task(&mut table, r, 0, 0, None, None, true);
     table.text(0, TASK | 0x0E, root.text("Title"));
 
     let mut open: Vec<(u32, u32)> = Vec::new();
@@ -437,7 +440,7 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
         let parent = open.last().map(|(_, uid)| *uid);
         open.push((level, uid));
         let calendar = t.num::<u32>("CalendarUID");
-        finish_task(&mut table, r, uid, id, parent, calendar);
+        finish_task(&mut table, r, uid, id, parent, calendar, t.text("Active") != Some("0"));
         if let Some(c) = calendar {
             table.var.push((uid, TASK | 0x0478, guid(CALENDAR, c).to_vec()));
         }
@@ -535,7 +538,7 @@ fn span(f: &mut Record, [start, finish]: [[u8; 4]; 2], [actual, whole, left]: [u
 }
 
 /// The fields every task record has.
-fn finish_task(table: &mut Table, mut r: Row, uid: u32, id: u32, parent: Option<u32>, calendar: Option<u32>) {
+fn finish_task(table: &mut Table, mut r: Row, uid: u32, id: u32, parent: Option<u32>, calendar: Option<u32>, active: bool) {
     r.fixed.put(0, &u32s(&[id, uid]));
     if uid == 0 {
         for at in [0x42, 0xB6] {
@@ -551,7 +554,7 @@ fn finish_task(table: &mut Table, mut r: Row, uid: u32, id: u32, parent: Option<
     // Levelling may split it and move its assignments one by one.
     r.meta.bit((0x10, 1), true);
     r.meta.bit((0x10, 2), true);
-    r.meta2.bit((0x08, 6), true);
+    r.meta2.bit((0x08, 6), active);
     r.second.put(0, &guid(TASK, uid));
     r.second.f64(0x10, f64::from(id) + 1.0);
     if let Some(p) = parent {
@@ -830,5 +833,14 @@ mod tests {
         }
         assert!(!d.outside && d.stamp(None) == NA && !d.outside);
         assert!(d.stamp(Some("1983-12-31T08:00:00")) == NA && d.outside);
+    }
+
+    /// An odd-length value is padded, and the entry after it still reads.
+    #[test]
+    fn property_lists_pad_odd_values() {
+        let b = props(&[(1, true, vec![7]), (2, true, vec![8, 0])]);
+        assert_eq!(b.get(8..12), Some([0, 0, 1, 0].as_slice()));
+        let back = super::super::bin::props(&b);
+        assert_eq!((back.get(&1), back.get(&2)), (Some(&vec![7]), Some(&vec![8, 0])));
     }
 }

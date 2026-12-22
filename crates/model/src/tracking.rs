@@ -137,6 +137,9 @@ fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration
 pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
     let n = p.tasks.len();
     let summary = |row: usize| outline.is_summary(row);
+    // An inactive task counts for nothing but summaries that are inactive too.
+    let inactive = p.inactive_rows();
+    let off = |row: usize| inactive.get(row).copied().unwrap_or(false);
     // Each row's duration: a summary's rolled up in this schedule.
     let duration = |row: usize, id: TaskId, own: i64| if summary(row) { s.rolled_up.get(&id).copied().unwrap_or(own) } else { own };
     // Each row's share done: a task's own; a summary's from every non-summary task below it.
@@ -151,7 +154,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         .collect();
     for row in (0..n).rev().filter(|&r| summary(r)) {
         let end = outline.subtree_end(row).min(n);
-        let leaves = ((row + 1)..end).filter(|&r| !summary(r)).filter_map(|r| shares.get(r).copied());
+        let leaves = ((row + 1)..end).filter(|&r| !summary(r) && (!off(r) || off(row))).filter_map(|r| shares.get(r).copied());
         let mut sum = Share { done: 0, all: 0, started: false, complete: true };
         for l in leaves {
             sum = Share {
@@ -190,13 +193,13 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         by_assignment.insert((a.task, a.resource), am);
     }
     let mut totals = Amounts::default();
-    own.iter().for_each(|o| totals.add(o));
+    own.iter().enumerate().filter(|(row, _)| !off(*row)).for_each(|(_, o)| totals.add(o));
     // Roll up: each row's own plus every row below it in its subtree.
     let mut rolled = own.clone();
     for row in (0..n).rev().filter(|&r| summary(r)) {
         let end = outline.subtree_end(row).min(n);
         let mut sum = own.get(row).copied().unwrap_or_default();
-        ((row + 1)..end).filter_map(|r| own.get(r)).for_each(|o| sum.add(o));
+        ((row + 1)..end).filter(|&r| !off(r) || off(row)).filter_map(|r| own.get(r)).for_each(|o| sum.add(o));
         if let Some(x) = rolled.get_mut(row) {
             *x = sum;
         }

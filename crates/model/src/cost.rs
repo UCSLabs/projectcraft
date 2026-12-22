@@ -157,6 +157,8 @@ pub fn assignment_cost(units: Units, work: AssignmentWork, resource: &Resource) 
 /// uses, over every task (a task with nothing costs 0).
 fn roll_up(project: &Project, own: &BTreeMap<TaskId, i64>) -> BTreeMap<TaskId, i64> {
     let outline = Outline::of(project);
+    let inactive = project.inactive_rows();
+    let off = |row: usize| inactive.get(row).copied().unwrap_or(false);
     let mut total: BTreeMap<TaskId, i64> = BTreeMap::new();
     // The open summaries above the current row.
     let mut open: Vec<(usize, TaskId)> = Vec::new();
@@ -165,7 +167,9 @@ fn roll_up(project: &Project, own: &BTreeMap<TaskId, i64>) -> BTreeMap<TaskId, i
             open.pop();
         }
         let c = own.get(&t.id).copied().unwrap_or(0);
-        for id in std::iter::once(t.id).chain(open.iter().map(|(_, id)| *id)) {
+        // An inactive task counts only for itself, and for the summaries that are inactive too.
+        let counts = |r: usize| !off(row) || off(r);
+        for id in std::iter::once(t.id).chain(open.iter().filter(|(r, _)| counts(*r)).map(|(_, id)| *id)) {
             let sum = total.entry(id).or_insert(0);
             *sum = sum.saturating_add(c);
         }
@@ -202,9 +206,10 @@ impl Project {
         roll_up(self, &self.own_costs())
     }
 
-    /// The project's total cost: every task's own cost, once.
+    /// The project's total cost: every active task's own cost, once.
     pub fn total_cost(&self) -> i64 {
-        self.own_costs().values().fold(0i64, |sum, c| sum.saturating_add(*c))
+        let off = self.inactive_tasks();
+        self.own_costs().iter().filter(|(id, _)| !off.contains(id)).fold(0i64, |sum, (_, c)| sum.saturating_add(*c))
     }
 
     /// Sets a task's fixed cost, in minor units; summaries take one too, as in Project.

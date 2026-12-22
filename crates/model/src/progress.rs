@@ -202,9 +202,10 @@ impl Project {
             }
         };
         let since = |m: Moment| count_to(&self.calendar, self.start, m);
+        let inactive = self.inactive_rows();
         let mut updates = Vec::new();
         for (row, t) in self.tasks.iter().enumerate() {
-            if !chosen.get(row).copied().unwrap_or(false) || outline.is_summary(row) || t.is_complete() {
+            if !chosen.get(row).copied().unwrap_or(false) || outline.is_summary(row) || t.is_complete() || inactive.get(row) == Some(&true) {
                 continue;
             }
             let d = s.tasks.get(&t.id).ok_or(ModelError::NoTask(t.id))?;

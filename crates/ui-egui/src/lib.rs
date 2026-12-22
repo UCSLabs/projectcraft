@@ -546,6 +546,14 @@ impl App {
                         self.open_task_information();
                         ui.close();
                     }
+                    let off = self.sel.cursor.is_some_and(|id| self.is_inactive(id));
+                    let label = if off { tl!("Activate") } else { tl!("Inactivate") };
+                    let tip = tl!("An inactive task stays in the plan but isn't counted: it drives no other task and adds no work or cost");
+                    if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                        let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
+                        self.run("task.setActive", json!({"ids": ids, "active": off}));
+                        ui.close();
+                    }
                 });
                 self.view_menu(ui);
                 self.resource_menu(ui);
@@ -1158,6 +1166,11 @@ impl App {
         }
     }
 
+    /// Whether the task is inactive: kept, but not counted.
+    fn is_inactive(&self, id: TaskId) -> bool {
+        self.session.schedule.as_ref().is_ok_and(|s| s.tasks.get(&id).is_some_and(|d| d.inactive))
+    }
+
     /// A cell: its text, outlined when it has the focus; an editor while it's being edited, which
     /// returns the new text once when editing ends (Escape cancels).
     fn cell(&mut self, ui: &mut egui::Ui, id: TaskId, field: Field, value: &str, width: f32, editable: bool) -> Option<String> {
@@ -1181,14 +1194,18 @@ impl App {
         let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, value));
         let t = Tokens::get(ui.ctx());
-        let colour = if editable { t.text } else { t.text_dim };
+        let inactive = self.is_inactive(id);
+        let colour = if editable && !inactive { t.text } else { t.text_dim };
         let font = egui::TextStyle::Body.resolve(ui.style());
         // Amounts sit on the right, so their digits line up.
         let painter = ui.painter().with_clip_rect(rect);
-        if field.amount() {
-            painter.text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, value, font, colour);
+        let drawn = if field.amount() {
+            painter.text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, value, font, colour)
         } else {
-            painter.text(rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, value, font, colour);
+            painter.text(rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, value, font, colour)
+        };
+        if inactive && !value.is_empty() {
+            painter.hline(drawn.x_range(), drawn.center().y, Stroke::new(1.0, colour));
         }
         if self.sel.cursor == Some(id) && self.field == field {
             ui.painter().rect_stroke(rect.shrink(1.0), 2.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
@@ -1345,6 +1362,13 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
     let base = row.baseline.map(|(s, f)| (x(s), x(f).max(x(s) + 2.0)));
     let top = rect.top();
     match (row.shape, chart.tracking) {
+        // An inactive task: an outline, no progress.
+        (Bar::Summary, _) if d.inactive => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, t.text_dim),
+        (Bar::Milestone, _) if d.inactive => diamond(p, egui::pos2(x0, rect.center().y), ROW_H * 0.3, t.surface, Stroke::new(1.0, t.text_dim)),
+        (Bar::Task, _) if d.inactive => {
+            let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 5.0..=rect.bottom() - 5.0);
+            p.rect_stroke(bar, 2.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
+        }
         (Bar::Summary, false) => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, t.bar_summary),
         (Bar::Milestone, false) => diamond(p, egui::pos2(x0, rect.center().y), ROW_H * 0.3, colour, Stroke::NONE),
         (Bar::Task, false) => {
@@ -2401,6 +2425,21 @@ mod tests {
         assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().percent_complete(), 50, "the fields before it ran");
         click(&mut h, "Cancel", Modifiers::NONE);
         assert!(h.state().info.is_none());
+    }
+
+    /// Project ▸ Inactivate leaves the task out of the finish; Activate counts it again.
+    #[test]
+    fn inactivate_and_activate_from_the_project_menu() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let finish = |h: &Harness<'_, App>| h.state().session.schedule.as_ref().unwrap().finish;
+        let before = finish(&h);
+        click(&mut h, "Move day", Modifiers::NONE);
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Inactivate", Modifiers::NONE);
+        assert!(h.state().is_inactive(TaskId(7)) && finish(&h) < before);
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Activate", Modifiers::NONE);
+        assert!(!h.state().is_inactive(TaskId(7)) && finish(&h) == before);
     }
 
     fn today() -> Date {

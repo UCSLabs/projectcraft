@@ -245,7 +245,8 @@ pub(crate) fn props(b: &[u8]) -> HashMap<u32, Vec<u8>> {
         let start = at.saturating_add(12);
         let Some(value) = start.checked_add(len).and_then(|end| b.get(start..end)) else { break };
         out.insert(key, value.to_vec());
-        at = start.saturating_add(len);
+        // Values pad to an even length.
+        at = start.saturating_add(len).saturating_add(len % 2);
     }
     out
 }

@@ -123,6 +123,7 @@ pub fn generated(seed: u64) -> Session {
             t.priority = if rng.chance(30) { rng.below(1001) as u32 } else { 500 };
             t.leveling_delay = if rng.chance(20) { rng.below(5_000) as i64 } else { 0 };
             t.estimated = rng.chance(20);
+            t.inactive = rng.chance(12);
         }
         if rng.chance(20) {
             let notes = format!("{}\n\\{{{}}}\t😀", text(&mut rng), text(&mut rng));
@@ -154,6 +155,9 @@ pub fn generated(seed: u64) -> Session {
         }
         let _ = p.set_preds(id, preds);
     }
+    // A summary's own mark isn't read or kept: it is inactive when its subtasks are.
+    let outline = Outline::of(&p);
+    p.tasks.iter_mut().enumerate().filter(|(row, _)| outline.is_summary(*row)).for_each(|(_, t)| t.inactive = false);
     let mut people: Vec<ResourceId> = Vec::new();
     for k in 0..rng.below(6) {
         let kind = *rng.pick(&[ResourceType::Work, ResourceType::Work, ResourceType::Material, ResourceType::Cost]);

@@ -123,6 +123,10 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     if !rows.is_empty() {
         lines.push(line("Task calendar", &rows_named(&p.tasks, &rows), "a CSV has no calendars; the tasks import on the project's"));
     }
+    let rows: Vec<usize> = p.inactive_rows().iter().enumerate().filter(|(_, off)| **off).map(|(r, _)| r).collect();
+    if !rows.is_empty() {
+        lines.push(line("Inactive tasks", &rows_named(&p.tasks, &rows), "a CSV has no column for it; they import as active tasks"));
+    }
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.details.is_empty()).map(|(r, _)| r).collect();
     if !rows.is_empty() {
         lines.push(line("Notes, hyperlinks and WBS codes", &rows_named(&p.tasks, &rows), "a CSV has no columns for them"));

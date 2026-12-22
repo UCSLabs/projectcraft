@@ -182,6 +182,8 @@ struct FileTask {
     /// Its custom field values (`FieldID`, `Value`), the one open last; a few kept, to find
     /// ProjectCraft's own ([`own`]) once the definitions are known.
     custom: Vec<(Option<i64>, String)>,
+    /// `Active` is 0.
+    inactive: bool,
     /// Notes, hyperlink and `WBS`, as the file writes them.
     details: model::Details,
 }
@@ -676,6 +678,10 @@ impl FileProject {
             "Manual" => truthy(text).then_some(Note::Manual),
             "Recurring" => truthy(text).then_some(Note::Recurring),
             "IsSubproject" => truthy(text).then_some(Note::Subproject),
+            "Active" => {
+                t.inactive = matches!(text.trim(), "0" | "false");
+                None
+            }
             "IgnoreResourceCalendar" => {
                 t.ignore_resources = truthy(text);
                 None
@@ -1149,6 +1155,7 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             calendar: None,
             ignore_resource_calendar: false,
             estimated,
+            inactive: t.inactive,
             details: std::mem::take(&mut t.details),
         };
         if let Some(text) = t.priority.as_deref() {
@@ -1212,11 +1219,13 @@ fn outline_lines(p: &mut Project) -> Vec<ReportLine> {
         }
     }
     // A code that is the outline number is no code of its own.
-    let numbers = Outline::of(p).numbers();
-    for (t, number) in p.tasks.iter_mut().zip(numbers) {
+    // Nor does a summary keep `Active`: it is inactive when its subtasks are.
+    let outline = Outline::of(p);
+    for (row, (t, number)) in p.tasks.iter_mut().zip(outline.numbers()).enumerate() {
         if t.details.wbs == number {
             t.details.wbs.clear();
         }
+        t.inactive &= !outline.is_summary(row);
     }
     task_lines(&p.tasks, &moved)
 }

@@ -252,7 +252,11 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     }
     let outline = Outline::of(p);
     // A code that is the outline number reads back as none: the same code.
-    for ((u, t), number) in b.tasks.iter_mut().zip(&p.tasks).zip(outline.numbers()) {
+    // A summary is inactive when its subtasks are: its own mark isn't read.
+    for (row, ((u, t), number)) in b.tasks.iter_mut().zip(&p.tasks).zip(outline.numbers()).enumerate() {
+        if outline.is_summary(row) {
+            u.inactive = t.inactive;
+        }
         if u.details.wbs.is_empty() && t.details.wbs == number {
             u.details.wbs = number;
         }

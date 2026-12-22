@@ -458,6 +458,7 @@ mod tests {
                 calendar: None,
                 ignore_resource_calendar: false,
                 estimated: false,
+                inactive: false,
                 details: model::Details::default(),
             },
             // A subtask of task 2, which is a summary storing its rolled-up duration.
@@ -501,6 +502,7 @@ mod tests {
                 calendar: Some(model::CalendarId(4)),
                 ignore_resource_calendar: true,
                 estimated: true,
+                inactive: false,
                 details: model::Details { notes: "Ask first\nThen dig".into(), wbs: "CIV-2".into(), ..Default::default() },
             },
             Task {
@@ -525,6 +527,7 @@ mod tests {
                 calendar: None,
                 ignore_resource_calendar: false,
                 estimated: false,
+                inactive: false,
                 details: model::Details::default(),
             },
         ];

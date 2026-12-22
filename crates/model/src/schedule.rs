@@ -126,6 +126,8 @@ pub struct Moment {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskDates {
+    /// Kept but not counted ([`Task::inactive`]); a summary, when all its subtasks are.
+    pub inactive: bool,
     /// The day of [`TaskDates::start_at`].
     pub start: Date,
     /// The last working day of the task, the day of [`TaskDates::finish_at`]; the start for a milestone.
@@ -207,7 +209,11 @@ pub struct Schedule {
 /// The outline as the scheduler uses it: each row's direct subtasks, its summary, and where its
 /// subtree ends.
 struct Tree {
+    /// The subtasks a summary rolls up: an active one's active ones.
     kids: Vec<Vec<usize>>,
+    /// Every subtask.
+    all: Vec<Vec<usize>>,
+    inactive: Vec<bool>,
     parent: Vec<Option<usize>>,
     outline: Outline,
 }
@@ -215,16 +221,23 @@ struct Tree {
 impl Tree {
     fn of(p: &Project) -> Tree {
         let outline = Outline::of(p);
-        let kids = outline.children();
-        let mut parent = vec![None; kids.len()];
-        for (s, ks) in kids.iter().enumerate() {
+        let all = outline.children();
+        let inactive = p.inactive_rows();
+        let off = |i: usize| inactive.get(i).copied().unwrap_or(false);
+        let kids = all.iter().enumerate().map(|(s, ks)| ks.iter().copied().filter(|&k| !off(k) || off(s)).collect()).collect();
+        let mut parent = vec![None; all.len()];
+        for (s, ks) in all.iter().enumerate() {
             for &k in ks {
                 if let Some(x) = parent.get_mut(k) {
                     *x = Some(s);
                 }
             }
         }
-        Tree { kids, parent, outline }
+        Tree { kids, all, inactive, parent, outline }
+    }
+
+    fn inactive(&self, i: usize) -> bool {
+        self.inactive.get(i).copied().unwrap_or(false)
     }
 
     fn summary(&self, i: usize) -> Option<&[usize]> {
@@ -235,9 +248,9 @@ impl Tree {
         self.parent.get(i).copied().flatten()
     }
 
-    /// The rows below a summary that aren't summaries themselves, at any depth.
+    /// The rows below a summary that it rolls up and that aren't summaries themselves, at any depth.
     fn leaves(&self, s: usize) -> impl Iterator<Item = usize> + '_ {
-        (s + 1..self.outline.subtree_end(s)).filter(|&r| self.summary(r).is_none())
+        (s + 1..self.outline.subtree_end(s)).filter(move |&r| self.summary(r).is_none() && (!self.inactive(r) || self.inactive(s)))
     }
 }
 
@@ -261,7 +274,7 @@ fn order_with(p: &Project, tree: &Tree) -> Result<Vec<usize>, ModelError> {
         }
     };
     for (i, t) in p.tasks.iter().enumerate() {
-        let kids = tree.summary(i);
+        let kids = tree.all.get(i).filter(|k| !k.is_empty());
         for l in &t.preds {
             if let Some(&j) = index.get(&l.pred) {
                 // A summary's predecessors feed its hold.
@@ -1128,6 +1141,9 @@ pub fn schedule(p: &Project) -> Result<Schedule, ModelError> {
 /// alone, for levelling's rounds, which read only dates and assignments.
 pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     let tree = Tree::of(p);
+    // An inactive task drives no active one; it still follows its own links.
+    let view = p.without_inactive_links(&tree.inactive);
+    let p = view.as_ref();
     let order = order_with(p, &tree)?;
     let base = Counted::new(&p.calendar);
     let worked = Worked::of(p, |i| tree.summary(i).is_none())?;
@@ -1169,9 +1185,11 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     let crews = Crews::of(p, &tree, &worked, &base, line, plan.is_some(), &done);
     // The finish the late dates count back from: the latest of the tasks not yet complete, so a
     // complete task's finish drives nothing (all of them when every task is complete).
-    let any_done = done.contains(&true);
+    // Nor does an inactive one.
+    let aside: Vec<bool> = done.iter().enumerate().map(|(i, d)| *d || tree.inactive(i)).collect();
+    let any_done = aside.contains(&true);
     let end_of = |fw: &Forward| -> i64 {
-        let live = fw.ef.iter().zip(&done).filter(|(_, d)| !**d).map(|(f, _)| *f).max();
+        let live = fw.ef.iter().zip(&aside).filter(|(_, d)| !**d).map(|(f, _)| *f).max();
         if any_done { live.unwrap_or_else(|| fw.ef.iter().copied().max().unwrap_or(0)) } else { fw.ef.iter().copied().max().unwrap_or(0) }
     };
 
@@ -1236,7 +1254,9 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d);
     let mut tasks = HashMap::with_capacity(n);
     let mut assignments = BTreeMap::new();
-    let mut finish_all = last(0, last_off)?;
+    // What counts to the project finish: every active task's.
+    let counted = (0..n).filter(|&i| !tree.inactive(i)).filter_map(|i| ef.get(i).copied()).max().unwrap_or(0);
+    let mut finish_all = last(0, if tree.inactive.contains(&true) { counted } else { last_off })?;
     for (i, t) in p.tasks.iter().enumerate() {
         let (s, f, lfi) = (es.get(i).copied().unwrap_or(0), ef.get(i).copied().unwrap_or(0), lf.get(i).copied().unwrap_or(end));
         let ls = ls.get(i).copied().unwrap_or(lfi - d(i));
@@ -1289,7 +1309,9 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
             m.map(|m| m.clamp(start_at, finish_at))
         };
         let finish = finish_at.date;
-        finish_all = finish_all.max(finish);
+        if !tree.inactive(i) {
+            finish_all = finish_all.max(finish);
+        }
         // A milestone at the start of its day has its late dates there too when they are its
         // early ones (no slack; a summary of such milestones too) or a start-type constraint's
         // date holds them.
@@ -1314,7 +1336,8 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
                 late_finish,
                 slack,
                 // A complete task is never critical: nothing about it can still change.
-                critical: slack <= 0 && !complete,
+                critical: slack <= 0 && !complete && !tree.inactive(i),
+                inactive: tree.inactive(i),
                 constraint_conflict: conflict.get(i).copied().unwrap_or(false),
                 deadline_missed: t.deadline.is_some_and(|dl| finish > dl),
                 driver: driver.get(i).copied().unwrap_or(Driver::ProjectStart),
@@ -1402,7 +1425,7 @@ fn backward(
             // A summary's hold: every subtask is final here, so the summary's late start and
             // finish (rolled up from them) bound its predecessors.
             let Some(t) = p.tasks.get(s) else { continue };
-            if t.preds.is_empty() || summary(s).is_none() {
+            if t.preds.is_empty() || summary(s).is_none() || tree.inactive(s) {
                 continue;
             }
             let my_lf = tree.leaves(s).filter_map(|r| lf.get(r).copied()).max().unwrap_or(end);
@@ -1449,8 +1472,9 @@ fn backward(
             *x = my_lf;
         }
         let my_ls = late_start(i, my_lf).min(cap);
-        // A complete task's dates are history: they hold back none of its predecessors.
-        if pin.is_some_and(|x| x.finish.is_some()) {
+        // A complete task's dates are history, and an inactive one's count for nothing: they hold
+        // back none of its predecessors.
+        if pin.is_some_and(|x| x.finish.is_some()) || tree.inactive(i) {
             continue;
         }
         bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d);

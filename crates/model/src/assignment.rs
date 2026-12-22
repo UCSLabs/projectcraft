@@ -440,6 +440,8 @@ impl Project {
             return own;
         }
         let outline = Outline::of(self);
+        let inactive = self.inactive_rows();
+        let off = |row: usize| inactive.get(row).copied().unwrap_or(false);
         let mut total = BTreeMap::new();
         // The open summaries above the current row.
         let mut open: Vec<(usize, TaskId)> = Vec::new();
@@ -448,7 +450,9 @@ impl Project {
                 open.pop();
             }
             if let Some(w) = own.get(&t.id).copied() {
-                for id in std::iter::once(t.id).chain(open.iter().map(|(_, id)| *id)) {
+                // An inactive task counts only for itself, and for summaries that are inactive too.
+                let counts = |r: usize| !off(row) || off(r);
+                for id in std::iter::once(t.id).chain(open.iter().filter(|(r, _)| counts(*r)).map(|(_, id)| *id)) {
                     let sum = total.entry(id).or_insert(0i64);
                     *sum = sum.saturating_add(w);
                 }

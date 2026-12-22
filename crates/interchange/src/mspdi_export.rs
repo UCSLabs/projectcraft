@@ -517,7 +517,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
     }
     let outline = Outline::of(p);
     let costs = p.cost_by_task();
-    let (codes, numbers) = (p.wbs_codes(), outline.numbers());
+    let (codes, numbers, inactive) = (p.wbs_codes(), outline.numbers(), p.inactive_rows());
     w.open("Tasks");
     for (row, t) in p.tasks.iter().enumerate() {
         let dates = schedule.and_then(|s| s.tasks.get(&t.id));
@@ -526,6 +526,9 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         w.field("UID", t.id.0);
         w.field("ID", row.saturating_add(1));
         w.field("Name", text(&t.name));
+        if inactive.get(row) == Some(&true) {
+            w.flag("Active", false);
+        }
         w.field("Type", task_type_code(t.task_type));
         if let (Some(code), Some(number)) = (codes.get(row), numbers.get(row)) {
             w.field("WBS", text(code));

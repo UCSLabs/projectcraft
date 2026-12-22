@@ -142,7 +142,8 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
     let mut resources = Vec::new();
     // Each resource's assignments, in the project's order: one pass, however many resources.
     let mut by_resource: HashMap<ResourceId, Vec<&crate::Assignment>> = HashMap::new();
-    for a in &p.assignments {
+    let inactive = p.inactive_tasks();
+    for a in p.assignments.iter().filter(|a| !inactive.contains(&a.task)) {
         by_resource.entry(a.resource).or_default().push(a);
     }
     for r in p.resources.iter().filter(|r| r.kind == ResourceType::Work) {

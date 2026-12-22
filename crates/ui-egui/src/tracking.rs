@@ -184,6 +184,8 @@ pub(crate) struct InfoForm {
     pub task: TaskId,
     pub tab: InfoTab,
     pub general: Vec<(Field, Option<String>)>,
+    /// Kept but not counted.
+    pub inactive: bool,
     /// The task calendar, if any, and whether it is used alone, without the resources' own.
     pub calendar: (Option<CalendarId>, bool),
     /// Notes, hyperlink and WBS code (the outline number shown when there is none), as typed.
@@ -234,7 +236,8 @@ impl App {
             let row = self.session.project.row_of(task).and_then(|r| r.checked_sub(1));
             let mut details = self.session.project.task(task).map(|t| t.details.clone()).unwrap_or_default();
             details.wbs = row.and_then(|r| self.session.project.wbs_codes().into_iter().nth(r)).unwrap_or_default();
-            self.info = Some(InfoForm { task, tab: InfoTab::General, general, calendar, details });
+            let inactive = self.is_inactive(task);
+            self.info = Some(InfoForm { task, tab: InfoTab::General, general, inactive, calendar, details });
             self.status.clear();
         }
     }
@@ -356,6 +359,8 @@ impl App {
                         ui.end_row();
                     }
                 });
+                ui.checkbox(&mut form.inactive, tl!("Inactive"))
+                    .on_hover_text(tl!("Kept in the plan but not counted: it drives no other task and adds no work or cost"));
                 ui.label(RichText::new(tl!("Dates come from the schedule: set them with links, constraints or actual dates")).color(t.text_dim));
             }
             ui.add_space(8.0);
@@ -384,6 +389,9 @@ impl App {
                 }
             }
             let id = form.task.0;
+            if self.status.is_empty() && self.is_inactive(form.task) != form.inactive {
+                self.run("task.setActive", json!({"ids": [id], "active": !form.inactive}));
+            }
             if self.status.is_empty()
                 && let Ok(had) = self.session.project.task(form.task).map(|t| t.details.clone())
             {

@@ -130,6 +130,7 @@ impl Project {
             calendar: None,
             ignore_resource_calendar: false,
             estimated: false,
+            inactive: false,
             details: crate::Details::default(),
         })
     }
