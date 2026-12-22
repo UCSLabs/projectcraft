@@ -196,6 +196,7 @@ impl Session {
         let before = self.project.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
             edit(&mut self.project)?;
+            self.project.settle_manual(&before);
             // Else the saved plan would be refused on opening.
             if file::rule_days(&self.project) > file::MAX_RULE_DAYS {
                 return Err(CmdError::Params(format!(
@@ -785,6 +786,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "currencyDigits": {"type": "integer", "minimum": 0, "maximum": model::MAX_CURRENCY_DIGITS, "description": "decimal places of the currency's minor unit (2 for pence, 0 for yen, 3 for fils). Absent: the currency's own"},
                     "defaultTaskType": {"type": "string", "enum": model::TaskType::NAMES, "description": "the type new tasks get; default Fixed Units"},
                     "newTasksEffortDriven": {"type": "boolean", "description": "whether new tasks are effort-driven; default false (new Fixed Work tasks always are)"},
+                    "newTasksManual": {"type": "boolean", "description": "whether new tasks are manually scheduled; default false"},
                     "assignmentUnitsAs": {"type": "string", "enum": model::UnitsFormat::NAMES, "description": "how work assignment units and Max Units show: Percentage (50%, the default) or Decimal (0.5); a bare number typed for units reads the same way, a number with % is always a percentage"},
                 }),
                 &[],
@@ -806,6 +808,9 @@ const COMMANDS: &[CommandSpec] = &[
             }
             if let Some(e) = v.get("newTasksEffortDriven").and_then(Value::as_bool) {
                 o.effort_driven = e;
+            }
+            if let Some(m) = v.get("newTasksManual").and_then(Value::as_bool) {
+                o.manual = m;
             }
             if let Some(f) = v.get("assignmentUnitsAs").and_then(Value::as_str) {
                 o.units_format = model::UnitsFormat::from_name(f)?;
@@ -1123,6 +1128,48 @@ const COMMANDS: &[CommandSpec] = &[
             let active = v.get("active").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("`active` is required".into()))?;
             Ok(p.set_active(&ids_param(v)?, active)?)
         },
+    },
+    CommandSpec {
+        id: "task.setMode",
+        label: "Task Mode",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to change"),
+                    "manual": {"type": "boolean", "description": "true: manually scheduled, held at the dates they have now whatever their links and calendars; false: automatically scheduled"},
+                }),
+                &["ids", "manual"],
+            )
+        },
+        run: |p, v| {
+            let manual = v.get("manual").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("`manual` is required".into()))?;
+            let schedule = model::schedule(p)?;
+            Ok(p.set_manual(&ids_param(v)?, manual, &schedule)?)
+        },
+    },
+    CommandSpec {
+        id: "task.setDates",
+        label: "Manual Dates",
+        effect: Effect::Edit,
+        schema: || {
+            let day = |what: &str| json!({"type": "string", "description": format!("YYYY-MM-DD HH:MM, or YYYY-MM-DD alone for the {what} of that day's working time")});
+            object(json!({"id": task_id(), "start": day("start"), "finish": day("end")}), &["id"])
+        },
+        run: |p, v| {
+            let (start, finish) = (moment_param(p, v, "start", false)?, moment_param(p, v, "finish", true)?);
+            if start.or(finish).is_none() {
+                return Err(CmdError::Params("give `start`, `finish` or both".into()));
+            }
+            Ok(p.set_manual_dates(id_param(v)?, start, finish)?)
+        },
+    },
+    CommandSpec {
+        id: "task.respectLinks",
+        label: "Respect Links",
+        effect: Effect::Edit,
+        schema: || object(json!({"ids": ids_for("manually scheduled tasks to move to where their links put them; others are left")}), &["ids"]),
+        run: |p, v| Ok(p.respect_links(&ids_param(v)?)?),
     },
     CommandSpec {
         id: "task.setNotes",
@@ -2237,6 +2284,9 @@ mod tests {
             "calendar.delete" => vec![json!({"calendar": 3})],
             "calendar.setProject" => vec![json!({"calendar": 2})],
             "task.setActive" => vec![json!({"ids": [4, 5], "active": false})],
+            "task.setMode" => vec![json!({"ids": [4], "manual": true})],
+            "task.setDates" => vec![json!({"id": 6, "start": "2026-11-10"}), json!({"id": 6, "finish": "2026-11-12 12:00"})],
+            "task.respectLinks" => vec![json!({"ids": [6]})],
             "task.setNotes" => vec![json!({"id": 4, "notes": "Ring first\nAsk for Jo"})],
             "task.setHyperlink" => vec![json!({"id": 4, "address": "https://example.org", "display": "Supplier", "subAddress": "top"})],
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
@@ -2287,6 +2337,8 @@ mod tests {
             ("calendar.add", json!({"name": "Spare"})),
             ("calendar.setWorkingTimes", json!({"weekday": "Mon", "times": ["8:00-12:00"], "resource": 1})),
             ("task.setLevelingDelay", json!({"id": 4, "delay": "4h"})),
+            ("task.setMode", json!({"ids": [6], "manual": true})),
+            ("task.setDates", json!({"id": 6, "start": "2026-11-04"})),
             ("baseline.set", json!({"slot": 0})),
             ("project.setStatusDate", json!({"date": "2026-11-06"})),
         ] {

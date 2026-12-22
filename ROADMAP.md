@@ -108,7 +108,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M8 — The full task model (in progress)
 - [x] Task notes, hyperlinks, WBS codes and estimated durations
 - [x] Inactive tasks: kept in the plan, counted for nothing
-- [ ] Manually scheduled tasks
+- [x] Manually scheduled tasks: typed dates that links and calendars don't move, Respect Links, and an option for new tasks
 - [ ] Elapsed and percentage durations and lags
 - [ ] Schedule from the project finish date
 - [ ] Split tasks
@@ -204,6 +204,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-21 | M6: a project can be written as a Microsoft Project file (`file.export` with `mpp`, and the CLI): experimental, checked by reading it back with ProjectCraft's own reader and not yet opened in Microsoft Project, so File › Export doesn't offer it. Dates outside 1984 to 2149 are refused, as the format can't hold them; assignment baselines are left out, with a report line |
 | 2026-12-22 | M7: calendars: several base calendars (`calendar.add`, `calendar.rename`, `calendar.delete`, `calendar.setProject`), a base for each resource's own calendar (`resource.setBaseCalendar`), task calendars (`task.setCalendar`), named and recurring exceptions and work weeks (`calendar.addException`, `calendar.setWorkWeeks`), in the scheduler, file format 4, Microsoft Project XML and `.mpp` both ways, and the Change Working Time dialog, Task Information and the Resource Sheet. A 200-task plan staffed with 30 resources on ten calendars reschedules in about 6 ms (gate 20 ms) |
 | 2026-12-22 | M8: inactive tasks (`task.setActive`, Project ▸ Inactivate, Task Information): their links drive no active task, and they add no work, cost or time; Microsoft Project XML and `.mpp` keep them both ways, a CSV export says it can't |
+| 2026-12-22 | M8: manually scheduled tasks and summaries (`task.setMode`, `task.setDates`, `task.respectLinks`, the `newTasksManual` option): the dates typed hold and successors follow them; Microsoft Project XML and `.mpp` keep them both ways, a CSV export says it can't |
 
 ## Revision history
 | Date | Change | Summary |
@@ -272,3 +273,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-21 | minor | M6: experimental `.mpp` export |
 | 2026-12-22 | minor | M7: calendars built |
 | 2026-12-22 | minor | M8: task details and inactive tasks |
+| 2026-12-22 | minor | M8: manually scheduled tasks |

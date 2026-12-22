@@ -546,11 +546,29 @@ impl App {
                         self.open_task_information();
                         ui.close();
                     }
+                    let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
+                    let manual = self.sel.cursor.is_some_and(|id| self.is_manual(id));
+                    let (label, tip) = if manual {
+                        (tl!("Auto Schedule"), tl!("Links, calendars and constraints set the task's dates"))
+                    } else {
+                        (
+                            tl!("Manually Schedule"),
+                            tl!("Holds the task at its dates, whatever its links and calendars; type new ones in Start and Finish"),
+                        )
+                    };
+                    if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                        self.run("task.setMode", json!({"ids": ids, "manual": !manual}));
+                        ui.close();
+                    }
+                    let tip = tl!("Moves manually scheduled tasks to where their links put them");
+                    if ui.add_enabled(can && manual, egui::Button::new(tl!("Respect Links"))).on_hover_text(tip).clicked() {
+                        self.run("task.respectLinks", json!({"ids": ids}));
+                        ui.close();
+                    }
                     let off = self.sel.cursor.is_some_and(|id| self.is_inactive(id));
                     let label = if off { tl!("Activate") } else { tl!("Inactivate") };
                     let tip = tl!("An inactive task stays in the plan but isn't counted: it drives no other task and adds no work or cost");
                     if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).clicked() {
-                        let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
                         self.run("task.setActive", json!({"ids": ids, "active": off}));
                         ui.close();
                     }
@@ -812,6 +830,10 @@ impl App {
             Field::Duration => {
                 // The text as typed: the command reads its unit, and keeps it for display.
                 self.run("task.setDuration", json!({"id": id.0, "duration": text.trim()}));
+            }
+            Field::Start | Field::Finish if self.is_manual(id) => {
+                let edge = if field == Field::Start { "start" } else { "finish" };
+                self.run("task.setDates", json!({"id": id.0, edge: text.trim()}));
             }
             Field::Start | Field::Finish | Field::Deadline => {
                 if let Some((cmd, params)) = typed_date(field, id, &text) {
@@ -1166,6 +1188,11 @@ impl App {
         }
     }
 
+    /// Whether the task is manually scheduled.
+    fn is_manual(&self, id: TaskId) -> bool {
+        self.session.project.task(id).is_ok_and(|t| t.manual.is_some())
+    }
+
     /// Whether the task is inactive: kept, but not counted.
     fn is_inactive(&self, id: TaskId) -> bool {
         self.session.schedule.as_ref().is_ok_and(|s| s.tasks.get(&id).is_some_and(|d| d.inactive))
@@ -1251,7 +1278,7 @@ fn indicator(ui: &mut egui::Ui, dates: Option<projectcraft_engine::model::TaskDa
             Stroke::NONE,
         ));
         p.text(c + Vec2::new(0.0, r * 0.2), egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(ROW_H * 0.42), t.surface);
-        tips.push(tl!("Constraint conflict: a link can't be honoured, so this task keeps its constraint date and has negative slack."));
+        tips.push(tl!("Constraint conflict: a link can't be honoured, so this task keeps its constraint date (or the dates typed on it)."));
         c.x += slot;
     } else if missed {
         p.circle_filled(c, r * 0.85, t.deadline_missed);
@@ -1400,6 +1427,17 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
                 p.rect_filled(egui::Rect::from_x_y_ranges(x0..=done, bar.y_range()), 1.0, colour);
             }
             p.rect_stroke(bar, 1.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
+        }
+    }
+    // A manually scheduled task: a square bracket at each end of its bar.
+    if d.driver == projectcraft_engine::model::Driver::Manual && !d.inactive && row.shape == Bar::Task {
+        let y = if chart.tracking { top + 3.0..=top + 11.0 } else { top + 5.0..=rect.bottom() - 5.0 };
+        for (at, inward) in [(x0, 3.0), (x1, -3.0)] {
+            let y = egui::Rangef::new(y.start() - 2.0, y.end() + 2.0);
+            p.vline(at, y, Stroke::new(1.5, t.text));
+            for edge in [y.min, y.max] {
+                p.hline(egui::Rangef::new(at.min(at + inward), at.max(at + inward)), edge, Stroke::new(1.5, t.text));
+            }
         }
     }
     let label = if chart.tracking { format!("{}%", d.percent_complete) } else { row.names.to_owned() };

@@ -654,7 +654,14 @@ fn tasks(o: &mut Out, s: &Storage) {
                 }
             }
         };
+        // A complete task's actual dates, whatever was typed on it.
+        let real = (start, finish);
         let (start, finish) = if manual && r.fixed2.len() >= 0x3E {
+            o.stamp("ManualStart", stamp_at(&r.fixed2, 0x32));
+            o.stamp("ManualFinish", stamp_at(&r.fixed2, 0x36));
+            if let Some(d) = u32_at(&r.fixed2, 0x3A).filter(|&v| v != u32::MAX) {
+                o.el("ManualDuration", pt_tenths(i64::from(d)));
+            }
             (stamp_at(&r.fixed2, 0x32).or(start), stamp_at(&r.fixed2, 0x36).or(finish))
         } else {
             (start, finish)
@@ -678,10 +685,10 @@ fn tasks(o: &mut Out, s: &Storage) {
         o.el("FixedCostAccrual", u16_at(f, l.accrual).unwrap_or(3));
         let percent = u16_at(f, l.percent).unwrap_or(0).min(100);
         o.el("PercentComplete", percent);
-        let actual_start = l.actual_start.and_then(|at| stamp_at(f, at)).or(if percent > 0 { start } else { None });
+        let actual_start = l.actual_start.and_then(|at| stamp_at(f, at)).or(if percent > 0 { real.0 } else { None });
         o.stamp("ActualStart", actual_start);
         if percent == 100 {
-            o.stamp("ActualFinish", finish);
+            o.stamp("ActualFinish", real.1);
         }
         if let Some(d) = tenths(l.actual_duration) {
             o.el("ActualDuration", pt_tenths(d));

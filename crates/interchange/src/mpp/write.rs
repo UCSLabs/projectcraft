@@ -333,7 +333,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<u8> {
         short(0x0240_138A, 0),
         named(0x0240_138F, "DaysPerMonth", 20),
         text(0x0240_13BB, root.text("CurrencyCode").unwrap_or("")),
-        short(0x0240_13C8, 0),
+        named(0x0240_13C8, "NewTasksAreManual", 0),
         text(0x0240_03E8, "TBkndTask,TBkndRsc,TBkndAssn,TBkndCons,TBkndCal"),
     ])
 }
@@ -392,7 +392,7 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
     r.fixed.u16(0x8C, 1);
     r.fixed.u16(0xA4, 7);
     r.meta.bit((0x0C, 3), true);
-    finish_task(&mut table, r, 0, 0, None, None, true);
+    finish_task(&mut table, r, 0, 0, None, None, true, None);
     table.text(0, TASK | 0x0E, root.text("Title"));
 
     let mut open: Vec<(u32, u32)> = Vec::new();
@@ -440,7 +440,11 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
         let parent = open.last().map(|(_, uid)| *uid);
         open.push((level, uid));
         let calendar = t.num::<u32>("CalendarUID");
-        finish_task(&mut table, r, uid, id, parent, calendar, t.text("Active") != Some("0"));
+        let manual = t.yes("Manual").then(|| {
+            let length = t.tenths("ManualDuration").map_or(NA, u32::to_le_bytes);
+            [dates.stamp(t.text("ManualStart")), dates.stamp(t.text("ManualFinish")), length]
+        });
+        finish_task(&mut table, r, uid, id, parent, calendar, t.text("Active") != Some("0"), manual);
         if let Some(c) = calendar {
             table.var.push((uid, TASK | 0x0478, guid(CALENDAR, c).to_vec()));
         }
@@ -538,7 +542,16 @@ fn span(f: &mut Record, [start, finish]: [[u8; 4]; 2], [actual, whole, left]: [u
 }
 
 /// The fields every task record has.
-fn finish_task(table: &mut Table, mut r: Row, uid: u32, id: u32, parent: Option<u32>, calendar: Option<u32>, active: bool) {
+fn finish_task(
+    table: &mut Table,
+    mut r: Row,
+    uid: u32,
+    id: u32,
+    parent: Option<u32>,
+    calendar: Option<u32>,
+    active: bool,
+    manual: Option<[[u8; 4]; 3]>,
+) {
     r.fixed.put(0, &u32s(&[id, uid]));
     if uid == 0 {
         for at in [0x42, 0xB6] {
@@ -561,8 +574,9 @@ fn finish_task(table: &mut Table, mut r: Row, uid: u32, id: u32, parent: Option<
         r.second.put(0x18, &guid(TASK, p));
     }
     r.second.u16(0x28, 3);
-    for at in [0x32, 0x36, 0x3A] {
-        r.second.put(at, &NA);
+    r.meta2.bit((0x08, 7), manual.is_some());
+    for (at, v) in [0x32, 0x36, 0x3A].into_iter().zip(manual.unwrap_or([NA; 3])) {
+        r.second.put(at, &v);
     }
     table.rows.push(r);
 }

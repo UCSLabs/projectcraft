@@ -263,17 +263,23 @@ fn hostile_constraints_deadlines_and_types_are_reported_never_an_error() {
 }
 
 #[test]
-fn a_manual_task_becomes_auto_scheduled_reported() {
+fn a_manual_task_keeps_its_dates() {
     let i = mspdi(&plan(&[
         (1, "Lay the patio", 16, ""),
         (2, "Fit the gate", 16, "<Manual>1</Manual><Start>2026-03-20T08:00:00</Start><Finish>2026-03-23T17:00:00</Finish>"),
     ]));
+    let s = model::schedule(&i.project).unwrap();
+    assert_eq!((s.tasks[&TaskId(2)].start, s.tasks[&TaskId(2)].finish), (d(2026, 3, 20), d(2026, 3, 23)));
+    // `ManualStart` and `ManualFinish` win; dates out of order are dropped, reported.
+    let i = mspdi(&plan(&[
+        (1, "Lay the patio", 16, "<Manual>1</Manual><Start>2026-03-20T08:00:00</Start><ManualStart>2026-03-10T08:00:00</ManualStart>"),
+        (2, "Fit the gate", 16, "<Manual>1</Manual><Start>2026-03-20T08:00:00</Start><Finish>2026-03-19T17:00:00</Finish>"),
+    ]));
     let l = find(&i, "Manually scheduled");
     assert_eq!((l.outcome, l.place.as_str()), (Outcome::Converted, "ID 2 Fit the gate"));
-    assert!(l.why.contains("auto-scheduled"), "{}", l.why);
-    // Its dates come from the scheduler, not the file's manual ones.
     let s = model::schedule(&i.project).unwrap();
-    assert_eq!((s.tasks[&TaskId(2)].start, s.tasks[&TaskId(2)].finish), (d(2026, 3, 2), d(2026, 3, 3)));
+    assert_eq!((s.tasks[&TaskId(1)].start, s.tasks[&TaskId(1)].finish), (d(2026, 3, 10), d(2026, 3, 11)));
+    assert_eq!(s.tasks[&TaskId(2)].start, d(2026, 3, 2));
 }
 
 /// The one line `inside` a task makes, and that the task is still imported.

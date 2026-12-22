@@ -288,6 +288,7 @@ pub(super) fn lines(tasks: &[Task], notes: &[u32]) -> Vec<ReportLine> {
 pub(super) struct ProjectDefaults {
     task_type: Option<String>,
     effort_driven: Option<bool>,
+    manual: bool,
 }
 
 impl ProjectDefaults {
@@ -295,6 +296,7 @@ impl ProjectDefaults {
     pub(super) fn read(&mut self, name: &str, text: &str) -> bool {
         match name {
             "DefaultTaskType" => self.task_type = kept(text),
+            "NewTasksAreManual" => self.manual = truthy(text),
             "NewTasksEffortDriven" => self.effort_driven = Some(truthy(text)),
             _ => return false,
         }
@@ -317,6 +319,7 @@ impl ProjectDefaults {
                 TaskType::FixedUnits
             }
         };
+        o.manual = self.manual;
         o.effort_driven = self.effort_driven.unwrap_or(false);
     }
 }

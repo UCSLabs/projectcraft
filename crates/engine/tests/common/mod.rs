@@ -124,6 +124,11 @@ pub fn generated(seed: u64) -> Session {
             t.leveling_delay = if rng.chance(20) { rng.below(5_000) as i64 } else { 0 };
             t.estimated = rng.chance(20);
             t.inactive = rng.chance(12);
+            if rng.chance(20) {
+                let at = |days: i64, minute: u16| Some(Moment { date: start.add_days(days).unwrap(), minute });
+                let (s, f) = (at(rng.signed(20), 540), at(rng.signed(5) + 26, 960));
+                t.manual = Some(model::Manual { start: s.filter(|_| rng.chance(70)), finish: f.filter(|_| rng.chance(70)) });
+            }
         }
         if rng.chance(20) {
             let notes = format!("{}\n\\{{{}}}\t😀", text(&mut rng), text(&mut rng));

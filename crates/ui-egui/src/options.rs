@@ -99,6 +99,7 @@ pub(crate) struct OptionsForm {
     texts: Vec<String>,
     task_type: TaskType,
     effort_driven: bool,
+    manual: bool,
     units_format: UnitsFormat,
 }
 
@@ -108,6 +109,7 @@ impl OptionsForm {
             texts: ROWS.iter().map(|r| (r.read)(project)).collect(),
             task_type: project.options.task_type,
             effort_driven: project.options.effort_driven,
+            manual: project.options.manual,
             units_format: project.options.units_format,
         }
     }
@@ -124,6 +126,9 @@ impl OptionsForm {
         }
         if self.task_type != project.options.task_type {
             params.insert("defaultTaskType".to_owned(), json!(self.task_type.name()));
+        }
+        if self.manual != project.options.manual {
+            params.insert("newTasksManual".to_owned(), json!(self.manual));
         }
         if self.effort_driven != project.options.effort_driven {
             params.insert("newTasksEffortDriven".to_owned(), json!(self.effort_driven));
@@ -189,6 +194,7 @@ impl App {
             if !fixed_work {
                 form.effort_driven = on;
             }
+            ui.checkbox(&mut form.manual, tl!("New tasks are manually scheduled"));
             ui.add_space(10.0);
             ui.label(RichText::new(tl!("Assignment units")).strong());
             ui.add_space(4.0);

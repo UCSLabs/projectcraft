@@ -12,6 +12,8 @@ mod cost;
 mod details;
 mod duration;
 mod inactive;
+mod manual;
+pub use manual::Manual;
 mod level;
 mod outline;
 mod progress;
@@ -290,6 +292,9 @@ pub struct Task {
     /// A summary's own isn't read: it is inactive when all its subtasks are.
     #[serde(default, skip_serializing_if = "is_false")]
     pub inactive: bool,
+    /// Manually scheduled, at these dates; none: automatically scheduled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual: Option<Manual>,
     /// Notes, hyperlink and WBS code. A file without them has none.
     #[serde(default, skip_serializing_if = "Details::is_empty")]
     pub details: Details,
@@ -891,6 +896,7 @@ mod tests {
         days_per_month: 20,
         task_type: crate::TaskType::FixedUnits,
         effort_driven: false,
+        manual: false,
         units_format: crate::UnitsFormat::Percentage,
     };
 

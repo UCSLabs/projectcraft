@@ -232,12 +232,12 @@ impl Project {
     }
 
     /// An actual date in range: a minute of the day, within [`MAX_ACTUAL_DAYS`] of the start.
-    fn check_actual(&self, m: Moment) -> Result<(), ModelError> {
+    pub(crate) fn check_actual(&self, m: Moment) -> Result<(), ModelError> {
         if m.minute > crate::MINUTES_IN_DAY {
             return Err(ModelError::Invalid(format!("minute {} of a day is past midnight", m.minute)));
         }
         if m.date.days_since(self.start).abs() > MAX_ACTUAL_DAYS {
-            return Err(ModelError::Invalid(format!("an actual date is within a century of the project start, not {}", m.date)));
+            return Err(ModelError::Invalid(format!("an actual or manual date is within a century of the project start, not {}", m.date)));
         }
         Ok(())
     }

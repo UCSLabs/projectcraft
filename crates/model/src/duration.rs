@@ -201,6 +201,7 @@ mod tests {
         days_per_month: 20,
         task_type: crate::TaskType::FixedUnits,
         effort_driven: false,
+        manual: false,
         units_format: crate::UnitsFormat::Percentage,
     };
     use DurationUnit::*;

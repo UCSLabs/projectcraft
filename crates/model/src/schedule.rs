@@ -188,6 +188,8 @@ pub enum Driver {
     LevelingDelay,
     /// Its actual start: it started then, whatever its links and constraint say.
     ActualStart,
+    /// The dates typed on it: it is manually scheduled ([`crate::Manual`]).
+    Manual,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,11 +394,14 @@ fn finish_offset(o: &Days, cd: Date) -> i64 {
     if cd < o.start { 0 } else { o.at.get(&cd).map_or(0, |x| x.1) }
 }
 
-/// Where an actual start pins a task, as offsets: its start, and its finish once complete.
+/// Where an actual start or typed dates pin a task, as offsets: its start, and its finish once
+/// complete or typed.
 #[derive(Clone, Copy)]
 struct Pin {
     start: i64,
     finish: Option<i64>,
+    /// By the dates typed on a manually scheduled task, not by actual ones.
+    manual: bool,
 }
 
 /// The early dates from one forward pass, by row.
@@ -609,6 +614,10 @@ impl Pass<'_> {
                 *a = s;
                 *c |= missed;
             }
+            // A manually scheduled summary keeps its dates, flagged when a subtask lies outside.
+            if let Some(Pin { start, finish: Some(f), .. }) = self.pins.get(i).copied().flatten() {
+                self.set(i, (start, f, start, s < start || e > f, Driver::Manual, start));
+            }
             return;
         }
         let d = self.dur.get(i).copied().unwrap_or(0);
@@ -623,12 +632,14 @@ impl Pass<'_> {
             // Pinned by its actual start: where its links and constraint (no levelling delay, no
             // As Late As Possible hold) would start it is only its early start for slack, so a
             // pin before it gives negative slack and the conflict warning.
-            let (_, wanted, _, _) = constrain(self.o, t.constraint, start, why, &back, 0, None);
+            // A manually scheduled task's constraint isn't read.
+            let (constraint, driver) = if pin.manual { (Constraint::Asap, Driver::Manual) } else { (t.constraint, Driver::ActualStart) };
+            let (_, wanted, _, _) = constrain(self.o, constraint, start, why, &back, 0, None);
             let (es, ef) = match pin.finish {
                 Some(f) => (pin.start, f),
                 None => crews.fwd(i, pin.start).unwrap_or((pin.start, pin.start + d)),
             };
-            self.set(i, (es, ef, wanted.max(es), wanted > pin.start, Driver::ActualStart, pin.start));
+            self.set(i, (es, ef, wanted.max(es), wanted > pin.start, driver, pin.start));
             return;
         }
         let late = self.alap.get(i).copied().flatten();
@@ -661,6 +672,14 @@ impl Pass<'_> {
     fn summary_hold(&mut self, s: usize, depth: u32) {
         let (p, o) = (self.p, self.o);
         let Some(t) = p.tasks.get(s).filter(|_| self.tree.summary(s).is_some()) else { return };
+        // A manually scheduled summary's links move only it, so not its subtasks.
+        if self.pins.get(s).copied().flatten().is_some() {
+            let (h, src) = self.held_by(s, 0).unwrap_or((0, None));
+            if let (Some(a), Some(b)) = (self.hold.get_mut(s), self.source.get_mut(s)) {
+                (*a, *b) = (h, src);
+            }
+            return;
+        }
         // FS and SS: the earliest the subtasks may start. FF and SF: the earliest the summary may finish.
         let (mut start, mut why) = (0i64, Driver::ProjectStart);
         let mut finish: Option<(i64, Driver)> = None;
@@ -1165,24 +1184,37 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            let a = t.actual_start.filter(|_| summary(i).is_none())?;
+            let leaf = summary(i).is_none();
+            let Some(a) = t.actual_start.filter(|_| leaf) else {
+                let m = t.manual?;
+                let at = |m: Moment| count_to(line, p.start, m).clamp(0, MAX_MINUTES);
+                let finish = m.finish.map(at);
+                return match (m.start.map(at), finish) {
+                    (Some(start), Some(f)) => Some(Pin { start, finish: Some(f.max(start)), manual: true }),
+                    (Some(start), None) if leaf => Some(Pin { start, finish: None, manual: true }),
+                    (None, Some(f)) if leaf => Some(Pin { start: f.saturating_sub(t.duration).max(0), finish: None, manual: true }),
+                    _ => None,
+                };
+            };
             let start = count_to(line, p.start, a).clamp(0, MAX_MINUTES);
             let finish = t.actual_finish.map(|f| count_to(line, p.start, f).clamp(start, MAX_MINUTES));
-            Some(Pin { start, finish })
+            Some(Pin { start, finish, manual: false })
         })
         .collect();
-    let done: Vec<bool> = pins.iter().map(|x| x.is_some_and(|x| x.finish.is_some())).collect();
+    let done: Vec<bool> = pins.iter().map(|x| x.is_some_and(|x| x.finish.is_some() && !x.manual)).collect();
+    // Between two dates given: complete, or typed.
+    let fixed: Vec<bool> = pins.iter().map(|x| x.is_some_and(|x| x.finish.is_some())).collect();
     // A complete task lasts from its actual start to its actual finish.
     let dur: Vec<i64> = p
         .tasks
         .iter()
         .zip(&pins)
         .map(|(t, pin)| match pin {
-            Some(Pin { start, finish: Some(f) }) => f - start,
+            Some(Pin { start, finish: Some(f), .. }) => f - start,
             _ => t.duration.clamp(0, MAX_MINUTES),
         })
         .collect();
-    let crews = Crews::of(p, &tree, &worked, &base, line, plan.is_some(), &done);
+    let crews = Crews::of(p, &tree, &worked, &base, line, plan.is_some(), &fixed);
     // The finish the late dates count back from: the latest of the tasks not yet complete, so a
     // complete task's finish drives nothing (all of them when every task is complete).
     // Nor does an inactive one.
@@ -1288,9 +1320,16 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
         let leaf = summary(i).is_none();
         let pinned = pins.get(i).copied().flatten().is_some();
         let complete = done.get(i).copied().unwrap_or(false);
-        let start_at = if pinned { t.actual_start.unwrap_or(start_at) } else { start_at };
-        let finish_at = match t.actual_finish.filter(|_| complete) {
-            Some(f) => f,
+        // One manually scheduled shows the dates typed, whatever the working time.
+        let typed = t.manual.filter(|_| pins.get(i).copied().flatten().is_some_and(|x| x.manual));
+        let start_at = match typed {
+            Some(m) => m.start.unwrap_or(start_at),
+            None if pinned => t.actual_start.unwrap_or(start_at),
+            None => start_at,
+        };
+        let entered = typed.and_then(|m| m.start.and(m.finish)).or(t.actual_finish.filter(|_| complete));
+        let finish_at = match entered {
+            Some(f) => f.max(start_at),
             // A started milestone is a moment: its actual start.
             None if pinned && d(i) == 0 => start_at,
             None => finish_at.max(start_at),
@@ -1443,6 +1482,7 @@ fn backward(
             // An actual start before where its links or constraint put it holds its late dates
             // too (LS = ES), as Must Start On does: the negative slack reaches its predecessors.
             _ if pin.is_some() && fw.conflict.get(i).copied().unwrap_or(false) => ef.get(i).copied().unwrap_or(end),
+            _ if pin.is_some_and(|x| x.manual) => end,
             Constraint::StartNoLaterThan(cd) => start_offset(o, cd) + d(i),
             Constraint::FinishNoLaterThan(cd) => finish_offset(o, cd),
             Constraint::MustStartOn(_) | Constraint::MustFinishOn(_) => ef.get(i).copied().unwrap_or(end),
@@ -1474,7 +1514,7 @@ fn backward(
         let my_ls = late_start(i, my_lf).min(cap);
         // A complete task's dates are history, and an inactive one's count for nothing: they hold
         // back none of its predecessors.
-        if pin.is_some_and(|x| x.finish.is_some()) || tree.inactive(i) {
+        if pin.is_some_and(|x| x.finish.is_some() && !x.manual) || tree.inactive(i) {
             continue;
         }
         bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d);

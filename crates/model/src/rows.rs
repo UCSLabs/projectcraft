@@ -131,6 +131,7 @@ impl Project {
             ignore_resource_calendar: false,
             estimated: false,
             inactive: false,
+            manual: self.options.manual.then(crate::Manual::default),
             details: crate::Details::default(),
         })
     }

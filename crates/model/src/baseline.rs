@@ -90,6 +90,9 @@ pub fn check_baselines(p: &Project) -> Result<(), ModelError> {
         }
         check_order(t.baselines.iter().map(|b| b.slot)).map_err(|e| at(t.id, e))?;
         crate::check_minutes(t.actual_duration).map_err(|e| at(t.id, e))?;
+        for m in t.manual.iter().flat_map(|m| [m.start, m.finish]).flatten() {
+            check_moment(m)?;
+        }
         for m in t.actual_start.iter().chain(&t.actual_finish) {
             check_moment(*m).map_err(|e| at(t.id, e))?;
         }

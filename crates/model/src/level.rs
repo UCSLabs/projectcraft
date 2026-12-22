@@ -167,6 +167,7 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
                 t.priority < MAX_PRIORITY
                     && t.duration > 0
                     && t.actual_start.is_none()
+                    && t.manual.is_none()
                     && !summaries.contains(&id)
                     && !matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_))
                     && t.leveling_delay < MAX_MINUTES

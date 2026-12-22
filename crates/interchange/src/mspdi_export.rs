@@ -250,6 +250,7 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     }
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
     w.flag("NewTasksEffortDriven", p.options.effort_driven);
+    w.flag("NewTasksAreManual", p.options.manual);
     if let Some(d) = p.status_date {
         let (_, to) = day_bounds(p, d);
         w.field("StatusDate", date_time(Moment { date: d, minute: to }));
@@ -528,6 +529,16 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         w.field("Name", text(&t.name));
         if inactive.get(row) == Some(&true) {
             w.flag("Active", false);
+        }
+        if let Some(m) = t.manual {
+            w.flag("Manual", true);
+            if let Some(s) = m.start {
+                w.field("ManualStart", date_time(s));
+            }
+            if let Some(f) = m.finish {
+                w.field("ManualFinish", date_time(f));
+            }
+            w.field("ManualDuration", duration(t.duration));
         }
         w.field("Type", task_type_code(t.task_type));
         if let (Some(code), Some(number)) = (codes.get(row), numbers.get(row)) {

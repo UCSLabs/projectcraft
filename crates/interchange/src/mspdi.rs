@@ -133,7 +133,7 @@ impl Note {
                 "ProjectCraft counts durations in working time, so the elapsed span is the same number of working units (3ed becomes 3d, for example)",
             ),
             Note::Outline => (Converted, "Outline level", "deeper than the row above allows; moved up to fit the outline"),
-            Note::Manual => (Converted, "Manually scheduled", "auto-scheduled: ProjectCraft schedules every task"),
+            Note::Manual => (Converted, "Manually scheduled", "its dates are out of order or over a century from the project start; auto-scheduled"),
             Note::Recurring => {
                 (Dropped, "Recurring task", "the recurrence is dropped; its occurrences are imported as ordinary tasks under a summary task")
             }
@@ -184,11 +184,23 @@ struct FileTask {
     custom: Vec<(Option<i64>, String)>,
     /// `Active` is 0.
     inactive: bool,
+    /// `Manual` is 1, with its `Start` and `Finish`, then `ManualStart` and `ManualFinish`; and
+    /// whether the file has any of the latter's fields.
+    manual: bool,
+    dates: [Option<model::Moment>; 4],
+    own_dates: bool,
     /// Notes, hyperlink and `WBS`, as the file writes them.
     details: model::Details,
 }
 
 impl FileTask {
+    /// Its typed dates when it is manually scheduled: `ManualStart` and `ManualFinish`, or in a
+    /// file without them its start and finish.
+    fn manual(&self) -> Option<model::Manual> {
+        let [s, f, own_s, own_f] = self.dates;
+        self.manual.then_some(if self.own_dates { model::Manual { start: own_s, finish: own_f } } else { model::Manual { start: s, finish: f } })
+    }
+
     fn note(&mut self, n: Note) {
         self.notes |= n.bit();
     }
@@ -668,14 +680,27 @@ impl FileProject {
                 t.null = truthy(text);
                 None
             }
+            "ManualStart" | "ManualFinish" | "ManualDuration" => {
+                t.own_dates = true;
+                match name {
+                    "ManualStart" => t.dates[2] = tracking::moment(text),
+                    "ManualFinish" => t.dates[3] = tracking::moment(text),
+                    _ => {}
+                }
+                None
+            }
+            "Manual" => {
+                t.manual = truthy(text);
+                None
+            }
             "Start" | "Finish" => {
+                t.dates[usize::from(name == "Finish")] = tracking::moment(text);
                 t.row.date_field(name, text);
                 if let Some(d) = date_of(text).filter(|_| name == "Start") {
                     self.first_start = Some(self.first_start.map_or(d, |f| f.min(d)));
                 }
                 None
             }
-            "Manual" => truthy(text).then_some(Note::Manual),
             "Recurring" => truthy(text).then_some(Note::Recurring),
             "IsSubproject" => truthy(text).then_some(Note::Subproject),
             "Active" => {
@@ -1156,6 +1181,7 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             ignore_resource_calendar: false,
             estimated,
             inactive: t.inactive,
+            manual: t.manual(),
             details: std::mem::take(&mut t.details),
         };
         if let Some(text) = t.priority.as_deref() {
@@ -1211,11 +1237,15 @@ fn leveling_delay(text: &str, format: Option<i64>, options: &Options) -> (i64, b
 /// Rows whose level breaks the outline rule are moved up to fit, each with a report line.
 fn outline_lines(p: &mut Project) -> Vec<ReportLine> {
     let legal = Outline::of(p).levels;
-    let mut moved = vec![0u32; p.tasks.len()];
+    let mut moved: Vec<u32> =
+        p.tasks.iter().map(|t| if t.manual.is_some_and(|m| p.check_manual(&m).is_err()) { Note::Manual.bit() } else { 0 }).collect();
+    for (t, _) in p.tasks.iter_mut().zip(&moved).filter(|(_, m)| **m != 0) {
+        t.manual = None;
+    }
     for ((t, l), m) in p.tasks.iter_mut().zip(legal).zip(moved.iter_mut()) {
         if t.outline_level != l {
             t.outline_level = l;
-            *m = Note::Outline.bit();
+            *m |= Note::Outline.bit();
         }
     }
     // A code that is the outline number is no code of its own.
