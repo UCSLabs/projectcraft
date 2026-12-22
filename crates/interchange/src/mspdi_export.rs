@@ -801,6 +801,10 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             Units::Work(u) => {
                 w.field("Units", decimal(i64::from(u), 4, false));
                 w.field("Work", self::duration(a.work.max(0)));
+                if a.overtime > 0 {
+                    w.field("RegularWork", self::duration(a.regular_work()));
+                    w.field("OvertimeWork", self::duration(a.overtime));
+                }
                 if !a.contour.is_flat() {
                     w.field("WorkContour", a.contour.code());
                 }

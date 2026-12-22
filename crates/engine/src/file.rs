@@ -592,6 +592,7 @@ mod tests {
             contour: model::Contour::Bell,
             delay: 1,
             leveling_delay: 1,
+            overtime: 1,
             notes: "Two\nlines".into(),
             baselines: vec![model::AssignmentBaseline {
                 slot: 3,

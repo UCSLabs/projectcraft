@@ -192,7 +192,7 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
                 for (task, days) in &r.assignments {
                     if let Some(w) = days.get(&day).filter(|w| **w > 0) {
                         let e = work.entry(*task).or_insert(0);
-                        *e = e.saturating_add(*w);
+                        *e = e.saturating_add(w.saturating_sub(r.overtime.get(&(day, *task)).copied().unwrap_or(0)));
                     }
                 }
                 let mut order: Vec<(Key, TaskId, i64)> = Vec::with_capacity(work.len());

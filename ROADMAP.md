@@ -120,7 +120,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Availability over time: periods with their own units, which overallocation and levelling follow
 - [x] Work contours: the seven named shapes
 - [x] Assignment delays, levelling delays and notes
-- [ ] Overtime work
+- [x] Overtime work: part of the work, outside the working time, at the overtime rate
 - [ ] Levelling options
 
 ## Later
@@ -225,6 +225,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | M6: Microsoft Project opened exported `.mpp` files but showed no tasks: tasks, links, assignments and calendars now name each other by GUID as well as Unique ID, an unfinished task says it has no actual finish (a zero there is a date in 1983), and the project has its own duration; not yet checked in Microsoft Project |
 | 2026-12-22 | M9: work contours (`assignment.setContour`, Assign Resources): the seven shapes Microsoft Project names, each a tenth of the time at a share of the peak units; the work stays and the task takes longer, or a Fixed Duration task's units rise; day by day in overallocation, levelling and dated rates; kept in Microsoft Project XML and read from `.mpp` files; work edited by hand comes in flat with a report line |
 | 2026-12-22 | M9: assignment delay, levelling delay and notes (`assignment.set`, Assign Resources' Details): a resource can start after its task does, and the task lasts until its last assignment is done; Clear Leveling takes back only what levelling added; kept in Microsoft Project XML, spread evenly over the same dates in `.mpp` files |
+| 2026-12-22 | M9: overtime work (`assignment.set`, Assign Resources' Details): the part of an assignment's work done outside the working time; the task gets shorter (a Fixed Duration task's units come down), it costs the overtime rate and doesn't overallocate; kept in Microsoft Project XML, written as regular work in `.mpp` files with a report line |
 
 ## Revision history
 | Date | Change | Summary |
@@ -305,3 +306,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | patch | M6: references and actual finish in `.mpp` export |
 | 2026-12-22 | minor | M9: work contours |
 | 2026-12-22 | minor | M9: assignment delays and notes |
+| 2026-12-22 | minor | M9: overtime work |

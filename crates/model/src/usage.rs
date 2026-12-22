@@ -32,6 +32,8 @@ pub struct ResourceUsage {
     pub days: BTreeMap<Date, i64>,
     /// Each assignment's work by day, by task, in the project's assignment order.
     pub assignments: Vec<(TaskId, BTreeMap<Date, i64>)>,
+    /// The part of that which is overtime, by day and task: it doesn't count towards `over`.
+    pub overtime: BTreeMap<(Date, TaskId), i64>,
     /// The days it is overallocated.
     pub over: BTreeSet<Date>,
 }
@@ -192,26 +194,46 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
         by_resource.entry(a.resource).or_default().push(a);
     }
     for r in p.resources.iter().filter(|r| r.kind == ResourceType::Work) {
-        let mut u = ResourceUsage { id: r.id, days: BTreeMap::new(), assignments: Vec::new(), over: BTreeSet::new() };
+        let mut u = ResourceUsage { id: r.id, days: BTreeMap::new(), assignments: Vec::new(), overtime: BTreeMap::new(), over: BTreeSet::new() };
         for a in by_resource.get(&r.id).into_iter().flatten() {
             let Some(days) = spreader.days(a, r)? else { continue };
             for (d, w) in &days {
                 let e = u.days.entry(*d).or_insert(0);
                 *e = e.saturating_add(*w);
             }
+            if a.overtime > 0 {
+                // Spread as the work is.
+                let (mut done, mut given) = (0i64, 0i64);
+                for (d, w) in &days {
+                    done = done.saturating_add(*w);
+                    let upto = part(a.overtime, done, a.work);
+                    u.overtime.insert((*d, a.task), upto - given);
+                    given = upto;
+                }
+            }
             u.assignments.push((a.task, days));
         }
-        // Over when work × 100% > Max Units × the day's working time.
+        let mut extra: BTreeMap<Date, i64> = BTreeMap::new();
+        for ((d, _), w) in &u.overtime {
+            *extra.entry(*d).or_insert(0) += *w;
+        }
+        // Over when regular work × 100% > Max Units × the day's working time.
         let cal = spreader.calendar(r);
         for (d, w) in &u.days {
             let room = i128::from(r.units_on(*d)) * i128::from(cal.minutes_on(*d));
-            if i128::from(*w) * i128::from(FULL_TIME) > room {
+            let regular = w.saturating_sub(extra.get(d).copied().unwrap_or(0));
+            if i128::from(regular) * i128::from(FULL_TIME) > room {
                 u.over.insert(*d);
             }
         }
         resources.push(u);
     }
     Ok(Usage { resources })
+}
+
+/// `n` × `done` ÷ `all`, rounded down.
+pub(crate) fn part(n: i64, done: i64, all: i64) -> i64 {
+    if all <= 0 { 0 } else { i64::try_from(i128::from(n) * i128::from(done) / i128::from(all)).unwrap_or(i64::MAX) }
 }
 
 /// Each day's minutes less the first `wait` in all.

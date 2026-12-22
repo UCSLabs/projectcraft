@@ -1,4 +1,4 @@
-//! An assignment's own delay and notes: a resource that starts after its task does, as Microsoft
+//! An assignment's own delay, overtime and notes: a resource that starts after its task does, as Microsoft
 //! Project's Assignment Delay and Leveling Delay fields.
 
 use crate::{ModelError, Project, ResourceId, TaskId, Units};
@@ -15,6 +15,18 @@ impl Project {
         }
         let (delay, leveling) = (delay.unwrap_or(a.delay), leveling.unwrap_or(a.leveling_delay));
         crew.set_delay(i, delay, leveling)?;
+        self.put_crew(crew);
+        Ok(())
+    }
+
+    /// Sets how much of a work assignment's work is overtime, in working minutes.
+    pub fn set_overtime(&mut self, task: TaskId, resource: ResourceId, overtime: i64) -> Result<(), ModelError> {
+        let mut crew = self.crew(task)?;
+        let i = Project::position_in(&crew, resource)?;
+        if !matches!(crew.list.get(i).map(|a| a.units), Some(Units::Work(_))) {
+            return Err(ModelError::Invalid("only a work resource does overtime".into()));
+        }
+        crew.set_overtime(i, overtime)?;
         self.put_crew(crew);
         Ok(())
     }
@@ -98,6 +110,64 @@ mod tests {
             assert_eq!((s.tasks[&t].slack, s.tasks[&t].late_start), (2 * 480, d("2026-01-07")), "{own_calendar}");
             assert!(s.tasks[&last].critical);
         }
+    }
+
+    /// 40 hours, 8 of them overtime: 4 days, 10 hours a day, not overallocated. 32 h x £20 + 8 h x £30.
+    #[test]
+    fn overtime_shortens_the_task_and_costs_its_own_rate() {
+        let mut p = Project::new("Fit", d("2026-01-05"));
+        let t = p.add_task("Fit", 5 * 480).unwrap();
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        let r = p.resource_mut(ann).unwrap();
+        (r.standard_rate, r.overtime_rate) = (2_000, 3_000);
+        p.assign(t, ann, None).unwrap();
+        p.set_overtime(t, ann, 480).unwrap();
+        let s = schedule(&p).unwrap();
+        assert_eq!((p.assignments[0].work, s.tasks[&t].finish), (2_400, d("2026-01-08")));
+        let u = p.usage(&s).unwrap();
+        assert_eq!(u.resources[0].days.values().copied().collect::<Vec<_>>(), [600; 4]);
+        assert!(!u.resources[0].is_overallocated());
+        assert_eq!((p.total_cost(Some(&s)), p.total_cost(None)), (88_000, 88_000));
+        // Half done: half of each.
+        p.set_progress(t, &crate::Progress { percent: Some(50), ..Default::default() }).unwrap();
+        assert_eq!(schedule(&p).unwrap().tasks[&t].amounts.actual_cost, 44_000);
+        // Rates that go up by half on Wednesday: two days at each.
+        p.set_rate_table(
+            ann,
+            0,
+            &[(None, 2_000, 3_000), (Some("2026-01-07"), 3_000, 4_500)].map(|(from, s, o)| crate::RateRow {
+                table: 0,
+                from: from.map(d),
+                standard_rate: s,
+                overtime_rate: o,
+                cost_per_use: 0,
+            }),
+        )
+        .unwrap();
+        assert_eq!(p.total_cost(schedule(&p).ok().as_ref()), 44_000 + 66_000);
+        // Two such tasks at once are too much, by their regular work.
+        let other = p.add_task("Paint", 480).unwrap();
+        p.assign(other, ann, None).unwrap();
+        assert_eq!(p.usage(&schedule(&p).unwrap()).unwrap().resources[0].over.len(), 1);
+        for bad in [-1, 2_400, i64::MAX] {
+            assert!(p.set_overtime(t, ann, bad).is_err());
+        }
+        p.set_overtime(t, ann, 0).unwrap();
+        assert_eq!(p.task(t).unwrap().duration, 5 * 480);
+    }
+
+    /// A Fixed Duration task's units come down instead; new units keep the overtime.
+    #[test]
+    fn overtime_follows_the_task_type() {
+        let mut p = Project::new("Fit", d("2026-01-05"));
+        let t = p.add_task("Fit", 5 * 480).unwrap();
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        p.assign(t, ann, None).unwrap();
+        p.set_task_type(t, Some(crate::TaskType::FixedDuration), None).unwrap();
+        p.set_overtime(t, ann, 480).unwrap();
+        assert_eq!((p.assignments[0].units, p.assignments[0].duration), (Units::Work(8_000), 2_400));
+        p.set_assignment_units(t, ann, Units::Work(10_000)).unwrap();
+        assert_eq!((p.assignments[0].work, p.assignments[0].overtime), (2_880, 480));
     }
 
     #[test]

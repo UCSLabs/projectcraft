@@ -112,11 +112,35 @@ pub struct Assignment {
     pub delay: i64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub leveling_delay: i64,
+    /// How much of its work is overtime, done outside the working time: it takes no time of the
+    /// task's, costs the overtime rate and doesn't overallocate. Always less than the work.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub overtime: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
 }
 
 impl Assignment {
+    /// Its work in the working time: what its duration and units make.
+    pub fn regular_work(&self) -> i64 {
+        self.work.saturating_sub(self.overtime)
+    }
+
+    /// Changes its regular work; the overtime comes on top, and goes when there is none.
+    pub(crate) fn set_regular_work(&mut self, regular: i64) {
+        if regular <= 0 {
+            (self.work, self.overtime) = (0, 0);
+        } else {
+            self.work = regular.saturating_add(self.overtime).min(MAX_WORK);
+            self.limit_overtime();
+        }
+    }
+
+    /// Keeps the overtime less than the work, whatever that has become.
+    pub(crate) fn limit_overtime(&mut self) {
+        self.overtime = self.overtime.min(self.work.saturating_sub(1)).max(0);
+    }
+
     /// Working minutes from the task's start to its own.
     pub fn offset(&self) -> i64 {
         self.delay.max(0).saturating_add(self.leveling_delay.max(0))
@@ -366,6 +390,7 @@ impl Project {
                 contour: Default::default(),
                 delay: 0,
                 leveling_delay: 0,
+                overtime: 0,
                 notes: String::new(),
             },
             share,
@@ -538,9 +563,13 @@ impl Project {
             let (work, duration) = match a.units {
                 Units::Work(_) => (
                     (0..=MAX_WORK).contains(&a.work),
-                    (0..=MAX_MINUTES).contains(&a.duration) && a.delay >= 0 && a.leveling_delay >= 0 && a.offset() <= MAX_MINUTES,
+                    (0..=MAX_MINUTES).contains(&a.duration)
+                        && a.delay >= 0
+                        && a.leveling_delay >= 0
+                        && (0..a.work.max(1)).contains(&a.overtime)
+                        && a.offset() <= MAX_MINUTES,
                 ),
-                _ => (a.work == 0, a.duration == 0 && a.delay == 0 && a.leveling_delay == 0),
+                _ => (a.work == 0, a.duration == 0 && a.delay == 0 && a.leveling_delay == 0 && a.overtime == 0),
             };
             if !(work && duration) {
                 return Err(ModelError::Invalid(format!(
@@ -620,6 +649,7 @@ mod tests {
             contour: Default::default(),
             delay: 0,
             leveling_delay: 0,
+            overtime: 0,
             notes: String::new(),
         }
     }
@@ -817,6 +847,7 @@ mod tests {
             contour: Default::default(),
             delay: 0,
             leveling_delay: 0,
+            overtime: 0,
             notes: String::new(),
         };
         for broken in [

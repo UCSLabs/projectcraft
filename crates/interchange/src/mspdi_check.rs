@@ -74,30 +74,47 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         lines.push(line(Outcome::Dropped, "Assignment notes", &rows_named(&p.tasks, &noted), "not written; Microsoft Project XML keeps them"));
         p.to_mut().assignments.iter_mut().for_each(|a| a.notes.clear());
     }
-    let shaped = rows_of(&p, &|a| !a.contour.is_flat() || a.offset() > 0);
-    if !shaped.is_empty() {
+    let extra = rows_of(&p, &|a| a.overtime > 0);
+    if !extra.is_empty() {
         lines.push(line(
-            Outcome::Converted,
-            "Work contours and assignment delays",
-            &rows_named(&p.tasks, &shaped),
-            "spread evenly from the task's start at their average units, with the same work and dates; Microsoft Project XML keeps them",
+            Outcome::Dropped,
+            "Overtime work",
+            &rows_named(&p.tasks, &extra),
+            "written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
         ));
+    }
+    let spread = |a: &crate::model::Assignment| !a.contour.is_flat() || a.offset() > 0 || a.overtime > 0;
+    let shaped = rows_of(&p, &|a| !a.contour.is_flat() || a.offset() > 0);
+    if !shaped.is_empty() || !extra.is_empty() {
+        if !shaped.is_empty() {
+            lines.push(line(
+                Outcome::Converted,
+                "Work contours and assignment delays",
+                &rows_named(&p.tasks, &shaped),
+                "spread evenly from the task's start at their average units, with the same work and dates; Microsoft Project XML keeps them",
+            ));
+        }
         let outline = crate::model::Outline::of(&p);
         let whole: std::collections::BTreeMap<crate::model::TaskId, (i64, bool)> =
             p.tasks.iter().enumerate().map(|(i, t)| (t.id, (t.duration, outline.is_summary(i)))).collect();
-        for a in p.to_mut().assignments.iter_mut().filter(|a| !a.contour.is_flat() || a.offset() > 0) {
+        for a in p.to_mut().assignments.iter_mut().filter(|a| spread(a)) {
             let (length, summary) = whole.get(&a.task).copied().unwrap_or((a.span(), false));
             let span = if summary || a.work == 0 { length } else { a.span() };
             if let crate::model::Units::Work(u) = &mut a.units
                 && *u > 0
                 && span > 0
             {
-                let peak = i128::from(*u) * i128::from(a.contour.average()) * i128::from(a.duration);
-                *u = u32::try_from(crate::model::div_half_even(peak, i128::from(span) * 100)).unwrap_or(*u).max(1);
+                let even = if a.overtime > 0 {
+                    crate::model::div_half_even(i128::from(a.work) * i128::from(crate::model::FULL_TIME), i128::from(span))
+                } else {
+                    let peak = i128::from(*u) * i128::from(a.contour.average()) * i128::from(a.duration);
+                    crate::model::div_half_even(peak, i128::from(span) * 100)
+                };
+                *u = u32::try_from(even).unwrap_or(*u).clamp(1, crate::model::MAX_UNITS);
             }
             a.duration = span;
             a.contour = Default::default();
-            (a.delay, a.leveling_delay) = (0, 0);
+            (a.delay, a.leveling_delay, a.overtime) = (0, 0, 0);
         }
     }
     // lean: where the file says it is scheduled from its finish isn't known; the dates are kept.

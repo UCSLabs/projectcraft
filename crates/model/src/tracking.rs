@@ -112,9 +112,10 @@ struct When {
     days: Option<BTreeMap<crate::Date, i64>>,
 }
 
-/// The first `minutes` of the work in `days`, each at its day's rate, rounded once.
-fn dated_cost(r: &Resource, table: u8, days: &BTreeMap<crate::Date, i64>, minutes: i64) -> i64 {
-    let mut left = minutes;
+/// The first `minutes` of the work in `days`, `overtime` of them spread evenly through it, each at its
+/// day's rate, rounded once.
+fn dated_cost(r: &Resource, table: u8, days: &BTreeMap<crate::Date, i64>, minutes: i64, overtime: i64) -> i64 {
+    let (mut left, mut extra) = (minutes, 0i64);
     let mut sum = 0i128;
     for (day, work) in days {
         let w = (*work).min(left);
@@ -122,7 +123,9 @@ fn dated_cost(r: &Resource, table: u8, days: &BTreeMap<crate::Date, i64>, minute
             break;
         }
         left -= w;
-        sum = sum.saturating_add(i128::from(w).saturating_mul(i128::from(r.rates_on(table, Some(*day)).standard_rate)));
+        let upto = crate::usage::part(overtime, minutes - left, minutes);
+        sum = sum.saturating_add(crate::cost::work_cost(w, upto - extra, &r.rates_on(table, Some(*day))));
+        extra = upto;
     }
     i64::try_from(div_half_even(sum, 60)).unwrap_or(i64::MAX)
 }
@@ -133,11 +136,11 @@ fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration
     let rates = r.rates_on(a.rate_table, when.map(|w| w.start));
     let per_use = if matches!(a.units, Units::Cost(_)) { 0 } else { rates.cost_per_use };
     let days = when.and_then(|w| w.days.as_ref());
-    let price = |work: AssignmentWork| match (work, days) {
-        (AssignmentWork::Minutes(m), Some(days)) => dated_cost(r, a.rate_table, days, m).saturating_add(per_use),
-        _ => assignment_cost(a.units, work, &rates),
+    let price = |work: AssignmentWork, overtime: i64| match (work, days) {
+        (AssignmentWork::Minutes(m), Some(days)) => dated_cost(r, a.rate_table, days, m, overtime).saturating_add(per_use),
+        _ => assignment_cost(a.units, work, overtime, &rates),
     };
-    let cost = price(work);
+    let cost = price(work, a.overtime);
     let (all, done) = match work {
         AssignmentWork::Minutes(m) => (m, AssignmentWork::Minutes(share.of(m))),
         AssignmentWork::Quantity(q) => (q, AssignmentWork::Quantity(share.of(q))),
@@ -155,7 +158,7 @@ fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration
         AccrueAt::Prorated => match a.units {
             Units::Cost(amount) => share.of(amount),
             // The actual work at its rate, rounded once, as the cost of that much work.
-            _ => price(done).saturating_sub(per_use),
+            _ => price(done, share.of(a.overtime)).saturating_sub(per_use),
         },
     };
     let actual_cost = actual_rate.saturating_add(if share.started { per_use } else { 0 });

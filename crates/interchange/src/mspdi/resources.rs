@@ -118,7 +118,9 @@ struct FileAssignment {
     contour: Option<i64>,
     table: Option<i64>,
     fixed_material: Option<bool>,
-    overtime: bool,
+    /// Its overtime work, and whether some is unreadable or said to be done.
+    overtime: i64,
+    odd_overtime: bool,
     /// Its `Delay`, and its `LevelingDelay` with the unit it shows in, in tenths of a minute.
     delay: Option<String>,
     leveling_delay: Option<String>,
@@ -368,13 +370,16 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "WorkContour" => a.contour = int(text),
         "CostRateTable" => a.table = int(text),
         "FixedMaterial" => a.fixed_material = Some(truthy(text)),
-        "OvertimeWork" => a.overtime |= nonzero_work(),
+        "OvertimeWork" => match duration_minutes(text) {
+            Some(m) => a.overtime = m,
+            None => a.odd_overtime |= kept(text).is_some(),
+        },
         "Delay" => a.delay = kept(text),
         "LevelingDelay" => a.leveling_delay = kept(text),
         "LevelingDelayFormat" => a.leveling_delay_format = int(text),
         "Notes" => text.clone_into(&mut a.notes),
-        "ActualOvertimeWork" => a.overtime |= nonzero_work(),
-        "ActualOvertimeCost" => a.overtime |= nonzero(),
+        "ActualOvertimeWork" => a.odd_overtime |= nonzero_work(),
+        "ActualOvertimeCost" => a.odd_overtime |= nonzero(),
         "ActualWork" => a.actual_work = kept(text),
         "ActualCost" => a.actual_cost = kept(text),
         "BudgetWork" => a.budget |= nonzero_work(),
@@ -526,7 +531,11 @@ impl AsgNote {
                 "Variable material consumption",
                 "a material used at a rate over the task's duration; read as a fixed quantity of the file's units",
             ),
-            AsgNote::Overtime => (Dropped, "Overtime work", "ProjectCraft doesn't schedule overtime yet; all the work is regular work"),
+            AsgNote::Overtime => (
+                Converted,
+                "Overtime work",
+                "overtime that is unreadable or all of the work is brought within it; how much of it is done follows the task's % complete",
+            ),
             AsgNote::Delay => (
                 Converted,
                 "Assignment delay",
@@ -938,6 +947,7 @@ fn assign(
         let duration = if offset < whole { whole - offset } else { whole };
         let contour = crate::model::Contour::from_code(a.contour.unwrap_or(0)).filter(|_| res.kind == ResourceType::Work).unwrap_or_default();
         let (full, average) = (i64::from(FULL_TIME) * 100, contour.average());
+        let mut overtime = 0i64;
         let (units, work, length) = match res.kind {
             ResourceType::Work => {
                 let units = match a.units.as_deref() {
@@ -966,6 +976,12 @@ fn assign(
                     }
                     Some(Some(m)) => m,
                 };
+                // The file's work has the overtime in it; what is left is what the units and time make.
+                overtime = a.overtime.min(work.saturating_sub(1)).max(0);
+                if overtime != a.overtime {
+                    note(AsgNote::Overtime);
+                }
+                let work = work.saturating_sub(overtime);
                 // Work is whole minutes, so work ÷ units can miss the duration it came from by a
                 // minute (53 minutes at 50% is 27 minutes' work, and 27 at 50% is 54; an
                 // effort-driven task's work is shared out rounded): work within a minute of what
@@ -986,7 +1002,7 @@ fn assign(
                 };
                 // The work that fits in that length at these units, when it was cut.
                 let work = if length == MAX_MINUTES && units > 0 { work.min(ratio(length, i64::from(units) * average, full)) } else { work };
-                (Units::Work(units), work, length)
+                (Units::Work(units), work.saturating_add(overtime), length)
             }
             ResourceType::Material => {
                 let q = match a.units.as_deref() {
@@ -1039,7 +1055,7 @@ fn assign(
             splits.insert(row, (rank, own));
         }
         let (baselines, noted) = super::tracking::assignment_baselines(&a.baselines, res.kind, p.currency.digits);
-        for (flag, x) in [(a.overtime, AsgNote::Overtime), (noted, AsgNote::Baseline), (a.timephased, AsgNote::Timephased)] {
+        for (flag, x) in [(a.odd_overtime, AsgNote::Overtime), (noted, AsgNote::Baseline), (a.timephased, AsgNote::Timephased)] {
             if flag {
                 note(x);
             }
@@ -1058,6 +1074,7 @@ fn assign(
             contour,
             delay,
             leveling_delay,
+            overtime,
             notes: crate::model::clean_notes(&a.notes).chars().take(crate::model::MAX_NOTES).collect(),
         });
         notes.push(n);

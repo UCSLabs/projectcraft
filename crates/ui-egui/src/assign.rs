@@ -111,8 +111,8 @@ pub(crate) struct AssignForm {
     pub task: TaskId,
     pub tasks: Vec<TaskId>,
     pub units: BTreeMap<ResourceId, String>,
-    /// The assignment whose details are open, with its delay and notes as typed.
-    pub details: Option<(ResourceId, String, String)>,
+    /// The assignment whose details are open, with its delay, overtime and notes as typed.
+    pub details: Option<(ResourceId, String, String, String)>,
 }
 
 impl AssignForm {
@@ -145,6 +145,7 @@ fn default_hint(project: &Project, id: ResourceId) -> String {
         contour: Default::default(),
         delay: 0,
         leveling_delay: 0,
+        overtime: 0,
         notes: String::new(),
     };
     project.units_text_full(&a)
@@ -307,7 +308,7 @@ impl App {
                                 let open = form.details.as_ref().is_some_and(|(r, ..)| r == id);
                                 if ui.selectable_label(open, tl!("Details")).clicked() {
                                     let delay = projectcraft_engine::model::duration_text(a.delay, DurationUnit::Days, &p.options);
-                                    form.details = (!open).then(|| (*id, delay, a.notes.clone()));
+                                    form.details = (!open).then(|| (*id, delay, work_text(a.overtime, &p), a.notes.clone()));
                                 }
                             }
                             // On none or some: Assign gives it to the rest, Remove (when some
@@ -332,7 +333,7 @@ impl App {
             let open = form.details.as_ref().and_then(|(r, ..)| assigned.iter().find(|a| a.resource == *r));
             if let (Some(a), Ok(r)) = (open, open.map_or(Err(()), |a| p.resource(a.resource).map_err(|_| ()))) {
                 let target = form.target(a.resource);
-                if let Some((_, delay, notes)) = &mut form.details {
+                if let Some((_, delay, overtime, notes)) = &mut form.details {
                     ui.separator();
                     ui.label(RichText::new(crate::i18n::fmt(tl!("{name} on this task"), &[("name", &r.name)])).strong());
                     egui::Grid::new("assignment_details").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -340,6 +341,11 @@ impl App {
                         ui.add_enabled(r.kind == ResourceType::Work, egui::TextEdit::singleline(delay).desired_width(90.0))
                             .labelled_by(l.id)
                             .on_hover_text(tl!("How long to wait after the task starts, such as 2d"));
+                        ui.end_row();
+                        let l = ui.label(tl!("Overtime Work"));
+                        ui.add_enabled(r.kind == ResourceType::Work, egui::TextEdit::singleline(overtime).desired_width(90.0))
+                            .labelled_by(l.id)
+                            .on_hover_text(tl!("How much of the work is overtime, such as 8h"));
                         ui.end_row();
                         let l = ui.label(tl!("Notes"));
                         ui.add(egui::TextEdit::multiline(notes).desired_rows(2).desired_width(420.0)).labelled_by(l.id);
@@ -349,6 +355,7 @@ impl App {
                         let mut params = target;
                         if r.kind == ResourceType::Work {
                             params["delay"] = json!(delay.trim());
+                            params["overtime"] = json!(overtime.trim());
                         }
                         params["notes"] = json!(notes.as_str());
                         command = Some(("assignment.set", params));

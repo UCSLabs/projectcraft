@@ -1799,6 +1799,7 @@ const COMMANDS: &[CommandSpec] = &[
                 json!({
                     "delay": {"type": "string", "description": "how long a work resource waits after the task starts, as a working duration (`2d`, `4h`); its work stays, so the task can finish later"},
                     "levelingDelay": {"type": "string", "description": "the same, added by levelling: Clear Leveling removes it"},
+                    "overtime": {"type": ["number", "string"], "minimum": 0, "description": "how much of its work is overtime, less than all of it: hours as a number, or text with a unit (`8h`). The work stays, and the task gets shorter or a Fixed Duration task's units come down"},
                     "notes": {"type": "string", "maxLength": model::MAX_NOTES},
                 }),
                 &["resource"],
@@ -1812,14 +1813,19 @@ const COMMANDS: &[CommandSpec] = &[
             };
             let (delay, leveling) = (wait("delay")?, wait("levelingDelay")?);
             let notes = v.get("notes").map(|_| str_param(v, "notes")).transpose()?;
-            if delay.is_none() && leveling.is_none() && notes.is_none() {
-                return Err(CmdError::Params("give `delay`, `levelingDelay` or `notes`".into()));
+            let overtime = v.get("overtime").map(|n| n.as_str().map_or_else(|| n.to_string(), str::to_owned));
+            let overtime = overtime.map(|t| model::parse_work(&t, &p.options)).transpose()?;
+            if delay.is_none() && leveling.is_none() && overtime.is_none() && notes.is_none() {
+                return Err(CmdError::Params("give `delay`, `levelingDelay`, `overtime` or `notes`".into()));
             }
             // Refused (as not assigned) only when no task has it.
             let todo = holding(p, &tasks, resource, true);
             for task in if todo.is_empty() { tasks } else { todo } {
                 if delay.is_some() || leveling.is_some() {
                     p.set_assignment_delay(task, resource, delay, leveling)?;
+                }
+                if let Some(o) = overtime {
+                    p.set_overtime(task, resource, o)?;
                 }
                 if let Some(n) = notes {
                     p.set_assignment_notes(task, resource, n)?;
@@ -2579,7 +2585,7 @@ mod tests {
             ],
             "assignment.set" => vec![
                 json!({"task": 1, "resource": 1, "delay": "1d", "notes": "After the fitters"}),
-                json!({"tasks": [2, 5], "resource": 2, "levelingDelay": "4h"}),
+                json!({"tasks": [2, 5], "resource": 2, "levelingDelay": "4h", "overtime": 1}),
             ],
             "assignment.setContour" => {
                 vec![json!({"task": 1, "resource": 1, "contour": "Back Loaded"}), json!({"tasks": [2, 5], "resource": 2, "contour": "Bell"})]

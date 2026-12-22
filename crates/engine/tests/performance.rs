@@ -592,6 +592,7 @@ fn hostile_staffed() -> Project {
                 contour: Default::default(),
                 delay: 0,
                 leveling_delay: 0,
+                overtime: 0,
                 notes: String::new(),
             });
         }
@@ -629,6 +630,7 @@ fn staffed_to_the_cap() -> Project {
                 contour: Default::default(),
                 delay: 0,
                 leveling_delay: 0,
+                overtime: 0,
                 notes: String::new(),
             });
         }
@@ -755,6 +757,7 @@ fn crowded() -> Project {
                 contour: Default::default(),
                 delay: 0,
                 leveling_delay: 0,
+                overtime: 0,
                 notes: String::new(),
             });
         }

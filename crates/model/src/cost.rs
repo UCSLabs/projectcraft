@@ -137,21 +137,28 @@ fn saturate(n: i128) -> i64 {
     i64::try_from(n).unwrap_or(if n < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// What one assignment costs, in minor units: a work resource's hours × its standard rate, a
+/// What one assignment costs, in minor units: a work resource's hours × its standard rate, those of
+/// them that are `overtime` (minutes) × its overtime rate, a
 /// material's quantity × its standard rate (each rounded half to even once), plus its cost/use;
 /// a cost resource's amount. `work` is what [`assignment_work`] says the assignment uses, `rates`
 /// the ones in force; rates that change while it works are [`crate::tracking`]'s to add up.
-pub fn assignment_cost(units: Units, work: AssignmentWork, rates: &RateRow) -> i64 {
+pub fn assignment_cost(units: Units, work: AssignmentWork, overtime: i64, rates: &RateRow) -> i64 {
     let rate = i128::from(rates.standard_rate);
     let per_use = i128::from(rates.cost_per_use);
     let n = match (units, work) {
         (Units::Cost(amount), _) => i128::from(amount),
         // Minutes × a rate per hour; quantities are in hundredths of the label.
-        (_, AssignmentWork::Minutes(m)) => div_half_even(i128::from(m).saturating_mul(rate), 60).saturating_add(per_use),
+        (_, AssignmentWork::Minutes(m)) => div_half_even(work_cost(m, overtime, rates), 60).saturating_add(per_use),
         (_, AssignmentWork::Quantity(q)) => div_half_even(i128::from(q).saturating_mul(rate), 100).saturating_add(per_use),
         (_, AssignmentWork::None) => per_use,
     };
     saturate(n)
+}
+
+/// Minutes of work at a rate an hour, `overtime` of them at the overtime rate: sixtieths of a unit.
+pub(crate) fn work_cost(work: i64, overtime: i64, rates: &RateRow) -> i128 {
+    let regular = i128::from(work.saturating_sub(overtime)).saturating_mul(i128::from(rates.standard_rate));
+    regular.saturating_add(i128::from(overtime).saturating_mul(i128::from(rates.overtime_rate)))
 }
 
 /// Each task's own cost and, for a summary, its subtasks' too: the same roll-up the Work column
@@ -191,7 +198,7 @@ impl Project {
             return am.cost;
         }
         let (Ok(t), Ok(r)) = (self.task(a.task), self.resource(a.resource)) else { return 0 };
-        assignment_cost(a.units, assignment_work(a, t.duration, &self.options), &r.rates_on(a.rate_table, None))
+        assignment_cost(a.units, assignment_work(a, t.duration, &self.options), a.overtime, &r.rates_on(a.rate_table, None))
     }
 
     /// Each task's own cost: its assignments' plus its fixed cost, not its subtasks'.
@@ -345,7 +352,11 @@ mod tests {
         let cheap = work(&mut p, "Bob", 5, 0);
         let res = |p: &Project, id| p.resource(id).unwrap().clone();
         for (minutes, who, pence) in [(20, r, 25), (10, r, 12), (30, cheap, 2), (90, cheap, 8), (0, r, 0)] {
-            assert_eq!(assignment_cost(Units::Work(10_000), AssignmentWork::Minutes(minutes), &res(&p, who).rates_on(0, None)), pence, "{minutes}m");
+            assert_eq!(
+                assignment_cost(Units::Work(10_000), AssignmentWork::Minutes(minutes), 0, &res(&p, who).rates_on(0, None)),
+                pence,
+                "{minutes}m"
+            );
         }
         // Two tasks of 10 minutes each at 75p/hr: 12p + 12p = 24p, not 25p (rounding the sum).
         for _ in 0..2 {
@@ -369,12 +380,13 @@ mod tests {
                 contour: Default::default(),
                 delay: 0,
                 leveling_delay: 0,
+                overtime: 0,
                 notes: String::new(),
             },
             180,
             &p.options,
         );
-        assert_eq!(assignment_cost(units, used, &res(&p, boxes).rates_on(0, None)), 248);
+        assert_eq!(assignment_cost(units, used, 0, &res(&p, boxes).rates_on(0, None)), 248);
     }
 
     /// A summary costs its own assignments and fixed cost plus its subtasks'; the project counts

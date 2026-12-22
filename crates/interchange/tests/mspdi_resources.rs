@@ -247,6 +247,19 @@ fn delays_and_notes_of_assignments_are_kept() {
     assert!(lines(&i, "Assignment delay").is_empty());
 }
 
+/// The work holds the overtime: 40 hours, 8 of them overtime, take 4 days.
+#[test]
+fn overtime_is_kept_as_part_of_the_work() {
+    let who = assignment(1, 1, "<Work>PT40H0M0S</Work><OvertimeWork>PT8H0M0S</OvertimeWork>")
+        + &assignment(2, 1, "<Work>PT8H0M0S</Work><OvertimeWork>PT8H0M0S</OvertimeWork>");
+    let i = mspdi(&plan("", &[(1, "A", 32), (2, "B", 8)], &resource(1, "Ann", ""), &who));
+    let a = &i.project.assignments;
+    assert_eq!((a[0].work, a[0].overtime, a[0].duration, i.project.tasks[0].duration), (2_400, 480, 1_920, 1_920));
+    // All of it can't be: a minute is regular, and the report says so.
+    assert_eq!((a[1].work, a[1].overtime), (480, 479));
+    find(&i, "Overtime work");
+}
+
 #[test]
 fn the_currency_comes_in_with_its_decimal_places() {
     let extra = "<CurrencySymbol>¥</CurrencySymbol><CurrencyDigits>0</CurrencyDigits><CurrencyCode>JPY</CurrencyCode>";

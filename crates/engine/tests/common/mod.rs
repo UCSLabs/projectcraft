@@ -275,6 +275,7 @@ pub fn generated(seed: u64) -> Session {
             if rng.chance(25) {
                 let _ = p.set_assignment_delay(t, r, Some(rng.below(2_000) as i64), Some(rng.below(3) as i64 * 240));
                 p.set_assignment_notes(t, r, &text(&mut rng)).unwrap();
+                let _ = p.set_overtime(t, r, rng.below(3_000) as i64);
             }
             if rng.chance(25) {
                 let _ = p.set_contour(t, r, model::Contour::ALL[rng.below(8) as usize]);

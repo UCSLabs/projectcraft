@@ -192,7 +192,7 @@ impl Crew {
                 a.duration = left;
             } else if a.duration < left {
                 // Done before the task is: as long as its work takes, which is whole minutes.
-                a.duration = duration_of(a.work, u, a.contour).ok().flatten().unwrap_or(a.duration).min(left);
+                a.duration = duration_of(a.regular_work(), u, a.contour).ok().flatten().unwrap_or(a.duration).min(left);
             }
         }
     }
@@ -216,7 +216,7 @@ impl Crew {
             let length = duration.checked_sub(a.offset()).filter(|d| *d >= 0);
             let length = length.ok_or_else(|| ModelError::Invalid("the duration can't be less than an assignment's delay".into()))?;
             if self.ty == TaskType::FixedWork {
-                match units_of(a.work, length, a.contour)? {
+                match units_of(a.regular_work(), length, a.contour)? {
                     Some(units) => a.units = Units::Work(units),
                     None if a.work > 0 => {
                         return Err(ModelError::Invalid("a Fixed Work task with work can't have no duration; change its work or type first".into()));
@@ -224,7 +224,7 @@ impl Crew {
                     None => {}
                 }
             } else {
-                a.work = work_of(length, u, a.contour);
+                a.set_regular_work(work_of(length, u, a.contour));
             }
             a.duration = length;
         }
@@ -244,14 +244,15 @@ impl Crew {
             let Some(u) = Crew::work_units(a) else { continue };
             let share = shares.next().unwrap_or(0);
             a.work = share;
+            a.limit_overtime();
             if self.ty == TaskType::FixedDuration {
-                match units_of(share, a.duration, a.contour)? {
+                match units_of(a.regular_work(), a.duration, a.contour)? {
                     Some(units) => a.units = Units::Work(units),
                     None if share > 0 => return Err(ModelError::Invalid("a Fixed Duration task with no duration can't take work".into())),
                     None => {}
                 }
             } else {
-                match duration_of(share, u, a.contour)? {
+                match duration_of(a.regular_work(), u, a.contour)? {
                     Some(d) => a.duration = d,
                     None if share > 0 => return Err(ModelError::Invalid("an assignment at 0% can't do work; give it units first".into())),
                     None => {}
@@ -271,12 +272,24 @@ impl Crew {
         if summary {
             a.duration = duration.saturating_sub(a.offset()).max(0);
             if let Units::Work(u) = a.units {
-                a.work = work_of(a.duration, u, a.contour);
+                a.set_regular_work(work_of(a.duration, u, a.contour));
             }
         }
         check_minutes(a.span())?;
         self.settle();
         Ok(())
+    }
+
+    /// Changes how much of a work assignment's work is overtime: its work stays, and its duration
+    /// follows the rest, or a Fixed Duration task's units do.
+    pub fn set_overtime(&mut self, i: usize, overtime: i64) -> Result<(), ModelError> {
+        let a = self.list.get_mut(i).ok_or_else(|| ModelError::Invalid("no such assignment".into()))?;
+        if !(0..a.work.max(1)).contains(&overtime) {
+            return Err(ModelError::Invalid("overtime is part of the work, and less than all of it".into()));
+        }
+        a.overtime = overtime;
+        let contour = a.contour;
+        self.set_contour(i, contour)
     }
 
     /// Changes a work assignment's contour ([`crate::Contour`]): its work stays, and its duration
@@ -287,10 +300,10 @@ impl Crew {
         a.contour = contour;
         if let Some(u) = Crew::work_units(a).filter(|_| a.work > 0) {
             if keeps {
-                if let Some(units) = units_of(a.work, a.duration, contour)? {
+                if let Some(units) = units_of(a.regular_work(), a.duration, contour)? {
                     a.units = Units::Work(units);
                 }
-            } else if let Some(d) = duration_of(a.work, u, contour)? {
+            } else if let Some(d) = duration_of(a.regular_work(), u, contour)? {
                 a.duration = d;
             }
         }
@@ -306,14 +319,14 @@ impl Crew {
         let ty = self.ty;
         let a = self.list.get_mut(i).ok_or_else(|| ModelError::Invalid("no such assignment".into()))?;
         if ty == TaskType::FixedDuration {
-            a.work = work_of(a.duration, units, a.contour);
+            a.set_regular_work(work_of(a.duration, units, a.contour));
         } else {
-            match duration_of(a.work, units, a.contour)? {
+            match duration_of(a.regular_work(), units, a.contour)? {
                 Some(d) => a.duration = d,
                 None if ty == TaskType::FixedWork && a.work > 0 => {
                     return Err(ModelError::Invalid("a Fixed Work task keeps its work, so its units can't be 0%".into()));
                 }
-                None => a.work = 0,
+                None => (a.work, a.overtime) = (0, 0),
             }
         }
         a.units = Units::Work(units);
@@ -369,6 +382,9 @@ impl Crew {
             return Ok(());
         }
         let (ty, duration) = (self.ty, self.duration);
+        // The overtime each does stays its own; the rest is shared.
+        let extra = self.list.iter().fold(0i64, |t, a| t.saturating_add(a.overtime));
+        let total = total.saturating_sub(extra).max(0);
         let span = ratio(total, i64::from(FULL_TIME) * 100, sum).unwrap_or(i64::MAX);
         if ty != TaskType::FixedDuration && !(0..=MAX_MINUTES).contains(&span) {
             return Err(ModelError::Invalid(format!("that would make the task longer than {} days", crate::MAX_DAYS)));
@@ -379,7 +395,7 @@ impl Crew {
                 continue;
             }
             let share = shares.next().unwrap_or(0);
-            a.work = share;
+            a.set_regular_work(share);
             if ty == TaskType::FixedDuration {
                 a.duration = duration.saturating_sub(a.offset()).max(0);
                 if let Some(u) = units_of(share, a.duration, a.contour)? {
@@ -557,7 +573,7 @@ impl Project {
         for a in &mut self.assignments {
             if let (Some(d), Units::Work(u)) = (rolled_up.get(&a.task), a.units) {
                 a.duration = d.saturating_sub(a.offset()).clamp(0, MAX_MINUTES);
-                a.work = work_of(a.duration, u, a.contour);
+                a.set_regular_work(work_of(a.duration, u, a.contour));
             }
         }
     }
