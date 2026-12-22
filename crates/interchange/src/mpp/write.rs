@@ -230,7 +230,7 @@ impl Table {
             self.var.push((uid, field, utf16(v)));
         }
     }
-    fn streams(self, name: &str, out: &mut Vec<(String, Vec<u8>)>) {
+    fn streams(mut self, name: &str, out: &mut Vec<(String, Vec<u8>)>) {
         const MAGIC: u32 = 0xFADF_ADBA;
         let len = |b: &[u8]| u32::try_from(b.len()).unwrap_or(u32::MAX);
         let (mut meta, mut data, mut meta2, mut data2) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -245,6 +245,8 @@ impl Table {
         }
         let (mut index, mut values) = (Vec::new(), Vec::new());
         let items = u32::try_from(self.var.len()).unwrap_or(0);
+        // In order of Unique ID, then field.
+        self.var.sort_by_key(|(uid, field, _)| (*uid, field & 0xFFFF));
         for (uid, field, v) in self.var {
             index.extend(u32s(&[uid, len(&values), field]));
             values.extend(len(&v).to_le_bytes());
@@ -278,14 +280,15 @@ pub(super) fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// The `.mpp` file of a project's Microsoft Project XML.
-pub(crate) fn write(mspdi: &str) -> Result<Vec<u8>, ExportError> {
+/// `length`: the whole project's working minutes, which the XML hasn't.
+pub(crate) fn write(mspdi: &str, length: i64) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
     let root = tree.0.pop().unwrap_or_default();
     let mut dates = Dates::default();
     let mut out = Vec::new();
     let calendars = calendar_uids(&root);
-    tasks(&root, &mut dates, &mut out);
+    tasks(&root, length, &mut dates, &mut out);
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars).streams("TBkndRsc", &mut out);
     assignments(&root, &mut dates).streams("TBkndAssn", &mut out);
@@ -378,7 +381,7 @@ fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
     out
 }
 
-fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
+fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
     let mut table = Table::new(Shape { meta: 47, meta2: 96, second: 64, placeholders: 3 });
     let tasks: Vec<&Node> = root.list("Tasks", "Task").collect();
     let work = work_by_task(root, &tasks);
@@ -393,9 +396,8 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
     amounts(&mut r.fixed, total, cost, 0.0);
     r.fixed.u16(0x4E, 500);
     let (start, finish) = (dates.stamp(root.text("StartDate")), dates.stamp(root.text("FinishDate").or_else(|| root.text("StartDate"))));
-    // The longest any task reaches isn't in the XML: the top level's longest duration stands in.
-    let longest = tasks.iter().filter_map(|t| t.tenths("Duration")).max().unwrap_or(0);
-    span(&mut r.fixed, [start, finish], [0, longest, longest], NA);
+    let length = u32::try_from(length.saturating_mul(10)).unwrap_or(0);
+    span(&mut r.fixed, [start, finish], [0, length, length], [NA; 2]);
     r.fixed.u16(0x8C, 1);
     r.fixed.u16(0xA4, 7);
     r.meta.bit((0x0C, 3), true);
@@ -425,7 +427,8 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
         }
         let ends = [dates.stamp(t.text("Start")), dates.stamp(t.text("Finish"))];
         let spans = ["ActualDuration", "Duration", "RemainingDuration"].map(|n| t.tenths(n).unwrap_or(0));
-        span(&mut r.fixed, ends, spans, dates.stamp(t.text("ActualStart")));
+        let actual = [dates.stamp(t.text("ActualStart")), dates.stamp(t.text("ActualFinish"))];
+        span(&mut r.fixed, ends, spans, actual);
         r.fixed.u16(0x8C, t.num("Type").unwrap_or(0));
         r.fixed.u16(0xA4, t.num("DurationFormat").unwrap_or(7));
         r.fixed.put(0xB6, &dates.on_day(t.text("Deadline")));
@@ -537,7 +540,7 @@ fn amounts(f: &mut Record, work: (f64, f64), cost: (f64, f64), fixed_cost: f64) 
 }
 
 /// A task's dates and its actual, whole and remaining durations.
-fn span(f: &mut Record, [start, finish]: [[u8; 4]; 2], [actual, whole, left]: [u32; 3], actual_start: [u8; 4]) {
+fn span(f: &mut Record, [start, finish]: [[u8; 4]; 2], [actual, whole, left]: [u32; 3], [actual_start, actual_finish]: [[u8; 4]; 2]) {
     f.u32(0x50, actual);
     f.u32(0x54, whole);
     f.u32(0x58, left);
@@ -545,7 +548,9 @@ fn span(f: &mut Record, [start, finish]: [[u8; 4]; 2], [actual, whole, left]: [u
     for (at, v) in [(0x60, start), (0x64, finish), (0x68, start), (0x6C, finish), (0x70, start), (0x74, finish)] {
         f.put(at, &v);
     }
+    // Zero is a date, 31 December 1983: an unfinished task must say it has none.
     f.put(0x78, &actual_start);
+    f.put(0x7C, &actual_finish);
 }
 
 /// The fields every task record has.
@@ -566,19 +571,24 @@ fn finish_task(
         }
     }
     // No split.
-    for at in [0x80, 0x84, 0x88] {
+    for at in [0x80, 0x84, 0x88, 0xAE] {
         r.fixed.put(at, &NA);
     }
     r.fixed.u32(0xB2, calendar.unwrap_or(u32::MAX));
     r.fixed.u16(0xA6, 3);
+    r.fixed.u16(0xA2, 8);
+    // The project itself is under nothing.
+    r.fixed.u32(0x8E, if uid == 0 { u32::MAX } else { parent.unwrap_or(0) });
+    r.second.put(0x2E, &NA);
     // Levelling may split it and move its assignments one by one.
     r.meta.bit((0x10, 1), true);
     r.meta.bit((0x10, 2), true);
     r.meta2.bit((0x08, 6), active);
     r.second.put(0, &guid(TASK, uid));
     r.second.f64(0x10, f64::from(id) + 1.0);
-    if let Some(p) = parent {
-        r.second.put(0x18, &guid(TASK, p));
+    // A task that names no parent isn't in the plan Project opens; the top level's is the project.
+    if uid != 0 {
+        r.second.put(0x18, &guid(TASK, parent.unwrap_or(0)));
     }
     r.second.u16(0x28, 3);
     r.meta2.bit((0x08, 7), manual.is_some());
@@ -614,7 +624,10 @@ fn links(root: &Node) -> Table {
         for l in t.all("PredecessorLink") {
             uid += 1;
             let mut r = table.row(20);
-            r.fixed.put(0, &u32s(&[uid, l.num("PredecessorUID").unwrap_or(0), t.num("UID").unwrap_or(0)]));
+            let (pred, succ) = (l.num("PredecessorUID").unwrap_or(0), t.num("UID").unwrap_or(0));
+            r.fixed.put(0, &u32s(&[uid, pred, succ]));
+            r.second.put(0x10, &guid(TASK, pred));
+            r.second.put(0x20, &guid(TASK, succ));
             r.fixed.u16(0x0C, l.num("Type").unwrap_or(1));
             r.fixed.put(0x0E, &l.num::<i32>("LinkLag").unwrap_or(0).to_le_bytes());
             r.fixed.u16(0x12, l.num("LagFormat").unwrap_or(7));
@@ -665,6 +678,9 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
         r.fixed.u32(0x9A, calendars.get(&uid).copied().unwrap_or(0));
         r.fixed.u16(0xA6, n.num("StandardRateFormat").unwrap_or(2));
         r.fixed.u16(0xA8, 2);
+        for at in [0x9E, 0xA2] {
+            r.fixed.put(at, &NA);
+        }
         let cost_resource = n.yes("IsCostResource");
         r.meta.bit((0x0C, 2), n.yes("Type") && !cost_resource);
         r.meta.bit((0x0E, 0), !n.yes("Type"));
@@ -679,6 +695,10 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
         table.rows.push(r);
         for (field, name) in [(0x01, "Name"), (0x03, "Group"), (0x0A, "Code"), (0x23, "EmailAddress"), (0x012B, "MaterialLabel")] {
             table.text(uid, RESOURCE | field, n.text(name));
+        }
+        let periods: Vec<&Node> = n.list("AvailabilityPeriods", "AvailabilityPeriod").collect();
+        if !periods.is_empty() {
+            table.var.push((uid, RESOURCE | 0x0114, availability(&periods)));
         }
         for (t, field) in (0u32..5).zip(0x3Du32..) {
             let rows: Vec<&Node> = n.list("Rates", "Rate").filter(|r| r.num("RateTable") == Some(t)).collect();
@@ -701,26 +721,63 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
     table
 }
 
-/// A cost rate table: rows of 44 bytes, each from its date (tenths of a minute; 0 from the
-/// beginning) with the rates an hour and the cost per use.
-fn rate_rows(rows: &[&Node]) -> Vec<u8> {
+/// Tenths of a minute since the start of 1983-12-31, as rates and availability have dates.
+fn tenths_from(text: &str) -> u32 {
+    let (date, time) = text.split_once('T').unwrap_or((text, ""));
+    day_number(date).map_or(0, |d| u32::from(d) * 14_400 + clock(time))
+}
+
+/// A list's rows between its count and its end mark.
+fn list_blob(rows: &[Record]) -> Vec<u8> {
     let mut b = u16::try_from(rows.len()).unwrap_or(0).to_le_bytes().to_vec();
     b.extend([4, 0]);
     b.extend(u32s(&[0x10, 0]));
-    for (i, n) in rows.iter().enumerate() {
-        let (date, time) = n.text("RatesFrom").and_then(|t| t.split_once('T')).unwrap_or(("", ""));
-        let from = if i == 0 { 0 } else { day_number(date).map_or(0, |d| u32::from(d) * 14_400 + clock(time)) };
-        let mut r = Record::new(44);
+    rows.iter().for_each(|r| b.extend(&r.0));
+    b.extend([0xF7, 0x75, 0x0A, 0x34]);
+    b
+}
+
+/// When a resource is available: rows of 20 bytes, each from its date to the next's, with the units and
+/// whether it is available at all. Before, between and after the periods it isn't.
+fn availability(periods: &[&Node]) -> Vec<u8> {
+    let row = |from: u32, units: Option<f64>| {
+        let mut r = Record::new(20);
         r.u32(0, from);
+        r.f64(4, units.unwrap_or(0.0) * 10_000.0);
+        r.put(0x0C, &[if units.is_some() { 0xFF } else { 0xFE }]);
+        r
+    };
+    let mut rows = Vec::new();
+    let mut at = 0u32;
+    for n in periods {
+        let from = n.text("AvailableFrom").filter(|t| !t.starts_with("1984-01-01")).map_or(0, tenths_from);
+        if from > at {
+            rows.push(row(at, None));
+        }
+        rows.push(row(from, Some(n.float("AvailableUnits"))));
+        // To the last minute of a day is to the start of the next.
+        at = n.text("AvailableTo").filter(|t| !t.starts_with("2149")).map_or(u32::MAX, |t| tenths_from(t).saturating_add(10));
+    }
+    if at != u32::MAX {
+        rows.push(row(at, None));
+    }
+    list_blob(&rows)
+}
+
+/// A cost rate table: rows of 44 bytes, each from its date (tenths of a minute; 0 from the
+/// beginning) with the rates an hour and the cost per use.
+fn rate_rows(rows: &[&Node]) -> Vec<u8> {
+    let row = |(i, n): (usize, &&Node)| {
+        let mut r = Record::new(44);
+        r.u32(0, if i == 0 { 0 } else { n.text("RatesFrom").map_or(0, tenths_from) });
         r.f64(4, n.float("StandardRate"));
         r.u16(0x0C, n.num("StandardRateFormat").unwrap_or(2));
         r.f64(0x14, n.float("OvertimeRate"));
         r.u16(0x1C, 2);
         r.f64(0x24, n.float("CostPerUse"));
-        b.extend(r.0);
-    }
-    b.extend([0xF7, 0x75, 0x0A, 0x34]);
-    b
+        r
+    };
+    list_blob(&rows.iter().enumerate().map(row).collect::<Vec<_>>())
 }
 
 fn assignments(root: &Node, dates: &mut Dates) -> Table {
@@ -754,6 +811,11 @@ fn assignments(root: &Node, dates: &mut Dates) -> Table {
         r.fixed.put(0x3C, &NA);
         r.fixed.put(0x68, &NA);
         r.second.put(0, &guid(ASSIGNMENT, uid));
+        r.second.put(0x10, &guid(TASK, task.num("UID").unwrap_or(0)));
+        // Nobody's, for one without a resource.
+        if let Ok(resource) = u32::try_from(resource) {
+            r.second.put(0x20, &guid(RESOURCE, resource));
+        }
         table.rows.push(r);
         // Baseline's work and cost; where the file keeps its dates, and Baseline 1–10, isn't known.
         if let Some(b) = a.all("Baseline").find(|b| b.text("Number") == Some("0")) {
@@ -826,7 +888,15 @@ fn calendar_table(root: &Node, resources: &BTreeMap<u32, u32>, dates: &mut Dates
             None => (u32::MAX, u32::MAX),
         };
         r.fixed.put(0, &u32s(&[base, owner, uid]));
-        r.second.put(0, &guid(CALENDAR, uid));
+        // A resource's calendar goes by the resource's own GUID, and names it and its base.
+        match resource {
+            Some(resource) => {
+                r.second.put(0, &guid(RESOURCE, resource));
+                r.second.put(0x10, &guid(RESOURCE, resource));
+                r.second.put(0x20, &guid(CALENDAR, base));
+            }
+            None => r.second.put(0, &guid(CALENDAR, uid)),
+        }
         table.rows.push(r);
         if resource.is_none() {
             table.text(uid, CALENDAR | 0x01, node.and_then(|c| c.text("Name")));

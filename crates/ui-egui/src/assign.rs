@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use egui::{Key, RichText};
 use projectcraft_engine::model::{
     Assignment, AssignmentWork, DurationUnit, Project, RATE_TABLES, Resource, ResourceId, ResourceType, TaskId, UnitsFormat, assignment_work,
-    default_units, duration_text, material_rate_text, quantity_text,
+    duration_text, material_rate_text, quantity_text,
 };
 use serde_json::{Value, json};
 
@@ -132,15 +132,8 @@ impl AssignForm {
 /// A resource's default units, as the empty units field's hint: `100%`, `1 boxes`, `£0.00`.
 fn default_hint(project: &Project, id: ResourceId) -> String {
     let Ok(r) = project.resource(id) else { return String::new() };
-    let a = Assignment {
-        task: TaskId(0),
-        resource: id,
-        units: default_units(r.kind, r.max_units),
-        work: 0,
-        duration: 0,
-        baselines: Vec::new(),
-        rate_table: 0,
-    };
+    let a =
+        Assignment { task: TaskId(0), resource: id, units: project.default_units_of(r), work: 0, duration: 0, baselines: Vec::new(), rate_table: 0 };
     project.units_text_full(&a)
 }
 

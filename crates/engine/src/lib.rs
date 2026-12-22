@@ -620,6 +620,12 @@ fn resource_ids_param(v: &Value) -> Result<Vec<ResourceId>, CmdError> {
         .collect()
 }
 
+/// A percentage as units: the number exactly as written (`37.5`), never through a float.
+fn percent_param(v: &Value, k: &str) -> Result<u32, CmdError> {
+    let n = v.get(k).and_then(Value::as_number).ok_or_else(|| CmdError::Params(format!("`{k}` must be a number")))?;
+    Ok(model::parse_units(&n.to_string())?)
+}
+
 /// The fields `resource.set` was given, in the order it applies them: the type first, so the
 /// others are checked against the new type.
 fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
@@ -635,10 +641,8 @@ fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
     if let Some(s) = text("group") {
         out.push(ResourceField::Group(s.into()));
     }
-    if let Some(n) = v.get("maxUnits") {
-        // The number exactly as written (`37.5`), never through a float.
-        let units = n.as_number().map(ToString::to_string).ok_or_else(|| CmdError::Params("`maxUnits` must be a number".into()))?;
-        out.push(ResourceField::MaxUnits(model::parse_units(&units)?));
+    if v.get("maxUnits").is_some() {
+        out.push(ResourceField::MaxUnits(percent_param(v, "maxUnits")?));
     }
     if let Some(s) = text("materialLabel") {
         out.push(ResourceField::MaterialLabel(s.into()));
@@ -1675,6 +1679,36 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "resource.setAvailability",
+        label: "Resource Availability",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": resource_id(": a work resource"),
+                    "periods": {
+                        "type": "array", "maxItems": model::MAX_AVAILABILITY,
+                        "description": "every period it is available in, none overlapping; outside them it isn't. Empty: its Max Units all the time",
+                        "items": object(json!({
+                            "from": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the first day; absent for no beginning"},
+                            "to": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the last day; absent for no end"},
+                            "units": {"type": "number", "minimum": 0, "maximum": model::MAX_UNITS / model::UNITS_PER_PERCENT, "description": "percent of full time, up to two decimal places"},
+                        }), &["units"]),
+                    },
+                }),
+                &["id", "periods"],
+            )
+        },
+        run: |p, v| {
+            let mut periods = Vec::new();
+            for a in v.get("periods").and_then(Value::as_array).into_iter().flatten().take(model::MAX_AVAILABILITY.saturating_add(1)) {
+                let day = |k: &str| if a.get(k).is_some() { date_param(a, k).map(Some) } else { Ok(None) };
+                periods.push(model::Available { from: day("from")?, to: day("to")?, units: percent_param(a, "units")? });
+            }
+            Ok(p.set_availability(resource_param(v)?, &periods)?)
+        },
+    },
+    CommandSpec {
         id: "resource.setRates",
         label: "Cost Rate Table",
         effect: Effect::Edit,
@@ -2475,6 +2509,10 @@ mod tests {
                 json!({"id": 1, "type": "Cost"}),
             ],
             "assignment.add" => vec![json!({"task": 4, "resource": 4, "units": "5 boxes"}), json!({"tasks": [4, 5], "resource": 1, "units": "50%"})],
+            "resource.setAvailability" => vec![
+                json!({"id": 2, "periods": [{"to": "2026-11-06", "units": 50}, {"from": "2026-11-09", "units": 37.5}]}),
+                json!({"id": 2, "periods": [{"units": 50}]}),
+            ],
             "resource.setRates" => vec![
                 json!({"id": 1, "table": "A", "rates": [{"standardRate": 4500}, {"from": "2026-11-05", "standardRate": 5000, "costPerUse": 100}]}),
             ],

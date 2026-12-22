@@ -28,9 +28,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::model::{
-    AccrueAt, Assignment, CalendarId, FULL_TIME, MAX_ASSIGNMENTS, MAX_EXCEPTIONS, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_RESOURCE_TEXT,
-    MAX_RESOURCES, MAX_TABLE_RATES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Moment, Outline, Project, RATE_TABLES, RateRow, Resource,
-    ResourceCalendar, ResourceDetails, ResourceId, ResourceType, Split, TaskId, Units, check_name, default_units,
+    AccrueAt, Assignment, Available, CalendarId, FULL_TIME, MAX_ASSIGNMENTS, MAX_AVAILABILITY, MAX_EXCEPTIONS, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY,
+    MAX_RESOURCE_TEXT, MAX_RESOURCES, MAX_TABLE_RATES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Moment, Outline, Project, RATE_TABLES, RateRow,
+    Resource, ResourceCalendar, ResourceDetails, ResourceId, ResourceType, Split, TaskId, Units, check_name,
 };
 use crate::{Outcome, ReportLine};
 
@@ -101,7 +101,8 @@ struct FileResource {
     accrue_at: Option<String>,
     calendar: Option<i64>,
     rates: Vec<FileRate>,
-    availability: usize,
+    /// Its availability periods, as far as [`MAX_AVAILABILITY`]: from, to and units.
+    availability: Vec<[Option<String>; 3]>,
     /// Accounts and pronunciations, which ProjectCraft doesn't hold.
     accounts: bool,
     details: ResourceDetails,
@@ -183,7 +184,10 @@ impl Reader {
             self.rate = Some(FileRate::default());
         } else if is(path, AVAILABILITY) {
             if let Some(r) = self.resource.as_mut() {
-                r.availability = r.availability.saturating_add(1);
+                // One past the most, to say some are left out.
+                if r.availability.len() <= MAX_AVAILABILITY {
+                    r.availability.push([None, None, None]);
+                }
             }
         } else if is(path, ASSIGNMENT) {
             self.assignment = Some(FileAssignment::default());
@@ -229,6 +233,12 @@ impl Reader {
                     "CostPerUse" => rate.per_use = kept(text),
                     _ => {}
                 }
+            }
+        } else if let Some(name) = child(path, AVAILABILITY) {
+            let at = ["AvailableFrom", "AvailableTo", "AvailableUnits"].iter().position(|n| *n == name);
+            let period = self.resource.as_mut().and_then(|r| r.availability.last_mut());
+            if let Some(slot) = period.zip(at).and_then(|(p, i)| p.get_mut(i)) {
+                *slot = kept(text);
             }
         } else if let Some(name) = child(path, RESOURCE) {
             if let Some(r) = self.resource.as_mut() {
@@ -443,9 +453,7 @@ impl ResNote {
                 "the file's resource calendars hold more exception days than ProjectCraft takes in one import; these resources' own exceptions are dropped",
             ),
             ResNote::Rates => (Dropped, "Cost rates", "rates from the same date as another in their table, or past the 25 a table holds"),
-            ResNote::Availability => {
-                (Dropped, "Resource availability", "availability that changes over time; ProjectCraft holds one Max Units for all time")
-            }
+            ResNote::Availability => (Dropped, "Resource availability", "periods that overlap, can't be read or are past the 100 a resource holds"),
             ResNote::Details => (Dropped, "Resource details", "accounts, pronunciations, or text longer than ProjectCraft holds"),
         }
     }
@@ -716,7 +724,7 @@ pub(super) fn apply(
             }
         };
         rate_tables(&mut res, &r.rates, digits, &mut n);
-        if r.availability > 0 {
+        if res.kind == ResourceType::Work && !available(&mut res, &r.availability) {
             n |= ResNote::Availability.bit();
         }
         res.details = r.details.clone();
@@ -777,6 +785,42 @@ pub(super) fn apply(
         lines.push(line(Outcome::Dropped, "Resources", "All resources", &format!("they couldn't be imported: {e}")));
     }
     (lines, actuals)
+}
+
+/// Sets when `res` is available; whether every period was kept. A single one with no beginning and no
+/// end is its Max Units, which Project writes for every resource.
+fn available(res: &mut Resource, file: &[[Option<String>; 3]]) -> bool {
+    // The first and last dates Project has stand for none.
+    let first = crate::model::Date::from_ymd(1984, 1, 1);
+    let last = crate::model::Date::from_ymd(2049, 12, 31);
+    let mut ok = file.len() <= MAX_AVAILABILITY;
+    let mut out: Vec<Available> = Vec::new();
+    for [from, to, units] in file {
+        let day = |t: &Option<String>| t.as_deref().and_then(super::tracking::moment);
+        let from = day(from).map(|m| m.date).filter(|d| Some(*d) > first);
+        // Up to midnight at the start of a day is through the day before.
+        let to = day(to).and_then(|m| if m.minute == 0 { m.date.add_days(-1) } else { Some(m.date) }).filter(|d| Some(*d) < last);
+        let (units, read) = number::within(units.as_deref().unwrap_or("1"), 4, i64::from(MAX_UNITS), i64::from(FULL_TIME));
+        ok &= read != Read::OutOfRange;
+        out.push(Available { from, to, units: u32::try_from(units).unwrap_or(FULL_TIME) });
+    }
+    out.sort_by_key(|a| a.from);
+    let mut kept: Vec<Available> = Vec::new();
+    for a in out.into_iter().take(MAX_AVAILABILITY) {
+        let after = kept.last().is_none_or(|k| k.to.zip(a.from).is_some_and(|(t, f)| t < f));
+        if after && a.from.zip(a.to).is_none_or(|(f, t)| f <= t) {
+            kept.push(a);
+        } else {
+            ok = false;
+        }
+    }
+    if let [Available { from: None, to: None, units }] = kept.as_slice() {
+        res.max_units = *units;
+    } else if !kept.is_empty() {
+        res.availability = kept;
+        res.max_units = FULL_TIME;
+    }
+    ok
 }
 
 /// Sets `res`'s cost rate tables from the file's rates. A table's earliest rate is in force from the
@@ -880,7 +924,7 @@ fn assign(
         let (units, work, length) = match res.kind {
             ResourceType::Work => {
                 let units = match a.units.as_deref() {
-                    None => match default_units(ResourceType::Work, res.max_units) {
+                    None => match p.default_units_of(res) {
                         Units::Work(u) => u,
                         _ => FULL_TIME,
                     },

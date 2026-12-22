@@ -75,7 +75,7 @@ pub(crate) fn cell_text(r: &Resource, field: RField, p: &Project) -> Option<Stri
         RField::Material if r.kind == ResourceType::Material => r.material_label.clone(),
         RField::Initials => r.initials.clone(),
         RField::Group => r.group.clone(),
-        RField::MaxUnits if work => units_text_as(r.max_units, p.options.units_format),
+        RField::MaxUnits if work => units_text_as(p.max_units(r), p.options.units_format),
         RField::StandardRate if work => per_hour(r.standard_rate),
         RField::StandardRate if r.kind == ResourceType::Material => material_rate_text(r.standard_rate, &r.material_label, &p.currency),
         RField::OvertimeRate if work => per_hour(r.overtime_rate),
@@ -101,9 +101,7 @@ pub(crate) fn typed(id: ResourceId, field: RField, text: &str, p: &Project) -> R
         RField::Group => set("group", json!(text)),
         RField::MaxUnits => {
             let u = parse_units_as(text, p.options.units_format).map_err(|e| e.to_string())?;
-            // Exact: the percent as a decimal number (`37.50`), read back without a float.
-            let percent = format!("{}.{:02}", u / model::UNITS_PER_PERCENT, u % model::UNITS_PER_PERCENT);
-            set("maxUnits", serde_json::from_str::<Value>(&percent).map_err(|e| e.to_string())?)
+            set("maxUnits", percent(u)?)
         }
         RField::StandardRate => match p.resource(id) {
             // A material's rate may be typed with its label: `£2.50/ton`.
@@ -420,6 +418,12 @@ impl App {
         self.take_resource_click(ui, &resp, r.id, Some(field));
         None
     }
+}
+
+/// Units as a command takes them: exact, the percent as a decimal number (`37.50`), never a float.
+pub(crate) fn percent(u: u32) -> Result<Value, String> {
+    let text = format!("{}.{:02}", u / model::UNITS_PER_PERCENT, u % model::UNITS_PER_PERCENT);
+    serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -168,6 +168,9 @@ pub struct Resource {
     /// The cost rate tables past table A's first row (the rates above), by table and date.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rates: Vec<crate::RateRow>,
+    /// Work resources: when it is available and how much of it; empty for its Max Units always.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub availability: Vec<crate::Available>,
 }
 
 fn full_time() -> u32 {
@@ -250,6 +253,7 @@ impl Resource {
             base: None,
             details: ResourceDetails::default(),
             rates: Vec::new(),
+            availability: Vec::new(),
         }
     }
 
@@ -282,6 +286,7 @@ impl Resource {
         }
         self.details.check()?;
         self.check_rates()?;
+        self.check_availability()?;
         check_units(self.max_units)?;
         for n in [self.standard_rate, self.overtime_rate, self.cost_per_use] {
             check_money(n)?;
@@ -549,7 +554,19 @@ impl Project {
                 // Changing the type drops the resource's assignments below (as Microsoft Project);
                 // the sheet asks first.
                 ResourceField::Type(k) => r.kind = *k,
-                ResourceField::MaxUnits(u) => r.max_units = check_units(*u)?,
+                ResourceField::MaxUnits(u) => {
+                    let units = check_units(*u)?;
+                    // With periods, the Max Units are the project start's.
+                    let (start, always) = (self.start, r.availability.is_empty());
+                    let now = r.availability.iter_mut().find(|a| a.from.is_none_or(|f| f <= start) && a.to.is_none_or(|t| start <= t));
+                    match now {
+                        Some(a) => a.units = units,
+                        None if always => r.max_units = units,
+                        None => {
+                            return Err(ModelError::Invalid(format!("{} isn't available at the project's start: change its availability", r.name)));
+                        }
+                    }
+                }
                 ResourceField::MaterialLabel(s) => r.material_label = clean(s),
                 ResourceField::StandardRate(n) => r.standard_rate = check_money(*n)?,
                 ResourceField::OvertimeRate(n) => r.overtime_rate = check_money(*n)?,
@@ -576,6 +593,7 @@ impl Project {
                 && r.kind != ResourceType::Work
             {
                 r.calendar = ResourceCalendar::default();
+                r.availability.clear();
             }
             let tasks: BTreeSet<TaskId> = self.assignments.iter().filter(|a| a.resource == id).map(|a| a.task).collect();
             self.assignments.retain(|a| a.resource != id);

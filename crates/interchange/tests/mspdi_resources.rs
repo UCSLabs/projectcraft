@@ -203,6 +203,36 @@ fn dated_rates_and_the_assignments_table_are_kept() {
 }
 
 #[test]
+fn availability_periods_are_kept_and_ones_that_overlap_are_a_line() {
+    let period = |from: &str, to: &str, units: &str| {
+        format!(
+            "<AvailabilityPeriod><AvailableFrom>{from}</AvailableFrom><AvailableTo>{to}</AvailableTo><AvailableUnits>{units}</AvailableUnits></AvailabilityPeriod>"
+        )
+    };
+    let import = |periods: &[String]| {
+        let inside = format!("<Type>1</Type><MaxUnits>1</MaxUnits><AvailabilityPeriods>{}</AvailabilityPeriods>", periods.concat());
+        mspdi(&plan("", &[(1, "A", 1)], &resource(1, "Ann", &inside), ""))
+    };
+    let (first, last) = ("1984-01-01T00:00:00", "2049-12-31T23:59:00");
+    // To midnight is through the day before; Project's first and last dates are no dates.
+    let i = import(&[period("2026-03-02T00:00:00", last, "0.5"), period(first, "2026-02-01T00:00:00", "1")]);
+    let got: Vec<_> = i.project.resources[0].availability.iter().map(|a| (a.from, a.to, a.units)).collect();
+    assert_eq!(got, [(None, Some(d(2026, 1, 31)), 10_000), (Some(d(2026, 3, 2)), None, 5_000)]);
+    assert!(lines(&i, "Resource availability").is_empty());
+    // One without dates is the Max Units.
+    let i = import(&[period(first, last, "0.5")]);
+    assert_eq!((i.project.resources[0].max_units, i.project.resources[0].availability.len()), (5_000, 0));
+    // Overlapping, and backwards.
+    let i = import(&[
+        period(first, "2026-02-01T23:59:00", "1"),
+        period("2026-02-01T00:00:00", last, "0.5"),
+        period("2026-05-01T00:00:00", "2026-04-01T23:59:00", "1"),
+    ]);
+    assert_eq!(i.project.resources[0].availability.len(), 1);
+    find(&i, "Resource availability");
+}
+
+#[test]
 fn the_currency_comes_in_with_its_decimal_places() {
     let extra = "<CurrencySymbol>¥</CurrencySymbol><CurrencyDigits>0</CurrencyDigits><CurrencyCode>JPY</CurrencyCode>";
     let resources = resource(1, "Kenji", "<StandardRate>1500</StandardRate><CostPerUse>25050</CostPerUse>");

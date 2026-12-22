@@ -314,6 +314,50 @@ fn an_exported_mpp_imports_as_the_same_project() {
     assert_eq!(losses(&empty), Vec::<String>::new());
 }
 
+/// Records name each other by GUID as well as by Unique ID: Microsoft Project opened a file without
+/// them as an empty plan.
+#[test]
+fn tasks_links_and_assignments_name_each_other_in_the_file() {
+    let p = import(Format::Mpp, &container("   114", &plan())).unwrap().project;
+    let file = export(Format::Mpp, &p, model::schedule(&p).ok().as_ref()).unwrap().bytes;
+    let mut cf = cfb::CompoundFile::open(Cursor::new(file)).unwrap();
+    let mut read = |table: &str| {
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut cf.open_stream(format!("/   114/{table}/Fixed2Data")).unwrap(), &mut b).unwrap();
+        b
+    };
+    let (tasks, links, work, people) = (read("TBkndTask"), read("TBkndCons"), read("TBkndAssn"), read("TBkndRsc"));
+    // Three empty records, then the project, Dig and Pour.
+    let task = |row: usize, at: usize| &tasks[(3 + row) * 64 + at..][..16];
+    let project = task(0, 0);
+    assert_ne!(project, [0; 16]);
+    assert_eq!((task(0, 0x18), task(1, 0x18), task(2, 0x18)), ([0; 16].as_slice(), project, project));
+    assert_eq!((&links[0x10..0x20], &links[0x20..0x30]), (task(1, 0), task(2, 0)));
+    // Ann is on Pour, the first assignment.
+    assert_eq!((&work[0x10..0x20], &work[0x20..0x30]), (task(2, 0), &people[3 * 40..][..16]));
+}
+
+/// A date of zero is one in 1983: Microsoft Project showed a project whose tasks had it as their
+/// actual finish as finishing on the day it starts.
+#[test]
+fn only_a_finished_task_has_an_actual_finish_in_the_file() {
+    let mut p = import(Format::Mpp, &container("   114", &plan())).unwrap().project;
+    let first = p.tasks[0].id;
+    p.set_progress(first, &model::Progress { percent: Some(100), ..Default::default() }).unwrap();
+    let s = model::schedule(&p).unwrap();
+    let file = export(Format::Mpp, &p, Some(&s)).unwrap().bytes;
+    let mut rows = Vec::new();
+    let mut cf = cfb::CompoundFile::open(Cursor::new(file)).unwrap();
+    std::io::Read::read_to_end(&mut cf.open_stream("/   114/TBkndTask/FixedData").unwrap(), &mut rows).unwrap();
+    // Three empty records, then the project, Dig and Pour.
+    let field = |row: usize, at: usize| &rows[48 + row * 202 + at..][..4];
+    assert_eq!([field(0, 0x7C), field(2, 0x7C)], [[0xFF; 4]; 2]);
+    assert_eq!(field(1, 0x7C), field(1, 0x64), "the finish, once finished");
+    // The project is as long as from its first task to its last.
+    let whole = s.project.as_ref().unwrap();
+    assert_eq!(field(0, 0x54), u32::try_from((whole.actual_duration + whole.remaining_duration) * 10).unwrap().to_le_bytes());
+}
+
 #[test]
 fn an_export_is_the_same_each_time_and_keeps_to_the_formats_dates() {
     let mut p = import(Format::Mpp, &container("   114", &plan())).unwrap().project;

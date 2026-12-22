@@ -204,7 +204,7 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
         // Over when work × 100% > Max Units × the day's working time.
         let cal = spreader.calendar(r);
         for (d, w) in &u.days {
-            let room = i128::from(r.max_units) * i128::from(cal.minutes_on(*d));
+            let room = i128::from(r.units_on(*d)) * i128::from(cal.minutes_on(*d));
             if i128::from(*w) * i128::from(FULL_TIME) > room {
                 u.over.insert(*d);
             }

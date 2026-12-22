@@ -689,7 +689,7 @@ fn resources(w: &mut Writer, p: &Project) {
         }
         w.field("Group", text(&r.group));
         links(w, &[("EmailAddress", &d.email)], &d.hyperlink);
-        w.field("MaxUnits", decimal(i64::from(r.max_units), 4, false));
+        w.field("MaxUnits", decimal(i64::from(p.max_units(r)), 4, false));
         w.field("AccrueAt", accrue_code(r.accrue_at));
         w.field("StandardRate", decimal(r.standard_rate, digits, true));
         // Per hour, or per unit of a material's label.
@@ -711,6 +711,18 @@ fn resources(w: &mut Writer, p: &Project) {
         }
         w.flag("IsCostResource", r.kind == ResourceType::Cost);
         w.flag("IsBudget", d.budget);
+        if !r.availability.is_empty() {
+            w.open("AvailabilityPeriods");
+            for a in &r.availability {
+                w.open("AvailabilityPeriod");
+                w.field("AvailableFrom", a.from.map_or_else(|| "1984-01-01T00:00:00".to_owned(), |d| date_time(Moment { date: d, minute: 0 })));
+                let to = a.to.map(|d| date_time(Moment { date: d, minute: 23 * 60 + 59 }));
+                w.field("AvailableTo", to.unwrap_or_else(|| "2149-12-31T23:59:00".to_owned()));
+                w.field("AvailableUnits", decimal(i64::from(a.units), 4, false));
+                w.close("AvailabilityPeriod");
+            }
+            w.close("AvailabilityPeriods");
+        }
         rates(w, p, r);
         w.close("Resource");
     }

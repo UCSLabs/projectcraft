@@ -555,6 +555,7 @@ mod tests {
                 standard_rate: 4_550,
                 overtime_rate: 6_000,
                 cost_per_use: 1_000,
+                availability: vec![model::Available { from: None, to: Date::from_ymd(2026, 6, 30), units: 5_050 }],
                 rates: vec![model::RateRow { table: 1, from: None, standard_rate: 100, overtime_rate: 0, cost_per_use: 5 }],
                 accrue_at: AccrueAt::Start,
                 details: model::ResourceDetails {
@@ -574,6 +575,7 @@ mod tests {
                 material_label: "tons".into(),
                 accrue_at: AccrueAt::End,
                 details: Default::default(),
+                availability: Vec::new(),
                 ..Resource::new(ResourceId(1), "Concrete".into(), ResourceType::Material)
             },
             Resource::new(ResourceId(4), "Travel".into(), ResourceType::Cost),

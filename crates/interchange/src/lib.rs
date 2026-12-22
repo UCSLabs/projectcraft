@@ -140,7 +140,9 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
         Format::Mpp => {
             let (held, changed) = mspdi_check::for_mpp(project);
-            let bytes = mpp::write(&mspdi_export::export(&held, schedule))?;
+            let whole = schedule.and_then(|s| s.project.as_ref());
+            let length = whole.map_or(0, |d| d.actual_duration.saturating_add(d.remaining_duration));
+            let bytes = mpp::write(&mspdi_export::export(&held, schedule), length)?;
             let mut lines = mspdi_check::check_mpp(&held, &bytes);
             lines.extend(changed);
             Ok(Export { bytes, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } })

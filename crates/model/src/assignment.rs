@@ -312,7 +312,7 @@ impl Project {
     /// again (the resource is one of the first, assigned with others).
     fn assign_to(&self, crew: &mut Crew, resource: ResourceId, units: Option<Units>, share: bool) -> Result<(), ModelError> {
         let r = self.resource(resource)?;
-        let units = self.units_for(resource, units.unwrap_or_else(|| default_units(r.kind, r.max_units)))?;
+        let units = self.units_for(resource, units.unwrap_or_else(|| self.default_units_of(r)))?;
         if r.details.inactive {
             return Err(ModelError::Invalid(format!("{} is an inactive resource: it can't be given new work", r.name)));
         }
@@ -406,7 +406,7 @@ impl Project {
                 None => p
                     .assignments_of(task)
                     .find(|a| a.resource == id && p.units_text(a).is_empty())
-                    .map_or_else(|| default_units(r.kind, r.max_units), |a| a.units),
+                    .map_or_else(|| self.default_units_of(r), |a| a.units),
             };
             wanted.push((id, units.check()?));
         }

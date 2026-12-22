@@ -139,9 +139,9 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
     p.clear_leveling();
     let size = u64::try_from(p.tasks.len().saturating_add(p.assignments.len())).unwrap_or(u64::MAX).max(1);
     let rounds = usize::try_from(LEVEL_BUDGET / size).unwrap_or(MAX_LEVEL_ROUNDS).clamp(1, MAX_LEVEL_ROUNDS);
-    // Each work resource's calendar and Max Units: levelling changes neither.
-    let room: BTreeMap<ResourceId, (u32, Calendar)> =
-        p.resources.iter().filter(|r| r.kind == ResourceType::Work).map(|r| (r.id, (r.max_units, p.calendar_of(r).into_owned()))).collect();
+    // Each work resource, with its calendar, for its room each day: levelling changes neither.
+    let room: BTreeMap<ResourceId, (crate::Resource, Calendar)> =
+        p.resources.iter().filter(|r| r.kind == ResourceType::Work).map(|r| (r.id, (r.clone(), p.calendar_of(r).into_owned()))).collect();
     let has_succs: BTreeSet<TaskId> = p.tasks.iter().flat_map(|t| t.preds.iter().map(|l| l.pred)).collect();
     let row: BTreeMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let outline = crate::Outline::of(p);
@@ -184,8 +184,8 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
             };
             let over: Vec<&crate::ResourceUsage> = u.resources.iter().filter(|r| r.over.contains(&day) && !skip.contains(&(day, r.id))).collect();
             for r in over {
-                let Some((max_units, cal)) = room.get(&r.id) else { continue };
-                let room = i128::from(*max_units) * i128::from(cal.minutes_on(day));
+                let Some((resource, cal)) = room.get(&r.id) else { continue };
+                let room = i128::from(resource.units_on(day)) * i128::from(cal.minutes_on(day));
                 // Its tasks that day, with their work, in the Standard order.
                 let mut work: BTreeMap<TaskId, i64> = BTreeMap::new();
                 for (task, days) in &r.assignments {

@@ -219,6 +219,15 @@ pub fn generated(seed: u64) -> Session {
                 r.set_rate_table(table, &rows).unwrap();
             }
         }
+        if kind == ResourceType::Work && rng.chance(25) {
+            let day = |n: i64| start.add_days(n);
+            r.availability = vec![
+                model::Available { from: None, to: day(4), units: (rng.below(8) as u32) * 2_500 },
+                model::Available { from: day(5), to: day(9), units: 10_000 },
+                model::Available { from: day(12), to: if rng.chance(50) { day(40) } else { None }, units: 5_000 },
+            ];
+            r.max_units = model::FULL_TIME;
+        }
         if kind == ResourceType::Work {
             if rng.chance(40) {
                 let bases: Vec<_> = p.calendar_names().map(|(id, _)| id).collect();

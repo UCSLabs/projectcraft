@@ -183,7 +183,7 @@ pub(crate) fn check_mpp(p: &Project, file: &[u8]) -> Vec<ReportLine> {
         Outcome::Converted,
         "Microsoft Project file",
         "Project",
-        "experimental: checked by reading it back, not yet by Microsoft Project; keep a Microsoft Project XML copy too",
+        "experimental: check its dates and costs in Microsoft Project, and keep a Microsoft Project XML copy too",
     )];
     let mut p = std::borrow::Cow::Borrowed(p);
     let held = p.assignments.iter().filter(|a| !a.baselines.is_empty()).count();

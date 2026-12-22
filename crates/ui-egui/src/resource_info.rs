@@ -1,9 +1,12 @@
 //! Resource Information: what the Resource Sheet has no column for. General holds the contact
-//! details and marks, Costs the five cost rate tables, Notes the notes and hyperlink. OK runs one
+//! details, marks and availability, Costs the five cost rate tables, Notes the notes and hyperlink. OK runs one
 //! `resource.set` with what changed and a `resource.setRates` for each table that did.
 
 use egui::RichText;
-use projectcraft_engine::model::{Currency, Date, MAX_TABLE_RATES, RATE_TABLES, Resource, ResourceDetails, ResourceId, ResourceType};
+use projectcraft_engine::model::{
+    Currency, Date, MAX_AVAILABILITY, MAX_TABLE_RATES, RATE_TABLES, Resource, ResourceDetails, ResourceId, ResourceType, UnitsFormat, parse_units_as,
+    units_text_as,
+};
 use serde_json::{Map, Value, json};
 
 use crate::App;
@@ -16,6 +19,8 @@ pub(crate) struct ResourceInfo {
     /// The rate table showing, and each table's rows as typed.
     table: usize,
     rates: Vec<Vec<RateText>>,
+    /// Each availability period as typed: from, to and units.
+    periods: Vec<[String; 3]>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -82,6 +87,29 @@ fn rate_params(rows: &[RateText], work: bool, c: &Currency) -> Result<Vec<Value>
     Ok(out)
 }
 
+/// A resource's availability periods, as text.
+fn period_texts(r: &Resource, f: UnitsFormat) -> Vec<[String; 3]> {
+    let day = |d: Option<Date>| d.map(|d| d.to_string()).unwrap_or_default();
+    r.availability.iter().map(|a| [day(a.from), day(a.to), units_text_as(a.units, f)]).collect()
+}
+
+/// The periods as `resource.setAvailability` takes them; no date is no beginning or no end.
+fn period_params(rows: &[[String; 3]], f: UnitsFormat) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    for [from, to, units] in rows {
+        let u = parse_units_as(units, f).map_err(|e| e.to_string())?;
+        let mut v = json!({"units": crate::resource_sheet::percent(u)?});
+        for (key, text) in [("from", from.trim()), ("to", to.trim())] {
+            if !text.is_empty() {
+                let day: Date = text.parse().map_err(|_| format!("{text}: type the date as YYYY-MM-DD"))?;
+                v[key] = json!(day.to_string());
+            }
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
 /// The changed details as `resource.set` parameters.
 fn changes(had: &ResourceDetails, now: &ResourceDetails) -> Map<String, Value> {
     let mut m = Map::new();
@@ -107,7 +135,8 @@ impl App {
     pub fn open_resource_information(&mut self) {
         let Some(r) = self.resources.sel.cursor.and_then(|id| self.session.project.resource(id).ok()) else { return };
         let rates = rate_texts(r, &self.session.project.currency);
-        self.resource_info = Some(ResourceInfo { resource: r.id, tab: Tab::General, details: r.details.clone(), table: 0, rates });
+        let periods = period_texts(r, self.session.project.options.units_format);
+        self.resource_info = Some(ResourceInfo { resource: r.id, tab: Tab::General, details: r.details.clone(), table: 0, rates, periods });
         self.status.clear();
     }
 
@@ -117,6 +146,9 @@ impl App {
         let (name, kind, had) = (r.name.clone(), r.kind, r.details.clone());
         let currency = self.session.project.currency.clone();
         let had_rates = rate_texts(r, &currency);
+        let format = self.session.project.options.units_format;
+        let had_periods = period_texts(r, format);
+        let max_units = units_text_as(self.session.project.max_units(r), format);
         let t = Tokens::get(ctx);
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("resource_information")).show(ctx, |ui| {
@@ -157,6 +189,9 @@ impl App {
                 ui.checkbox(&mut d.generic, tl!("Generic")).on_hover_text(tl!("A role, not a person"));
                 ui.checkbox(&mut d.budget, tl!("Budget"));
                 ui.checkbox(&mut d.inactive, tl!("Inactive")).on_hover_text(tl!("Keeps its work and can't be given more"));
+                if kind == ResourceType::Work {
+                    availability(ui, &mut form.periods, &max_units, t.text_dim);
+                }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -181,6 +216,12 @@ impl App {
                     Err(e) => bad = Some(e),
                 }
             }
+            if form.periods != had_periods {
+                match period_params(&form.periods, format) {
+                    Ok(periods) => runs.push(("resource.setAvailability", json!({"id": id, "periods": periods}))),
+                    Err(e) => bad = Some(e),
+                }
+            }
             let mut params = changes(&had, &form.details);
             if !params.is_empty() {
                 params.insert("id".to_owned(), json!(id));
@@ -193,6 +234,43 @@ impl App {
             }
         }
         self.resource_info = Some(form);
+    }
+}
+
+/// Resource Availability: the periods it is available in; none is its Max Units always.
+fn availability(ui: &mut egui::Ui, rows: &mut Vec<[String; 3]>, max_units: &str, dim: crate::theme::Colour) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(tl!("Resource Availability")).strong());
+    let mut gone = None;
+    if rows.is_empty() {
+        ui.label(RichText::new(format!("{} {max_units}", tl!("Always available, Max. Units"))).color(dim));
+    } else {
+        egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+            egui::Grid::new("availability").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
+                for h in ["Available From", "Available To", "Units", ""] {
+                    ui.label(RichText::new(tl!(h)).strong());
+                }
+                ui.end_row();
+                for (i, row) in rows.iter_mut().enumerate() {
+                    for (text, (name, hint)) in row.iter_mut().zip([("Available From", "Any"), ("Available To", "Any"), ("Units", "100%")]) {
+                        let e = ui.add(egui::TextEdit::singleline(text).hint_text(tl!(hint)).desired_width(86.0).min_size(egui::vec2(86.0, 0.0)));
+                        let label = format!("{} {}", tl!(name), i + 1);
+                        e.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &label));
+                    }
+                    if ui.button(tl!("Remove")).clicked() {
+                        gone = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        ui.label(RichText::new(tl!("Outside these dates it isn't available")).color(dim));
+    }
+    if let Some(i) = gone.filter(|i| *i < rows.len()) {
+        rows.remove(i);
+    }
+    if ui.add_enabled(rows.len() < MAX_AVAILABILITY, egui::Button::new(tl!("Add Period"))).clicked() {
+        rows.push([String::new(), String::new(), max_units.to_owned()]);
     }
 }
 
@@ -270,6 +348,18 @@ mod tests {
         for bad in [row("May", "1", "1"), row("2026-05-01", "x%", "1"), row("2026-05-01", "x", "1")] {
             assert!(rate_params(&[row("", "1", "1"), bad], true, &c).is_err());
         }
+    }
+
+    #[test]
+    fn typed_periods_keep_open_ends_and_refuse_bad_dates() {
+        let row = |a: &str, b: &str, c: &str| [a.to_owned(), b.to_owned(), c.to_owned()];
+        let f = UnitsFormat::default();
+        let good = period_params(&[row("", "2026-05-01", "37.5%"), row("2026-05-04", " ", "100%")], f).unwrap();
+        assert_eq!(good.len(), 2);
+        assert_eq!((good[0].get("from"), good[0]["to"].as_str(), good[0]["units"].to_string()), (None, Some("2026-05-01"), "37.5".to_owned()));
+        assert_eq!((good[1]["from"].as_str(), good[1].get("to")), (Some("2026-05-04"), None));
+        assert!(period_params(&[row("May", "", "100%")], f).is_err());
+        assert!(period_params(&[row("", "", "lots")], f).is_err());
     }
 
     #[test]
