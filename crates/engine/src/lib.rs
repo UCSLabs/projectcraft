@@ -196,6 +196,13 @@ impl Session {
         let before = self.project.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
             edit(&mut self.project)?;
+            // Else the saved plan would be refused on opening.
+            if file::rule_days(&self.project) > file::MAX_RULE_DAYS {
+                return Err(CmdError::Params(format!(
+                    "the calendars' exceptions and work weeks cover more than {} days together",
+                    file::MAX_RULE_DAYS
+                )));
+            }
             self.reschedule();
             Ok(())
         }))

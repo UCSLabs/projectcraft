@@ -28,10 +28,11 @@ pub(crate) enum RField {
     OvertimeRate,
     CostPerUse,
     AccrueAt,
+    BaseCalendar,
 }
 
 /// The columns, left to right: heading, width, and whether the text sits on the right (amounts).
-const COLUMNS: [(RField, &str, f32, bool); 10] = [
+const COLUMNS: [(RField, &str, f32, bool); 11] = [
     (RField::Name, "Resource Name", 180.0, false),
     (RField::Type, "Type", 72.0, false),
     (RField::Material, "Material", 72.0, false),
@@ -42,6 +43,7 @@ const COLUMNS: [(RField, &str, f32, bool); 10] = [
     (RField::OvertimeRate, "Ovt. Rate", 96.0, true),
     (RField::CostPerUse, "Cost/Use", 88.0, true),
     (RField::AccrueAt, "Accrue At", 76.0, false),
+    (RField::BaseCalendar, "Base Calendar", 110.0, false),
 ];
 
 /// The Resource Sheet's own state: its selection, focused column and the cell being typed in.
@@ -79,6 +81,10 @@ pub(crate) fn cell_text(r: &Resource, field: RField, p: &Project) -> Option<Stri
         RField::OvertimeRate if work => per_hour(r.overtime_rate),
         RField::CostPerUse if r.kind != ResourceType::Cost => money(r.cost_per_use),
         RField::AccrueAt => tl!(r.accrue_at.name()).to_owned(),
+        RField::BaseCalendar if work => {
+            let id = r.base.unwrap_or(p.calendar_id);
+            p.calendar_names().find(|(c, _)| *c == id).map(|(_, n)| n.to_owned()).unwrap_or_default()
+        }
         _ => return None,
     })
 }
@@ -108,6 +114,12 @@ pub(crate) fn typed(id: ResourceId, field: RField, text: &str, p: &Project) -> R
         },
         RField::OvertimeRate => set("overtimeRate", json!(amount(text)?)),
         RField::CostPerUse => set("costPerUse", json!(amount(text)?)),
+        RField::BaseCalendar => {
+            let name = text.trim().to_lowercase();
+            let found = p.calendar_names().find(|(_, n)| n.to_lowercase() == name);
+            let (calendar, _) = found.ok_or_else(|| tl!("There is no base calendar called that.").to_owned())?;
+            Ok(("resource.setBaseCalendar", json!({"id": id.0, "calendar": calendar.0})))
+        }
         RField::AccrueAt => set("accrueAt", json!(AccrueAt::from_name(text).map_err(|e| e.to_string())?.name())),
     }
 }
@@ -489,6 +501,8 @@ mod tests {
         assert_eq!(cell_text(r, RField::MaxUnits, &s.project).as_deref(), Some("37.5%"));
         assert_eq!(cell_text(r, RField::StandardRate, &s.project).as_deref(), Some("£1,250.50/hr"));
         assert_eq!(cell_text(r, RField::Material, &s.project), None, "a work resource has no material label");
+        assert_eq!(cell_text(r, RField::BaseCalendar, &s.project).as_deref(), Some("Standard"));
+        assert!(typed(r.id, RField::BaseCalendar, "Moon hours", &s.project).is_err());
         for (field, text) in [(RField::MaxUnits, "lots"), (RField::StandardRate, "-5"), (RField::Type, "Person"), (RField::AccrueAt, "")] {
             assert!(typed(id, field, text, &s.project).is_err(), "{text}");
         }

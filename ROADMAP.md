@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-21 · **Change list:** minor (M6: .mpp files open; writing them is experimental) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-22 · **Change list:** minor (M7: several base calendars, task calendars, work weeks, named and recurring exceptions) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -63,9 +63,9 @@ Imports open as a new project, dates recomputed by ProjectCraft's scheduler, wit
 - [x] Acceptance (#105): parity fixtures in `crates/interchange/tests/fixtures/parity/`, each with the Start and Finish dates Microsoft Project works out written in it and a `.expected` list of the "Dates differ" lines accepted as gaps below (any other difference fails the test, and so does a listed one that stops happening); a fixture made in Microsoft Project, ProjectLibre or GanttProject with invented tasks is added by dropping it and its `.expected` in the folder, with an `ATTRIBUTION.md` row. Three hand-written from Microsoft's published schema and scheduling rules: summaries, all four link types with lags and a lead, every constraint type, a deadline, holidays and a working Saturday morning (dates all match); resources on their own calendars, assignments, each task type and costs (dates all match); and each conversion below that moves dates (five accepted differences; As Late As Possible, the sixth, matches since #122). Every import fixture also round-trips through export. `cargo xtask perf` gates importing a 2,000-task Microsoft Project XML file under 1 s (about 20 ms)
 
 Import gaps, until later work closes them (each is a line in the import report):
-- Converted, and the task's dates can differ from the file's: elapsed durations, lags and leveling delays become the same number of working units (`3ed` is `3d`, an elapsed month `1emo` is 30 elapsed days and becomes `1mo`); a task calendar is dropped and the task scheduled on the project calendar; a constraint is held to the day, its time of day left (a start constraint starts at the day's first working minute, a finish constraint ends at its last; reported when that moves the task); a project scheduled from its finish date is scheduled from its start; contours other than flat become flat (a contoured assignment may finish sooner); manually scheduled tasks become auto-scheduled; a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's; a resource calendar based on another base calendar keeps that calendar's week but not its exceptions; work weeks (a different week for part of the year) are not yet imported, the default week is used all year
+- Converted, and the task's dates can differ from the file's: elapsed durations, lags and leveling delays become the same number of working units (`3ed` is `3d`, an elapsed month `1emo` is 30 elapsed days and becomes `1mo`); a constraint is held to the day, its time of day left (a start constraint starts at the day's first working minute, a finish constraint ends at its last; reported when that moves the task); a project scheduled from its finish date is scheduled from its start; contours other than flat become flat (a contoured assignment may finish sooner); manually scheduled tasks become auto-scheduled; a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's
 - Converted, dates unaffected: percent lags become working time from the predecessor's duration; a variable-rate material becomes a fixed quantity; an assignment on rate table B–E is costed at table A; budget resources become ordinary resources; inserted projects come in as ordinary tasks; a deadline is held to the day
-- Dropped: base calendars other than the project's and resources', rate tables B–E, rates and availability that change over time, overtime work, assignment delays, fixed-cost accrual at the start or end, the estimated-duration mark (`?`), timephased data
+- Dropped: rate tables B–E, rates and availability that change over time, overtime work, assignment delays, fixed-cost accrual at the start or end, the estimated-duration mark (`?`), timephased data
 - Dropped since tracking (M3): interim plans, timephased actuals and baselines, Physical % Complete, actual overtime; actual work and cost are worked out by ProjectCraft and compared (a Converted line where the file's differ); a summary's progress comes from its subtasks; a baseline's saved date and a Milestone mark, which MSPDI has no field for, travel in a custom field of ProjectCraft's own (Text30, aliased ProjectCraft), so ProjectCraft round trips keep them
 - Dropped for now: notes, hyperlinks, custom fields, outline codes, resource contact details, task splits, recurring tasks (their occurrences come in as ordinary tasks)
 - Read by the published schema, not yet checked against a file saved by Microsoft Project (a file the owner makes in Project with invented tasks settles each): a percent lag's `LinkLag` read as tenths of a percent; `LevelingDelay` read as tenths of a minute, like `LinkLag` (Microsoft's element page shows `3` with the days format for three days); rates read per hour of work (per unit for a material) and every amount as a plain decimal of the currency; an `xs:duration` day (`P1D`) read as 24 hours (Project writes hours, `PT24H0M0S`); the Duration Project writes for a task whose assignments are on different calendars
@@ -95,6 +95,15 @@ Moving a plan between ProjectCraft and Microsoft Project never loses anything si
 
 ## M6 — Open Microsoft Project files (.mpp) (in progress)
 Open a plan saved in Microsoft Project's own file format (Project 2007 and later) as a new project, with the same import report as Microsoft Project XML; and write one, once Microsoft Project is known to open what ProjectCraft writes. Microsoft Project XML stays the safe way back to Project
+
+## M7 — Calendars (built 2026-12-22, awaiting the owner's review)
+Every calendar a Microsoft Project plan can have, kept as it was made
+- [x] Several base calendars (Standard, 24 Hours, Night Shift or a copy to start from): new, rename, delete, and any of them as the project calendar; each work resource's own calendar is based on one of them
+- [x] Task calendars: a task is worked in the time its calendar and its resources' share, or on its calendar alone
+- [x] Exceptions with a name that repeat daily, weekly, monthly or yearly, and work weeks for part of the year; they stay as made and can be changed
+- [x] Microsoft Project XML and `.mpp` files keep all of them both ways
+- [x] Change Working Time: a month view that says which rule makes each day, Exceptions and Work Weeks tabs; Task Information's Calendar; the Resource Sheet's Base Calendar
+- Not yet checked against Microsoft Project itself: which of two exceptions on one day wins (the later one here)
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -184,6 +193,7 @@ Open a plan saved in Microsoft Project's own file format (Project 2007 and later
 | 2026-12-21 | M6: Microsoft Project files (`.mpp`) open as a new project, from File › Open, `file.import` (`mpp`) and the CLI's `--import`: tasks, outline, links, calendars, resources, assignments, progress and baselines, with the same import report as Microsoft Project XML. Seven Project 2010-format plans import as exactly the project Project's own XML of them gives (resource calendars Project had left empty follow the project calendar). Project 2007 files import with their core fields: the actual start of a task started at 0% and some actual costs aren't read. An assignment's delay isn't read or reported. Files from Project 2003 and earlier are refused, with what to do instead |
 | 2026-12-21 | Fix: costs in Microsoft Project XML are in hundredths of the currency, as files Project wrote show. ProjectCraft read fixed costs, costs per use, cost resources' amounts and baseline costs 100 times too high from Project's files, and wrote costs 100 times too low for Project. Rates were right. XML exported by an earlier build has the old amounts: export it again |
 | 2026-12-21 | M6: a project can be written as a Microsoft Project file (`file.export` with `mpp`, and the CLI): experimental, checked by reading it back with ProjectCraft's own reader and not yet opened in Microsoft Project, so File › Export doesn't offer it. Dates outside 1984 to 2149 are refused, as the format can't hold them; assignment baselines are left out, with a report line |
+| 2026-12-22 | M7: calendars: several base calendars (`calendar.add`, `calendar.rename`, `calendar.delete`, `calendar.setProject`), a base for each resource's own calendar (`resource.setBaseCalendar`), task calendars (`task.setCalendar`), named and recurring exceptions and work weeks (`calendar.addException`, `calendar.setWorkWeeks`), in the scheduler, file format 4, Microsoft Project XML and `.mpp` both ways, and the Change Working Time dialog, Task Information and the Resource Sheet. A 200-task plan staffed with 30 resources on ten calendars reschedules in about 6 ms (gate 20 ms) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -250,3 +260,4 @@ Open a plan saved in Microsoft Project's own file format (Project 2007 and later
 | 2026-12-21 | minor | M6: `.mpp` files open; Project 2007 files included |
 | 2026-12-21 | minor | Microsoft Project XML costs read and written in hundredths |
 | 2026-12-21 | minor | M6: experimental `.mpp` export |
+| 2026-12-22 | minor | M7: calendars built |

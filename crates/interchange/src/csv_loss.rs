@@ -119,6 +119,10 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
         };
         lines.push(line("Baselines", &rows_named(&p.tasks, &rows), why));
     }
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.calendar.is_some()).map(|(r, _)| r).collect();
+    if !rows.is_empty() {
+        lines.push(line("Task calendar", &rows_named(&p.tasks, &rows), "a CSV has no calendars; the tasks import on the project's"));
+    }
     if p.assignments.iter().any(|a| !a.baselines.is_empty()) {
         lines.push(line("Assignment baselines", "Project", "a CSV has a row a task, none for assignments"));
     }
@@ -142,13 +146,14 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
             ));
         }
     }
-    let project: [(&str, bool, &str); 5] = [
+    let project: [(&str, bool, &str); 6] = [
         (
             "Project start",
             !p.tasks.is_empty() && back.is_none_or(|b| b.start != p.start),
             "a CSV has no project start; the import takes the earliest Start written",
         ),
         ("Calendar", p.calendar != Calendar::default(), "a CSV has no calendar; the import uses the standard one"),
+        ("Base calendars", !p.calendars.is_empty(), "a CSV has no calendars"),
         ("Options", p.options != Options::default(), "a CSV has no project options (hours per day, defaults)"),
         ("Status date", p.status_date.is_some(), "a CSV has no project fields"),
         (

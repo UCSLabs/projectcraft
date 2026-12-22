@@ -4,7 +4,7 @@
 //! refused one changes nothing.
 
 use egui::RichText;
-use projectcraft_engine::model::{Columns, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
+use projectcraft_engine::model::{CalendarId, Columns, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
 use projectcraft_engine::time::Date;
 use serde_json::json;
 
@@ -175,6 +175,8 @@ pub(crate) struct InfoForm {
     pub task: TaskId,
     pub advanced: bool,
     pub general: Vec<(Field, Option<String>)>,
+    /// The task calendar, if any, and whether it is used alone, without the resources' own.
+    pub calendar: (Option<CalendarId>, bool),
 }
 
 /// General's editable fields, in order; each runs its command as the sheet's cell does.
@@ -217,7 +219,8 @@ impl App {
                 self.commit(id, field, text);
             }
             let general = GENERAL.iter().map(|(f, _)| (*f, self.cell_text(task, *f))).collect();
-            self.info = Some(InfoForm { task, advanced: false, general });
+            let calendar = self.session.project.task(task).map_or((None, false), |t| (t.calendar, t.ignore_resource_calendar));
+            self.info = Some(InfoForm { task, advanced: false, general, calendar });
             self.status.clear();
         }
     }
@@ -226,7 +229,7 @@ impl App {
     /// (each changed field its own command and undo step, as typing it in the sheet; the first
     /// refused keeps the dialog open and says why), start and finish shown, never typed (dates
     /// come from the scheduler). Advanced: the Milestone mark, each choice runs
-    /// `task.setMilestone` at once; a summary can't be marked.
+    /// `task.setMilestone` at once; a summary can't be marked. The task calendar is set on OK.
     pub(crate) fn task_information(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.info.take() else { return };
         let Ok(task) = self.session.project.task(form.task) else { return };
@@ -271,6 +274,26 @@ impl App {
                 if summary {
                     ui.label(RichText::new(tl!("A summary task is never a milestone")).color(t.text_dim));
                 }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let label = ui.label(tl!("Calendar"));
+                    let names: Vec<(CalendarId, &str)> = self.session.project.calendar_names().collect();
+                    let shown = form.calendar.0.and_then(|c| names.iter().find(|(id, _)| *id == c)).map_or(tl!("None"), |(_, n)| *n);
+                    egui::ComboBox::from_id_salt("task_calendar")
+                        .selected_text(shown)
+                        .width(200.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut form.calendar.0, None, tl!("None"));
+                            for (id, name) in names {
+                                ui.selectable_value(&mut form.calendar.0, Some(id), name);
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                });
+                ui.add_enabled_ui(form.calendar.0.is_some(), |ui| {
+                    ui.checkbox(&mut form.calendar.1, tl!("Scheduling ignores resource calendars"));
+                });
             } else {
                 egui::Grid::new("task_information_general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     for ((_, label), (_, text)) in GENERAL.iter().zip(form.general.iter_mut()) {
@@ -316,6 +339,18 @@ impl App {
                     if !self.status.is_empty() {
                         break;
                     }
+                }
+            }
+            let (calendar, ignore) = (form.calendar.0, form.calendar.0.is_some() && form.calendar.1);
+            let set = self.session.project.task(form.task).map(|t| (t.calendar, t.ignore_resource_calendar));
+            if self.status.is_empty() && set.is_ok_and(|now| now != (calendar, ignore)) {
+                let mut params = json!({"id": form.task.0, "ignoreResourceCalendars": ignore});
+                if let Some(c) = calendar {
+                    params["calendar"] = json!(c.0);
+                }
+                if self.run("task.setCalendar", params) {
+                    self.status = crate::common_time_notice(&self.session.project).unwrap_or_default();
+                    return;
                 }
             }
             if self.status.is_empty() {

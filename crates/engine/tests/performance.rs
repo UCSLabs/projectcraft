@@ -184,6 +184,50 @@ fn staffed(n: usize, seed: u64) -> Project {
     p
 }
 
+/// `staffed` on ten base calendars, each with a work week and three recurring exceptions: every
+/// third person is based on one, and every fourth task has one as its calendar.
+fn on_ten_calendars(n: usize, seed: u64) -> Project {
+    let mut s = Session::new(staffed(n, seed));
+    for k in 0..10u32 {
+        s.run("calendar.add", &json!({"name": format!("Calendar {k}")})).unwrap();
+        let id = s.project.calendars.last().unwrap().id.0;
+        for (name, recurrence) in [
+            ("Stocktake", json!({"type": "monthly", "every": 1, "nth": "last", "item": "Fri"})),
+            ("Safety day", json!({"type": "yearly", "month": 6, "day": 1 + k})),
+            ("Deliveries", json!({"type": "weekly", "every": 4, "days": ["Tue"]})),
+        ] {
+            let params = json!({"calendar": id, "name": name, "date": "2026-01-01", "finish": "2030-12-31", "recurrence": recurrence});
+            s.run("calendar.addException", &params).unwrap();
+        }
+        let summer =
+            json!([{"name": "Summer", "start": "2026-06-01", "finish": "2026-08-31", "days": {"Mon": ["7:00-15:00"], "Fri": ["7:00-12:00"]}}]);
+        s.run("calendar.setWorkWeeks", &json!({"calendar": id, "weeks": summer})).unwrap();
+    }
+    let mut p = s.project;
+    let ids: Vec<_> = p.calendars.iter().map(|c| c.id).collect();
+    let people: Vec<_> = p.resources.iter().map(|r| r.id).step_by(3).collect();
+    people.into_iter().zip(ids.iter().cycle()).for_each(|(r, c)| p.set_resource_base(r, *c).unwrap());
+    let tasks: Vec<_> = p.tasks.iter().filter(|t| t.outline_level == 4).map(|t| t.id).step_by(4).collect();
+    tasks.into_iter().zip(ids.iter().cycle()).for_each(|(t, c)| p.set_task_calendar(t, Some(*c), false).unwrap());
+    p
+}
+
+/// The most a reschedule of the staffed 200-task plan on ten base calendars may take, in release:
+/// about 6 ms on a developer machine (105 combinations of resource and task calendar).
+const CALENDARS_GATE: Duration = Duration::from_millis(20);
+
+/// The speed gate for calendars.
+#[test]
+#[ignore = "timed in release by cargo xtask perf"]
+fn reschedule_on_ten_calendars_under_20_ms() {
+    let mut s = Session::new(on_ten_calendars(200, 19));
+    let t = median_reschedule(&mut s, RUNS);
+    println!("perf (median of {RUNS}): reschedule the staffed 200-task plan on ten base calendars {t:.2?} (gate: under {CALENDARS_GATE:?})");
+    if !cfg!(debug_assertions) {
+        assert!(t < CALENDARS_GATE, "the ten-calendar reschedule took {t:.2?}, over the {CALENDARS_GATE:?} gate");
+    }
+}
+
 /// One phase's rows: (outline level, name).
 fn phase_rows(phase: usize) -> Vec<(u32, String)> {
     let mut rows = vec![(1, format!("Phase {phase}"))];

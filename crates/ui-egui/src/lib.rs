@@ -10,11 +10,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
-use projectcraft_engine::model::{
-    Column, Columns, MAX_WORKING_TIMES, Moment, Outline, Project, ResourceId, ResourceType, Schedule, SheetText, TaskId, TaskType, WorkingTime,
-    check_working_times, clock, parse_clock,
-};
-use projectcraft_engine::{Session, WEEKDAYS, time::Date};
+use projectcraft_engine::model::{Column, Columns, Moment, Outline, Project, Schedule, SheetText, TaskId, TaskType};
+use projectcraft_engine::{Session, time::Date};
 use serde_json::{Value, json};
 
 /// An English UI string in the current interface language ([`i18n::t`]).
@@ -41,6 +38,7 @@ mod resource_sheet;
 mod resource_usage;
 mod selection;
 mod tracking;
+mod working_time;
 pub use recovery::{AUTOSAVE_EVERY, RECOVERY_EVERY, UNTITLED_RECOVERY, recovery_path};
 use selection::Selection;
 
@@ -249,58 +247,34 @@ impl View {
     }
 }
 
-/// The Change Working Time dialog's own state: the calendar picked, the weekday's working times
-/// and the exception being typed. Everything else it shows is that calendar, and every change it
-/// makes is a `calendar.*` command.
-#[derive(Default)]
-struct WorkingTimeForm {
-    /// The work resource whose calendar is shown; `None` for the project calendar.
-    resource: Option<ResourceId>,
-    date: String,
-    working: bool,
-    /// The exception's own hours; blank for the default.
-    from: String,
-    to: String,
-    /// The weekday whose working times are shown (0 is Monday), and its from/to rows as typed.
-    day: usize,
-    rows: Vec<(String, String)>,
-    /// The weekday (and calendar) `rows` were read from; `None` reads them again.
-    loaded: Option<(usize, Option<ResourceId>)>,
-}
-
-/// Weekday names for the working-times picker, Monday first.
-const DAY_NAMES: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-
-/// From/to rows as typed, blank rows skipped, as working times for a command (`8:00-12:00`); or
-/// why they can't be.
-fn typed_times(rows: &[(String, String)]) -> Result<Vec<String>, &'static str> {
-    let mut times = Vec::new();
-    for (from, to) in rows.iter().filter(|(f, t)| !(f.trim().is_empty() && t.trim().is_empty())) {
-        let (Ok(f), Ok(t)) = (parse_clock(from), parse_clock(to)) else {
-            return Err(tl!("Enter times as H:MM, such as 8:00 or 17:30."));
-        };
-        times.push(WorkingTime::new(f, t).map_err(|_| tl!("Each working time must end after it starts."))?);
-    }
-    check_working_times(&times).map_err(|_| tl!("Working times must be in order and must not overlap."))?;
-    Ok(times.iter().map(ToString::to_string).collect())
-}
-
-/// Working times as the dialog lists them: `9:00–13:00, 14:00–16:00`.
-fn times_text(times: &[WorkingTime]) -> String {
-    times.iter().map(|w| format!("{}–{}", clock(w.from), clock(w.to))).collect::<Vec<_>>().join(", ")
-}
-
 /// What to tell the owner about a project just opened: work resources whose calendar leaves them
 /// no working weekday (a file can hold that, the commands can't make it), which are scheduled on
-/// the project calendar instead.
+/// the project calendar instead, and tasks whose calendar shares no time with their resources'.
 fn calendar_notice(project: &projectcraft_engine::model::Project) -> Option<String> {
-    match project.resources_on_the_project_calendar().as_slice() {
+    let resources = match project.resources_on_the_project_calendar().as_slice() {
         [] => None,
         names => Some(i18n::fmt(
             tl!("{names}: no working weekday on their own calendar, so scheduled on the project calendar"),
             &[("names", &names.join(", "))],
         )),
+    };
+    let all: Vec<String> = resources.into_iter().chain(common_time_notice(project)).collect();
+    (!all.is_empty()).then(|| all.join(". "))
+}
+
+/// The tasks whose calendar and resources share no working weekday, at most three by name.
+fn common_time_notice(project: &projectcraft_engine::model::Project) -> Option<String> {
+    let tasks = project.tasks_without_common_time();
+    let mut names = tasks.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    if tasks.len() > 3 {
+        names.push('…');
     }
+    (!tasks.is_empty()).then(|| {
+        i18n::fmt(
+            tl!("{names}: the task calendar and its resources share no working time, so scheduled on the task calendar alone"),
+            &[("names", &names)],
+        )
+    })
 }
 
 pub struct App {
@@ -339,7 +313,7 @@ pub struct App {
     /// Autosave and the recovery copy; `None` keeps nothing (the sample, screenshots).
     keeper: Option<recovery::Keeper>,
     /// The Change Working Time dialog, while it is open.
-    working_time: Option<WorkingTimeForm>,
+    working_time: Option<working_time::WorkingTimeForm>,
     /// The Project Options dialog, while it is open.
     options: Option<options::OptionsForm>,
     /// The built-in file browser, while it is open (when the system dialog can't be shown).
@@ -476,12 +450,6 @@ impl App {
     /// The day width of the view showing.
     fn timescale_w(&self) -> f32 {
         if self.view == View::ResourceUsage { self.usage_day_w } else { self.day_w }
-    }
-
-    /// Opens the Change Working Time dialog on the project calendar.
-    pub fn open_change_working_time(&mut self) {
-        self.working_time = Some(WorkingTimeForm::default());
-        self.status.clear();
     }
 
     /// Each frame before [`App::ui`], and also while the window is minimized or hidden, when `ui`
@@ -1054,239 +1022,6 @@ impl App {
         }
     }
 
-    /// Change Working Time: tick the working weekdays, set each weekday's working times, add and
-    /// remove exceptions (a working one with its own times). Every change is a command, so each is
-    /// one undo step and a refused one (no working weekday, overlapping times) changes nothing.
-    fn change_working_time(&mut self, ctx: &egui::Context) {
-        let Some(mut form) = self.working_time.take() else { return };
-        let project = &self.session.project;
-        // A resource deleted or made a material since (by undo, say): back to the project calendar.
-        if form.resource.is_some_and(|r| project.resource(r).map_or(true, |r| r.kind != ResourceType::Work)) {
-            form.resource = None;
-        }
-        // Borrowed, never copied: the project calendar, and the resource's own days if one is shown.
-        let base = &project.calendar;
-        let picked = form.resource.and_then(|r| project.resource(r).ok());
-        let own = picked.map(|r| &r.calendar);
-        // Each weekday's times as set: a resource's own, or the project calendar's.
-        let set_times = |i: usize| match own {
-            Some(c) => c.weekday_times(base, i),
-            None => base.weekday_times(i),
-        };
-        let set_working: [bool; 7] = std::array::from_fn(|i| !set_times(i).is_empty());
-        if form.loaded != Some((form.day, form.resource)) {
-            form.rows = set_times(form.day).iter().map(|w| (clock(w.from), clock(w.to))).collect();
-            form.loaded = Some((form.day, form.resource));
-        }
-        // Each command names the calendar it changes: the one shown as this frame began.
-        let shown_resource = form.resource;
-        let on = |mut params: Value| {
-            if let (Some(r), Some(m)) = (shown_resource, params.as_object_mut()) {
-                m.insert("resource".into(), json!(r.0));
-            }
-            params
-        };
-        let error = self.status.clone();
-        let t = Tokens::get(ctx);
-        let mut commands: Vec<(&'static str, Value)> = Vec::new();
-        let mut invalid: Option<&'static str> = None;
-        let (mut add, mut close) = (false, false);
-        let modal = egui::Modal::new(egui::Id::unique("change_working_time")).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.heading(tl!("Change Working Time"));
-            ui.horizontal(|ui| {
-                let label = ui.label(tl!("For calendar"));
-                let shown = picked.map_or_else(|| tl!("Project calendar").to_owned(), |r| r.name.clone());
-                egui::ComboBox::from_id_salt("working_time_calendar")
-                    .selected_text(shown)
-                    .width(220.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut form.resource, None, tl!("Project calendar"));
-                        // Listed only while open, and only the rows in view drawn: a plan may
-                        // have thousands of people.
-                        let people: Vec<(ResourceId, &str)> =
-                            project.resources.iter().filter(|r| r.kind == ResourceType::Work).map(|r| (r.id, r.name.as_str())).collect();
-                        let row_h = ui.spacing().interact_size.y;
-                        egui::ScrollArea::vertical().max_height(row_h * 12.0).show_rows(ui, row_h, people.len(), |ui, range| {
-                            for (id, name) in people.get(range).into_iter().flatten() {
-                                ui.selectable_value(&mut form.resource, Some(*id), *name);
-                            }
-                        });
-                    })
-                    .response
-                    .labelled_by(label.id);
-            });
-            if form.resource.is_some() {
-                ui.label(RichText::new(tl!("Based on the project calendar: only what differs is its own.")).color(t.text_dim));
-            }
-            ui.add_space(10.0);
-
-            ui.label(RichText::new(tl!("Working days")).strong());
-            let mut working = set_working;
-            ui.horizontal(|ui| {
-                for (w, name) in working.iter_mut().zip(WEEKDAYS) {
-                    ui.checkbox(w, tl!(name));
-                }
-            });
-            if working != set_working {
-                let weekdays: Vec<&str> = WEEKDAYS.iter().zip(working).filter(|(_, w)| *w).map(|(n, _)| *n).collect();
-                commands.push(("calendar.setWorking", on(json!({ "weekdays": weekdays }))));
-            }
-            ui.add_space(10.0);
-
-            ui.horizontal(|ui| {
-                let label = ui.label(RichText::new(tl!("Working times for")).strong());
-                let shown = DAY_NAMES.get(form.day).copied().unwrap_or("");
-                egui::ComboBox::from_id_salt("working_times_day")
-                    .selected_text(tl!(shown))
-                    .show_ui(ui, |ui| {
-                        for (i, name) in DAY_NAMES.iter().enumerate() {
-                            ui.selectable_value(&mut form.day, i, tl!(name));
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-                if let Some(c) = &own {
-                    let mine = c.week.get(form.day).is_some_and(Option::is_some);
-                    ui.label(RichText::new(if mine { tl!("its own") } else { tl!("as the project calendar") }).color(t.text_dim));
-                }
-            });
-            if form.rows.is_empty() {
-                ui.label(RichText::new(tl!("Non-working: add working times to work this day.")).color(t.text_dim));
-            }
-            let mut remove = None;
-            for (i, (from, to)) in form.rows.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(tl!("From"));
-                    ui.add(egui::TextEdit::singleline(from).hint_text("8:00").desired_width(56.0));
-                    ui.label(tl!("To"));
-                    ui.add(egui::TextEdit::singleline(to).hint_text("12:00").desired_width(56.0));
-                    if ui.small_button(tl!("Delete")).on_hover_text(tl!("Delete these working times")).clicked() {
-                        remove = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                form.rows.remove(i);
-            }
-            ui.horizontal(|ui| {
-                if ui.add_enabled(form.rows.len() < MAX_WORKING_TIMES, egui::Button::new(tl!("Add Times"))).clicked() {
-                    form.rows.push((String::new(), String::new()));
-                }
-                if ui.button(tl!("Apply")).clicked() {
-                    match typed_times(&form.rows) {
-                        Ok(times) => {
-                            let weekday = WEEKDAYS.get(form.day).copied().unwrap_or("Mon");
-                            commands.push(("calendar.setWorkingTimes", on(json!({"weekday": weekday, "times": times}))));
-                        }
-                        Err(why) => invalid = Some(why),
-                    }
-                }
-                let mine = own.as_ref().is_some_and(|c| c.week.get(form.day).is_some_and(Option::is_some));
-                if mine && ui.button(tl!("Use Project Times")).on_hover_text(tl!("This weekday follows the project calendar again")).clicked() {
-                    let weekday = WEEKDAYS.get(form.day).copied().unwrap_or("Mon");
-                    commands.push(("calendar.setWorkingTimes", on(json!({"weekday": weekday, "fromProject": true}))));
-                }
-            });
-            ui.add_space(10.0);
-
-            ui.label(RichText::new(tl!("Exceptions")).strong());
-            // A resource lists its own; the project calendar's apply to it too. Only the rows in
-            // view are drawn.
-            if own.is_some() {
-                ui.label(RichText::new(tl!("The project calendar's exceptions apply too, except on a day with one of its own.")).color(t.text_dim));
-            }
-            let count = own.map_or(base.exceptions.len(), |c| c.exceptions.len());
-            if count == 0 {
-                ui.label(RichText::new(tl!("None: every day follows its weekday.")).color(t.text_dim));
-            } else {
-                let row_h = ui.spacing().interact_size.y;
-                egui::ScrollArea::vertical().max_height(180.0).show_rows(ui, row_h, count, |ui, range| {
-                    // Each row: its date and its working times.
-                    let rows: Vec<(Date, Vec<WorkingTime>)> = match own {
-                        Some(c) => c.exceptions.iter().skip(range.start).take(range.len()).map(|(d, set)| (*d, set.clone())).collect(),
-                        None => base.exceptions.keys().skip(range.start).take(range.len()).map(|d| (*d, base.times_on(*d).to_vec())).collect(),
-                    };
-                    egui::Grid::new("exceptions").striped(true).num_columns(5).spacing([16.0, 4.0]).show(ui, |ui| {
-                        for (date, set) in &rows {
-                            ui.label(date.to_string());
-                            let weekday = WEEKDAYS.get(usize::from(date.weekday())).copied().unwrap_or("");
-                            ui.label(RichText::new(tl!(weekday)).color(t.text_dim));
-                            ui.label(if set.is_empty() { tl!("Non-working") } else { tl!("Working") });
-                            ui.label(RichText::new(times_text(set)).color(t.text_dim));
-                            if ui.small_button(tl!("Remove")).clicked() {
-                                commands.push(("calendar.removeException", on(json!({"date": date.to_string()}))));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                });
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let label = ui.label(tl!("Date"));
-                let r = ui.add(egui::TextEdit::singleline(&mut form.date).hint_text(tl!("YYYY-MM-DD")).desired_width(96.0)).labelled_by(label.id);
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                ui.radio_value(&mut form.working, false, tl!("Non-working"));
-                ui.radio_value(&mut form.working, true, tl!("Working"));
-                let typed = !form.date.trim().is_empty();
-                if (ui.add_enabled(typed, egui::Button::new(tl!("Add Exception"))).clicked() || enter) && typed {
-                    let mut params = json!({"date": form.date.trim(), "working": form.working});
-                    let row = [(form.from.clone(), form.to.clone())];
-                    match typed_times(if form.working { &row[..] } else { &[] }) {
-                        Ok(times) if !times.is_empty() => params["times"] = json!(times),
-                        Ok(_) => {}
-                        Err(why) => invalid = Some(why),
-                    }
-                    if invalid.is_none() {
-                        commands.push(("calendar.addException", on(params)));
-                        add = true;
-                    }
-                }
-            });
-            if form.working {
-                ui.horizontal(|ui| {
-                    ui.label(tl!("Exception hours"));
-                    ui.label(tl!("From"));
-                    ui.add(egui::TextEdit::singleline(&mut form.from).hint_text("9:00").desired_width(56.0));
-                    ui.label(tl!("To"));
-                    ui.add(egui::TextEdit::singleline(&mut form.to).hint_text("13:00").desired_width(56.0));
-                    ui.label(RichText::new(tl!("Blank: the default hours")).color(t.text_dim));
-                });
-            }
-
-            if !error.is_empty() {
-                ui.add_space(6.0);
-                ui.label(error.as_str());
-            }
-            ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(tl!("Close")).clicked() {
-                    close = true;
-                }
-            });
-        });
-        let mut ran = true;
-        let changed = !commands.is_empty();
-        for (id, params) in commands {
-            ran &= self.run(id, params);
-        }
-        if let Some(why) = invalid {
-            self.status = why.to_owned();
-        } else if changed && ran {
-            // Show the calendar as it now is.
-            form.loaded = None;
-            if add {
-                form.date.clear();
-                form.from.clear();
-                form.to.clear();
-            }
-        }
-        if !(close || modal.should_close()) {
-            self.working_time = Some(form);
-        }
-    }
-
     fn sheet(&mut self, ui: &mut egui::Ui) {
         let scale = timescale::Scale::for_project(self.session.project.start, self.day_w);
         let finish = self.session.schedule.as_ref().map_or(self.session.project.start, |s| s.finish);
@@ -1691,6 +1426,7 @@ mod tests {
             ("options.rs", include_str!("options.rs")),
             ("assign.rs", include_str!("assign.rs")),
             ("tracking.rs", include_str!("tracking.rs")),
+            ("working_time.rs", include_str!("working_time.rs")),
         ] {
             let code = src.split("#[cfg(test)]").next().unwrap_or(src);
             for needle in ["Color32", "from_rgb", "from_gray", "from_black_alpha", "from_white_alpha"] {
@@ -1709,10 +1445,12 @@ mod tests {
         app.open_change_working_time();
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
         h.run_steps(3);
-        h.get_by_label("Sat").click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Sat").click();
         h.run_steps(3);
         assert_eq!(h.state().session.project.calendar.working, [true, true, true, true, true, true, false]);
 
+        h.get_by_label("Exceptions").click();
+        h.run_steps(2);
         h.get_by_label("Date").focus();
         h.run_steps(1);
         h.get_by_label("Date").type_text("2026-11-04");
@@ -1728,7 +1466,9 @@ mod tests {
         h.state_mut().session.run("calendar.setWorking", &json!({"weekdays": ["Mon"]})).unwrap();
         h.run_steps(2);
         let before = h.state().session.project.clone();
-        h.get_by_label("Mon").click();
+        h.get_by_label("Working Week").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Mon").click();
         h.run_steps(3);
         assert_eq!(h.state().session.project, before);
         assert!(h.state().status.contains("at least one working weekday"), "{}", h.state().status);
@@ -1743,7 +1483,7 @@ mod tests {
     #[test]
     fn change_working_time_picks_a_resource_calendar() {
         use egui_kittest::kittest::Queryable;
-        use projectcraft_engine::model::ResourceId;
+        use projectcraft_engine::model::{CalendarOf, ResourceId};
         let priya = ResourceId(1);
         let mut app = App::new(projectcraft_engine::sample(), None);
         app.open_change_working_time();
@@ -1756,23 +1496,25 @@ mod tests {
         // The sheet behind shows her name too; the list is drawn last, on top.
         h.query_all_by_label("Priya Shah").last().unwrap().click();
         h.run_steps(3);
-        assert_eq!(h.state().working_time.as_ref().unwrap().resource, Some(priya));
-        assert!(h.query_by_label("Based on the project calendar: only what differs is its own.").is_some());
+        assert_eq!(h.state().working_time.as_ref().unwrap().shown, Some(CalendarOf::Resource(priya)));
+        assert!(h.query_by_label("Only what differs from it is the resource's own.").is_some());
         // Fridays off for Priya alone.
-        h.get_by_label("Fri").click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Fri").click();
         h.run_steps(3);
         assert_eq!(h.state().session.project.resource_calendar(priya).unwrap().working, [true, true, true, true, false, false, false]);
         assert_eq!(h.state().session.project.calendar, project_calendar);
         // Saturdays too, though the project doesn't work them: worked, with no note saying otherwise.
-        h.get_by_label("Sat").click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Sat").click();
         h.run_steps(3);
         assert_eq!(h.state().session.project.resource_calendar(priya).unwrap().working, [true, true, true, true, false, true, false]);
         assert!(h.query_by_label("Not worked: the project calendar doesn't work then").is_none());
-        h.get_by_label("Sat").click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Sat").click();
         h.run_steps(3);
         // Leave on Tuesday 3 November: Agree the brief (Priya, 2 days from Monday) finishes Wednesday.
         let finish = |h: &Harness<'static, App>| h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(1)].finish;
         assert_eq!(finish(&h), Date::from_ymd(2026, 11, 3).unwrap());
+        h.get_by_label("Exceptions").click();
+        h.run_steps(2);
         h.get_by_label("Date").focus();
         h.run_steps(1);
         h.get_by_label("Date").type_text("2026-11-03");
@@ -1782,22 +1524,92 @@ mod tests {
         assert_eq!(finish(&h), Date::from_ymd(2026, 11, 4).unwrap());
         assert!(h.state().session.project.calendar.exceptions.is_empty(), "the project calendar has none");
         // Friday back to the project's times, and the leave removed.
+        h.get_by_label("Working Week").click();
+        h.run_steps(2);
         h.state_mut().working_time.as_mut().unwrap().day = 4;
         h.run_steps(3);
-        h.get_by_label("Use Project Times").click();
+        h.get_by_label("Use Base Times").click();
         h.run_steps(3);
+        h.get_by_label("Exceptions").click();
+        h.run_steps(2);
         h.get_by_label("Remove").click();
         h.run_steps(3);
         assert!(h.state().session.project.resource(priya).unwrap().calendar.is_empty());
         assert_eq!(finish(&h), Date::from_ymd(2026, 11, 3).unwrap());
         // Undo, step by step, back to where it started; back on the project calendar, no Use
-        // Project Times.
+        // Base Times.
         while h.state().session.can_undo() {
             h.state_mut().session.run("edit.undo", &json!({})).unwrap();
         }
-        h.state_mut().working_time.as_mut().unwrap().resource = None;
+        h.state_mut().working_time.as_mut().unwrap().shown = None;
         h.run_steps(3);
-        assert!(h.query_by_label("Use Project Times").is_none());
+        assert!(h.query_by_label("Use Base Times").is_none());
+    }
+
+    /// New Calendar shows the calendar it made; an exception and a work week typed there are its
+    /// own; Task Information puts a task on it, and it can't be deleted while used.
+    #[test]
+    fn a_new_calendar_takes_exceptions_and_work_weeks_and_a_task() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        use projectcraft_engine::model::CalendarId;
+        let mut app = App::new(projectcraft_engine::sample(), None);
+        app.open_change_working_time();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(3);
+        let click = |h: &mut Harness<'static, App>, label: &str| {
+            h.query_all_by_label(label).last().unwrap().click();
+            h.run_steps(3);
+        };
+        let typed = |h: &mut Harness<'static, App>, label: &str, text: &str| {
+            let field =
+                |h: &Harness<'static, App>| h.query_all_by_label(label).position(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput);
+            let at = field(h).unwrap();
+            h.query_all_by_label(label).nth(at).unwrap().focus();
+            h.run_steps(1);
+            h.query_all_by_label(label).nth(at).unwrap().type_text(text);
+            h.run_steps(2);
+        };
+        click(&mut h, "New Calendar…");
+        typed(&mut h, "Calendar name", "Site");
+        click(&mut h, "Create");
+        let site = h.state().session.project.calendars.first().map(|c| c.id).unwrap();
+        assert_eq!(h.state().working_time.as_ref().unwrap().shown, Some(projectcraft_engine::model::CalendarOf::Base(site)));
+        click(&mut h, "Exceptions");
+        typed(&mut h, "Name", "Road closed");
+        typed(&mut h, "Date", "2026-11-03");
+        typed(&mut h, "Finish", "2026-11-04");
+        click(&mut h, "Add Exception");
+        click(&mut h, "Work Weeks");
+        typed(&mut h, "Name", "Late start");
+        typed(&mut h, "Start", "2026-11-09");
+        typed(&mut h, "Finish", "2026-11-13");
+        click(&mut h, "Monday");
+        click(&mut h, "Non-working");
+        click(&mut h, "Add Work Week");
+        let rules = h.state().session.project.base_calendar(site).unwrap().rules().clone();
+        assert_eq!((rules.exceptions()[0].name.as_str(), rules.exceptions()[0].finish), ("Road closed", Date::from_ymd(2026, 11, 4).unwrap()));
+        assert_eq!(
+            (rules.work_weeks()[0].name.as_str(), rules.work_weeks()[0].week[0].as_deref()),
+            ("Late start", Some(&[][..])),
+            "{}",
+            h.state().status
+        );
+        click(&mut h, "2026-11-03: Exception day");
+        assert!(h.query_by_label("Based on: Exception \"Road closed\" on calendar \"Site\"").is_some());
+        click(&mut h, "Close");
+
+        h.state_mut().sel.select_only(TaskId(1));
+        h.state_mut().open_task_information();
+        h.run_steps(3);
+        click(&mut h, "Advanced");
+        click(&mut h, "Calendar");
+        click(&mut h, "Site");
+        click(&mut h, "OK");
+        let task = |h: &Harness<'static, App>| h.state().session.project.task(TaskId(1)).unwrap().clone();
+        assert_eq!((task(&h).calendar, task(&h).ignore_resource_calendar), (Some(CalendarId(site.0)), false));
+        // Two days from Monday 2 November, the 3rd and 4th closed.
+        assert_eq!(h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(1)].finish, Date::from_ymd(2026, 11, 5).unwrap());
+        assert!(h.state_mut().session.run("calendar.delete", &json!({"calendar": site.0})).is_err());
     }
 
     /// A file whose resource has no working weekday left (the commands refuse that) opens with
@@ -1852,13 +1664,17 @@ mod tests {
             assert!(!h.state().status.is_empty());
         }
         // A worked Saturday, 9:00–13:00.
+        h.get_by_label("Exceptions").click();
+        h.run_steps(2);
         h.get_by_label("Date").focus();
         h.run_steps(1);
         h.get_by_label("Date").type_text("2026-11-07");
-        h.get_by_label("Working").click();
+        h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Working").click();
         h.run_steps(2);
-        let form = h.state_mut().working_time.as_mut().unwrap();
-        (form.from, form.to) = ("9:00".into(), "13:00".into());
+        h.get_by_label("Hours").focus();
+        h.run_steps(1);
+        h.get_by_label("Hours").type_text("9:00-13:00");
+        h.run_steps(2);
         h.get_by_label("Add Exception").click();
         h.run_steps(3);
         let sat = Date::from_ymd(2026, 11, 7).unwrap();
@@ -1884,7 +1700,7 @@ mod tests {
         }
         assert_eq!(h.state().view, View::ResourceUsage);
         assert!(h.query_by_label("Network cabling").is_some(), "Tom Okafor's assignment is listed");
-        assert!(h.state().session.usage().unwrap().is_overallocated(ResourceId(1)));
+        assert!(h.state().session.usage().unwrap().is_overallocated(projectcraft_engine::model::ResourceId(1)));
         h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Minus);
         h.run_steps(2);
         assert_eq!(h.state().usage_day_w, timescale::zoom_out(resource_usage::day_w(timescale::Preset::Days)));

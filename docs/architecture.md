@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-21 · **Change:** minor (.mpp import)
+> **Status:** current · **Written:** 2026-12-22 · **Change:** minor (base and task calendars)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -39,6 +39,8 @@ Times are offsets in working minutes from the first working minute of the projec
 
 A task with a work resource on a calendar of its own (the project calendar with the resource's own weekdays and exceptions on top, worked as they are, inside or outside the project calendar's working time) is worked assignment by assignment: each from the task's start for its own duration on its resource's calendar. The task spans its earliest assignment start to its latest finish; its late start is worked back on the same calendars. Offsets count the plan's working time: the project calendar, or, when a resource on a task works outside it (a Saturday, a project holiday, hours before or after the project's day), the project calendar with that time added, so every minute anyone works has an offset. Then every other task is walked on the project calendar too, lags count project-calendar working time, and slack and summary durations are converted back to it; in most plans nothing of this is needed. Calendars are counted, not copied: the project calendar is indexed once per schedule (its weekly pattern and its exceptions' corrections added up in date order), and each resource adds only its own days, so working minutes between two dates cost a few binary searches. Other tasks, those without resources included, are on the project calendar.
 
+A project has several base calendars; one is the project calendar, and each resource's own is based on one of them. A calendar's named exceptions and work weeks are kept as rules, and the days they cover are worked out when they change, so the walk reads days only. On a day, a single day set by hand comes first, then the latest exception, then a work week, then the weekday. A task with a calendar of its own is worked in the time that calendar and each resource's share, or on it alone when resource calendars are ignored or nothing is shared. Before the walk, each such combination is turned into its differences from the project calendar, the same form a resource's own calendar has.
+
 ## Resource usage
 `model::usage` works out, from a project and its schedule, each work resource's work day by day and the days it is overallocated (work over Max Units × the day's working time on its calendar). Each assignment's work is spread over the working minutes it spans on its resource's calendar (the span the scheduler recorded, or the task's start for the assignment's duration), rounded so the days add up to its work; the walk is bounded in total days. `Session::usage` works it out once per change, on first use; the Resource Sheet, the task sheet's indicator and the Resource Usage view read it. Materials and cost resources are not in it.
 
@@ -63,3 +65,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-20 | minor | Export reports and `file.exportCheck` (M4b) |
 | 2026-12-21 | minor | Importing Microsoft Project files (`.mpp`) through `interchange::mpp` and `cfb` |
 | 2026-12-21 | minor | Microsoft Project files written (experimental) |
+| 2026-12-22 | minor | Several base calendars, task calendars, exceptions and work weeks as rules |

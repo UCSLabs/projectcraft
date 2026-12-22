@@ -24,8 +24,9 @@ pub(crate) const EXTENSION: &str = "projectcraft";
 /// The version this build writes and the newest it reads.
 pub const FORMAT_VERSION: u64 = 4;
 /// Most days the named exceptions and work weeks of all a file's calendars cover together, so a
-/// small hostile file can't fill memory.
-const MAX_RULE_DAYS: u64 = 2_000_000;
+/// small hostile file can't fill memory. An edit that would pass it is refused ([`Session::apply`]),
+/// so every plan saved opens again; an import stops well short of it.
+pub(crate) const MAX_RULE_DAYS: u64 = 5_000_000;
 /// Largest file read, so a hostile file can't exhaust memory. ponytail: about 1,000 bytes a task at `MAX_TASKS`.
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -106,6 +107,15 @@ fn check_rule_days(v: &Value) -> Result<(), CmdError> {
         return Err(CmdError::Io(format!("not a valid ProjectCraft project: its calendars' exceptions cover more than {MAX_RULE_DAYS} days")));
     }
     Ok(())
+}
+
+/// The days `p`'s named exceptions and work weeks cover, counted as [`check_rule_days`] does.
+pub(crate) fn rule_days(p: &Project) -> u64 {
+    let bases = std::iter::once(&p.calendar).chain(p.calendars.iter().map(|c| &c.calendar)).map(model::Calendar::rules);
+    bases
+        .chain(p.resources.iter().map(|r| r.calendar.rules()))
+        .flat_map(|r| r.exceptions().iter().map(|e| e.most_days()).chain(r.work_weeks().iter().map(|w| w.most_days())))
+        .fold(0, u64::saturating_add)
 }
 
 /// Brings a file of an older `version` up to [`FORMAT_VERSION`], one step at a time.
@@ -1110,5 +1120,34 @@ mod tests {
         v["resources"] = (1..=100).map(|i| json!({"id": i, "name": format!("R{i}"), "calendar": {"rules": [rule]}})).collect();
         let e = Session::load_json(&v.to_string()).err().unwrap().to_string();
         assert!(e.contains("cover more than"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod rule_day_tests {
+    use serde_json::json;
+
+    /// Every plan the commands can make opens again: past the days a file may hold, the edit is
+    /// refused and changes nothing.
+    #[test]
+    fn an_edit_past_the_files_rule_days_is_refused() {
+        let mut s = crate::sample();
+        // 166 years of days: about 60,000 each.
+        for name in ["B", "C", "D"] {
+            s.run("calendar.add", &json!({"name": name})).unwrap();
+        }
+        // 20 on each of the four calendars, then one at a time.
+        let long = |n: usize| json!({"name": format!("Long {n}"), "date": "1984-01-01", "finish": "2149-12-31", "working": true});
+        s.run("calendar.addException", &long(0)).unwrap();
+        let rule = s.project.calendar.rules().exceptions()[0].clone();
+        s.project.calendar.set_rules(vec![rule; 20], vec![], None).unwrap();
+        let full = s.project.calendar.clone();
+        s.project.calendars.iter_mut().for_each(|c| c.calendar = full.clone());
+        let refused = (80..100).find(|&n| s.run("calendar.addException", &long(n)).is_err()).unwrap();
+        assert_eq!(refused, 82, "5,000,000 days at 60,631 each");
+        let before = s.project.clone();
+        assert!(s.run("calendar.addException", &long(refused)).unwrap_err().to_string().contains("5000000 days"));
+        assert_eq!(s.project, before);
+        assert_eq!(crate::Session::load_json(&s.save_json().unwrap()).unwrap().project, before);
     }
 }
