@@ -1040,8 +1040,9 @@ struct Walk {
     each: Vec<(ResourceId, Moment, Moment)>,
 }
 
-/// One walk of a task on its resources' calendars: its calendar, its duration, its resource.
-type Crew = (Option<usize>, i64, Option<ResourceId>);
+/// One walk of a task on its resources' calendars: its calendar, the minutes from the task's start
+/// to its own and to its finish, its resource.
+type Crew = (Option<usize>, i64, i64, Option<ResourceId>);
 
 /// Whether an assignment is worked on its resource's calendar when it has one: it does work (one
 /// at 0% holds nothing, as for the task's duration).
@@ -1076,13 +1077,14 @@ impl<'a> Crews<'a> {
                 if let Some(row) = rows.get_mut(i) {
                     row.get_or_insert_with(Vec::new).push((
                         worked.index(t, Some(a.resource)),
-                        t.with_splits(a.duration.clamp(0, MAX_MINUTES)),
+                        t.resumes_after(a.offset().min(MAX_MINUTES)),
+                        t.with_splits(a.span().clamp(0, MAX_MINUTES)),
                         Some(a.resource),
                     ));
                 }
             }
             for (i, (row, t)) in rows.iter_mut().zip(&p.tasks).enumerate() {
-                if row.as_ref().is_some_and(|crew| crew.iter().all(|(c, _, _)| c.is_none())) {
+                if row.as_ref().is_some_and(|crew| crew.iter().all(|(c, ..)| c.is_none())) {
                     *row = None;
                 } else if row.is_none()
                     && tree.summary(i).is_none()
@@ -1090,14 +1092,14 @@ impl<'a> Crews<'a> {
                     && let Some(c) = worked.index(t, None)
                 {
                     // No resource works on it: the task on its own calendar.
-                    *row = Some(vec![(Some(c), t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)]);
+                    *row = Some(vec![(Some(c), 0, t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)]);
                 }
             }
         }
         if walk_all {
             for (i, t) in p.tasks.iter().enumerate() {
                 if let Some(row) = rows.get_mut(i).filter(|r| r.is_none() && tree.summary(i).is_none() && t.duration > 0) {
-                    *row = Some(vec![(None, t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)]);
+                    *row = Some(vec![(None, 0, t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)]);
                 }
             }
         }
@@ -1131,18 +1133,20 @@ impl<'a> Crews<'a> {
         let crew = self.crew(i)?;
         let Some(from) = moment_at(self.line, self.r, s, true) else { return Some(Err(None)) };
         let mut w = Walk { start: from, finish: from, each: Vec::with_capacity(crew.len()) };
-        for (k, &(c, dur, r)) in crew.iter().enumerate() {
+        for (k, &(c, wait, dur, r)) in crew.iter().enumerate() {
             let span = self.on(c, |cal| {
                 // One count to the day it starts from; the rest is a few days' scan.
                 let (day, at) = counts_to(cal, self.r, from);
-                let a = moment_from(cal, self.r, from.date, day, at, true)?;
-                Some((a, moment_from(cal, self.r, from.date, day, at.saturating_add(dur), false)?))
+                let first = moment_from(cal, self.r, from.date, day, at, true)?;
+                let a = if wait > 0 { moment_from(cal, self.r, from.date, day, at.saturating_add(wait), true)? } else { first };
+                Some((first, a, moment_from(cal, self.r, from.date, day, at.saturating_add(dur), false)?))
             });
-            let Some((a, b)) = span else { return Some(Err(r)) };
+            // A resource that waits leaves the task's start where it is.
+            let Some((first, a, b)) = span else { return Some(Err(r)) };
             if k == 0 {
-                (w.start, w.finish) = (a, b);
+                (w.start, w.finish) = (first, b);
             }
-            w.start = w.start.min(a);
+            w.start = w.start.min(first);
             w.finish = w.finish.max(b);
             if let Some(r) = r {
                 w.each.push((r, a, b));
@@ -1210,7 +1214,7 @@ impl<'a> Crews<'a> {
         let crew = self.crew(i)?;
         let to = if f > 0 { Some(moment_at(self.line, self.r, f, false)?) } else { None };
         let mut start: Option<i64> = None;
-        for &(c, dur, _) in crew {
+        for &(c, _, dur, _) in crew {
             let a = match to {
                 None => f.saturating_sub(dur),
                 Some(to) => self.on(c, |cal| {
@@ -1375,9 +1379,9 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     let mut longest: HashMap<TaskId, (i64, ResourceId)> = HashMap::new();
     if p.tasks.iter().any(|t| !t.splits.is_empty()) {
         for a in p.assignments.iter().filter(|a| works(a)) {
-            let e = longest.entry(a.task).or_insert((a.duration, a.resource));
-            if a.duration > e.0 {
-                *e = (a.duration, a.resource);
+            let e = longest.entry(a.task).or_insert((a.span(), a.resource));
+            if a.span() > e.0 {
+                *e = (a.span(), a.resource);
             }
         }
     }
@@ -1437,7 +1441,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
             let k = t.with_splits(t.actual_duration);
             let at = |w: &dyn Work| moment_at(w, p.start, count_to(w, p.start, start_at).saturating_add(k), false);
             let m = match crews.crew(i) {
-                Some(crew) => crew.iter().filter_map(|(c, _, _)| crews.on(*c, at)).max(),
+                Some(crew) => crew.iter().filter_map(|(c, ..)| crews.on(*c, at)).max(),
                 None => at(&base),
             };
             m.map(|m| m.clamp(start_at, finish_at))
@@ -2100,7 +2104,7 @@ mod tests {
                 if let Some(&id) = ids.get(row) {
                     let d = p.task(id).unwrap().duration;
                     if d > 0 && !p.is_summary(id) && !p.assignments.iter().any(|a| a.task == id) {
-                        p.assignments.push(crate::Assignment { task: id, resource: ann, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new(), rate_table: 0, contour: Default::default() });
+                        p.assignments.push(crate::Assignment { task: id, resource: ann, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new(), rate_table: 0, contour: Default::default(), delay: 0, leveling_delay: 0, notes: String::new() });
                     }
                 }
             }

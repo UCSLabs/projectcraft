@@ -69,7 +69,7 @@ pub fn clean_notes(text: &str) -> String {
     lines.chars().filter(|c| (!c.is_control() || matches!(c, '\n' | '\t')) && !is_noncharacter(*c)).collect::<String>().trim().to_owned()
 }
 
-fn within(text: &str, most: usize, what: &str) -> Result<(), ModelError> {
+pub(crate) fn within(text: &str, most: usize, what: &str) -> Result<(), ModelError> {
     if text.chars().count() > most {
         return Err(ModelError::Invalid(format!("{what} is longer than {most} characters")));
     }

@@ -63,21 +63,41 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         ));
         p.to_mut().tasks.iter_mut().for_each(|t| t.splits.clear());
     }
-    // lean: the file keeps a contour with the work of each day, not yet proven for writing.
-    let shaped: Vec<crate::model::TaskId> = p.assignments.iter().filter(|a| !a.contour.is_flat()).map(|a| a.task).collect();
+    // lean: the file keeps a contour or a delay with the work of each day, not yet proven for
+    // writing, nor where it keeps an assignment's note.
+    let rows_of = |p: &Project, on: &dyn Fn(&crate::model::Assignment) -> bool| -> Vec<usize> {
+        let ids: std::collections::BTreeSet<crate::model::TaskId> = p.assignments.iter().filter(|a| on(a)).map(|a| a.task).collect();
+        p.tasks.iter().enumerate().filter(|(_, t)| ids.contains(&t.id)).map(|(i, _)| i).collect()
+    };
+    let noted = rows_of(&p, &|a| !a.notes.is_empty());
+    if !noted.is_empty() {
+        lines.push(line(Outcome::Dropped, "Assignment notes", &rows_named(&p.tasks, &noted), "not written; Microsoft Project XML keeps them"));
+        p.to_mut().assignments.iter_mut().for_each(|a| a.notes.clear());
+    }
+    let shaped = rows_of(&p, &|a| !a.contour.is_flat() || a.offset() > 0);
     if !shaped.is_empty() {
-        let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| shaped.contains(&t.id)).map(|(i, _)| i).collect();
         lines.push(line(
             Outcome::Converted,
-            "Work contours",
-            &rows_named(&p.tasks, &rows),
-            "spread evenly at their average units, with the same work and dates; Microsoft Project XML keeps them",
+            "Work contours and assignment delays",
+            &rows_named(&p.tasks, &shaped),
+            "spread evenly from the task's start at their average units, with the same work and dates; Microsoft Project XML keeps them",
         ));
-        for a in &mut p.to_mut().assignments {
-            if let crate::model::Units::Work(u) = &mut a.units {
-                *u = u32::try_from(crate::model::div_half_even(i128::from(*u) * i128::from(a.contour.average()), 100)).unwrap_or(*u);
+        let outline = crate::model::Outline::of(&p);
+        let whole: std::collections::BTreeMap<crate::model::TaskId, (i64, bool)> =
+            p.tasks.iter().enumerate().map(|(i, t)| (t.id, (t.duration, outline.is_summary(i)))).collect();
+        for a in p.to_mut().assignments.iter_mut().filter(|a| !a.contour.is_flat() || a.offset() > 0) {
+            let (length, summary) = whole.get(&a.task).copied().unwrap_or((a.span(), false));
+            let span = if summary || a.work == 0 { length } else { a.span() };
+            if let crate::model::Units::Work(u) = &mut a.units
+                && *u > 0
+                && span > 0
+            {
+                let peak = i128::from(*u) * i128::from(a.contour.average()) * i128::from(a.duration);
+                *u = u32::try_from(crate::model::div_half_even(peak, i128::from(span) * 100)).unwrap_or(*u).max(1);
             }
+            a.duration = span;
             a.contour = Default::default();
+            (a.delay, a.leveling_delay) = (0, 0);
         }
     }
     // lean: where the file says it is scheduled from its finish isn't known; the dates are kept.

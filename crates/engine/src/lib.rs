@@ -1790,6 +1790,45 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "assignment.set",
+        label: "Assignment Information",
+        effect: Effect::Edit,
+        schema: || {
+            assignment_schema(
+                "those it isn't assigned to are left alone",
+                json!({
+                    "delay": {"type": "string", "description": "how long a work resource waits after the task starts, as a working duration (`2d`, `4h`); its work stays, so the task can finish later"},
+                    "levelingDelay": {"type": "string", "description": "the same, added by levelling: Clear Leveling removes it"},
+                    "notes": {"type": "string", "maxLength": model::MAX_NOTES},
+                }),
+                &["resource"],
+            )
+        },
+        run: |p, v| {
+            let (tasks, resource) = assignment_params(p, v)?;
+            let wait = |k: &str| match v.get(k) {
+                Some(_) => Ok::<_, CmdError>(Some(model::parse_working_duration(str_param(v, k)?, &p.options)?.0)),
+                None => Ok(None),
+            };
+            let (delay, leveling) = (wait("delay")?, wait("levelingDelay")?);
+            let notes = v.get("notes").map(|_| str_param(v, "notes")).transpose()?;
+            if delay.is_none() && leveling.is_none() && notes.is_none() {
+                return Err(CmdError::Params("give `delay`, `levelingDelay` or `notes`".into()));
+            }
+            // Refused (as not assigned) only when no task has it.
+            let todo = holding(p, &tasks, resource, true);
+            for task in if todo.is_empty() { tasks } else { todo } {
+                if delay.is_some() || leveling.is_some() {
+                    p.set_assignment_delay(task, resource, delay, leveling)?;
+                }
+                if let Some(n) = notes {
+                    p.set_assignment_notes(task, resource, n)?;
+                }
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "assignment.setContour",
         label: "Work Contour",
         effect: Effect::Edit,
@@ -2537,6 +2576,10 @@ mod tests {
             ],
             "resource.setRates" => vec![
                 json!({"id": 1, "table": "A", "rates": [{"standardRate": 4500}, {"from": "2026-11-05", "standardRate": 5000, "costPerUse": 100}]}),
+            ],
+            "assignment.set" => vec![
+                json!({"task": 1, "resource": 1, "delay": "1d", "notes": "After the fitters"}),
+                json!({"tasks": [2, 5], "resource": 2, "levelingDelay": "4h"}),
             ],
             "assignment.setContour" => {
                 vec![json!({"task": 1, "resource": 1, "contour": "Back Loaded"}), json!({"tasks": [2, 5], "resource": 2, "contour": "Bell"})]

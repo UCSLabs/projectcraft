@@ -119,11 +119,12 @@ struct Track {
 }
 
 impl Project {
-    /// Clear Leveling: every task's levelling delay back to none.
+    /// Clear Leveling: every task's and assignment's levelling delay back to none.
     pub fn clear_leveling(&mut self) {
         for t in &mut self.tasks {
             t.leveling_delay = 0;
         }
+        self.clear_assignment_leveling();
     }
 
     /// Level All ([`level`]).

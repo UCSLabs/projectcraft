@@ -106,6 +106,30 @@ pub struct Assignment {
     /// How its work is spread over its duration; a work resource's `units` are then the peak.
     #[serde(default, skip_serializing_if = "crate::Contour::is_flat")]
     pub contour: crate::Contour,
+    /// Working minutes a work resource waits after the task starts, and as many again as levelling
+    /// added: the task lasts until its last assignment is done.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub delay: i64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub leveling_delay: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+}
+
+impl Assignment {
+    /// Working minutes from the task's start to its own.
+    pub fn offset(&self) -> i64 {
+        self.delay.max(0).saturating_add(self.leveling_delay.max(0))
+    }
+
+    /// Working minutes from the task's start to its finish.
+    pub fn span(&self) -> i64 {
+        self.offset().saturating_add(self.duration)
+    }
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// Work or duration not in the file: filled on load.
@@ -331,7 +355,19 @@ impl Project {
             return Err(ModelError::Invalid(format!("a task takes at most {MAX_TASK_ASSIGNMENTS} resources")));
         }
         crew.add(
-            Assignment { task: crew.task, resource, units, work: 0, duration: 0, baselines: Vec::new(), rate_table: 0, contour: Default::default() },
+            Assignment {
+                task: crew.task,
+                resource,
+                units,
+                work: 0,
+                duration: 0,
+                baselines: Vec::new(),
+                rate_table: 0,
+                contour: Default::default(),
+                delay: 0,
+                leveling_delay: 0,
+                notes: String::new(),
+            },
             share,
         )
     }
@@ -500,8 +536,11 @@ impl Project {
             }
             a.units.check()?;
             let (work, duration) = match a.units {
-                Units::Work(_) => ((0..=MAX_WORK).contains(&a.work), (0..=MAX_MINUTES).contains(&a.duration)),
-                _ => (a.work == 0, a.duration == 0),
+                Units::Work(_) => (
+                    (0..=MAX_WORK).contains(&a.work),
+                    (0..=MAX_MINUTES).contains(&a.duration) && a.delay >= 0 && a.leveling_delay >= 0 && a.offset() <= MAX_MINUTES,
+                ),
+                _ => (a.work == 0, a.duration == 0 && a.delay == 0 && a.leveling_delay == 0),
             };
             if !(work && duration) {
                 return Err(ModelError::Invalid(format!(
@@ -509,6 +548,7 @@ impl Project {
                     a.resource, a.task
                 )));
             }
+            crate::details::within(&a.notes, crate::MAX_NOTES, "the note")?;
             if !pairs.insert((a.task, a.resource)) {
                 return Err(ModelError::Invalid(format!("resource {} is assigned to task {} twice", a.resource, a.task)));
             }
@@ -543,9 +583,9 @@ impl Project {
         }
         // Only durations in range: one that isn't is refused by the check that follows.
         let mut longest: BTreeMap<TaskId, i64> = BTreeMap::new();
-        for a in self.assignments.iter().filter(|a| matches!(a.units, Units::Work(_)) && a.work > 0 && (0..=MAX_MINUTES).contains(&a.duration)) {
+        for a in self.assignments.iter().filter(|a| matches!(a.units, Units::Work(_)) && a.work > 0 && (0..=MAX_MINUTES).contains(&a.span())) {
             let d = longest.entry(a.task).or_insert(0);
-            *d = (*d).max(a.duration);
+            *d = (*d).max(a.span());
         }
         if longest.is_empty() {
             return;
@@ -578,6 +618,9 @@ mod tests {
             baselines: Vec::new(),
             rate_table: 0,
             contour: Default::default(),
+            delay: 0,
+            leveling_delay: 0,
+            notes: String::new(),
         }
     }
 
@@ -772,6 +815,9 @@ mod tests {
             baselines: Vec::new(),
             rate_table: 0,
             contour: Default::default(),
+            delay: 0,
+            leveling_delay: 0,
+            notes: String::new(),
         };
         for broken in [
             a(9, 1, Units::Work(1)),

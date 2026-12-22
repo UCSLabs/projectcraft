@@ -232,9 +232,15 @@ impl Project {
             return Ok(*span);
         }
         let d = s.tasks.get(&a.task).ok_or(ModelError::NoTask(a.task))?;
-        let short = matches!(a.units, Units::Work(_)) && a.duration < self.task(a.task)?.duration;
-        let finish = if short { finish_after(&self.calendar, d.start_at, a.duration, d.finish_at) } else { None };
-        Ok((d.start_at, finish.unwrap_or(d.finish_at)))
+        let short = matches!(a.units, Units::Work(_)) && a.span() < self.task(a.task)?.duration;
+        let finish = if short { finish_after(&self.calendar, d.start_at, a.span(), d.finish_at) } else { None };
+        // The start of its first working minute, once it has waited.
+        let wait = a.offset();
+        let first = if wait > 0 { finish_after(&self.calendar, d.start_at, wait.saturating_add(1), d.finish_at) } else { None };
+        let start = first.map_or(d.start_at, |m| Moment { minute: m.minute.saturating_sub(1), ..m });
+        let finish = finish.unwrap_or(d.finish_at);
+        // One that does no work doesn't hold the task, however long it would wait.
+        Ok((start.min(finish), finish))
     }
 
     /// Recalculates baseline `slot` of every summary above `chosen` that isn't chosen itself,

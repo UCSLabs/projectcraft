@@ -181,8 +181,19 @@ impl Crew {
         if self.summary {
             return;
         }
-        if let Some(d) = self.list.iter().filter(|a| Crew::work_units(a).is_some() && a.work > 0).map(|a| a.duration).max() {
+        if let Some(d) = self.list.iter().filter(|a| Crew::work_units(a).is_some() && a.work > 0).map(Assignment::span).max() {
             self.duration = d;
+        }
+        for a in &mut self.list {
+            let Some(u) = Crew::work_units(a) else { continue };
+            let left = self.duration.saturating_sub(a.offset()).max(0);
+            if u == 0 {
+                // One at 0% does no work and holds nothing: it is there for what is left of the task.
+                a.duration = left;
+            } else if a.duration < left {
+                // Done before the task is: as long as its work takes, which is whole minutes.
+                a.duration = duration_of(a.work, u, a.contour).ok().flatten().unwrap_or(a.duration).min(left);
+            }
         }
     }
 
@@ -201,8 +212,11 @@ impl Crew {
     fn set_duration(&mut self, duration: i64) -> Result<(), ModelError> {
         for a in &mut self.list {
             let Some(u) = Crew::work_units(a) else { continue };
+            // What is left of it after its delay.
+            let length = duration.checked_sub(a.offset()).filter(|d| *d >= 0);
+            let length = length.ok_or_else(|| ModelError::Invalid("the duration can't be less than an assignment's delay".into()))?;
             if self.ty == TaskType::FixedWork {
-                match units_of(a.work, duration, a.contour)? {
+                match units_of(a.work, length, a.contour)? {
                     Some(units) => a.units = Units::Work(units),
                     None if a.work > 0 => {
                         return Err(ModelError::Invalid("a Fixed Work task with work can't have no duration; change its work or type first".into()));
@@ -210,9 +224,9 @@ impl Crew {
                     None => {}
                 }
             } else {
-                a.work = work_of(duration, u, a.contour);
+                a.work = work_of(length, u, a.contour);
             }
-            a.duration = duration;
+            a.duration = length;
         }
         self.duration = duration;
         Ok(())
@@ -244,6 +258,23 @@ impl Crew {
                 }
             }
         }
+        self.settle();
+        Ok(())
+    }
+
+    /// Changes how long a work assignment waits after its task starts: its work stays, and the task
+    /// lasts until its last assignment is done.
+    pub fn set_delay(&mut self, i: usize, delay: i64, leveling: i64) -> Result<(), ModelError> {
+        let (summary, duration) = (self.summary, self.duration);
+        let a = self.list.get_mut(i).ok_or_else(|| ModelError::Invalid("no such assignment".into()))?;
+        (a.delay, a.leveling_delay) = (check_minutes(delay)?, check_minutes(leveling)?);
+        if summary {
+            a.duration = duration.saturating_sub(a.offset()).max(0);
+            if let Units::Work(u) = a.units {
+                a.work = work_of(a.duration, u, a.contour);
+            }
+        }
+        check_minutes(a.span())?;
         self.settle();
         Ok(())
     }
@@ -350,8 +381,8 @@ impl Crew {
             let share = shares.next().unwrap_or(0);
             a.work = share;
             if ty == TaskType::FixedDuration {
-                a.duration = duration;
-                if let Some(u) = units_of(share, duration, a.contour)? {
+                a.duration = duration.saturating_sub(a.offset()).max(0);
+                if let Some(u) = units_of(share, a.duration, a.contour)? {
                     a.units = Units::Work(u);
                 }
             } else {
@@ -497,11 +528,11 @@ impl Project {
 
     /// Settles each of these tasks ([`Crew::settle`]) after assignments were dropped with a
     /// resource: one pass over the assignments and one over the tasks, however many there are.
-    pub(crate) fn settle_all(&mut self, tasks: &BTreeSet<TaskId>) {
+    pub(crate) fn settle_assigned(&mut self, tasks: &BTreeSet<TaskId>) {
         let mut longest: std::collections::BTreeMap<TaskId, i64> = std::collections::BTreeMap::new();
         for a in self.assignments.iter().filter(|a| tasks.contains(&a.task) && matches!(a.units, Units::Work(_)) && a.work > 0) {
             let d = longest.entry(a.task).or_insert(0);
-            *d = (*d).max(a.duration);
+            *d = (*d).max(a.span());
         }
         let outline = crate::Outline::of(self);
         for (row, t) in self.tasks.iter_mut().enumerate() {
@@ -525,7 +556,7 @@ impl Project {
         }
         for a in &mut self.assignments {
             if let (Some(d), Units::Work(u)) = (rolled_up.get(&a.task), a.units) {
-                a.duration = (*d).clamp(0, MAX_MINUTES);
+                a.duration = d.saturating_sub(a.offset()).clamp(0, MAX_MINUTES);
                 a.work = work_of(a.duration, u, a.contour);
             }
         }

@@ -590,6 +590,9 @@ fn hostile_staffed() -> Project {
                 baselines: Vec::new(),
                 rate_table: 0,
                 contour: Default::default(),
+                delay: 0,
+                leveling_delay: 0,
+                notes: String::new(),
             });
         }
     }
@@ -624,6 +627,9 @@ fn staffed_to_the_cap() -> Project {
                 baselines: Vec::new(),
                 rate_table: 0,
                 contour: Default::default(),
+                delay: 0,
+                leveling_delay: 0,
+                notes: String::new(),
             });
         }
     }
@@ -747,6 +753,9 @@ fn crowded() -> Project {
                 baselines: Vec::new(),
                 rate_table: 0,
                 contour: Default::default(),
+                delay: 0,
+                leveling_delay: 0,
+                notes: String::new(),
             });
         }
     }

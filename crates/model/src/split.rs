@@ -30,6 +30,11 @@ impl Task {
         self.splits_within(worked).fold(worked, |n, s| n.saturating_add(s.gap)).min(MAX_MINUTES.max(worked))
     }
 
+    /// Where the work goes on after `worked` minutes: past a split that comes just then.
+    pub(crate) fn resumes_after(&self, worked: i64) -> i64 {
+        if worked <= 0 { 0 } else { self.with_splits(worked.saturating_add(1)).saturating_sub(1) }
+    }
+
     /// The minutes worked in the first `span` from the start, splits left out.
     pub(crate) fn without_splits(&self, span: i64) -> i64 {
         let mut out = span;

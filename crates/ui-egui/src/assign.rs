@@ -111,13 +111,15 @@ pub(crate) struct AssignForm {
     pub task: TaskId,
     pub tasks: Vec<TaskId>,
     pub units: BTreeMap<ResourceId, String>,
+    /// The assignment whose details are open, with its delay and notes as typed.
+    pub details: Option<(ResourceId, String, String)>,
 }
 
 impl AssignForm {
     /// Each row the focused task has shows its units; the others start empty (the default).
     fn read(project: &Project, task: TaskId, tasks: Vec<TaskId>) -> AssignForm {
         let units = project.assignments_of(task).map(|a| (a.resource, project.units_text_full(a))).collect();
-        AssignForm { task, tasks, units }
+        AssignForm { task, tasks, units, details: None }
     }
 
     /// The params naming the tasks and the resource: `task` for one, `tasks` for a selection.
@@ -141,6 +143,9 @@ fn default_hint(project: &Project, id: ResourceId) -> String {
         baselines: Vec::new(),
         rate_table: 0,
         contour: Default::default(),
+        delay: 0,
+        leveling_delay: 0,
+        notes: String::new(),
     };
     project.units_text_full(&a)
 }
@@ -194,7 +199,7 @@ impl App {
             .chain(others.iter().copied().filter(|id| count_of(*id) == 0))
             .collect();
         let modal = egui::Modal::new(egui::Id::unique("assign_resources")).show(ctx, |ui| {
-            ui.set_width(600.0);
+            ui.set_width(720.0);
             ui.heading(tl!("Assign Resources"));
             if selected > 1 {
                 let count = selected.to_string();
@@ -299,6 +304,11 @@ impl App {
                                 if ui.button(tl!("Remove")).clicked() {
                                     command = Some(("assignment.remove", form.target(*id)));
                                 }
+                                let open = form.details.as_ref().is_some_and(|(r, ..)| r == id);
+                                if ui.selectable_label(open, tl!("Details")).clicked() {
+                                    let delay = projectcraft_engine::model::duration_text(a.delay, DurationUnit::Days, &p.options);
+                                    form.details = (!open).then(|| (*id, delay, a.notes.clone()));
+                                }
                             }
                             // On none or some: Assign gives it to the rest, Remove (when some
                             // have it) takes it off them.
@@ -319,6 +329,32 @@ impl App {
                     }
                 });
             });
+            let open = form.details.as_ref().and_then(|(r, ..)| assigned.iter().find(|a| a.resource == *r));
+            if let (Some(a), Ok(r)) = (open, open.map_or(Err(()), |a| p.resource(a.resource).map_err(|_| ()))) {
+                let target = form.target(a.resource);
+                if let Some((_, delay, notes)) = &mut form.details {
+                    ui.separator();
+                    ui.label(RichText::new(crate::i18n::fmt(tl!("{name} on this task"), &[("name", &r.name)])).strong());
+                    egui::Grid::new("assignment_details").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                        let l = ui.label(tl!("Delay"));
+                        ui.add_enabled(r.kind == ResourceType::Work, egui::TextEdit::singleline(delay).desired_width(90.0))
+                            .labelled_by(l.id)
+                            .on_hover_text(tl!("How long to wait after the task starts, such as 2d"));
+                        ui.end_row();
+                        let l = ui.label(tl!("Notes"));
+                        ui.add(egui::TextEdit::multiline(notes).desired_rows(2).desired_width(420.0)).labelled_by(l.id);
+                        ui.end_row();
+                    });
+                    if ui.button(tl!("Apply")).clicked() {
+                        let mut params = target;
+                        if r.kind == ResourceType::Work {
+                            params["delay"] = json!(delay.trim());
+                        }
+                        params["notes"] = json!(notes.as_str());
+                        command = Some(("assignment.set", params));
+                    }
+                }
+            }
             ui.add_space(6.0);
             let decimal = p.options.units_format == UnitsFormat::Decimal;
             let hint = match (p.resources.iter().any(|r| r.kind == ResourceType::Material), decimal) {

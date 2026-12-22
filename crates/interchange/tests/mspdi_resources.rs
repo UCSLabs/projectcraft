@@ -232,6 +232,21 @@ fn availability_periods_are_kept_and_ones_that_overlap_are_a_line() {
     find(&i, "Resource availability");
 }
 
+/// Tenths of a minute: Bob waits a day, and levelling added half a day. A cost's own delay of 1,
+/// which Project writes, is nothing.
+#[test]
+fn delays_and_notes_of_assignments_are_kept() {
+    let resources = resource(1, "Ann", "") + &resource(2, "Bob", "") + &resource(3, "Travel", "<Type>2</Type><IsCostResource>1</IsCostResource>");
+    let who = assignment(1, 1, "<Work>PT16H0M0S</Work>")
+        + &assignment(1, 2, "<Work>PT8H0M0S</Work><Delay>4800</Delay><LevelingDelay>2400</LevelingDelay><Notes>After Ann</Notes>")
+        + &assignment(1, 3, "<LevelingDelay>1</LevelingDelay>");
+    let i = mspdi(&plan("", &[(1, "A", 16)], &resources, &who));
+    let got: Vec<_> = i.project.assignments.iter().map(|a| (a.work, a.duration, a.delay, a.leveling_delay, a.notes.as_str())).collect();
+    assert_eq!(got, [(960, 960, 0, 0, ""), (480, 480, 480, 240, "After Ann"), (0, 0, 0, 0, "")]);
+    assert_eq!(i.project.tasks[0].duration, 1200);
+    assert!(lines(&i, "Assignment delay").is_empty());
+}
+
 #[test]
 fn the_currency_comes_in_with_its_decimal_places() {
     let extra = "<CurrencySymbol>¥</CurrencySymbol><CurrencyDigits>0</CurrencyDigits><CurrencyCode>JPY</CurrencyCode>";

@@ -597,7 +597,7 @@ impl Project {
             }
             let tasks: BTreeSet<TaskId> = self.assignments.iter().filter(|a| a.resource == id).map(|a| a.task).collect();
             self.assignments.retain(|a| a.resource != id);
-            self.settle_all(&tasks);
+            self.settle_assigned(&tasks);
         }
         Ok(())
     }
@@ -613,7 +613,7 @@ impl Project {
         // Each task's duration is then its longest work assignment left.
         let tasks: BTreeSet<TaskId> = self.assignments.iter().filter(|a| gone.contains(&a.resource)).map(|a| a.task).collect();
         self.assignments.retain(|a| !gone.contains(&a.resource));
-        self.settle_all(&tasks);
+        self.settle_assigned(&tasks);
         Ok(())
     }
 

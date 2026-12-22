@@ -119,7 +119,11 @@ struct FileAssignment {
     table: Option<i64>,
     fixed_material: Option<bool>,
     overtime: bool,
-    delay: bool,
+    /// Its `Delay`, and its `LevelingDelay` with the unit it shows in, in tenths of a minute.
+    delay: Option<String>,
+    leveling_delay: Option<String>,
+    leveling_delay_format: Option<i64>,
+    notes: String,
     /// Any budget work or cost.
     budget: bool,
     timephased: bool,
@@ -365,7 +369,10 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "CostRateTable" => a.table = int(text),
         "FixedMaterial" => a.fixed_material = Some(truthy(text)),
         "OvertimeWork" => a.overtime |= nonzero_work(),
-        "Delay" | "LevelingDelay" => a.delay |= nonzero(),
+        "Delay" => a.delay = kept(text),
+        "LevelingDelay" => a.leveling_delay = kept(text),
+        "LevelingDelayFormat" => a.leveling_delay_format = int(text),
+        "Notes" => text.clone_into(&mut a.notes),
         "ActualOvertimeWork" => a.overtime |= nonzero_work(),
         "ActualOvertimeCost" => a.overtime |= nonzero(),
         "ActualWork" => a.actual_work = kept(text),
@@ -520,7 +527,11 @@ impl AsgNote {
                 "a material used at a rate over the task's duration; read as a fixed quantity of the file's units",
             ),
             AsgNote::Overtime => (Dropped, "Overtime work", "ProjectCraft doesn't schedule overtime yet; all the work is regular work"),
-            AsgNote::Delay => (Dropped, "Assignment delay", "each assignment starts with its task in ProjectCraft"),
+            AsgNote::Delay => (
+                Converted,
+                "Assignment delay",
+                "a delay in elapsed time is as many working units; one that is unreadable or out of range is brought within it",
+            ),
             AsgNote::Baseline => (
                 Dropped,
                 "Assignment baselines",
@@ -909,7 +920,22 @@ fn assign(
         *count += 1;
         let mut n = 0u32;
         let mut note = |x: AsgNote| n |= x.bit();
-        let duration = task.duration.clamp(0, MAX_MINUTES);
+        // A cost has none, though Project writes a delay of 1 on it.
+        let waits = res.kind == ResourceType::Work;
+        let mut wait = |text: &Option<String>, format: Option<i64>| {
+            let Some(text) = text.as_deref().filter(|_| waits) else { return 0 };
+            let (delay, exact) = super::leveling_delay(text, format, &p.options);
+            let kept = delay.min(MAX_MINUTES / 4);
+            if !exact || kept != delay {
+                note(AsgNote::Delay);
+            }
+            kept
+        };
+        let (delay, leveling_delay) = (wait(&a.delay, None), wait(&a.leveling_delay, a.leveling_delay_format));
+        let offset = delay.saturating_add(leveling_delay);
+        // Its own length: what is left of the task's after its delay.
+        let whole = task.duration.clamp(0, MAX_MINUTES);
+        let duration = if offset < whole { whole - offset } else { whole };
         let contour = crate::model::Contour::from_code(a.contour.unwrap_or(0)).filter(|_| res.kind == ResourceType::Work).unwrap_or_default();
         let (full, average) = (i64::from(FULL_TIME) * 100, contour.average());
         let (units, work, length) = match res.kind {
@@ -947,7 +973,9 @@ fn assign(
                 // units' own rounding, to a hundredth of a percent, makes of a long task.
                 let near = (i128::from(work) * i128::from(full) - i128::from(duration) * i128::from(units) * i128::from(average)).abs()
                     <= i128::from((i64::from(units) * average).max(full)) + i128::from(duration) * i128::from(average) / 2;
-                let length = if outline.is_summary(row) || units == 0 || near {
+                let length = if outline.is_summary(row) || units == 0 {
+                    whole.saturating_sub(offset).max(0)
+                } else if near {
                     duration
                 } else {
                     let l = ratio(work, full, i64::from(units) * average);
@@ -1004,13 +1032,14 @@ fn assign(
         // As it is scheduled: on the calendar of its longest working assignment, else its own.
         let drives = matches!(units, Units::Work(_)) && work > 0 && length > 0;
         let own = p.splits_between(task.id, drives.then_some(rid), &mut a.periods);
-        let rank = if drives { length } else { 0 };
+        // lean: a delayed resource's breaks are counted from its own start; move them on by the delay
+        // if a plan with both turns up.
+        let rank = if drives { length.saturating_add(offset) } else { 0 };
         if !own.is_empty() && splits.get(&row).is_none_or(|(l, _)| rank > *l) {
             splits.insert(row, (rank, own));
         }
         let (baselines, noted) = super::tracking::assignment_baselines(&a.baselines, res.kind, p.currency.digits);
-        for (flag, x) in [(a.overtime, AsgNote::Overtime), (a.delay, AsgNote::Delay), (noted, AsgNote::Baseline), (a.timephased, AsgNote::Timephased)]
-        {
+        for (flag, x) in [(a.overtime, AsgNote::Overtime), (noted, AsgNote::Baseline), (a.timephased, AsgNote::Timephased)] {
             if flag {
                 note(x);
             }
@@ -1018,7 +1047,19 @@ fn assign(
         if a.actual_work.is_some() || a.actual_cost.is_some() {
             actuals.push(AssignmentActuals { task: task.id, resource: rid, kind: res.kind, work: a.actual_work, cost: a.actual_cost });
         }
-        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length, baselines, rate_table, contour });
+        made.push(Assignment {
+            task: task.id,
+            resource: rid,
+            units,
+            work,
+            duration: length,
+            baselines,
+            rate_table,
+            contour,
+            delay,
+            leveling_delay,
+            notes: crate::model::clean_notes(&a.notes).chars().take(crate::model::MAX_NOTES).collect(),
+        });
         notes.push(n);
         labels.push((res_index, row));
     }

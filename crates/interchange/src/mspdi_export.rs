@@ -787,6 +787,16 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         }
         w.field("Cost", cost(p.assignment_cost(a, schedule), digits));
         w.field("CostRateTable", a.rate_table);
+        if a.delay != 0 {
+            w.field("Delay", a.delay.saturating_mul(10));
+        }
+        if a.leveling_delay != 0 {
+            w.field("LevelingDelay", a.leveling_delay.saturating_mul(10));
+            w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
+        }
+        if !a.notes.is_empty() {
+            w.field("Notes", text(&a.notes));
+        }
         match a.units {
             Units::Work(u) => {
                 w.field("Units", decimal(i64::from(u), 4, false));

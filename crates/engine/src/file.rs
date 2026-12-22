@@ -587,9 +587,12 @@ mod tests {
             resource: ResourceId(3),
             units: model::Units::Work(5_050),
             work: 2,
-            duration: 4,
+            duration: 2,
             rate_table: 1,
             contour: model::Contour::Bell,
+            delay: 1,
+            leveling_delay: 1,
+            notes: "Two\nlines".into(),
             baselines: vec![model::AssignmentBaseline {
                 slot: 3,
                 start: model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 },

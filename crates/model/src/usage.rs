@@ -167,16 +167,16 @@ impl<'a> Spreader<'a> {
         let key = own.map(|t| (t.calendar, t.ignore_resource_calendar, t.duration_unit.is_elapsed()));
         let cal = self.calendars.entry((r.id, key)).or_insert_with(|| own.map_or_else(|| p.calendar_of(r), |t| p.working_time_for(t, Some(r))));
         let split = self.splits.get(&a.task);
-        let length = split.map_or(a.duration, |t| t.with_splits(a.duration));
-        let minutes = match self.s.assignments.get(&(a.task, r.id)) {
+        let length = split.map_or(a.span(), |t| t.with_splits(a.span()));
+        let wait = a.offset();
+        // One that waits is counted from the task's start, so a split before it does is seen.
+        let minutes = match self.s.assignments.get(&(a.task, r.id)).filter(|_| wait == 0) {
             Some((from, to)) => walk(cal, *from, Some(*to), MAX_MINUTES, &mut self.steps),
             None => walk(cal, dates.start_at, None, length, &mut self.steps),
         }
         .ok_or_else(|| ModelError::Invalid(format!("the resources' work spans more than {MAX_USAGE_DAYS} days: too much to show day by day")))?;
-        Ok(Some(match split {
-            Some(t) => spread(a.work, a.contour, &worked_days(t, &minutes)),
-            None => spread(a.work, a.contour, &minutes),
-        }))
+        let worked = split.map(|t| worked_days(t, &minutes)).unwrap_or(minutes);
+        Ok(Some(spread(a.work, a.contour, &if wait > 0 { after(wait, worked) } else { worked })))
     }
 }
 
@@ -212,6 +212,17 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
         resources.push(u);
     }
     Ok(Usage { resources })
+}
+
+/// Each day's minutes less the first `wait` in all.
+fn after(mut wait: i64, days: Vec<(Date, i64)>) -> Vec<(Date, i64)> {
+    days.into_iter()
+        .filter_map(|(d, m)| {
+            let skip = wait.min(m);
+            wait -= skip;
+            (m > skip).then_some((d, m - skip))
+        })
+        .collect()
 }
 
 /// Each day's minutes of a split task's span less those in its gaps.
