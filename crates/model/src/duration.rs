@@ -264,6 +264,7 @@ mod tests {
         task_type: crate::TaskType::FixedUnits,
         effort_driven: false,
         manual: false,
+        estimated: false,
         units_format: crate::UnitsFormat::Percentage,
     };
     use DurationUnit::*;

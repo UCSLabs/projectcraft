@@ -286,6 +286,17 @@ fn estimate_param(v: &Value) -> bool {
     v.get("duration").and_then(Value::as_str).is_some_and(|t| model::split_estimate(t).1)
 }
 
+/// A new task's duration as typed: its unit, and whether it is an estimate; with none typed, the
+/// project's option decides.
+fn new_duration(p: &mut Project, id: model::TaskId, unit: model::DurationUnit, v: &Value) -> Result<(), CmdError> {
+    let t = p.task_mut(id)?;
+    t.duration_unit = unit;
+    if v.get("duration").is_some() {
+        t.estimated = estimate_param(v);
+    }
+    Ok(())
+}
+
 /// Param `k`, a duration: a whole number of days or text such as `4h`, in working minutes.
 fn duration_at(p: &Project, v: &Value, k: &str) -> Result<(i64, model::DurationUnit), CmdError> {
     match v.get(k) {
@@ -754,6 +765,21 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "project.move",
+        label: "Move Project",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "date": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the project's new start (its new finish, when it is scheduled from its finish). Constraint dates and manually scheduled dates move by as many days; actual dates and baselines stay"},
+                    "deadlines": {"type": "boolean", "description": "whether deadlines move too; default false"},
+                }),
+                &["date"],
+            )
+        },
+        run: |p, v| Ok(p.move_to(date_param(v, "date")?, v.get("deadlines").and_then(Value::as_bool).unwrap_or(false))?),
+    },
+    CommandSpec {
         id: "project.setStatusDate",
         label: "Status Date",
         effect: Effect::Edit,
@@ -804,6 +830,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "defaultTaskType": {"type": "string", "enum": model::TaskType::NAMES, "description": "the type new tasks get; default Fixed Units"},
                     "newTasksEffortDriven": {"type": "boolean", "description": "whether new tasks are effort-driven; default false (new Fixed Work tasks always are)"},
                     "newTasksManual": {"type": "boolean", "description": "whether new tasks are manually scheduled; default false"},
+                    "newTasksEstimated": {"type": "boolean", "description": "whether a new task's duration is marked as an estimate (1d?) until one is typed; default false"},
                     "assignmentUnitsAs": {"type": "string", "enum": model::UnitsFormat::NAMES, "description": "how work assignment units and Max Units show: Percentage (50%, the default) or Decimal (0.5); a bare number typed for units reads the same way, a number with % is always a percentage"},
                 }),
                 &[],
@@ -828,6 +855,9 @@ const COMMANDS: &[CommandSpec] = &[
             }
             if let Some(m) = v.get("newTasksManual").and_then(Value::as_bool) {
                 o.manual = m;
+            }
+            if let Some(e) = v.get("newTasksEstimated").and_then(Value::as_bool) {
+                o.estimated = e;
             }
             if let Some(f) = v.get("assignmentUnitsAs").and_then(Value::as_str) {
                 o.units_format = model::UnitsFormat::from_name(f)?;
@@ -883,7 +913,7 @@ const COMMANDS: &[CommandSpec] = &[
             let n = v.get("name").and_then(Value::as_str).map_or_else(|| "New task".to_owned(), name);
             let (duration, unit) = duration_param(p, v, Some(1))?;
             let id = p.add_task(n, duration)?;
-            p.task_mut(id)?.duration_unit = unit;
+            new_duration(p, id, unit, v)?;
             Ok(())
         },
     },
@@ -896,7 +926,7 @@ const COMMANDS: &[CommandSpec] = &[
             let n = v.get("name").and_then(Value::as_str).map_or_else(|| "New task".to_owned(), name);
             let (duration, unit) = duration_param(p, v, Some(1))?;
             let id = p.insert_task(opt_id_param(v, "before")?, n, duration)?;
-            p.task_mut(id)?.duration_unit = unit;
+            new_duration(p, id, unit, v)?;
             Ok(())
         },
     },
@@ -1734,6 +1764,21 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.setProjectSummary",
+        label: "Project Summary Task",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"show": {"type": "boolean", "description": "whether the task sheet shows the whole project as row 0. Saved with the project"}}),
+                &["show"],
+            )
+        },
+        run: |p, v| {
+            p.show_summary = v.get("show").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("`show` (true or false) is required".into()))?;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "baseline.set",
         label: "Set Baseline",
         // Destructive over a slot in use: [`Session::effect`].
@@ -2285,6 +2330,8 @@ mod tests {
             "project.setStart" => vec![json!({"date": "2026-11-09"})],
             "project.setFinish" => vec![json!({"date": "2026-12-18"})],
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
+            "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
+            "view.setProjectSummary" => vec![json!({"show": true})],
             "project.update" => vec![json!({}), json!({"tasks": [2, 4]})],
             "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
             "baseline.clear" => vec![json!({"slot": 0}), json!({"slot": 0, "tasks": [2, 3]})],

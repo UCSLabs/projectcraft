@@ -133,6 +133,10 @@ pub struct Options {
     /// unless changed.
     #[serde(skip_serializing_if = "is_false")]
     pub manual: bool,
+    /// Whether new tasks' durations are marked as estimates, as Project's "New tasks have
+    /// estimated durations": off unless changed.
+    #[serde(skip_serializing_if = "is_false")]
+    pub estimated: bool,
     /// How work assignment units and Max Units show, as Project's "Show assignment units as a"
     /// schedule option: a percentage (`50%`) unless changed. A file from before it has none.
     #[serde(skip_serializing_if = "UnitsFormat::is_percentage")]
@@ -190,6 +194,7 @@ impl Default for Options {
             days_per_month: 20,
             task_type: TaskType::FixedUnits,
             effort_driven: false,
+            estimated: false,
             manual: false,
             units_format: UnitsFormat::Percentage,
         }

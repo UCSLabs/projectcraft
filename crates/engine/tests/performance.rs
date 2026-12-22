@@ -822,3 +822,39 @@ fn levelling_a_staffed_plan_stays_bounded() {
         }
     }
 }
+
+/// Working out the start of a plan scheduled from its finish, which every edit of one does: many
+/// trial schedules. A plan of an ordinary large size stays quick; the largest a file can hold is
+/// slow but ends.
+const FINISH_GATE: Duration = Duration::from_millis(250);
+const FINISH_HOSTILE_GATE: Duration = Duration::from_secs(5);
+
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn scheduling_from_the_finish_stays_bounded() {
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    // No fixed dates: one near the start would end the search at its first trial.
+    let mut large = plan(2_000, 19);
+    large.tasks.iter_mut().for_each(|t| t.constraint = Constraint::Asap);
+    // 1,000 chains of 100 days, linked here: `set_preds` looks for a loop each time.
+    let mut cap = Project::new("Cap", date("2026-01-05"));
+    for i in 0..projectcraft_engine::model::MAX_TASKS {
+        let id = cap.add_task("T", DAY).unwrap();
+        if i % 100 > 0 {
+            let link = Link { pred: TaskId(id.0 - 1), kind: LinkKind::FS, lag: 0, lag_unit: Default::default() };
+            cap.tasks.last_mut().unwrap().preds.push(link);
+        }
+    }
+    for (what, mut p, gate) in [("2,000 tasks", large, FINISH_GATE), ("as many as a plan holds", cap, FINISH_HOSTILE_GATE)] {
+        let finish = projectcraft_engine::model::schedule(&p).unwrap().finish;
+        p.schedule_from_finish(Some(finish)).unwrap();
+        let t0 = Instant::now();
+        p.settle_start().unwrap();
+        let t = t0.elapsed();
+        assert!(projectcraft_engine::model::schedule(&p).unwrap().finish <= finish, "{what}: finishes in time");
+        println!("perf ({build}): start worked out from the finish, {what} {t:.2?} (gate: under {gate:?})");
+        if !cfg!(debug_assertions) {
+            assert!(t < gate, "{what}: {t:.2?}, over the {gate:?} gate");
+        }
+    }
+}

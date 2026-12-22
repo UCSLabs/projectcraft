@@ -64,6 +64,7 @@ pub fn generated(seed: u64) -> Session {
     p.options.days_per_month = *rng.pick(&[20, 21, 22]);
     p.options.task_type = *rng.pick(&[TaskType::FixedUnits, TaskType::FixedDuration, TaskType::FixedWork]);
     p.options.effort_driven = rng.chance(50);
+    p.options.estimated = p.options.effort_driven && p.options.minutes_per_day == 480;
     p.currency = rng
         .pick(&[
             Currency::default(),

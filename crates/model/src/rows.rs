@@ -129,7 +129,7 @@ impl Project {
             baselines: Vec::new(),
             calendar: None,
             ignore_resource_calendar: false,
-            estimated: false,
+            estimated: self.options.estimated,
             inactive: false,
             manual: self.options.manual.then(crate::Manual::default),
             splits: Vec::new(),

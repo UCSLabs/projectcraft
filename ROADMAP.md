@@ -105,14 +105,14 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Change Working Time: a month view that says which rule makes each day, Exceptions and Work Weeks tabs; Task Information's Calendar; the Resource Sheet's Base Calendar
 - Not yet checked against Microsoft Project itself: which of two exceptions on one day wins (the later one here)
 
-## M8 — The full task model (in progress)
+## M8 — The full task model
 - [x] Task notes, hyperlinks, WBS codes and estimated durations
 - [x] Inactive tasks: kept in the plan, counted for nothing
 - [x] Manually scheduled tasks: typed dates that links and calendars don't move, Respect Links, and an option for new tasks
 - [x] Elapsed durations and lags (`3ed`: nights and days off included) and percent lags (`+50%` of the predecessor's duration)
 - [x] Schedule from the project finish date: tasks as late as possible, the start worked out; Project Information sets either date
 - [x] Split tasks: the work stops and resumes, bars in pieces, no work in the gaps; Microsoft Project XML keeps them both ways, an `.mpp` file doesn't yet
-- [ ] Project summary task, Move Project, Mark on Track
+- [x] Project summary task (View ▸ Project Summary Task: the whole project as row 0), Move Project, Mark on Track, and an option for new tasks to have estimated durations
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -208,6 +208,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | M8: elapsed durations and lags (`em`, `eh`, `ed`, `ew`, `emo`) count calendar time and percent lags (`%`, `e%`) follow the predecessor's duration, in the sheet, the commands, Microsoft Project XML, `.mpp` and CSV; a task that can work through the night starts with the project's working day, not at midnight |
 | 2026-12-22 | M8: a project can be scheduled from its finish date (`project.setFinish`, Project ▸ Project Information…): the start is the latest that meets it, and tasks begin as late as possible; Microsoft Project XML keeps it both ways, an `.mpp` file keeps the dates |
 | 2026-12-22 | M8: split tasks (`task.split`, `task.removeSplits`, Project ▸ Split Task…): the rest of the work moves later with no work or cost added; kept in Microsoft Project XML as day-by-day work with a gap, left out of `.mpp` and CSV files with a line in the export report |
+| 2026-12-22 | M8: the project summary task (`view.setProjectSummary`), Move Project (`project.move`: constraint and manual dates go with the plan, deadlines if asked, actual dates and baselines stay), Mark on Track for the selected tasks, and the option New tasks have estimated durations |
 
 ## Revision history
 | Date | Change | Summary |
@@ -280,3 +281,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | minor | M8: elapsed durations and lags, percent lags |
 | 2026-12-22 | minor | M8: scheduling from the finish date |
 | 2026-12-22 | minor | M8: split tasks |
+| 2026-12-22 | minor | M8: project summary task, Move Project, Mark on Track |

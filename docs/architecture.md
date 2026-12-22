@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-22 · **Change:** minor (base and task calendars)
+> **Status:** current · **Written:** 2026-12-22 · **Change:** minor (the full task model)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -41,6 +41,16 @@ A task with a work resource on a calendar of its own (the project calendar with 
 
 A project has several base calendars; one is the project calendar, and each resource's own is based on one of them. A calendar's named exceptions and work weeks are kept as rules, and the days they cover are worked out when they change, so the walk reads days only. On a day, a single day set by hand comes first, then the latest exception, then a work week, then the weekday. A task with a calendar of its own is worked in the time that calendar and each resource's share, or on it alone when resource calendars are ignored or nothing is shared. Before the walk, each such combination is turned into its differences from the project calendar, the same form a resource's own calendar has.
 
+Not every task is worked straight through from where its links put it:
+- **Manually scheduled** tasks hold the dates typed on them, which are inputs as actual dates are; their successors follow those dates.
+- **Inactive** tasks keep their own dates and count for nothing: their links move no active task, and roll-ups and usage leave them out.
+- **Elapsed** durations and lags run on a calendar where every hour is worked; a percent lag is worked out from the predecessor's duration at each schedule.
+- **Split** tasks hold each break as the work done before it and its length in working time. The scheduler walks the work and the breaks together; `Schedule::segments` has the stretches worked, for the bars, the usage and the Microsoft Project XML.
+
+A project scheduled from its finish date is still walked from its start. `Project::settle_start` works that start out after each edit: the latest day from which the plan, as soon as possible, ends in time, found by doubling back and then halving, so in a few dozen schedules at most. Its tasks are As Late As Possible by default.
+
+`Schedule::project` is the whole project as one task, the sheet's row 0 (Project Summary Task).
+
 ## Resource usage
 `model::usage` works out, from a project and its schedule, each work resource's work day by day and the days it is overallocated (work over Max Units × the day's working time on its calendar). Each assignment's work is spread over the working minutes it spans on its resource's calendar (the span the scheduler recorded, or the task's start for the assignment's duration), rounded so the days add up to its work; the walk is bounded in total days. `Session::usage` works it out once per change, on first use; the Resource Sheet, the task sheet's indicator and the Resource Usage view read it. Materials and cost resources are not in it.
 
@@ -66,3 +76,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-21 | minor | Importing Microsoft Project files (`.mpp`) through `interchange::mpp` and `cfb` |
 | 2026-12-21 | minor | Microsoft Project files written (experimental) |
 | 2026-12-22 | minor | Several base calendars, task calendars, exceptions and work weeks as rules |
+| 2026-12-22 | minor | Manual, inactive, elapsed and split tasks, scheduling from the finish, the project summary task |

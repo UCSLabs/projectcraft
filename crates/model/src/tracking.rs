@@ -74,6 +74,16 @@ struct Share {
 }
 
 impl Share {
+    /// This and `l` together.
+    fn with(self, l: Share) -> Share {
+        Share {
+            done: self.done.saturating_add(l.done),
+            all: self.all.saturating_add(l.all),
+            started: self.started || l.started,
+            complete: self.complete && l.complete,
+        }
+    }
+
     /// `n` × the share done, rounded half to even; all of it once complete.
     fn of(&self, n: i64) -> i64 {
         if self.complete {
@@ -157,12 +167,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         let leaves = ((row + 1)..end).filter(|&r| !summary(r) && (!off(r) || off(row))).filter_map(|r| shares.get(r).copied());
         let mut sum = Share { done: 0, all: 0, started: false, complete: true };
         for l in leaves {
-            sum = Share {
-                done: sum.done.saturating_add(l.done),
-                all: sum.all.saturating_add(l.all),
-                started: sum.started || l.started,
-                complete: sum.complete && l.complete,
-            };
+            sum = sum.with(l);
         }
         if let Some(x) = shares.get_mut(row) {
             *x = sum;
@@ -226,6 +231,35 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             cost: am.cost.saturating_sub(b.cost),
         });
     }
+    let all: Vec<usize> = (0..n).filter(|&r| !off(r)).collect();
+    let leaves = all.iter().filter(|&&r| !summary(r)).filter_map(|&r| shares.get(r).copied());
+    let share = leaves.fold(Share { done: 0, all: 0, started: false, complete: true }, Share::with);
+    let dates = || all.iter().filter_map(|&r| s.tasks.get(&p.tasks.get(r)?.id));
+    s.project = dates().min_by_key(|d| d.start_at).copied().zip(dates().max_by_key(|d| d.finish_at).copied()).map(|(first, last)| {
+        let dur = slip(first.start_at, last.finish_at).max(0);
+        let done = share.of(dur).clamp(0, dur);
+        crate::TaskDates {
+            finish: last.finish,
+            finish_at: last.finish_at,
+            late_start: first.start,
+            late_finish: last.finish,
+            slack: 0,
+            critical: false,
+            constraint_conflict: false,
+            deadline_missed: false,
+            driver: crate::Driver::ProjectStart,
+            percent_complete: share.percent(),
+            actual_start: dates().filter_map(|d| d.actual_start).min(),
+            actual_finish: dates().filter_map(|d| d.actual_finish).max().filter(|_| share.complete),
+            actual_duration: done,
+            remaining_duration: dur - done,
+            complete_through: None,
+            amounts: totals,
+            variance: None,
+            milestone: false,
+            ..first
+        }
+    });
     s.assignment_amounts = by_assignment;
     s.totals = totals;
 }

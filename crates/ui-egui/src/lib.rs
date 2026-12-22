@@ -346,6 +346,8 @@ pub struct App {
     baseline: Option<tracking::BaselineForm>,
     update: Option<tracking::UpdateForm>,
     status_date: Option<tracking::StatusForm>,
+    /// Move Project, while open.
+    move_project: Option<tracking::MoveForm>,
     /// Split Task, while open.
     split: Option<tracking::SplitForm>,
     /// Project Information, while open.
@@ -409,6 +411,7 @@ impl App {
             status_date: None,
             project_dates: None,
             split: None,
+            move_project: None,
             today: None,
         }
     }
@@ -525,6 +528,10 @@ impl App {
                         self.open_project_dates();
                         ui.close();
                     }
+                    if ui.button(tl!("Move Project…")).on_hover_text(tl!("Move the plan and the dates typed on its tasks")).clicked() {
+                        self.open_move_project();
+                        ui.close();
+                    }
                     if ui.button(tl!("Change Working Time…")).clicked() {
                         self.open_change_working_time();
                     }
@@ -539,6 +546,17 @@ impl App {
                     let tip = tl!("Mark the work scheduled up to the status date as done");
                     if ui.button(tl!("Update Project…")).on_hover_text(tip).clicked() {
                         self.open_update_project();
+                        ui.close();
+                    }
+                    let ready = self.session.project.status_date.is_some() && self.view.is_gantt() && self.sel.cursor.is_some();
+                    if ui
+                        .add_enabled(ready, egui::Button::new(tl!("Mark on Track")))
+                        .on_hover_text(tl!("Mark the selected tasks' work scheduled up to the status date as done"))
+                        .on_disabled_hover_text(tl!("Set a status date and select tasks first"))
+                        .clicked()
+                    {
+                        let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
+                        self.run("project.update", json!({"tasks": ids}));
                         ui.close();
                     }
                     if ui.button(tl!("Set Baseline…")).on_hover_text(tl!("Save the current schedule to compare against")).clicked() {
@@ -679,6 +697,7 @@ impl App {
         self.status_date_dialog(&ctx);
         self.project_dates_dialog(&ctx);
         self.split_dialog(&ctx);
+        self.move_project_dialog(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
         self.update_title(&ctx);
@@ -703,6 +722,7 @@ impl App {
             || self.status_date.is_some()
             || self.project_dates.is_some()
             || self.split.is_some()
+            || self.move_project.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -979,6 +999,12 @@ impl App {
                 self.open_columns();
                 ui.close();
             }
+            let mut show = self.session.project.show_summary;
+            let summary = egui::Checkbox::new(&mut show, tl!("Project Summary Task"));
+            if ui.add_enabled(self.view.is_gantt(), summary).on_hover_text(tl!("Show the whole project as row 0")).changed() {
+                self.run("view.setProjectSummary", json!({"show": show}));
+                ui.close();
+            }
             ui.separator();
             ui.label(RichText::new(tl!("Timescale")).color(Tokens::get(ui.ctx()).text_dim));
             let current = timescale::Preset::of(self.timescale_w());
@@ -1105,9 +1131,12 @@ impl App {
         let order = self.order();
         let mut edits: Vec<(TaskId, Field, String)> = Vec::new();
         let t = Tokens::get(ui.ctx());
+        // The whole project as a row of its own, ID 0, above the tasks.
+        let project_row = self.session.schedule.as_ref().ok().and_then(|s| s.project).filter(|_| self.session.project.show_summary);
         // Grid row 0 is the header.
+        let above = 1 + usize::from(project_row.is_some());
         let picked: Vec<bool> = order.iter().map(|id| self.sel.is_selected(*id)).collect();
-        let row_colour = move |row: usize, _: &egui::Style| match row.checked_sub(1).and_then(|r| picked.get(r)) {
+        let row_colour = move |row: usize, _: &egui::Style| match row.checked_sub(above).and_then(|r| picked.get(r)) {
             Some(true) => Some(t.row_selected),
             _ if row % 2 == 1 => Some(t.stripe),
             _ => None,
@@ -1135,6 +1164,10 @@ impl App {
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
             timescale::header(ui, header, scale);
             ui.end_row();
+            if let Some(d) = project_row {
+                project_summary(ui, &self.session.project, &d, &fields, &chart);
+                ui.end_row();
+            }
             let outline = Outline::of(&self.session.project);
             // Every row's cells, read in one pass over the project: what a CSV export writes too.
             let cells: Vec<Vec<(String, bool)>> = {
@@ -1291,6 +1324,31 @@ impl App {
         self.take_click(ui, &r, id, Some(field));
         None
     }
+}
+
+/// The project summary task's row: the project's name, dates and totals, none of them typed here.
+fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::model::TaskDates, fields: &[Field], chart: &Chart) {
+    let t = Tokens::get(ui.ctx());
+    let mut label = |width: f32, text: &str, align: egui::Align2| {
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+        let at = match align {
+            egui::Align2::CENTER_CENTER => rect.center(),
+            egui::Align2::RIGHT_CENTER => rect.right_center() - Vec2::new(4.0, 0.0),
+            _ => rect.left_center() + Vec2::new(4.0, 0.0),
+        };
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter().with_clip_rect(rect).text(at, align, text, font, t.text);
+        r.on_hover_text(tl!("The whole project, worked out from its tasks"));
+    };
+    label(ID_W, "0", egui::Align2::CENTER_CENTER);
+    label(IND_W, "", egui::Align2::CENTER_CENTER);
+    for &f in fields {
+        let align = if f.amount() { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER };
+        label(f.column().1, &tracking::project_cell(p, d, f), align);
+    }
+    let bar = RowBar { dates: Some(*d), shape: Bar::Summary, deadline: None, names: "", baseline: None, parts: &[] };
+    gantt_bar(ui, chart, &bar);
 }
 
 /// The indicator cell, drawn in code, left to right: a warning triangle when a constraint

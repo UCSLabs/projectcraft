@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-22 · **Change:** minor (calendar rules) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-22 · **Change:** minor (split tasks, finish search) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -41,6 +41,10 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
 - **No runaway scheduling.** Durations and lags are clamped to `MAX_MINUTES` again in the scheduler, the calendar walk is bounded,
   arithmetic is checked or saturating, and a loop of links is found by the ordering pass
   (`order` in `crates/model/src/schedule.rs`) and reported as an error, never followed.
+- **No split or finish bombs.** A task holds at most `MAX_SPLITS` splits, in order inside its
+  duration; an import keeps a bounded number of timephased periods for each assignment. Working
+  out a start from the finish date tries a bounded number of schedules, and has a speed gate at the
+  most tasks a plan holds.
 - **No calendar bombs.** A calendar holds at most `MAX_RULES` exceptions and as many work weeks,
   working out their days is bounded (`MAX_RULE_STEPS`), a file whose rules cover more than
   `MAX_RULE_DAYS` days in all is refused before any is worked out, and an edit past that is refused
@@ -234,3 +238,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-20 | minor | Microsoft Project XML tracking import: baselines capped a task and assignment, actual dates within a century, one schedule for imported progress |
 | 2026-12-21 | minor | Microsoft Project files (`.mpp`): stream, record and value caps; damaged files tested |
 | 2026-12-22 | minor | Calendar exceptions and work weeks as rules: counts, days and combinations capped |
+| 2026-12-22 | minor | Split tasks and timephased periods capped; the search for a start from the finish date bounded |

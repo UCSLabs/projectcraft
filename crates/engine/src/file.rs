@@ -435,6 +435,7 @@ mod tests {
             task_type: model::TaskType::FixedDuration,
             effort_driven: true,
             manual: true,
+            estimated: true,
             units_format: model::UnitsFormat::Decimal,
         };
         p.tasks = vec![
@@ -799,7 +800,7 @@ mod tests {
         assert_eq!(v["calendar"]["times"][4], json!([{"from": 450, "to": 930}]));
         assert_eq!(
             v["options"],
-            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "manual": true, "units_format": "Decimal"})
+            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal"})
         );
         // The task-type options are written only when they differ from Project's defaults.
         let plain = serde_json::from_str::<Value>(&Session::new(Project::new("x", Date::EPOCH)).save_json().unwrap()).unwrap();
@@ -1145,6 +1146,35 @@ mod tests {
 #[cfg(test)]
 mod rule_day_tests {
     use serde_json::json;
+
+    /// The project summary task: first start to last finish, the totals, and % complete by
+    /// duration; an inactive task counts for nothing.
+    #[test]
+    fn the_whole_project_as_one_task() {
+        let mut s = crate::Session::new(crate::model::Project::new("Fair", "2026-01-05".parse().unwrap()));
+        assert!(s.schedule.as_ref().unwrap().project.is_none(), "no tasks");
+        for (name, days) in [("Book", 1), ("Build", 3), ("Later", 20)] {
+            s.run("task.add", &json!({"name": name, "duration": days})).unwrap();
+        }
+        s.run("task.setPredecessors", &json!({"id": 2, "text": "1"})).unwrap();
+        s.run("task.setFixedCost", &json!({"id": 1, "amount": 2500})).unwrap();
+        s.run("task.setActive", &json!({"ids": [3], "active": false})).unwrap();
+        s.run("task.setProgress", &json!({"id": 1, "percent": 100})).unwrap();
+        let d = s.schedule.as_ref().unwrap().project.unwrap();
+        assert_eq!((d.start.to_string(), d.finish.to_string()), ("2026-01-05".into(), "2026-01-08".into()));
+        assert_eq!((d.actual_duration, d.remaining_duration, d.percent_complete, d.amounts.cost), (480, 3 * 480, 25, 2500));
+    }
+
+    /// The option marks a new task's duration until one is typed.
+    #[test]
+    fn new_tasks_can_have_estimated_durations() {
+        let mut s = crate::Session::new(crate::model::Project::new("Fair", "2026-01-05".parse().unwrap()));
+        s.run("project.setOptions", &json!({"newTasksEstimated": true})).unwrap();
+        for v in [json!({}), json!({"duration": 2}), json!({"duration": "2d?"})] {
+            s.run("task.add", &v).unwrap();
+        }
+        assert_eq!(s.project.tasks.iter().map(|t| t.estimated).collect::<Vec<_>>(), [true, false, true]);
+    }
 
     /// A split task that gains subtasks takes their duration: its splits go, or the file its plan
     /// saves to would be refused.

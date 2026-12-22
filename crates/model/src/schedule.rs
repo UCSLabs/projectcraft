@@ -196,6 +196,9 @@ pub enum Driver {
 pub struct Schedule {
     pub tasks: HashMap<TaskId, TaskDates>,
     pub finish: Date,
+    /// The whole project as one task, Microsoft Project's project summary task; none without tasks.
+    /// Its duration is its actual and remaining durations together.
+    pub project: Option<TaskDates>,
     /// Each summary task's duration in working minutes, rolled up from its subtasks.
     pub rolled_up: BTreeMap<TaskId, i64>,
     /// When each work assignment of a task worked on its resources' calendars starts and
@@ -1513,7 +1516,16 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
             p.tasks.get(i).map(|t| (t.id, if lags.project.is_some() { on_project(f, false) - on_project(s, true) } else { d(i) }))
         })
         .collect();
-    Ok(Schedule { tasks, finish: finish_all, rolled_up, segments, assignments, assignment_amounts: BTreeMap::new(), totals: Amounts::default() })
+    Ok(Schedule {
+        tasks,
+        finish: finish_all,
+        project: None,
+        rolled_up,
+        segments,
+        assignments,
+        assignment_amounts: BTreeMap::new(),
+        totals: Amounts::default(),
+    })
 }
 
 /// The late dates from one backward pass, by row (summaries rolled up), and each row's duration

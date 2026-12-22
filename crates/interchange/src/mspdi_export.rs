@@ -258,6 +258,7 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     }
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
     w.flag("NewTasksEffortDriven", p.options.effort_driven);
+    w.flag("NewTasksEstimated", p.options.estimated);
     w.flag("NewTasksAreManual", p.options.manual);
     if let Some(d) = p.status_date {
         let (_, to) = day_bounds(p, d);

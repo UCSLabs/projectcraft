@@ -289,6 +289,7 @@ pub(super) struct ProjectDefaults {
     task_type: Option<String>,
     effort_driven: Option<bool>,
     manual: bool,
+    estimated: bool,
 }
 
 impl ProjectDefaults {
@@ -296,6 +297,7 @@ impl ProjectDefaults {
     pub(super) fn read(&mut self, name: &str, text: &str) -> bool {
         match name {
             "DefaultTaskType" => self.task_type = kept(text),
+            "NewTasksEstimated" => self.estimated = truthy(text),
             "NewTasksAreManual" => self.manual = truthy(text),
             "NewTasksEffortDriven" => self.effort_driven = Some(truthy(text)),
             _ => return false,
@@ -320,6 +322,7 @@ impl ProjectDefaults {
             }
         };
         o.manual = self.manual;
+        o.estimated = self.estimated;
         o.effort_driven = self.effort_driven.unwrap_or(false);
     }
 }

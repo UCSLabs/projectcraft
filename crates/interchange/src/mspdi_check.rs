@@ -47,6 +47,11 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
     let mut p = std::borrow::Cow::Borrowed(p);
     unused_fields(&mut p, &mut lines);
     midnights(&mut p, &mut lines);
+    // lean: the file's place for this option isn't known.
+    if p.options.estimated {
+        lines.push(line(Outcome::Dropped, "New tasks have estimated durations", "Project", "the option isn't written; tasks keep their own marks"));
+        p.to_mut().options.estimated = false;
+    }
     // lean: how the file holds a break in the work is read but not yet proven for writing.
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.splits.is_empty()).map(|(i, _)| i).collect();
     if !rows.is_empty() {
@@ -304,6 +309,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     if p.tasks.is_empty() && b.options.units_format != p.options.units_format && b.options.units_format == Options::default().units_format {
         lines.push(line(Outcome::Dropped, "Units format", "Project", "a plan without tasks has nowhere in the file for it"));
         b.options.units_format = p.options.units_format;
+    }
+    if p.show_summary && !b.show_summary {
+        lines.push(line(Outcome::Dropped, "Project summary task", "Project", "whether the sheet shows it isn't in the file"));
+        b.show_summary = true;
     }
     let mut held = p.baselines_saved.clone();
     held.retain(|slot, _| p.tasks.iter().any(|t| t.baselines.iter().any(|x| x.slot == *slot)));

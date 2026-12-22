@@ -16,6 +16,7 @@ mod inactive;
 mod manual;
 pub use manual::Manual;
 mod level;
+mod move_project;
 mod outline;
 mod progress;
 mod resource;
@@ -690,6 +691,9 @@ pub struct Project {
     /// The task sheet's columns after ID and Task Name. A file without them shows every column.
     #[serde(default, skip_serializing_if = "Columns::is_default")]
     pub columns: Columns,
+    /// Whether the task sheet shows the project summary task, the whole project as row 0.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_summary: bool,
     /// The date progress is reported as of, as Microsoft Project's Status Date. Set by the owner,
     /// never read from the clock. A file without one has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -722,6 +726,7 @@ impl Project {
             options: Options::default(),
             currency: Currency::default(),
             columns: Columns::default(),
+            show_summary: false,
             status_date: None,
             baselines_saved: BTreeMap::new(),
         }
@@ -909,6 +914,7 @@ mod tests {
         task_type: crate::TaskType::FixedUnits,
         effort_driven: false,
         manual: false,
+        estimated: false,
         units_format: crate::UnitsFormat::Percentage,
     };
 

@@ -101,6 +101,29 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
     (text, !summary && typed_in(field))
 }
 
+/// The project summary task's text in `field`; empty where the project has none.
+pub(crate) fn project_cell(p: &Project, d: &projectcraft_engine::model::TaskDates, field: Field) -> String {
+    let days = |m: i64| duration_text(m, DurationUnit::Days, &p.options);
+    let work = |m: i64| duration_text(m, DurationUnit::Hours, &p.options);
+    let day = |m: Option<Moment>| m.map_or_else(|| tl!("NA").to_owned(), |m| m.date.to_string());
+    match field {
+        Field::Name => p.name.clone(),
+        Field::Duration => days(d.actual_duration.saturating_add(d.remaining_duration)),
+        Field::Start => d.start.to_string(),
+        Field::Finish => d.finish.to_string(),
+        Field::Work => work(d.amounts.work),
+        Field::Cost => p.currency.format(d.amounts.cost),
+        Field::ActualStart => day(d.actual_start),
+        Field::ActualFinish => day(d.actual_finish),
+        Field::PercentComplete => format!("{}%", d.percent_complete),
+        Field::ActualDuration => days(d.actual_duration),
+        Field::RemainingDuration => days(d.remaining_duration),
+        Field::ActualCost => p.currency.format(d.amounts.actual_cost),
+        Field::ActualWork => work(d.amounts.actual_work),
+        _ => String::new(),
+    }
+}
+
 /// Whether a tracking column takes typing (on a task that isn't a summary).
 fn typed_in(field: Field) -> bool {
     matches!(
@@ -448,6 +471,12 @@ pub(crate) struct UpdateForm {
     pub selected: bool,
 }
 
+/// The Move Project dialog's own state: the new date, and whether deadlines move too.
+pub(crate) struct MoveForm {
+    pub date: jiff::civil::Date,
+    pub deadlines: bool,
+}
+
 /// The Split Task dialog's own state: the task, and the days its work stops and resumes.
 pub(crate) struct SplitForm {
     pub task: TaskId,
@@ -668,6 +697,62 @@ impl App {
 
     /// Status Date: the date progress is reported as of, picked (it starts at the status date, or
     /// today); OK runs `project.setStatusDate`, No Status Date clears it.
+    /// Opens Move Project on the date the project is scheduled from.
+    pub fn open_move_project(&mut self) {
+        self.commit_editing();
+        let p = &self.session.project;
+        self.move_project = Some(MoveForm { date: to_picker(p.finish.unwrap_or(p.start)), deadlines: true });
+        self.status.clear();
+    }
+
+    /// Move Project: the new date, and whether deadlines go with it.
+    pub(crate) fn move_project_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.move_project.take() else { return };
+        let t = Tokens::get(ctx);
+        let p = &self.session.project;
+        let (from, label) = p.finish.map_or((p.start, tl!("New start date")), |f| (f, tl!("New finish date")));
+        let (mut ok, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("move_project")).show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.heading(tl!("Move Project"));
+            ui.label(RichText::new(format!("{} {from}", tl!("Now:"))).color(t.text_dim));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let label = ui.label(label);
+                let picker = egui_extras::DatePickerButton::new(&mut form.date)
+                    .id_salt("move_project_date")
+                    .calendar_week(false)
+                    .highlight_weekends(false)
+                    .format("%Y-%m-%d");
+                ui.add(picker).labelled_by(label.id);
+            });
+            ui.checkbox(&mut form.deadlines, tl!("Move deadlines"));
+            ui.label(RichText::new(tl!("Constraint dates and manually scheduled dates move too; actual dates and baselines stay")).color(t.text_dim));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            match from_picker(form.date) {
+                Some(d) => {
+                    if self.run("project.move", json!({"date": d.to_string(), "deadlines": form.deadlines})) {
+                        return;
+                    }
+                }
+                None => self.status = tl!("Pick a date from year 1 to 9999.").to_owned(),
+            }
+        }
+        self.move_project = Some(form);
+    }
+
     /// Opens Split Task on the focused row, with its second day to stop on.
     pub fn open_split(&mut self) {
         self.commit_editing();
