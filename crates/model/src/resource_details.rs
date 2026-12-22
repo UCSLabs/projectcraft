@@ -1,0 +1,62 @@
+//! What a resource says about itself besides its rates and calendar: contact details, notes and
+//! marks, as Microsoft Project's Resource Information. None of it moves a date or a cost.
+
+use serde::{Deserialize, Serialize};
+
+use crate::resource::clean;
+use crate::{Details, Hyperlink, ModelError, is_false};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResourceDetails {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub email: String,
+    /// Any code the owner uses: a cost centre, a payroll number.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+    /// Booked as Proposed; else Committed.
+    #[serde(skip_serializing_if = "is_false")]
+    pub proposed: bool,
+    /// A role (Joiner), not a person.
+    #[serde(skip_serializing_if = "is_false")]
+    pub generic: bool,
+    /// Keeps its assignments and can't be given new ones.
+    #[serde(skip_serializing_if = "is_false")]
+    pub inactive: bool,
+    /// Marked as a budget resource; its budget work and cost aren't held yet.
+    #[serde(skip_serializing_if = "is_false")]
+    pub budget: bool,
+    /// Plain text; lines end in `\n`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(skip_serializing_if = "Hyperlink::is_empty")]
+    pub hyperlink: Hyperlink,
+}
+
+impl ResourceDetails {
+    pub fn is_empty(&self) -> bool {
+        *self == ResourceDetails::default()
+    }
+
+    /// Details from a file: cleaned, and cut to what the model holds. Whether anything was cut.
+    pub fn fit(&mut self) -> bool {
+        // Notes and links as a task's.
+        let mut d = Details { notes: std::mem::take(&mut self.notes), hyperlink: std::mem::take(&mut self.hyperlink), ..Details::default() };
+        let mut cut = d.fit();
+        (self.notes, self.hyperlink) = (d.notes, d.hyperlink);
+        for t in [&mut self.email, &mut self.code] {
+            cut |= t.trim().chars().count() > crate::MAX_RESOURCE_TEXT;
+            *t = clean(t);
+        }
+        cut
+    }
+
+    /// Refuses details no command could have set: for a loaded file.
+    pub fn check(&self) -> Result<(), ModelError> {
+        let mut fitted = self.clone();
+        if fitted.fit() || fitted != *self {
+            return Err(ModelError::Invalid("its details are too long, or have control characters or blanks at their ends".into()));
+        }
+        Ok(())
+    }
+}

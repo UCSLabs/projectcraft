@@ -21,6 +21,8 @@ mod outline;
 mod progress;
 mod resource;
 mod resource_calendar;
+mod resource_details;
+pub use resource_details::ResourceDetails;
 mod rows;
 mod schedule;
 mod sheet;

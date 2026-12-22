@@ -556,6 +556,13 @@ mod tests {
                 overtime_rate: 6_000,
                 cost_per_use: 1_000,
                 accrue_at: AccrueAt::Start,
+                details: model::ResourceDetails {
+                    email: "zoe@example.org".into(),
+                    code: "C1".into(),
+                    generic: true,
+                    notes: "Two\nlines".into(),
+                    ..Default::default()
+                },
                 calendar: model::ResourceCalendar::new(
                     [None, None, None, None, Some(vec![]), None, None],
                     [(Date::from_ymd(2026, 3, 10).unwrap(), vec![])].into(),
@@ -565,6 +572,7 @@ mod tests {
             Resource {
                 material_label: "tons".into(),
                 accrue_at: AccrueAt::End,
+                details: Default::default(),
                 ..Resource::new(ResourceId(1), "Concrete".into(), ResourceType::Material)
             },
             Resource::new(ResourceId(4), "Travel".into(), ResourceType::Cost),
@@ -1163,6 +1171,25 @@ mod rule_day_tests {
         let d = s.schedule.as_ref().unwrap().project.unwrap();
         assert_eq!((d.start.to_string(), d.finish.to_string()), ("2026-01-05".into(), "2026-01-08".into()));
         assert_eq!((d.actual_duration, d.remaining_duration, d.percent_complete, d.amounts.cost), (480, 3 * 480, 25, 2500));
+    }
+
+    #[test]
+    fn an_inactive_resource_keeps_its_work_and_takes_no_more() {
+        let mut s = crate::sample();
+        s.run(
+            "resource.set",
+            &json!({"id": 1, "inactive": true, "email": " priya@example.org ", "booking": "Proposed", "notes": "Part time\r\nfrom May"}),
+        )
+        .unwrap();
+        let d = &s.project.resources[0].details;
+        assert_eq!((d.email.as_str(), d.proposed, d.notes.as_str()), ("priya@example.org", true, "Part time\nfrom May"));
+        assert!(s.project.assignments.iter().any(|a| a.resource.0 == 1), "its work stays");
+        assert!(s.run("assignment.add", &json!({"task": 4, "resource": 1})).is_err());
+        // A material has no email; too long a note is refused whole.
+        assert!(s.run("resource.set", &json!({"id": 4, "email": "x"})).is_err());
+        let before = s.project.clone();
+        assert!(s.run("resource.set", &json!({"id": 2, "code": "x", "notes": "x".repeat(32_001)})).is_err());
+        assert_eq!(s.project, before);
     }
 
     /// The option marks a new task's duration until one is typed.

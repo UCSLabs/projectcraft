@@ -29,8 +29,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::model::{
     AccrueAt, Assignment, CalendarId, FULL_TIME, MAX_ASSIGNMENTS, MAX_EXCEPTIONS, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_RESOURCE_TEXT,
-    MAX_RESOURCES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Moment, Outline, Project, Resource, ResourceCalendar, ResourceId, ResourceType, Split,
-    TaskId, Units, check_name, default_units,
+    MAX_RESOURCES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Moment, Outline, Project, Resource, ResourceCalendar, ResourceDetails, ResourceId,
+    ResourceType, Split, TaskId, Units, check_name, default_units,
 };
 use crate::{Outcome, ReportLine};
 
@@ -101,8 +101,9 @@ struct FileResource {
     calendar: Option<i64>,
     rates: Vec<FileRate>,
     availability: usize,
-    details: bool,
-    budget: bool,
+    /// Accounts and pronunciations, which ProjectCraft doesn't hold.
+    accounts: bool,
+    details: ResourceDetails,
 }
 
 /// An assignment as the file has it.
@@ -119,6 +120,8 @@ struct FileAssignment {
     fixed_material: Option<bool>,
     overtime: bool,
     delay: bool,
+    /// Any budget work or cost.
+    budget: bool,
     timephased: bool,
     /// The periods with work in them, as far as [`MAX_PERIODS`]; and the one being read, with
     /// whether it has any.
@@ -153,6 +156,8 @@ pub(super) struct Reader {
     assignment: Option<FileAssignment>,
     /// Assignments past [`MAX_ASSIGNMENTS`], only counted.
     assignment_overflow: usize,
+    /// The UIDs of resources with budget work or cost.
+    budgeted: HashSet<i64>,
     /// The work periods of tasks with no resource, by the task's UID.
     alone: Vec<(i64, Vec<(Moment, Moment)>)>,
 }
@@ -292,6 +297,7 @@ impl Reader {
             return;
         }
         if self.assignments.len() < MAX_ASSIGNMENTS {
+            self.budgeted.extend(a.resource.filter(|_| a.budget));
             self.assignments.push(a);
         } else {
             self.assignment_overflow = self.assignment_overflow.saturating_add(1);
@@ -321,10 +327,17 @@ fn resource_field(r: &mut FileResource, name: &str, text: &str) {
         "CostPerUse" => r.cost_per_use = kept(text),
         "AccrueAt" => r.accrue_at = kept(text),
         "CalendarUID" => r.calendar = int(text),
-        "IsBudget" => r.budget |= truthy(text),
-        "EmailAddress" | "Notes" | "Hyperlink" | "HyperlinkAddress" | "HyperlinkSubAddress" | "Code" | "NTAccount" | "Phonetics" => {
-            r.details |= !text.trim().is_empty();
-        }
+        "EmailAddress" => text.clone_into(&mut r.details.email),
+        "Code" => text.clone_into(&mut r.details.code),
+        "Notes" => text.clone_into(&mut r.details.notes),
+        "Hyperlink" => text.clone_into(&mut r.details.hyperlink.text),
+        "HyperlinkAddress" => text.clone_into(&mut r.details.hyperlink.address),
+        "HyperlinkSubAddress" => text.clone_into(&mut r.details.hyperlink.sub_address),
+        "BookingType" => r.details.proposed = int(text) == Some(1),
+        "IsGeneric" => r.details.generic = truthy(text),
+        "IsInactive" => r.details.inactive = truthy(text),
+        "IsBudget" => r.details.budget = truthy(text),
+        "NTAccount" | "Phonetics" => r.accounts |= !text.trim().is_empty(),
         _ => {}
     }
 }
@@ -347,6 +360,8 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "ActualOvertimeCost" => a.overtime |= nonzero(),
         "ActualWork" => a.actual_work = kept(text),
         "ActualCost" => a.actual_cost = kept(text),
+        "BudgetWork" => a.budget |= nonzero_work(),
+        "BudgetCost" => a.budget |= nonzero(),
         _ => {}
     }
 }
@@ -420,7 +435,9 @@ impl ResNote {
                 (Converted, "Amounts finer than the currency", "rounded half to even to the currency's smallest unit (the penny for pounds)")
             }
             ResNote::Accrue => (Converted, "Accrue At", "the code isn't one of Project's (1 start, 2 end, 3 prorated); Prorated used"),
-            ResNote::Budget => (Converted, "Budget resources", "ProjectCraft has no budget resources; imported as ordinary resources"),
+            ResNote::Budget => {
+                (Dropped, "Budget work and cost", "the resources stay marked as budget resources; ProjectCraft holds no budget amounts yet")
+            }
             ResNote::CalendarMissing => {
                 (Converted, "Resource calendar", "the calendar the resource names isn't in the file; the resource follows the project calendar")
             }
@@ -442,9 +459,7 @@ impl ResNote {
             ResNote::Availability => {
                 (Dropped, "Resource availability", "availability that changes over time; ProjectCraft holds one Max Units for all time")
             }
-            ResNote::Details => {
-                (Dropped, "Resource details", "e-mail addresses, notes, hyperlinks, codes and accounts; ProjectCraft holds no contact details")
-            }
+            ResNote::Details => (Dropped, "Resource details", "accounts, pronunciations, or text longer than ProjectCraft holds"),
         }
     }
 }
@@ -619,7 +634,7 @@ pub(super) fn apply(
     calendars: &BTreeMap<i64, BuiltCalendar>,
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
-    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, .. } = reader;
+    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgeted, .. } = reader;
     let digits = p.currency.digits;
     if blank > 0 {
         lines.push(line(Outcome::Dropped, "Blank resource rows", &plural(blank, "row"), "ProjectCraft has no blank rows"));
@@ -719,10 +734,11 @@ pub(super) fn apply(
         if r.availability > 0 {
             n |= ResNote::Availability.bit();
         }
-        if r.details {
+        res.details = r.details.clone();
+        if res.details.fit() || r.accounts {
             n |= ResNote::Details.bit();
         }
-        if r.budget {
+        if r.uid.is_some_and(|u| budgeted.contains(&u)) {
             n |= ResNote::Budget.bit();
         }
         if kind == ResourceType::Work

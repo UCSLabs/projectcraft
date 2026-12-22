@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-22 · **Change:** minor (split tasks, finish search) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-22 · **Change:** minor (resource details) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -12,7 +12,7 @@ one.
 | Asset | Where it lives |
 |---|---|
 | The owner's plans: tasks, links, dates, calendars, resources and their rates, and in time costs and baselines | the `.projectcraft` file the owner chose, its `.bak` beside it, and memory while open |
-| Personal data: the names (and initials and groups) of the people in a plan's Resource Sheet | the same files; ProjectCraft holds no contact details (no email, phone or address fields) |
+| Personal data: the names, initials and groups of the people in a plan's Resource Sheet, and an email address and notes when typed or imported | the same files, and every Microsoft Project export of them; a CSV has names only |
 | The owner's work in progress | memory (the session and its undo stack) until it is saved |
 | Which plans the owner has opened | the recent-files list (`recent-files.txt` in the settings folder: `apps/projectcraft/src/settings.rs`) |
 | The owner's trust that the dates are right | the scheduler (`crates/model/src/schedule.rs`), deterministic: the same plan gives the same dates |
@@ -239,3 +239,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-21 | minor | Microsoft Project files (`.mpp`): stream, record and value caps; damaged files tested |
 | 2026-12-22 | minor | Calendar exceptions and work weeks as rules: counts, days and combinations capped |
 | 2026-12-22 | minor | Split tasks and timephased periods capped; the search for a start from the finish date bounded |
+| 2026-12-22 | minor | Resources can hold an email address and notes (personal data), kept from imported files |

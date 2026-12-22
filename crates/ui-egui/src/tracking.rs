@@ -305,22 +305,7 @@ impl App {
                     ui.add(egui::TextEdit::multiline(&mut form.details.notes).desired_rows(8).desired_width(f32::INFINITY)).labelled_by(label.id);
                 });
                 ui.add_space(6.0);
-                let link = &mut form.details.hyperlink;
-                egui::Grid::new("task_information_link").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    for (label, text) in
-                        [("Hyperlink address", &mut link.address), ("Place in it", &mut link.sub_address), ("Text to show", &mut link.text)]
-                    {
-                        let l = ui.label(tl!(label));
-                        ui.add(egui::TextEdit::singleline(text).desired_width(230.0)).labelled_by(l.id);
-                        ui.end_row();
-                    }
-                });
-                if let Some(url) = form.details.hyperlink.url() {
-                    let link = &form.details.hyperlink;
-                    ui.hyperlink_to(if link.text.is_empty() { &link.address } else { &link.text }, &url).on_hover_text(&url);
-                } else if !form.details.hyperlink.address.is_empty() {
-                    ui.label(RichText::new(tl!("Only web and e-mail addresses open from here")).color(t.text_dim));
-                }
+                link_fields(ui, &mut form.details.hyperlink, t.text_dim);
             } else if form.tab == InfoTab::Advanced {
                 ui.label(tl!("Milestone"));
                 ui.add_enabled_ui(!summary, |ui| {
@@ -469,6 +454,22 @@ pub(crate) struct BaselineForm {
 /// Update Project's own state: whether only the selected tasks.
 pub(crate) struct UpdateForm {
     pub selected: bool,
+}
+
+/// A hyperlink's three fields, and the link itself when it is safe to open.
+pub(crate) fn link_fields(ui: &mut egui::Ui, link: &mut projectcraft_engine::model::Hyperlink, dim: crate::theme::Colour) {
+    egui::Grid::new("link_fields").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+        for (label, text) in [("Hyperlink address", &mut link.address), ("Place in it", &mut link.sub_address), ("Text to show", &mut link.text)] {
+            let l = ui.label(tl!(label));
+            ui.add(egui::TextEdit::singleline(text).desired_width(230.0)).labelled_by(l.id);
+            ui.end_row();
+        }
+    });
+    if let Some(url) = link.url() {
+        ui.hyperlink_to(if link.text.is_empty() { &link.address } else { &link.text }, &url).on_hover_text(&url);
+    } else if !link.address.is_empty() {
+        ui.label(RichText::new(tl!("Only web and e-mail addresses open from here")).color(dim));
+    }
 }
 
 /// The Move Project dialog's own state: the new date, and whether deadlines move too.

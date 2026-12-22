@@ -655,6 +655,26 @@ fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
     if let Some(a) = text("accrueAt") {
         out.push(ResourceField::AccrueAt(model::AccrueAt::from_name(a)?));
     }
+    if let Some(s) = text("email") {
+        out.push(ResourceField::Email(s.into()));
+    }
+    if let Some(s) = text("code") {
+        out.push(ResourceField::Code(s.into()));
+    }
+    if let Some(b) = text("booking") {
+        out.push(ResourceField::Proposed(b == "Proposed"));
+    }
+    type Mark = fn(bool) -> ResourceField;
+    for (k, f) in [("generic", ResourceField::Generic as Mark), ("inactive", ResourceField::Inactive), ("budget", ResourceField::Budget)] {
+        out.extend(v.get(k).and_then(Value::as_bool).map(f));
+    }
+    if let Some(s) = text("notes") {
+        out.push(ResourceField::Notes(s.into()));
+    }
+    if let Some(h) = v.get("hyperlink") {
+        let part = |k: &str| h.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+        out.push(ResourceField::Hyperlink(model::Hyperlink { text: part("display"), address: part("address"), sub_address: part("subAddress") }));
+    }
     Ok(out)
 }
 
@@ -1637,6 +1657,14 @@ const COMMANDS: &[CommandSpec] = &[
                     "overtimeRate": money("work resources: per hour of overtime"),
                     "costPerUse": money("work and material resources: charged once per assignment"),
                     "accrueAt": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when the cost is incurred; Prorated (the default) spreads it over the work"},
+                    "email": {"type": "string", "description": "work and cost resources"},
+                    "code": {"type": "string", "description": "any code you use: a cost centre, a payroll number"},
+                    "booking": {"type": "string", "enum": ["Committed", "Proposed"]},
+                    "generic": {"type": "boolean", "description": "a role, not a person"},
+                    "inactive": {"type": "boolean", "description": "keeps its assignments and can't be given new ones"},
+                    "budget": {"type": "boolean", "description": "marked as a budget resource"},
+                    "notes": {"type": "string", "maxLength": model::MAX_NOTES},
+                    "hyperlink": object(json!({"address": {"type": "string"}, "display": {"type": "string"}, "subAddress": {"type": "string"}}), &["address"]),
                 }),
                 &["id"],
             )

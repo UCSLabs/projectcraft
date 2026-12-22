@@ -306,6 +306,9 @@ impl Project {
     fn assign_to(&self, crew: &mut Crew, resource: ResourceId, units: Option<Units>, share: bool) -> Result<(), ModelError> {
         let r = self.resource(resource)?;
         let units = self.units_for(resource, units.unwrap_or_else(|| default_units(r.kind, r.max_units)))?;
+        if r.details.inactive {
+            return Err(ModelError::Invalid(format!("{} is an inactive resource: it can't be given new work", r.name)));
+        }
         if crew.list.iter().any(|a| a.resource == resource) {
             return Err(ModelError::Invalid(format!("{} is already assigned to this task", r.name)));
         }

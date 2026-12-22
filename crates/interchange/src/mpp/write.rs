@@ -662,12 +662,25 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
         r.meta.bit((0x0C, 2), n.yes("Type") && !cost_resource);
         r.meta.bit((0x0E, 0), !n.yes("Type"));
         r.meta2.bit((0x08, 4), cost_resource);
+        r.meta2.bit((0x08, 6), n.yes("IsBudget"));
+        r.meta2.bit((0x23, 7), n.yes("IsGeneric"));
+        r.meta2.bit((0x31, 7), n.yes("IsInactive"));
+        r.meta2.bit((0x24, 0), n.yes("BookingType"));
         r.second.put(0, &guid(RESOURCE, uid));
         r.second.f64(0x10, n.float("ID") + 1.0);
         r.second.put(0x18, &guid(RESOURCE, uid));
         table.rows.push(r);
-        for (field, name) in [(0x01, "Name"), (0x03, "Group"), (0x012B, "MaterialLabel")] {
+        for (field, name) in [(0x01, "Name"), (0x03, "Group"), (0x0A, "Code"), (0x23, "EmailAddress"), (0x012B, "MaterialLabel")] {
             table.text(uid, RESOURCE | field, n.text(name));
+        }
+        if n.yes("BookingType") {
+            table.var.push((uid, RESOURCE | 0x02BB, 1u16.to_le_bytes().to_vec()));
+        }
+        if let Some(notes) = n.text("Notes") {
+            table.var.push((uid, RESOURCE | 0x14, rtf(notes)));
+        }
+        if let Some(link) = hyperlink(n) {
+            table.var.push((uid, RESOURCE | 0x88, link));
         }
         // Written when empty too: a resource without any gets its name's first letter.
         table.var.push((uid, RESOURCE | 0x02, utf16(n.text("Initials").unwrap_or(""))));

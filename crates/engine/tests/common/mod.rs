@@ -195,6 +195,18 @@ pub fn generated(seed: u64) -> Session {
         r.overtime_rate = rng.below(1_000_000) as i64;
         r.cost_per_use = rng.below(100_000) as i64;
         r.accrue_at = *rng.pick(&[AccrueAt::Start, AccrueAt::End, AccrueAt::Prorated]);
+        if rng.chance(40) {
+            r.details = model::ResourceDetails {
+                email: "a&b@example.org".into(),
+                code: "<7>".into(),
+                proposed: rng.chance(50),
+                generic: rng.chance(50),
+                budget: rng.chance(20),
+                notes: "One & two\n\tthree".into(),
+                hyperlink: model::Hyperlink { text: "Site".into(), address: "https://example.org/?a&b".into(), sub_address: "x".into() },
+                ..Default::default()
+            };
+        }
         if kind == ResourceType::Work {
             if rng.chance(40) {
                 let bases: Vec<_> = p.calendar_names().map(|(id, _)| id).collect();

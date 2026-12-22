@@ -34,6 +34,7 @@ mod import_report;
 mod options;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
 mod recovery;
+mod resource_info;
 mod resource_sheet;
 mod resource_usage;
 mod selection;
@@ -346,6 +347,8 @@ pub struct App {
     baseline: Option<tracking::BaselineForm>,
     update: Option<tracking::UpdateForm>,
     status_date: Option<tracking::StatusForm>,
+    /// Resource Information, while open.
+    resource_info: Option<resource_info::ResourceInfo>,
     /// Move Project, while open.
     move_project: Option<tracking::MoveForm>,
     /// Split Task, while open.
@@ -412,6 +415,7 @@ impl App {
             project_dates: None,
             split: None,
             move_project: None,
+            resource_info: None,
             today: None,
         }
     }
@@ -494,6 +498,9 @@ impl App {
         // Shift+F2: Task Information, as in Microsoft Project.
         if self.view.is_gantt() && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)) {
             self.open_task_information();
+        }
+        if self.view == View::ResourceSheet && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)) {
+            self.open_resource_information();
         }
         // Alt+F10: Assign Resources, as in Microsoft Project.
         if self.view.is_gantt() && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F10)) {
@@ -698,6 +705,7 @@ impl App {
         self.project_dates_dialog(&ctx);
         self.split_dialog(&ctx);
         self.move_project_dialog(&ctx);
+        self.resource_information(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
         self.update_title(&ctx);
@@ -723,6 +731,7 @@ impl App {
             || self.project_dates.is_some()
             || self.split.is_some()
             || self.move_project.is_some()
+            || self.resource_info.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -948,6 +957,11 @@ impl App {
             let can = self.view.is_gantt() && self.sel.cursor.is_some();
             if ui.add_enabled(can, egui::Button::new(tl!("Assign Resources…")).shortcut_text("Alt+F10")).clicked() {
                 self.open_assign_resources();
+                ui.close();
+            }
+            let on = self.view == View::ResourceSheet && self.resources.sel.cursor.is_some();
+            if ui.add_enabled(on, egui::Button::new(tl!("Resource Information…")).shortcut_text("Shift+F2")).clicked() {
+                self.open_resource_information();
                 ui.close();
             }
             ui.separator();

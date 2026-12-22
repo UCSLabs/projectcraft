@@ -1002,6 +1002,12 @@ fn resources(o: &mut Out, s: &Storage, start: Option<Stamp>) -> HashMap<u32, u8>
         if let Some(notes) = s.resources.var(uid, RESOURCE | 0x14).map(rtf_text).filter(|t| !t.is_empty()) {
             o.text("Notes", &notes);
         }
+        if s.resources.var(uid, RESOURCE | 0x02BB).and_then(|v| u16_at(v, 0)) == Some(1) {
+            o.el("BookingType", 1);
+        }
+        if let Some(h) = s.resources.var(uid, RESOURCE | 0x88) {
+            hyperlink(o, h);
+        }
         availability(o, s, uid);
         rates(o, s, uid);
         o.close("Resource");

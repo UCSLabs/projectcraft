@@ -589,14 +589,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         }
         w.field("LevelingDelay", t.leveling_delay.saturating_mul(10));
         w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
-        let link = &t.details.hyperlink;
-        for (name, value) in
-            [("Notes", &t.details.notes), ("Hyperlink", &link.text), ("HyperlinkAddress", &link.address), ("HyperlinkSubAddress", &link.sub_address)]
-        {
-            if !value.is_empty() {
-                w.field(name, text(value));
-            }
-        }
+        links(w, &[("Notes", &t.details.notes)], &t.details.hyperlink);
         for l in &t.preds {
             w.open("PredecessorLink");
             w.field("PredecessorUID", l.pred.0);
@@ -664,6 +657,16 @@ fn accrue_code(a: AccrueAt) -> u8 {
     }
 }
 
+/// `first`, then a hyperlink's parts: each that isn't empty.
+fn links(w: &mut Writer, first: &[(&str, &String)], link: &crate::model::Hyperlink) {
+    let parts = [("Hyperlink", &link.text), ("HyperlinkAddress", &link.address), ("HyperlinkSubAddress", &link.sub_address)];
+    for (name, value) in first.iter().chain(&parts) {
+        if !value.is_empty() {
+            w.field(name, text(value));
+        }
+    }
+}
+
 fn resources(w: &mut Writer, p: &Project) {
     if p.resources.is_empty() {
         return;
@@ -680,7 +683,12 @@ fn resources(w: &mut Writer, p: &Project) {
         w.field("Initials", text(&r.initials));
         // Kept whatever the type, as the resource keeps it, so switching back loses nothing.
         w.field("MaterialLabel", text(&r.material_label));
+        let d = &r.details;
+        if !d.code.is_empty() {
+            w.field("Code", text(&d.code));
+        }
         w.field("Group", text(&r.group));
+        links(w, &[("EmailAddress", &d.email)], &d.hyperlink);
         w.field("MaxUnits", decimal(i64::from(r.max_units), 4, false));
         w.field("AccrueAt", accrue_code(r.accrue_at));
         w.field("StandardRate", decimal(r.standard_rate, digits, true));
@@ -692,7 +700,17 @@ fn resources(w: &mut Writer, p: &Project) {
         if let Some(uid) = calendars.get(&r.id) {
             w.field("CalendarUID", uid);
         }
+        if !d.notes.is_empty() {
+            w.field("Notes", text(&d.notes));
+        }
+        w.flag("IsGeneric", d.generic);
+        w.flag("IsInactive", d.inactive);
+        // Only when Proposed: Project reads any value here as Proposed.
+        if d.proposed {
+            w.field("BookingType", 1);
+        }
         w.flag("IsCostResource", r.kind == ResourceType::Cost);
+        w.flag("IsBudget", d.budget);
         w.close("Resource");
     }
     w.close("Resources");

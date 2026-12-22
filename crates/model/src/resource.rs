@@ -12,7 +12,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Currency, ModelError, Project, ResourceCalendar, TaskId, UnitsFormat};
+use crate::{Currency, ModelError, Project, ResourceCalendar, ResourceDetails, TaskId, UnitsFormat};
 
 /// Most resources in one project. ponytail: a cap, not a measured limit.
 pub const MAX_RESOURCES: usize = 100_000;
@@ -162,6 +162,9 @@ pub struct Resource {
     /// Work resources: the base calendar its own is based on; none for the project calendar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<crate::CalendarId>,
+    /// Contact details, notes and marks.
+    #[serde(default, skip_serializing_if = "ResourceDetails::is_empty")]
+    pub details: ResourceDetails,
 }
 
 fn full_time() -> u32 {
@@ -189,6 +192,15 @@ pub enum ResourceField {
     OvertimeRate(i64),
     CostPerUse(i64),
     AccrueAt(AccrueAt),
+    Email(String),
+    Code(String),
+    /// Booked as Proposed, not Committed.
+    Proposed(bool),
+    Generic(bool),
+    Inactive(bool),
+    Budget(bool),
+    Notes(String),
+    Hyperlink(crate::Hyperlink),
 }
 
 impl ResourceField {
@@ -204,6 +216,14 @@ impl ResourceField {
             ResourceField::OvertimeRate(_) => "Overtime Rate",
             ResourceField::CostPerUse(_) => "Cost/Use",
             ResourceField::AccrueAt(_) => "Accrue At",
+            ResourceField::Email(_) => "Email",
+            ResourceField::Code(_) => "Code",
+            ResourceField::Proposed(_) => "Booking Type",
+            ResourceField::Generic(_) => "Generic",
+            ResourceField::Inactive(_) => "Inactive",
+            ResourceField::Budget(_) => "Budget",
+            ResourceField::Notes(_) => "Notes",
+            ResourceField::Hyperlink(_) => "Hyperlink",
         }
     }
 }
@@ -225,6 +245,7 @@ impl Resource {
             accrue_at: AccrueAt::default(),
             calendar: ResourceCalendar::default(),
             base: None,
+            details: ResourceDetails::default(),
         }
     }
 
@@ -234,10 +255,11 @@ impl Resource {
     pub fn takes(kind: ResourceType, field: &ResourceField) -> bool {
         use ResourceType::{Material, Work};
         match field {
-            ResourceField::Initials(_) | ResourceField::Group(_) | ResourceField::Type(_) | ResourceField::AccrueAt(_) => true,
             ResourceField::MaxUnits(_) | ResourceField::OvertimeRate(_) => kind == Work,
             ResourceField::MaterialLabel(_) => kind == Material,
             ResourceField::StandardRate(_) | ResourceField::CostPerUse(_) => kind != ResourceType::Cost,
+            ResourceField::Email(_) => kind != Material,
+            _ => true,
         }
     }
 
@@ -254,6 +276,7 @@ impl Resource {
                 return Err(ModelError::Invalid(format!("resource {}: the {what} are too long or hold control characters", self.id)));
             }
         }
+        self.details.check()?;
         check_units(self.max_units)?;
         for n in [self.standard_rate, self.overtime_rate, self.cost_per_use] {
             check_money(n)?;
@@ -527,7 +550,18 @@ impl Project {
                 ResourceField::OvertimeRate(n) => r.overtime_rate = check_money(*n)?,
                 ResourceField::CostPerUse(n) => r.cost_per_use = check_money(*n)?,
                 ResourceField::AccrueAt(a) => r.accrue_at = *a,
+                ResourceField::Email(s) => r.details.email = clean(s),
+                ResourceField::Code(s) => r.details.code = clean(s),
+                ResourceField::Proposed(b) => r.details.proposed = *b,
+                ResourceField::Generic(b) => r.details.generic = *b,
+                ResourceField::Inactive(b) => r.details.inactive = *b,
+                ResourceField::Budget(b) => r.details.budget = *b,
+                ResourceField::Notes(s) => r.details.notes.clone_from(s),
+                ResourceField::Hyperlink(h) => r.details.hyperlink = h.clone(),
             }
+        }
+        if r.details.fit() {
+            return Err(ModelError::Invalid(format!("{}: the text is longer than a resource holds", r.name)));
         }
         let retyped = self.resource(id)?.kind != r.kind;
         *self.resource_mut(id)? = r;
