@@ -29,8 +29,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::model::{
     AccrueAt, Assignment, CalendarId, FULL_TIME, MAX_ASSIGNMENTS, MAX_EXCEPTIONS, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_RESOURCE_TEXT,
-    MAX_RESOURCES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Moment, Outline, Project, Resource, ResourceCalendar, ResourceDetails, ResourceId,
-    ResourceType, Split, TaskId, Units, check_name, default_units,
+    MAX_RESOURCES, MAX_TABLE_RATES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Moment, Outline, Project, RATE_TABLES, RateRow, Resource,
+    ResourceCalendar, ResourceDetails, ResourceId, ResourceType, Split, TaskId, Units, check_name, default_units,
 };
 use crate::{Outcome, ReportLine};
 
@@ -44,8 +44,8 @@ const AVAILABILITY: &[&str] = &["Project", "Resources", "Resource", "Availabilit
 const ASSIGNMENT: &[&str] = &["Project", "Assignments", "Assignment"];
 const ASSIGNMENT_BASELINE: &[&str] = &["Project", "Assignments", "Assignment", "Baseline"];
 
-/// Rates kept of one resource; the schema allows 25 (five tables of five periods).
-const MAX_RATES: usize = 25;
+/// Rates kept of one resource: five full tables.
+const MAX_RATES: usize = MAX_TABLE_RATES * RATE_TABLES.len();
 /// Longest text kept of a number or code field.
 const MAX_FIELD: usize = 64;
 /// Exception days given to resources across the project; past it a resource's own exceptions are
@@ -75,6 +75,7 @@ fn text_kept(text: &str) -> String {
 #[derive(Debug, Default)]
 struct FileRate {
     table: Option<i64>,
+    from: Option<crate::model::Date>,
     standard: Option<String>,
     overtime: Option<String>,
     per_use: Option<String>,
@@ -222,6 +223,7 @@ impl Reader {
             if let Some(rate) = self.rate.as_mut() {
                 match name {
                     "RateTable" => rate.table = int(text),
+                    "RatesFrom" => rate.from = super::tracking::moment(text).map(|m| m.date),
                     "StandardRate" => rate.standard = kept(text),
                     "OvertimeRate" => rate.overtime = kept(text),
                     "CostPerUse" => rate.per_use = kept(text),
@@ -380,17 +382,13 @@ enum ResNote {
     CalendarMissing,
     NoWorkingWeekday,
     CalendarFull,
-    TableB,
-    TableC,
-    TableD,
-    TableE,
-    RatesOverTime,
+    Rates,
     Availability,
     Details,
 }
 
 impl ResNote {
-    const ALL: [ResNote; 17] = [
+    const ALL: [ResNote; 13] = [
         ResNote::Name,
         ResNote::UnknownType,
         ResNote::MaxUnits,
@@ -401,11 +399,7 @@ impl ResNote {
         ResNote::CalendarMissing,
         ResNote::NoWorkingWeekday,
         ResNote::CalendarFull,
-        ResNote::TableB,
-        ResNote::TableC,
-        ResNote::TableD,
-        ResNote::TableE,
-        ResNote::RatesOverTime,
+        ResNote::Rates,
         ResNote::Availability,
         ResNote::Details,
     ];
@@ -417,7 +411,6 @@ impl ResNote {
     /// Outcome, feature and why.
     fn line(self) -> (Outcome, &'static str, &'static str) {
         use Outcome::*;
-        const TABLE: &str = "ProjectCraft holds one set of rates per resource (table A); this table's rates are dropped";
         match self {
             ResNote::Name => (
                 Converted,
@@ -449,13 +442,7 @@ impl ResNote {
                 "Resource calendar exceptions",
                 "the file's resource calendars hold more exception days than ProjectCraft takes in one import; these resources' own exceptions are dropped",
             ),
-            ResNote::TableB => (Dropped, "Cost rate table B", TABLE),
-            ResNote::TableC => (Dropped, "Cost rate table C", TABLE),
-            ResNote::TableD => (Dropped, "Cost rate table D", TABLE),
-            ResNote::TableE => (Dropped, "Cost rate table E", TABLE),
-            ResNote::RatesOverTime => {
-                (Dropped, "Rates over time", "the resource's rates change on later dates; ProjectCraft holds one set, the resource's current rates")
-            }
+            ResNote::Rates => (Dropped, "Cost rates", "rates from the same date as another in their table, or past the 25 a table holds"),
             ResNote::Availability => {
                 (Dropped, "Resource availability", "availability that changes over time; ProjectCraft holds one Max Units for all time")
             }
@@ -529,9 +516,7 @@ impl AsgNote {
             AsgNote::Rounded => {
                 (Converted, "Amounts finer than the currency", "rounded half to even to the currency's smallest unit (the penny for pounds)")
             }
-            AsgNote::CostTable => {
-                (Converted, "Cost rate table on assignments", "costed at the resource's own rates (table A), the only ones ProjectCraft holds")
-            }
+            AsgNote::CostTable => (Converted, "Cost rate table on assignments", "the table isn't one of A to E; costed with table A"),
             AsgNote::VariableMaterial => (
                 Converted,
                 "Variable material consumption",
@@ -730,7 +715,7 @@ pub(super) fn apply(
                 AccrueAt::Prorated
             }
         };
-        n |= rate_notes(&r.rates, digits);
+        rate_tables(&mut res, &r.rates, digits, &mut n);
         if r.availability > 0 {
             n |= ResNote::Availability.bit();
         }
@@ -794,27 +779,42 @@ pub(super) fn apply(
     (lines, actuals)
 }
 
-/// Notes about a resource's rate tables: B to E with any amount, and table A changing over time.
-fn rate_notes(rates: &[FileRate], digits: u32) -> u32 {
-    let amount = |t: &Option<String>| t.as_deref().and_then(|t| number::scaled(t, digits)).map_or(0, |(v, _)| v);
-    let mut n = 0u32;
-    let mut a_sets: BTreeSet<(i128, i128, i128)> = BTreeSet::new();
-    for r in rates {
-        let set = (amount(&r.standard), amount(&r.overtime), amount(&r.per_use));
-        match r.table.unwrap_or(0) {
-            0 => {
-                a_sets.insert(set);
+/// Sets `res`'s cost rate tables from the file's rates. A table's earliest rate is in force from the
+/// beginning; table A's is the resource's own, which the file has as whichever is in force today.
+fn rate_tables(res: &mut Resource, file: &[FileRate], digits: u32, n: &mut u32) {
+    if res.kind == ResourceType::Cost {
+        return;
+    }
+    for table in 0u8..5 {
+        let mut rows: Vec<RateRow> = Vec::new();
+        for f in file.iter().filter(|f| f.table.unwrap_or(0) == i64::from(table)) {
+            let rate = |t: &str| number::within(t, digits, MAX_MONEY, 0);
+            let overtime = f.overtime.as_deref().filter(|_| res.kind == ResourceType::Work);
+            rows.push(RateRow {
+                table,
+                from: f.from,
+                standard_rate: money(f.standard.as_deref().map(rate), n),
+                overtime_rate: money(overtime.map(rate), n),
+                cost_per_use: money(f.per_use.as_deref().map(|t| number::cost_within(t, digits, MAX_MONEY)), n),
+            });
+        }
+        if rows.len() < 2 && table == 0 {
+            continue;
+        }
+        rows.sort_by_key(|r| r.from);
+        let had = rows.len();
+        rows.dedup_by_key(|r| r.from);
+        rows.truncate(MAX_TABLE_RATES);
+        if rows.len() < had {
+            *n |= ResNote::Rates.bit();
+        }
+        if let Some(first) = rows.first_mut() {
+            first.from = None;
+            if res.set_rate_table(table, &rows).is_err() {
+                *n |= ResNote::Rates.bit();
             }
-            t @ 1..=4 if set != (0, 0, 0) => {
-                n |= [ResNote::TableB, ResNote::TableC, ResNote::TableD, ResNote::TableE].get((t - 1) as usize).map_or(0, |x| x.bit());
-            }
-            _ => {}
         }
     }
-    if a_sets.len() > 1 {
-        n |= ResNote::RatesOverTime.bit();
-    }
-    n
 }
 
 /// The file's assignments as the project's, with the lines about them.
@@ -962,9 +962,11 @@ fn assign(
         {
             note(AsgNote::Contour(usize::try_from(c).unwrap_or(0)));
         }
-        if a.table.is_some_and(|t| t != 0) {
+        let rate_table = a.table.unwrap_or(0);
+        if !(0..=4).contains(&rate_table) {
             note(AsgNote::CostTable);
         }
+        let rate_table = u8::try_from(rate_table).ok().filter(|t| *t < 5).unwrap_or(0);
         // As it is scheduled: on the calendar of its longest working assignment, else its own.
         let drives = matches!(units, Units::Work(_)) && work > 0 && length > 0;
         let own = p.splits_between(task.id, drives.then_some(rid), &mut a.periods);
@@ -982,7 +984,7 @@ fn assign(
         if a.actual_work.is_some() || a.actual_cost.is_some() {
             actuals.push(AssignmentActuals { task: task.id, resource: rid, kind: res.kind, work: a.actual_work, cost: a.actual_cost });
         }
-        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length, baselines });
+        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length, baselines, rate_table });
         notes.push(n);
         labels.push((res_index, row));
     }

@@ -673,6 +673,12 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
         for (field, name) in [(0x01, "Name"), (0x03, "Group"), (0x0A, "Code"), (0x23, "EmailAddress"), (0x012B, "MaterialLabel")] {
             table.text(uid, RESOURCE | field, n.text(name));
         }
+        for (t, field) in (0u32..5).zip(0x3Du32..) {
+            let rows: Vec<&Node> = n.list("Rates", "Rate").filter(|r| r.num("RateTable") == Some(t)).collect();
+            if !rows.is_empty() {
+                table.var.push((uid, RESOURCE | field, rate_rows(&rows)));
+            }
+        }
         if n.yes("BookingType") {
             table.var.push((uid, RESOURCE | 0x02BB, 1u16.to_le_bytes().to_vec()));
         }
@@ -686,6 +692,28 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
         table.var.push((uid, RESOURCE | 0x02, utf16(n.text("Initials").unwrap_or(""))));
     }
     table
+}
+
+/// A cost rate table: rows of 44 bytes, each from its date (tenths of a minute; 0 from the
+/// beginning) with the rates an hour and the cost per use.
+fn rate_rows(rows: &[&Node]) -> Vec<u8> {
+    let mut b = u16::try_from(rows.len()).unwrap_or(0).to_le_bytes().to_vec();
+    b.extend([4, 0]);
+    b.extend(u32s(&[0x10, 0]));
+    for (i, n) in rows.iter().enumerate() {
+        let (date, time) = n.text("RatesFrom").and_then(|t| t.split_once('T')).unwrap_or(("", ""));
+        let from = if i == 0 { 0 } else { day_number(date).map_or(0, |d| u32::from(d) * 14_400 + clock(time)) };
+        let mut r = Record::new(44);
+        r.u32(0, from);
+        r.f64(4, n.float("StandardRate"));
+        r.u16(0x0C, n.num("StandardRateFormat").unwrap_or(2));
+        r.f64(0x14, n.float("OvertimeRate"));
+        r.u16(0x1C, 2);
+        r.f64(0x24, n.float("CostPerUse"));
+        b.extend(r.0);
+    }
+    b.extend([0xF7, 0x75, 0x0A, 0x34]);
+    b
 }
 
 fn assignments(root: &Node, dates: &mut Dates) -> Table {
@@ -715,6 +743,7 @@ fn assignments(root: &Node, dates: &mut Dates) -> Table {
             r.fixed.f64(at, v);
         }
         r.fixed.u16(0x5C, 7);
+        r.fixed.u16(0x5E, a.num("CostRateTable").unwrap_or(0));
         r.fixed.put(0x3C, &NA);
         r.fixed.put(0x68, &NA);
         r.second.put(0, &guid(ASSIGNMENT, uid));

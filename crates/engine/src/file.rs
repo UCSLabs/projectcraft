@@ -555,6 +555,7 @@ mod tests {
                 standard_rate: 4_550,
                 overtime_rate: 6_000,
                 cost_per_use: 1_000,
+                rates: vec![model::RateRow { table: 1, from: None, standard_rate: 100, overtime_rate: 0, cost_per_use: 5 }],
                 accrue_at: AccrueAt::Start,
                 details: model::ResourceDetails {
                     email: "zoe@example.org".into(),
@@ -585,6 +586,7 @@ mod tests {
             units: model::Units::Work(5_050),
             work: 2,
             duration: 4,
+            rate_table: 1,
             baselines: vec![model::AssignmentBaseline {
                 slot: 3,
                 start: model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 },

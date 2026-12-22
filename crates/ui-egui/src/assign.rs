@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 
 use egui::{Key, RichText};
 use projectcraft_engine::model::{
-    Assignment, AssignmentWork, DurationUnit, Project, Resource, ResourceId, ResourceType, TaskId, UnitsFormat, assignment_work, default_units,
-    duration_text, material_rate_text, quantity_text,
+    Assignment, AssignmentWork, DurationUnit, Project, RATE_TABLES, Resource, ResourceId, ResourceType, TaskId, UnitsFormat, assignment_work,
+    default_units, duration_text, material_rate_text, quantity_text,
 };
 use serde_json::{Value, json};
 
@@ -55,13 +55,13 @@ pub(crate) fn work_lines(project: &Project, task: TaskId) -> String {
 
 /// The Cost cell's tooltip: each assignment's cost, the fixed cost, and for a summary what its
 /// subtasks add (`Ann: £1,000.00`).
-pub(crate) fn cost_lines(project: &Project, task: TaskId) -> String {
+pub(crate) fn cost_lines(project: &Project, s: Option<&projectcraft_engine::model::Schedule>, task: TaskId) -> String {
     let money = |m: i64| project.currency.format(m);
     let mut lines: Vec<String> = project
         .assignments_of(task)
         .map(|a| {
             let name = project.resource(a.resource).map(|r| r.name.clone()).unwrap_or_default();
-            format!("{name}: {}", money(project.assignment_cost(a)))
+            format!("{name}: {}", money(project.assignment_cost(a, s)))
         })
         .collect();
     let fixed = project.task(task).map_or(0, |t| t.fixed_cost);
@@ -69,8 +69,8 @@ pub(crate) fn cost_lines(project: &Project, task: TaskId) -> String {
         lines.push(format!("{}: {}", tl!("Fixed cost"), money(fixed)));
     }
     let own = lines.len();
-    let total = project.cost_by_task().get(&task).copied().unwrap_or(0);
-    let mine = project.assignments_of(task).fold(fixed, |sum, a| sum.saturating_add(project.assignment_cost(a)));
+    let total = project.cost_by_task(s).get(&task).copied().unwrap_or(0);
+    let mine = project.assignments_of(task).fold(fixed, |sum, a| sum.saturating_add(project.assignment_cost(a, s)));
     if total != mine {
         lines.push(format!("{}: {}", tl!("Subtasks"), money(total.saturating_sub(mine))));
     }
@@ -132,7 +132,15 @@ impl AssignForm {
 /// A resource's default units, as the empty units field's hint: `100%`, `1 boxes`, `£0.00`.
 fn default_hint(project: &Project, id: ResourceId) -> String {
     let Ok(r) = project.resource(id) else { return String::new() };
-    let a = Assignment { task: TaskId(0), resource: id, units: default_units(r.kind, r.max_units), work: 0, duration: 0, baselines: Vec::new() };
+    let a = Assignment {
+        task: TaskId(0),
+        resource: id,
+        units: default_units(r.kind, r.max_units),
+        work: 0,
+        duration: 0,
+        baselines: Vec::new(),
+        rate_table: 0,
+    };
     project.units_text_full(&a)
 }
 
@@ -202,8 +210,8 @@ impl App {
                 );
             }
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                egui::Grid::new("assign_rows").striped(true).num_columns(6).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for h in ["", "Resource Name", "Type", "Units", "Work", ""] {
+                egui::Grid::new("assign_rows").striped(true).num_columns(7).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for h in ["", "Resource Name", "Type", "Units", "Work", "Rates", ""] {
                         ui.label(RichText::new(tl!(h)).strong());
                     }
                     ui.end_row();
@@ -238,6 +246,28 @@ impl App {
                         let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         ui.label(a.map(|a| assignment_work_text(&p, a)).unwrap_or_default());
                         let typed = text.trim().to_owned();
+                        // Which cost rate table: only for a resource with more than A.
+                        match a.filter(|a| a.rate_table > 0 || r.rates.iter().any(|x| x.table > 0)) {
+                            Some(a) => {
+                                let mut table = usize::from(a.rate_table);
+                                let name = |i: usize| RATE_TABLES.get(i).copied().unwrap_or("A");
+                                let combo =
+                                    egui::ComboBox::from_id_salt(("rate_table", id.0)).width(44.0).selected_text(name(table)).show_ui(ui, |ui| {
+                                        for i in 0..RATE_TABLES.len() {
+                                            ui.selectable_value(&mut table, i, name(i));
+                                        }
+                                    });
+                                combo.response.on_hover_text(tl!("The resource's cost rate table this work is costed with"));
+                                if table != usize::from(a.rate_table) {
+                                    let mut params = form.target(*id);
+                                    params["table"] = json!(name(table));
+                                    command = Some(("assignment.setRateTable", params));
+                                }
+                            }
+                            None => {
+                                ui.label("");
+                            }
+                        }
                         ui.horizontal(|ui| match a.filter(|_| all) {
                             // On every selected task: new units go to all of them.
                             Some(a) => {

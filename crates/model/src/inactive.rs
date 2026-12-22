@@ -94,7 +94,7 @@ mod tests {
             p.assign(*id, ann, Some(Units::Work(10_000))).unwrap();
         }
         let s = schedule(&p).unwrap();
-        assert_eq!((s.finish, p.total_cost(), p.work_by_task()[&top]), (d("2026-01-12"), 48_000, 2_880));
+        assert_eq!((s.finish, p.total_cost(None), p.work_by_task()[&top]), (d("2026-01-12"), 48_000, 2_880));
 
         p.set_active(&[ids[1]], false).unwrap();
         let s = schedule(&p).unwrap();
@@ -102,7 +102,7 @@ mod tests {
         assert_eq!(s.tasks[&ids[2]].start, d("2026-01-05"));
         assert_eq!((s.finish, s.tasks[&top].finish), (d("2026-01-06"), d("2026-01-06")));
         assert!(s.tasks[&ids[1]].inactive && !s.tasks[&ids[1]].critical && s.tasks[&ids[0]].critical);
-        assert_eq!((p.total_cost(), p.cost_by_task()[&top], p.work_by_task()[&top]), (24_000, 24_000, 1_440));
+        assert_eq!((p.total_cost(None), p.cost_by_task(None)[&top], p.work_by_task()[&top]), (24_000, 24_000, 1_440));
         assert_eq!((s.totals.cost, s.tasks[&top].amounts.work), (24_000, 1_440));
         let u = p.usage(&s).unwrap();
         assert_eq!(u.resources[0].days.values().sum::<i64>(), 1_440);

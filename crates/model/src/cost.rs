@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::resource::check_money;
 use crate::{
-    Assignment, AssignmentWork, DEFAULT_CURRENCY_SYMBOL, DEFAULT_MINOR_DIGITS, MAX_MONEY, ModelError, Outline, Project, Resource, TaskId, Units,
-    assignment_work, format_money, parse_money,
+    Assignment, AssignmentWork, DEFAULT_CURRENCY_SYMBOL, DEFAULT_MINOR_DIGITS, MAX_MONEY, ModelError, Outline, Project, RateRow, Schedule, TaskId,
+    Units, assignment_work, format_money, parse_money,
 };
 
 /// Most decimal places a currency's minor unit has (ISO 4217 lists none with more than four).
@@ -139,10 +139,11 @@ fn saturate(n: i128) -> i64 {
 
 /// What one assignment costs, in minor units: a work resource's hours × its standard rate, a
 /// material's quantity × its standard rate (each rounded half to even once), plus its cost/use;
-/// a cost resource's amount. `work` is what [`assignment_work`] says the assignment uses.
-pub fn assignment_cost(units: Units, work: AssignmentWork, resource: &Resource) -> i64 {
-    let rate = i128::from(resource.standard_rate);
-    let per_use = i128::from(resource.cost_per_use);
+/// a cost resource's amount. `work` is what [`assignment_work`] says the assignment uses, `rates`
+/// the ones in force; rates that change while it works are [`crate::tracking`]'s to add up.
+pub fn assignment_cost(units: Units, work: AssignmentWork, rates: &RateRow) -> i64 {
+    let rate = i128::from(rates.standard_rate);
+    let per_use = i128::from(rates.cost_per_use);
     let n = match (units, work) {
         (Units::Cost(amount), _) => i128::from(amount),
         // Minutes × a rate per hour; quantities are in hundredths of the label.
@@ -184,32 +185,36 @@ impl Project {
     /// What one assignment costs ([`assignment_cost`]): a work resource's work as the assignment
     /// keeps it (the task type decides how it changes), a material's quantity for its task's
     /// duration; 0 when its task or resource is missing (only a damaged file could hold that).
-    pub fn assignment_cost(&self, a: &Assignment) -> i64 {
+    /// Rates that change on a date need the project's schedule; without one, the first are used.
+    pub fn assignment_cost(&self, a: &Assignment, s: Option<&Schedule>) -> i64 {
+        if let Some(am) = s.and_then(|s| s.assignment_amounts.get(&(a.task, a.resource))) {
+            return am.cost;
+        }
         let (Ok(t), Ok(r)) = (self.task(a.task), self.resource(a.resource)) else { return 0 };
-        assignment_cost(a.units, assignment_work(a, t.duration, &self.options), r)
+        assignment_cost(a.units, assignment_work(a, t.duration, &self.options), &r.rates_on(a.rate_table, None))
     }
 
     /// Each task's own cost: its assignments' plus its fixed cost, not its subtasks'.
-    fn own_costs(&self) -> BTreeMap<TaskId, i64> {
+    fn own_costs(&self, s: Option<&Schedule>) -> BTreeMap<TaskId, i64> {
         let mut own: BTreeMap<TaskId, i64> = self.tasks.iter().map(|t| (t.id, t.fixed_cost)).collect();
         for a in &self.assignments {
             if let Some(c) = own.get_mut(&a.task) {
-                *c = c.saturating_add(self.assignment_cost(a));
+                *c = c.saturating_add(self.assignment_cost(a, s));
             }
         }
         own
     }
 
     /// The Cost column: each task's cost, its assignments' plus its fixed cost, and for a summary
-    /// its subtasks' as well. Every task is in it.
-    pub fn cost_by_task(&self) -> BTreeMap<TaskId, i64> {
-        roll_up(self, &self.own_costs())
+    /// its subtasks' as well. Every task is in it. `s` as [`Project::assignment_cost`] takes it.
+    pub fn cost_by_task(&self, s: Option<&Schedule>) -> BTreeMap<TaskId, i64> {
+        roll_up(self, &self.own_costs(s))
     }
 
     /// The project's total cost: every active task's own cost, once.
-    pub fn total_cost(&self) -> i64 {
+    pub fn total_cost(&self, s: Option<&Schedule>) -> i64 {
         let off = self.inactive_tasks();
-        self.own_costs().iter().filter(|(id, _)| !off.contains(id)).fold(0i64, |sum, (_, c)| sum.saturating_add(*c))
+        self.own_costs(s).iter().filter(|(id, _)| !off.contains(id)).fold(0i64, |sum, (_, c)| sum.saturating_add(*c))
     }
 
     /// Sets a task's fixed cost, in minor units; summaries take one too, as in Project.
@@ -244,6 +249,11 @@ impl Project {
                 r.standard_rate = scale(r.standard_rate)?;
                 r.overtime_rate = scale(r.overtime_rate)?;
                 r.cost_per_use = scale(r.cost_per_use)?;
+                for row in &mut r.rates {
+                    row.standard_rate = scale(row.standard_rate)?;
+                    row.overtime_rate = scale(row.overtime_rate)?;
+                    row.cost_per_use = scale(row.cost_per_use)?;
+                }
             }
             for a in &mut p.assignments {
                 if let Units::Cost(m) = a.units {
@@ -303,7 +313,7 @@ mod tests {
         p.set_resource(cement, &[ResourceField::MaterialLabel("ton".into()), ResourceField::StandardRate(10_000)]).unwrap();
         let travel = p.add_resource(Some("Travel"), ResourceType::Cost, None).unwrap();
         p.set_resource_names(pour, "Ann, Crane[50%], Cement[3 ton], Travel[$500]").unwrap();
-        let cost = |p: &Project, r: ResourceId| p.assignment_cost(p.assignments_of(pour).find(|a| a.resource == r).unwrap());
+        let cost = |p: &Project, r: ResourceId| p.assignment_cost(p.assignments_of(pour).find(|a| a.resource == r).unwrap(), None);
         // Ann: 5 days × 8h × 100% = 40h × $25.00 = $1,000.00.
         assert_eq!(cost(&p, ann), 100_000);
         // The crane: 40h × 50% = 20h × $80.00 = $1,600.00, plus $150.00 per use.
@@ -312,16 +322,16 @@ mod tests {
         assert_eq!(cost(&p, cement), 30_000);
         assert_eq!(cost(&p, travel), 50_000);
         p.set_fixed_cost(pour, 25_000).unwrap();
-        assert_eq!(p.cost_by_task().get(&pour), Some(&380_000));
-        assert_eq!(p.currency.format(p.total_cost()), "$3,800.00");
+        assert_eq!(p.cost_by_task(None).get(&pour), Some(&380_000));
+        assert_eq!(p.currency.format(p.total_cost(None)), "$3,800.00");
         // Twice the duration (Fixed Units: the work follows): twice the work and its cost; the
         // cement, travel and fee stay.
         p.set_duration(pour, 10 * D, DurationUnit::Days).unwrap();
-        assert_eq!(p.total_cost(), 200_000 + 335_000 + 30_000 + 50_000 + 25_000);
+        assert_eq!(p.total_cost(None), 200_000 + 335_000 + 30_000 + 50_000 + 25_000);
         // Overtime rates and Accrue At change nothing until work is tracked.
-        let before = p.total_cost();
+        let before = p.total_cost(None);
         p.set_resource(ann, &[ResourceField::OvertimeRate(9900), ResourceField::AccrueAt(crate::AccrueAt::End)]).unwrap();
-        assert_eq!(p.total_cost(), before);
+        assert_eq!(p.total_cost(None), before);
     }
 
     /// Costs round once per assignment, half to even: 20 minutes at £0.75/hr is 25p exactly; 10
@@ -335,21 +345,24 @@ mod tests {
         let cheap = work(&mut p, "Bob", 5, 0);
         let res = |p: &Project, id| p.resource(id).unwrap().clone();
         for (minutes, who, pence) in [(20, r, 25), (10, r, 12), (30, cheap, 2), (90, cheap, 8), (0, r, 0)] {
-            assert_eq!(assignment_cost(Units::Work(10_000), AssignmentWork::Minutes(minutes), &res(&p, who)), pence, "{minutes}m");
+            assert_eq!(assignment_cost(Units::Work(10_000), AssignmentWork::Minutes(minutes), &res(&p, who).rates_on(0, None)), pence, "{minutes}m");
         }
         // Two tasks of 10 minutes each at 75p/hr: 12p + 12p = 24p, not 25p (rounding the sum).
         for _ in 0..2 {
             let t = p.add_task("t", 10).unwrap();
             p.assign(t, r, None).unwrap();
         }
-        assert_eq!(p.total_cost(), 24);
+        assert_eq!(p.total_cost(None), 24);
         // A variable material: 2.5 boxes/h over 3 hours is 7.5 boxes at £0.33 = 247.5p, to 248p.
         let boxes = p.add_resource(Some("Boxes"), ResourceType::Material, None).unwrap();
         p.set_resource(boxes, &[ResourceField::StandardRate(33)]).unwrap();
         let units = Units::Rate { quantity: 250, per: DurationUnit::Hours };
-        let used =
-            assignment_work(&Assignment { task: TaskId(0), resource: boxes, units, work: 0, duration: 0, baselines: Vec::new() }, 180, &p.options);
-        assert_eq!(assignment_cost(units, used, &res(&p, boxes)), 248);
+        let used = assignment_work(
+            &Assignment { task: TaskId(0), resource: boxes, units, work: 0, duration: 0, baselines: Vec::new(), rate_table: 0 },
+            180,
+            &p.options,
+        );
+        assert_eq!(assignment_cost(units, used, &res(&p, boxes).rates_on(0, None)), 248);
     }
 
     /// A summary costs its own assignments and fixed cost plus its subtasks'; the project counts
@@ -367,10 +380,10 @@ mod tests {
         p.assign(b, ann, None).unwrap();
         p.set_fixed_cost(phase, 100).unwrap();
         p.set_fixed_cost(after, 200).unwrap();
-        let c = p.cost_by_task();
+        let c = p.cost_by_task(None);
         assert_eq!((c[&a], c[&b], c[&after]), (8000, 16_000, 200));
         assert_eq!(c[&phase], 100 + 8000 + 16_000);
-        assert_eq!(p.total_cost(), 24_300);
+        assert_eq!(p.total_cost(None), 24_300);
         assert_eq!(c.len(), 4, "every task, even one that costs nothing");
         assert!(p.set_fixed_cost(after, -1).is_err());
         assert!(p.set_fixed_cost(after, MAX_MONEY + 1).is_err());
@@ -395,7 +408,7 @@ mod tests {
         let ann = work(&mut p, "Ann", 1_001, 0);
         let t = p.add_task("t", 20).unwrap();
         p.assign(t, ann, None).unwrap();
-        assert_eq!(p.total_cost(), 334);
+        assert_eq!(p.total_cost(None), 334);
         assert_eq!(p.units_text_full(p.assignments_of(t).next().unwrap()), "100%");
         // An unknown code shows as itself, with two places unless told otherwise.
         let xts = Currency::new("XTS", None, Some(4)).unwrap();
@@ -462,8 +475,8 @@ mod tests {
             p.assign(t, cost, Some(Units::Cost(MAX_MONEY))).unwrap();
             p.assign(t, mat, Some(Units::Rate { quantity: crate::MAX_QUANTITY, per: DurationUnit::Minutes })).unwrap();
         }
-        assert_eq!(p.total_cost(), i64::MAX);
-        assert!(p.cost_by_task().values().all(|c| *c == i64::MAX));
+        assert_eq!(p.total_cost(None), i64::MAX);
+        assert!(p.cost_by_task(None).values().all(|c| *c == i64::MAX));
         let _ = p.currency.format(i64::MAX);
         let _ = p.currency.format(i64::MIN);
     }

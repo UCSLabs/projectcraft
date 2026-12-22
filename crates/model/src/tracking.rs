@@ -105,11 +105,39 @@ impl Share {
     }
 }
 
+/// What a rate that changes needs to know of an assignment: the day it starts, and each day's work
+/// when it works through a change.
+struct When {
+    start: crate::Date,
+    days: Option<BTreeMap<crate::Date, i64>>,
+}
+
+/// The first `minutes` of the work in `days`, each at its day's rate, rounded once.
+fn dated_cost(r: &Resource, table: u8, days: &BTreeMap<crate::Date, i64>, minutes: i64) -> i64 {
+    let mut left = minutes;
+    let mut sum = 0i128;
+    for (day, work) in days {
+        let w = (*work).min(left);
+        if w <= 0 {
+            break;
+        }
+        left -= w;
+        sum = sum.saturating_add(i128::from(w).saturating_mul(i128::from(r.rates_on(table, Some(*day)).standard_rate)));
+    }
+    i64::try_from(div_half_even(sum, 60)).unwrap_or(i64::MAX)
+}
+
 /// One assignment's amounts on a task `share` done, with `duration` its task's working minutes.
-fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration: i64, share: Share) -> Amounts {
+fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration: i64, share: Share, when: Option<&When>) -> Amounts {
     let work = assignment_work(a, duration, &p.options);
-    let cost = assignment_cost(a.units, work, r);
-    let per_use = if matches!(a.units, Units::Cost(_)) { 0 } else { r.cost_per_use };
+    let rates = r.rates_on(a.rate_table, when.map(|w| w.start));
+    let per_use = if matches!(a.units, Units::Cost(_)) { 0 } else { rates.cost_per_use };
+    let days = when.and_then(|w| w.days.as_ref());
+    let price = |work: AssignmentWork| match (work, days) {
+        (AssignmentWork::Minutes(m), Some(days)) => dated_cost(r, a.rate_table, days, m).saturating_add(per_use),
+        _ => assignment_cost(a.units, work, &rates),
+    };
+    let cost = price(work);
     let (all, done) = match work {
         AssignmentWork::Minutes(m) => (m, AssignmentWork::Minutes(share.of(m))),
         AssignmentWork::Quantity(q) => (q, AssignmentWork::Quantity(share.of(q))),
@@ -127,7 +155,7 @@ fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration
         AccrueAt::Prorated => match a.units {
             Units::Cost(amount) => share.of(amount),
             // The actual work at its rate, rounded once, as the cost of that much work.
-            _ => assignment_cost(a.units, done, r).saturating_sub(per_use),
+            _ => price(done).saturating_sub(per_use),
         },
     };
     let actual_cost = actual_rate.saturating_add(if share.started { per_use } else { 0 });
@@ -186,10 +214,19 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         })
         .collect();
     let mut by_assignment = BTreeMap::new();
+    let mut spreader = crate::usage::Spreader::new(p, s);
     for a in &p.assignments {
         let (Some(&row), Some(r)) = (rows.get(&a.task), resources.get(&a.resource)) else { continue };
         let (Some(t), Some(sh)) = (p.tasks.get(row), shares.get(row).copied()) else { continue };
-        let am = assignment_amounts(p, a, r, duration(row, t.id, t.duration), sh);
+        // lean: past the days usage walks, an assignment keeps the rates of its start.
+        let when = if r.rates.iter().any(|x| x.table == a.rate_table) {
+            let start = s.assignments.get(&(a.task, a.resource)).map(|(f, _)| f.date).or_else(|| s.tasks.get(&a.task).map(|d| d.start));
+            let days = if r.rates_change(a.rate_table) { spreader.days(a, r).ok().flatten() } else { None };
+            start.map(|start| When { start, days })
+        } else {
+            None
+        };
+        let am = assignment_amounts(p, a, r, duration(row, t.id, t.duration), sh, when.as_ref());
         if let Some(o) = own.get_mut(row) {
             // A task's work is its work resources' only (a material's is a quantity).
             let counted = if matches!(a.units, Units::Work(_)) { am } else { Amounts { work: 0, actual_work: 0, remaining_work: 0, ..am } };

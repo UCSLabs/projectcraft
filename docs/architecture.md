@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-22 · **Change:** minor (the full task model)
+> **Status:** current · **Written:** 2026-12-22 · **Change:** minor (dated cost rates)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -54,6 +54,9 @@ A project scheduled from its finish date is still walked from its start. `Projec
 ## Resource usage
 `model::usage` works out, from a project and its schedule, each work resource's work day by day and the days it is overallocated (work over Max Units × the day's working time on its calendar). Each assignment's work is spread over the working minutes it spans on its resource's calendar (the span the scheduler recorded, or the task's start for the assignment's duration), rounded so the days add up to its work; the walk is bounded in total days. `Session::usage` works it out once per change, on first use; the Resource Sheet, the task sheet's indicator and the Resource Usage view read it. Materials and cost resources are not in it.
 
+## Costs
+An assignment's cost is its work at its rate, rounded once, plus the cost per use. Each resource has five rate tables, and a table's rates can change on a date. When they do, the cost depends on when the work happens: the scheduler's tracking pass spreads the work over its days, as the usage does, and prices each day at the rate in force. So costs are read from the schedule (`Schedule::assignment_amounts`); `Project::assignment_cost` without one uses each table's first rates.
+
 ## Security
 What the program protects, from whom, and which code does it: [threat-model.md](threat-model.md).
 
@@ -77,3 +80,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-21 | minor | Microsoft Project files written (experimental) |
 | 2026-12-22 | minor | Several base calendars, task calendars, exceptions and work weeks as rules |
 | 2026-12-22 | minor | Manual, inactive, elapsed and split tasks, scheduling from the finish, the project summary task |
+| 2026-12-22 | minor | Cost rate tables: costs from the schedule when a rate changes on a date |

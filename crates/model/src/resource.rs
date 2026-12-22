@@ -165,6 +165,9 @@ pub struct Resource {
     /// Contact details, notes and marks.
     #[serde(default, skip_serializing_if = "ResourceDetails::is_empty")]
     pub details: ResourceDetails,
+    /// The cost rate tables past table A's first row (the rates above), by table and date.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rates: Vec<crate::RateRow>,
 }
 
 fn full_time() -> u32 {
@@ -246,6 +249,7 @@ impl Resource {
             calendar: ResourceCalendar::default(),
             base: None,
             details: ResourceDetails::default(),
+            rates: Vec::new(),
         }
     }
 
@@ -277,6 +281,7 @@ impl Resource {
             }
         }
         self.details.check()?;
+        self.check_rates()?;
         check_units(self.max_units)?;
         for n in [self.standard_rate, self.overtime_rate, self.cost_per_use] {
             check_money(n)?;

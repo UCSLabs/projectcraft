@@ -174,7 +174,7 @@ impl Project {
         check_slot(slot)?;
         let chosen = self.baseline_scope(tasks)?;
         let work = self.work_by_task();
-        let cost = self.cost_by_task();
+        let cost = self.cost_by_task(Some(s));
         let mut task_baselines = Vec::with_capacity(chosen.len());
         for t in self.tasks.iter().filter(|t| chosen.contains(&t.id)) {
             let d = s.tasks.get(&t.id).ok_or(ModelError::NoTask(t.id))?;
@@ -188,7 +188,7 @@ impl Project {
                 AssignmentWork::Minutes(n) | AssignmentWork::Quantity(n) => n,
                 AssignmentWork::None => 0,
             };
-            assignment_baselines.push((i, AssignmentBaseline { slot, start, finish, work, cost: self.assignment_cost(a) }));
+            assignment_baselines.push((i, AssignmentBaseline { slot, start, finish, work, cost: self.assignment_cost(a, Some(s)) }));
         }
         for (id, b) in task_baselines {
             put(&mut self.task_mut(id)?.baselines, b, |b| b.slot);

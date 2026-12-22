@@ -100,7 +100,7 @@ fn work_material_and_cost_resources_are_imported_as_the_file_has_them() {
 fn costs_match_to_the_penny_and_dates_follow_the_resources() {
     let i = mspdi(PATIO);
     let p = &i.project;
-    let cost = p.cost_by_task();
+    let cost = p.cost_by_task(None);
     let by: Vec<(u32, i64)> = p.tasks.iter().map(|t| (t.id.0, cost[&t.id])).collect();
     assert_eq!(
         by,
@@ -116,7 +116,7 @@ fn costs_match_to_the_penny_and_dates_follow_the_resources() {
             (5, 31778 + 1500),
         ]
     );
-    assert_eq!(p.total_cost(), 258368);
+    assert_eq!(p.total_cost(None), 258368);
     let s = model::schedule(p).unwrap();
     let dates: Vec<(u32, Date, Date)> = p.tasks.iter().map(|t| (t.id.0, s.tasks[&t.id].start, s.tasks[&t.id].finish)).collect();
     assert_eq!(
@@ -144,23 +144,22 @@ fn a_resource_calendar_with_a_part_time_week_and_leave_is_imported() {
 }
 
 #[test]
-fn dropped_rate_tables_flattened_contours_and_rounding_are_report_lines() {
+fn rate_tables_are_kept_and_flattened_contours_and_rounding_are_report_lines() {
     let i = mspdi(PATIO);
-    let b = find(&i, "Cost rate table B");
-    assert_eq!((b.outcome, b.place.as_str()), (Outcome::Dropped, "Ann Lee"));
-    assert!(lines(&i, "Cost rate table C").is_empty(), "a table of nothing but zeros is no loss");
+    let ann = i.project.resources.iter().find(|r| r.name == "Ann Lee").unwrap();
+    assert_eq!((ann.rates.len(), ann.rates[0].table, ann.rates[0].standard_rate), (1, 1, 5_500), "table B; C is all zeros");
     let bell = find(&i, "Work contour: Bell");
     assert_eq!((bell.outcome, bell.place.as_str()), (Outcome::Converted, "Ann Lee on ID 1 Dig the footings"));
     assert!(bell.why.contains("flat"), "{}", bell.why);
     let rounded = find(&i, "Amounts finer than the currency");
     assert_eq!((rounded.outcome, rounded.place.as_str()), (Outcome::Converted, "Ann Lee"));
     assert!(i.report.lines.iter().all(|l| l.outcome != Outcome::NotYetImported), "{:#?}", i.report.lines);
-    assert_eq!(i.report.lines.len(), 4, "{:#?}", i.report.lines);
+    assert_eq!(i.report.lines.len(), 3, "{:#?}", i.report.lines);
     assert!(lines(&i, "Project summary task").len() == 1);
 }
 
 #[test]
-fn every_contour_but_flat_and_every_table_but_a_has_its_own_line() {
+fn every_contour_but_flat_has_its_own_line_and_every_table_is_kept() {
     let rates = |table: u8| {
         format!(
             "<Rate><RatesFrom>1984-01-01T00:00:00</RatesFrom><RatesTo>2049-12-31T23:59:00</RatesTo><RateTable>{table}</RateTable><StandardRate>1</StandardRate></Rate>"
@@ -175,19 +174,32 @@ fn every_contour_but_flat_and_every_table_but_a_has_its_own_line() {
         assert_eq!(find(&i, &format!("Work contour: {name}")).outcome, Outcome::Converted, "{name}");
     }
     assert!(lines(&i, "Work contour: Flat").is_empty());
-    for (table, place) in [("B", "Ann"), ("C", "Ann"), ("D", "Ann, Bob"), ("E", "Ann")] {
-        let l = find(&i, &format!("Cost rate table {table}"));
-        assert_eq!((l.outcome, l.place.as_str()), (Outcome::Dropped, place), "{table}");
-    }
-    assert!(lines(&i, "Cost rate table A").is_empty());
+    let tables = |r: usize| i.project.resources[r].rates.iter().map(|x| x.table).collect::<Vec<_>>();
+    assert_eq!((tables(0), tables(1)), (vec![1, 2, 3, 4], vec![3]));
 }
 
+/// Ann's file rate is today's, £30; the table says £10 until 6 March 2026 and £20 from then on. Table C
+/// is £5.
 #[test]
-fn an_assignment_on_another_rate_table_is_costed_at_table_a() {
-    let resources = resource(1, "Ann", "<StandardRate>10</StandardRate>");
-    let i = mspdi(&plan("", &[(1, "Dig", 8)], &resources, &assignment(1, 1, "<CostRateTable>2</CostRateTable>")));
+fn dated_rates_and_the_assignments_table_are_kept() {
+    let rate = |table: u8, from: &str, r: u8| {
+        format!(
+            "<Rate><RatesFrom>{from}T08:00:00</RatesFrom><RatesTo>2049-12-31T23:59:00</RatesTo><RateTable>{table}</RateTable><StandardRate>{r}</StandardRate></Rate>"
+        )
+    };
+    let rows = [rate(0, "2026-03-06", 20), rate(0, "1984-01-01", 10), rate(0, "2030-01-01", 30), rate(2, "1984-01-01", 5), rate(2, "1984-01-01", 6)]
+        .concat();
+    let resources = resource(1, "Ann", &format!("<StandardRate>30</StandardRate><Rates>{rows}</Rates>"));
+    let assigned =
+        assignment(1, 1, "") + &assignment(2, 1, "<CostRateTable>2</CostRateTable>") + &assignment(3, 1, "<CostRateTable>9</CostRateTable>");
+    let i = mspdi(&plan("", &[(1, "Dig", 8), (2, "Fill", 8), (3, "Rake", 8)], &resources, &assigned));
+    let ann = &i.project.resources[0];
+    assert_eq!(ann.standard_rate, 1_000);
+    let from: Vec<_> = ann.rate_table(0).iter().map(|r| (r.from, r.standard_rate)).collect();
+    assert_eq!(from, [(None, 1_000), (Some(d(2026, 3, 6)), 2_000), (Some(d(2030, 1, 1)), 3_000)]);
+    assert_eq!(i.project.assignments.iter().map(|a| a.rate_table).collect::<Vec<_>>(), [0, 2, 0]);
+    assert_eq!(find(&i, "Cost rates").outcome, Outcome::Dropped, "two from one date");
     assert_eq!(find(&i, "Cost rate table on assignments").outcome, Outcome::Converted);
-    assert_eq!(i.project.total_cost(), 8000);
 }
 
 #[test]
@@ -201,7 +213,7 @@ fn the_currency_comes_in_with_its_decimal_places() {
     let p = &i.project;
     assert_eq!((p.currency.code.as_str(), p.currency.symbol.as_str(), p.currency.digits), ("JPY", "¥", 0));
     // 8 h × ¥1,500, ¥250.5 per use is ¥250 (half to even), ¥99.4 fixed is ¥99.
-    assert_eq!(p.total_cost(), 12_000 + 250 + 99);
+    assert_eq!(p.total_cost(None), 12_000 + 250 + 99);
     let rounded: Vec<&str> = lines(&i, "Amounts finer than the currency").iter().map(|l| l.place.as_str()).collect();
     assert_eq!(rounded, ["ID 1 Survey", "Kenji"], "the fixed cost and the resource's cost per use");
 
@@ -212,7 +224,7 @@ fn the_currency_comes_in_with_its_decimal_places() {
         &assignment(1, 1, ""),
     ));
     assert_eq!(bahrain.project.currency.digits, 3);
-    assert_eq!(bahrain.project.total_cost(), 9_000, "8 h × 1.125 dinars, in fils");
+    assert_eq!(bahrain.project.total_cost(None), 9_000, "8 h × 1.125 dinars, in fils");
     assert!(bahrain.report.lines.iter().all(|l| l.feature != "Currency"), "{:#?}", bahrain.report.lines);
 
     for (bad, why) in
@@ -374,7 +386,7 @@ proptest::proptest! {
             proptest::prop_assert!(p.check_resources().is_ok());
             proptest::prop_assert!(p.resources.iter().all(|r| (0..=MAX_MONEY).contains(&r.standard_rate) && r.max_units <= MAX_UNITS));
             proptest::prop_assert!(p.tasks.iter().all(|t| (0..=MAX_MONEY).contains(&t.fixed_cost)));
-            let _ = p.total_cost();
+            let _ = p.total_cost(None);
             let _ = model::schedule(&p);
         }
     }
@@ -385,7 +397,7 @@ proptest::proptest! {
         let i = mspdi(&plan("", &[(1, "Dig", 8)], &resources, &assignment(1, 1, &format!("<Units>{units}</Units><Work>{work}</Work>"))));
         let mut p = i.project.clone();
         proptest::prop_assert!(p.check_resources().is_ok());
-        let _ = p.total_cost();
+        let _ = p.total_cost(None);
         proptest::prop_assert!(model::schedule(&p).is_ok());
     }
 }

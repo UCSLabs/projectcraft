@@ -29,7 +29,15 @@ impl<'a> SheetText<'a> {
         for a in &project.assignments {
             assignments.entry(a.task).or_default().push(a);
         }
-        SheetText { project, schedule, outline: Outline::of(project), rows, assignments, work: project.work_by_task(), costs: project.cost_by_task() }
+        SheetText {
+            project,
+            schedule,
+            outline: Outline::of(project),
+            rows,
+            assignments,
+            work: project.work_by_task(),
+            costs: project.cost_by_task(schedule),
+        }
     }
 
     /// Rows in the sheet.
@@ -174,7 +182,7 @@ mod tests {
         assert_eq!(sheet.cell(0, Column::Type), "Fixed Duration");
         assert_eq!(sheet.cell(0, Column::EffortDriven), "No");
         assert_eq!(sheet.cell(0, Column::LevelingDelay), "");
-        assert_eq!(sheet.cell(0, Column::Cost), p.currency.format(p.cost_by_task()[&p.tasks[0].id]));
+        assert_eq!(sheet.cell(0, Column::Cost), p.currency.format(p.cost_by_task(None)[&p.tasks[0].id]));
         assert!(!sheet.editable(0, Column::Duration) && sheet.editable(1, Column::Duration) && !sheet.editable(1, Column::Cost));
         assert_eq!(sheet.cell(9, Column::Duration), "", "past the last row");
     }

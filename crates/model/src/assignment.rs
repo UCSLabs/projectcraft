@@ -77,6 +77,10 @@ impl Units {
     }
 }
 
+fn is_table_a(table: &u8) -> bool {
+    *table == 0
+}
+
 /// One resource on one task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
@@ -96,6 +100,9 @@ pub struct Assignment {
     /// without them has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baselines: Vec<crate::AssignmentBaseline>,
+    /// The cost rate table it is costed with: 0 is A, 4 is E.
+    #[serde(default, skip_serializing_if = "is_table_a")]
+    pub rate_table: u8,
 }
 
 /// Work or duration not in the file: filled on load.
@@ -320,7 +327,7 @@ impl Project {
         if crew.list.len() >= MAX_TASK_ASSIGNMENTS {
             return Err(ModelError::Invalid(format!("a task takes at most {MAX_TASK_ASSIGNMENTS} resources")));
         }
-        crew.add(Assignment { task: crew.task, resource, units, work: 0, duration: 0, baselines: Vec::new() }, share)
+        crew.add(Assignment { task: crew.task, resource, units, work: 0, duration: 0, baselines: Vec::new(), rate_table: 0 }, share)
     }
 
     /// Where a resource's assignment is in a crew; refused when it isn't assigned there.
@@ -556,7 +563,7 @@ mod tests {
 
     /// An assignment of these units, for [`assignment_work`].
     fn of(units: Units) -> Assignment {
-        Assignment { task: TaskId(1), resource: ResourceId(1), units, work: 0, duration: 0, baselines: Vec::new() }
+        Assignment { task: TaskId(1), resource: ResourceId(1), units, work: 0, duration: 0, baselines: Vec::new(), rate_table: 0 }
     }
 
     fn project() -> (Project, TaskId) {
@@ -748,6 +755,7 @@ mod tests {
             work: 0,
             duration: 0,
             baselines: Vec::new(),
+            rate_table: 0,
         };
         for broken in [
             a(9, 1, Units::Work(1)),

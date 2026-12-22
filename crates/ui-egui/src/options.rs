@@ -324,13 +324,13 @@ mod tests {
     #[test]
     fn apply_changes_the_currency() {
         let mut h = opened();
-        let total = h.state().session.project.total_cost();
+        let total = h.state().session.project.total_cost(None);
         retype(&mut h, "Currency", "eur");
         h.get_by_label("Apply").click();
         h.run_steps(3);
         let p = &h.state().session.project;
         assert_eq!((p.currency.code.as_str(), p.currency.symbol.as_str(), p.currency.digits), ("EUR", "€", 2));
-        assert_eq!(p.total_cost(), total);
+        assert_eq!(p.total_cost(None), total);
         let mut h = opened();
         retype(&mut h, "Decimal places", "5");
         h.get_by_label("Apply").click();

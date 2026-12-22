@@ -278,9 +278,9 @@ fn worked_example_tt17_costs_follow_the_work() {
         for r in [1, 2] {
             s.run("resource.set", &json!({"id": r, "standardRate": 1000})).unwrap();
         }
-        assert_eq!(s.project.total_cost(), 80_000);
+        assert_eq!(s.project.total_cost(None), 80_000);
         s.run("assignment.add", &json!({"task": 1, "resource": 2})).unwrap();
-        assert_eq!(s.project.total_cost(), pence, "effort-driven: {effort_driven}");
+        assert_eq!(s.project.total_cost(None), pence, "effort-driven: {effort_driven}");
     }
 }
 

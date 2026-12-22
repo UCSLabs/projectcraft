@@ -1,8 +1,9 @@
 //! Resource Information: what the Resource Sheet has no column for. General holds the contact
-//! details and marks, Notes the notes and hyperlink. OK runs one `resource.set` with what changed.
+//! details and marks, Costs the five cost rate tables, Notes the notes and hyperlink. OK runs one
+//! `resource.set` with what changed and a `resource.setRates` for each table that did.
 
 use egui::RichText;
-use projectcraft_engine::model::{ResourceDetails, ResourceId, ResourceType};
+use projectcraft_engine::model::{Currency, Date, MAX_TABLE_RATES, RATE_TABLES, Resource, ResourceDetails, ResourceId, ResourceType};
 use serde_json::{Map, Value, json};
 
 use crate::App;
@@ -10,8 +11,75 @@ use crate::theme::Tokens;
 
 pub(crate) struct ResourceInfo {
     resource: ResourceId,
-    notes_tab: bool,
+    tab: Tab,
     details: ResourceDetails,
+    /// The rate table showing, and each table's rows as typed.
+    table: usize,
+    rates: Vec<Vec<RateText>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    General,
+    Costs,
+    Notes,
+}
+
+/// A rate row as typed: the date it takes effect (not the first's), then the rates.
+#[derive(Clone, Default, PartialEq)]
+struct RateText {
+    from: String,
+    standard: String,
+    overtime: String,
+    per_use: String,
+}
+
+/// Every table of a resource, as text.
+fn rate_texts(r: &Resource, c: &Currency) -> Vec<Vec<RateText>> {
+    (0u8..)
+        .take(RATE_TABLES.len())
+        .map(|t| {
+            let row = |x: projectcraft_engine::model::RateRow| RateText {
+                from: x.from.map(|d| d.to_string()).unwrap_or_default(),
+                standard: c.format(x.standard_rate),
+                overtime: c.format(x.overtime_rate),
+                per_use: c.format(x.cost_per_use),
+            };
+            r.rate_table(t).into_iter().map(row).collect()
+        })
+        .collect()
+}
+
+/// An amount typed in a rate table: money, or a change on the rate above (`+10%`, `-20%`).
+fn amount(text: &str, above: Option<i64>, c: &Currency) -> Result<i64, String> {
+    let t = text.trim();
+    if let (Some(above), Some(change)) = (above, t.strip_suffix('%')) {
+        let percent: i64 = change.trim().parse().map_err(|_| format!("{t}: type a whole percentage, such as -20%"))?;
+        let factor = i128::from(percent).saturating_add(100).max(0);
+        let n = projectcraft_engine::model::div_half_even(i128::from(above).saturating_mul(factor), 100);
+        return i64::try_from(n).map_err(|_| format!("{t}: too large"));
+    }
+    if t.is_empty() { Ok(0) } else { c.parse(t).map_err(|e| e.to_string()) }
+}
+
+/// A table's rows as `resource.setRates` takes them.
+fn rate_params(rows: &[RateText], work: bool, c: &Currency) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    let mut above: Option<[i64; 3]> = None;
+    for r in rows {
+        let at = |i: usize| above.and_then(|a| a.get(i).copied());
+        let overtime = if work { amount(&r.overtime, at(1), c)? } else { 0 };
+        let now = [amount(&r.standard, at(0), c)?, overtime, amount(&r.per_use, at(2), c)?];
+        let [standard, overtime, per_use] = now;
+        let mut v = json!({"standardRate": standard, "overtimeRate": overtime, "costPerUse": per_use});
+        if above.is_some() {
+            let from: Date = r.from.trim().parse().map_err(|_| format!("{}: type the effective date as YYYY-MM-DD", r.from.trim()))?;
+            v["from"] = json!(from.to_string());
+        }
+        above = Some(now);
+        out.push(v);
+    }
+    Ok(out)
 }
 
 /// The changed details as `resource.set` parameters.
@@ -38,7 +106,8 @@ impl App {
     /// Opens Resource Information on the Resource Sheet's focused row.
     pub fn open_resource_information(&mut self) {
         let Some(r) = self.resources.sel.cursor.and_then(|id| self.session.project.resource(id).ok()) else { return };
-        self.resource_info = Some(ResourceInfo { resource: r.id, notes_tab: false, details: r.details.clone() });
+        let rates = rate_texts(r, &self.session.project.currency);
+        self.resource_info = Some(ResourceInfo { resource: r.id, tab: Tab::General, details: r.details.clone(), table: 0, rates });
         self.status.clear();
     }
 
@@ -46,19 +115,24 @@ impl App {
         let Some(mut form) = self.resource_info.take() else { return };
         let Ok(r) = self.session.project.resource(form.resource) else { return };
         let (name, kind, had) = (r.name.clone(), r.kind, r.details.clone());
+        let currency = self.session.project.currency.clone();
+        let had_rates = rate_texts(r, &currency);
         let t = Tokens::get(ctx);
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("resource_information")).show(ctx, |ui| {
-            ui.set_width(380.0);
+            ui.set_width(460.0);
             ui.heading(tl!("Resource Information"));
             ui.label(RichText::new(name.as_str()).strong());
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut form.notes_tab, false, tl!("General"));
-                ui.selectable_value(&mut form.notes_tab, true, tl!("Notes"));
+                for (tab, label) in [(Tab::General, "General"), (Tab::Costs, "Costs"), (Tab::Notes, "Notes")] {
+                    ui.selectable_value(&mut form.tab, tab, tl!(label));
+                }
             });
             ui.separator();
             let d = &mut form.details;
-            if form.notes_tab {
+            if form.tab == Tab::Costs {
+                costs(ui, &mut form.table, &mut form.rates, kind, t.text_dim);
+            } else if form.tab == Tab::Notes {
                 let label = ui.label(tl!("Notes"));
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                     ui.add(egui::TextEdit::multiline(&mut d.notes).desired_rows(8).desired_width(f32::INFINITY)).labelled_by(label.id);
@@ -97,12 +171,24 @@ impl App {
             return;
         }
         if ok {
-            let mut params = changes(&had, &form.details);
-            if params.is_empty() {
-                return;
+            // Every table is read before anything is changed.
+            let id = form.resource.0;
+            let mut runs: Vec<(&str, Value)> = Vec::new();
+            let mut bad = None;
+            for ((rows, _), table) in form.rates.iter().zip(&had_rates).zip(RATE_TABLES).filter(|((now, had), _)| now != had) {
+                match rate_params(rows, kind == ResourceType::Work, &currency) {
+                    Ok(rates) => runs.push(("resource.setRates", json!({"id": id, "table": table, "rates": rates}))),
+                    Err(e) => bad = Some(e),
+                }
             }
-            params.insert("id".to_owned(), json!(form.resource.0));
-            if self.run("resource.set", Value::Object(params)) {
+            let mut params = changes(&had, &form.details);
+            if !params.is_empty() {
+                params.insert("id".to_owned(), json!(id));
+                runs.push(("resource.set", Value::Object(params)));
+            }
+            if let Some(e) = bad {
+                self.status = e;
+            } else if runs.into_iter().all(|(cmd, v)| self.run(cmd, v)) {
                 return;
             }
         }
@@ -110,9 +196,81 @@ impl App {
     }
 }
 
+/// The Costs tab: a table's rates, the first in force from the beginning, each other from its date.
+fn costs(ui: &mut egui::Ui, table: &mut usize, rates: &mut [Vec<RateText>], kind: ResourceType, dim: crate::theme::Colour) {
+    if kind == ResourceType::Cost {
+        ui.label(RichText::new(tl!("A cost resource has no rates: type its cost on each assignment")).color(dim));
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(tl!("Cost rate table"));
+        for (i, name) in RATE_TABLES.iter().enumerate() {
+            let label = if i == 0 { format!("{name} ({})", tl!("Default")) } else { (*name).to_owned() };
+            ui.selectable_value(table, i, label);
+        }
+    });
+    let Some(rows) = rates.get_mut(*table) else { return };
+    let mut gone = None;
+    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+        egui::Grid::new("rate_table").num_columns(5).spacing([8.0, 4.0]).show(ui, |ui| {
+            for h in ["Effective Date", "Standard Rate", "Overtime Rate", "Cost/Use", ""] {
+                ui.label(RichText::new(tl!(h)).strong());
+            }
+            ui.end_row();
+            for (i, r) in rows.iter_mut().enumerate() {
+                let cell = |ui: &mut egui::Ui, text: &mut String, name: &str, on: bool| {
+                    let e = ui.add_enabled(on, egui::TextEdit::singleline(text).desired_width(86.0).min_size(egui::vec2(86.0, 0.0)));
+                    let label = format!("{} {}", tl!(name), i + 1);
+                    e.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, on, &label));
+                };
+                if i == 0 {
+                    ui.label(RichText::new("--").color(dim)).on_hover_text(tl!("From the beginning"));
+                } else {
+                    cell(ui, &mut r.from, "Effective Date", true);
+                }
+                cell(ui, &mut r.standard, "Standard Rate", true);
+                cell(ui, &mut r.overtime, "Overtime Rate", kind == ResourceType::Work);
+                cell(ui, &mut r.per_use, "Cost/Use", true);
+                if i > 0 && ui.button(tl!("Remove")).clicked() {
+                    gone = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    });
+    if let Some(i) = gone.filter(|i| *i < rows.len()) {
+        rows.remove(i);
+    }
+    // A new row starts as a copy of the one above, as in Project.
+    if ui.add_enabled(rows.len() < MAX_TABLE_RATES, egui::Button::new(tl!("Add Rate"))).clicked() {
+        let mut next = rows.last().cloned().unwrap_or_default();
+        next.from.clear();
+        rows.push(next);
+    }
+    ui.label(RichText::new(tl!("A rate can be a change on the one above, such as -20%")).color(dim));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_rates_are_money_or_a_change_on_the_rate_above() {
+        let c = Currency::default();
+        let row = |from: &str, s: &str, u: &str| RateText { from: from.into(), standard: s.into(), overtime: String::new(), per_use: u.into() };
+        let rows = [row("", "£45.00", "10"), row("2026-05-01", "+10%", "-20%"), row("2026-06-01", "50", "")];
+        assert_eq!(
+            Value::Array(rate_params(&rows, true, &c).unwrap()),
+            json!([
+                {"standardRate": 4500, "overtimeRate": 0, "costPerUse": 1000},
+                {"from": "2026-05-01", "standardRate": 4950, "overtimeRate": 0, "costPerUse": 800},
+                {"from": "2026-06-01", "standardRate": 5000, "overtimeRate": 0, "costPerUse": 0},
+            ])
+        );
+        for bad in [row("May", "1", "1"), row("2026-05-01", "x%", "1"), row("2026-05-01", "x", "1")] {
+            assert!(rate_params(&[row("", "1", "1"), bad], true, &c).is_err());
+        }
+    }
 
     #[test]
     fn only_what_changed_is_sent() {

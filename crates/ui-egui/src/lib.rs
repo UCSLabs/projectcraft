@@ -669,7 +669,7 @@ impl App {
                     let p = &self.session.project;
                     i18n::fmt(
                         tl!("Start {start} · Finish {finish} · Cost {cost}"),
-                        &[("start", &p.start.to_string()), ("finish", &s.finish.to_string()), ("cost", &p.currency.format(p.total_cost()))],
+                        &[("start", &p.start.to_string()), ("finish", &s.finish.to_string()), ("cost", &p.currency.format(p.total_cost(Some(s))))],
                     )
                 }
                 Ok(_) => self.status.clone(),
@@ -1325,7 +1325,7 @@ impl App {
         }
         let r = match field {
             Field::Work => r.on_hover_text(assign::work_lines(&self.session.project, id)),
-            Field::Cost => r.on_hover_text(assign::cost_lines(&self.session.project, id)),
+            Field::Cost => r.on_hover_text(assign::cost_lines(&self.session.project, self.session.schedule.as_ref().ok(), id)),
             Field::Type | Field::EffortDriven if !editable => {
                 r.on_hover_text(tl!("A summary task is scheduled as Fixed Duration and is never effort-driven"))
             }
@@ -2082,11 +2082,11 @@ mod tests {
         key(&mut h, Modifiers::NONE, Key::Enter);
         let p = &h.state().session.project;
         assert_eq!(p.task(TaskId(4)).unwrap().fixed_cost, 109_950);
-        assert_eq!(p.cost_by_task()[&TaskId(4)], 109_950);
+        assert_eq!(p.cost_by_task(None)[&TaskId(4)], 109_950);
         assert_eq!(h.state().cell_text(TaskId(4), Field::FixedCost).as_deref(), Some("£1,099.50"));
-        assert_eq!(assign::cost_lines(p, TaskId(4)), "Fixed cost: £1,099.50");
-        assert_eq!(assign::cost_lines(p, TaskId(7)), "Removals crew: £1,062.00\nPriya Shah: £360.00\nTravel: £150.00\nTotal: £1,572.00");
-        assert_eq!(assign::cost_lines(p, TaskId(8)), "No costs");
+        assert_eq!(assign::cost_lines(p, None, TaskId(4)), "Fixed cost: £1,099.50");
+        assert_eq!(assign::cost_lines(p, None, TaskId(7)), "Removals crew: £1,062.00\nPriya Shah: £360.00\nTravel: £150.00\nTotal: £1,572.00");
+        assert_eq!(assign::cost_lines(p, None, TaskId(8)), "No costs");
         assert!(h.query_all_by_label_contains("Cost £13,467.50").next().is_some(), "the project total in the status bar");
         // Back up to task 4 and type something that isn't money: nothing changes, the status says why.
         key(&mut h, Modifiers::NONE, Key::ArrowUp);

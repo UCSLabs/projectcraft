@@ -2100,7 +2100,7 @@ mod tests {
                 if let Some(&id) = ids.get(row) {
                     let d = p.task(id).unwrap().duration;
                     if d > 0 && !p.is_summary(id) && !p.assignments.iter().any(|a| a.task == id) {
-                        p.assignments.push(crate::Assignment { task: id, resource: ann, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new() });
+                        p.assignments.push(crate::Assignment { task: id, resource: ann, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new(), rate_table: 0 });
                     }
                 }
             }

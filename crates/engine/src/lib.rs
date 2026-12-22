@@ -1675,6 +1675,45 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "resource.setRates",
+        label: "Cost Rate Table",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": resource_id(": a work or material resource"),
+                    "table": {"type": "string", "enum": model::RATE_TABLES, "description": "the cost rate table replaced; A is the one assignments use unless changed"},
+                    "rates": {
+                        "type": "array", "minItems": 1, "maxItems": model::MAX_TABLE_RATES,
+                        "description": "every rate the table has; one without `from` is in force first",
+                        "items": object(json!({
+                            "from": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the first day these are in force; no two the same"},
+                            "standardRate": money("work resources: per hour; materials: per unit of the material label"),
+                            "overtimeRate": money("work resources: per hour of overtime"),
+                            "costPerUse": money("charged once per assignment starting while in force"),
+                        }), &[]),
+                    },
+                }),
+                &["id", "table", "rates"],
+            )
+        },
+        run: |p, v| {
+            let table = model::rate_table_from_name(str_param(v, "table")?)?;
+            let mut rows = Vec::new();
+            for r in v.get("rates").and_then(Value::as_array).into_iter().flatten().take(model::MAX_TABLE_RATES.saturating_add(1)) {
+                let amount = |k: &str| r.get(k).and_then(Value::as_i64).unwrap_or(0);
+                rows.push(model::RateRow {
+                    table,
+                    from: if r.get("from").is_some() { Some(date_param(r, "from")?) } else { None },
+                    standard_rate: amount("standardRate"),
+                    overtime_rate: amount("overtimeRate"),
+                    cost_per_use: amount("costPerUse"),
+                });
+            }
+            Ok(p.set_rate_table(resource_param(v)?, table, &rows)?)
+        },
+    },
+    CommandSpec {
         id: "resource.move",
         label: "Move Resource",
         effect: Effect::Edit,
@@ -1712,6 +1751,28 @@ const COMMANDS: &[CommandSpec] = &[
             let todo = holding(p, &tasks, resource, false);
             for task in if todo.is_empty() { tasks } else { todo } {
                 p.assign(task, resource, units)?;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "assignment.setRateTable",
+        label: "Cost Rate Table of an Assignment",
+        effect: Effect::Edit,
+        schema: || {
+            assignment_schema(
+                "those it isn't assigned to are left alone",
+                json!({"table": {"type": "string", "enum": model::RATE_TABLES, "description": "which of the resource's cost rate tables its cost comes from"}}),
+                &["resource", "table"],
+            )
+        },
+        run: |p, v| {
+            let (tasks, resource) = assignment_params(p, v)?;
+            let table = model::rate_table_from_name(str_param(v, "table")?)?;
+            // Refused (as not assigned) only when no task has it.
+            let todo = holding(p, &tasks, resource, true);
+            for task in if todo.is_empty() { tasks } else { todo } {
+                p.set_assignment_rate_table(task, resource, table)?;
             }
             Ok(())
         },
@@ -2233,12 +2294,12 @@ mod tests {
     #[test]
     fn sample_costs_to_the_penny_and_cost_commands() {
         let mut s = sample();
-        let cost = |s: &Session, id: u32| s.project.cost_by_task()[&TaskId(id)];
+        let cost = |s: &Session, id: u32| s.project.cost_by_task(s.schedule.as_ref().ok())[&TaskId(id)];
         // 16h × £45 = £720; 12h × £45 + 12h × £52.50 = £1,170; 8h × £45 + £4,800 fixed.
         assert_eq!((cost(&s, 1), cost(&s, 2), cost(&s, 3)), (72_000, 117_000, 516_000));
         // 20h × £52.50 + £1,250 fixed; 32h × £38 + £150 + 32 boxes × £2.50; 24h × £38 + £150 + 8h × £45 + £150.
         assert_eq!((cost(&s, 5), cost(&s, 6), cost(&s, 7)), (230_000, 144_600, 157_200));
-        assert_eq!(s.project.total_cost(), 1_236_800);
+        assert_eq!(s.project.total_cost(None), 1_236_800);
         let before = s.project.clone();
         s.run("task.setFixedCost", &json!({"id": 4, "amount": 99})).unwrap();
         assert_eq!(cost(&s, 4), 99);
@@ -2252,14 +2313,14 @@ mod tests {
         }
         // Currency: a known code brings its symbol and places; amounts keep their value.
         s.run("project.setOptions", &json!({"currency": "eur"})).unwrap();
-        assert_eq!(s.project.currency.format(s.project.total_cost()), "€12,368.99");
+        assert_eq!(s.project.currency.format(s.project.total_cost(None)), "€12,368.99");
         assert_eq!(s.project.resource_names(TaskId(7)), "Removals crew[300%], Priya Shah, Travel[€150.00]");
         s.run("project.setOptions", &json!({"currencySymbol": "E"})).unwrap();
         assert_eq!((s.project.currency.code.as_str(), s.project.currency.symbol.as_str()), ("EUR", "E"));
         s.run("project.setOptions", &json!({"currency": "JPY"})).unwrap();
         // Rates round half to even to whole yen (£52.50 → ¥52, £2.50 → ¥2, £0.99 → ¥1), so the
         // total is recosted from them: 720 + 1,164 + 5,160 + 1 + 2,290 + 1,430 + 1,572.
-        assert_eq!(s.project.currency.format(s.project.total_cost()), "¥12,337");
+        assert_eq!(s.project.currency.format(s.project.total_cost(None)), "¥12,337");
         s.run("assignment.setUnits", &json!({"task": 7, "resource": 5, "units": "¥2,000"})).unwrap();
         assert!(s.run("assignment.setUnits", &json!({"task": 7, "resource": 5, "units": "¥1.50"})).is_err());
         s.run("project.setOptions", &json!({"currency": "BHD", "currencyDigits": 3})).unwrap();
@@ -2414,6 +2475,10 @@ mod tests {
                 json!({"id": 1, "type": "Cost"}),
             ],
             "assignment.add" => vec![json!({"task": 4, "resource": 4, "units": "5 boxes"}), json!({"tasks": [4, 5], "resource": 1, "units": "50%"})],
+            "resource.setRates" => vec![
+                json!({"id": 1, "table": "A", "rates": [{"standardRate": 4500}, {"from": "2026-11-05", "standardRate": 5000, "costPerUse": 100}]}),
+            ],
+            "assignment.setRateTable" => vec![json!({"task": 1, "resource": 1, "table": "B"}), json!({"tasks": [2, 5], "resource": 2, "table": "E"})],
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
             "assignment.remove" => vec![json!({"task": 1, "resource": 1}), json!({"tasks": [1, 2, 3], "resource": 1})],
             "task.setResourceNames" => vec![json!({"id": 4, "text": "Priya Shah[50%], Packing boxes[2 boxes/d], Travel[£20], New person"})],

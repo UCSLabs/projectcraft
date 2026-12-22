@@ -207,6 +207,18 @@ pub fn generated(seed: u64) -> Session {
                 ..Default::default()
             };
         }
+        if kind != ResourceType::Cost && rng.chance(30) {
+            let row = |rng: &mut Lcg, from: Option<Date>| model::RateRow {
+                from,
+                standard_rate: rng.below(100_000) as i64,
+                cost_per_use: rng.below(9_000) as i64,
+                ..Default::default()
+            };
+            for table in [0, 1 + rng.below(4) as u8] {
+                let rows = [row(&mut rng, None), row(&mut rng, start.add_days(5)), row(&mut rng, start.add_days(30))];
+                r.set_rate_table(table, &rows).unwrap();
+            }
+        }
         if kind == ResourceType::Work {
             if rng.chance(40) {
                 let bases: Vec<_> = p.calendar_names().map(|(id, _)| id).collect();
@@ -249,7 +261,9 @@ pub fn generated(seed: u64) -> Session {
             ResourceType::Material => Units::Fixed(rng.below(100_000) as i64),
             ResourceType::Cost => Units::Cost(rng.below(10_000_000) as i64),
         };
-        let _ = p.assign(t, r, Some(units));
+        if p.assign(t, r, Some(units)).is_ok() && rng.chance(25) {
+            let _ = p.set_assignment_rate_table(t, r, rng.below(5) as u8);
+        }
     }
     track(&mut p, &mut Lcg(seed ^ 0x7ac4));
     // As an edit leaves it.

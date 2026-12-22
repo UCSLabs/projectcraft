@@ -526,7 +526,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         return;
     }
     let outline = Outline::of(p);
-    let costs = p.cost_by_task();
+    let costs = p.cost_by_task(schedule);
     let (codes, numbers, inactive) = (p.wbs_codes(), outline.numbers(), p.inactive_rows());
     w.open("Tasks");
     for (row, t) in p.tasks.iter().enumerate() {
@@ -711,9 +711,40 @@ fn resources(w: &mut Writer, p: &Project) {
         }
         w.flag("IsCostResource", r.kind == ResourceType::Cost);
         w.flag("IsBudget", d.budget);
+        rates(w, p, r);
         w.close("Resource");
     }
     w.close("Resources");
+}
+
+/// The cost rate tables, each row in force until the next, when there is more than the resource's
+/// own rates. A row starts with its day's working time, as Project's do.
+fn rates(w: &mut Writer, p: &Project, r: &crate::model::Resource) {
+    if r.rates.is_empty() {
+        return;
+    }
+    let digits = p.currency.digits;
+    let at = |d: crate::model::Date| date_time(Moment { date: d, minute: day_bounds(p, d).0 });
+    w.open("Rates");
+    for table in 0u8..5 {
+        let rows = r.rate_table(table);
+        if table > 0 && !r.rates.iter().any(|x| x.table == table) {
+            continue;
+        }
+        for (i, row) in rows.iter().enumerate() {
+            w.open("Rate");
+            w.field("RatesFrom", row.from.map_or_else(|| "1984-01-01T00:00:00".to_owned(), at));
+            w.field("RatesTo", rows.get(i + 1).and_then(|n| n.from).map_or_else(|| "2149-12-31T23:59:00".to_owned(), at));
+            w.field("RateTable", table);
+            w.field("StandardRate", decimal(row.standard_rate, digits, true));
+            w.field("StandardRateFormat", if r.kind == ResourceType::Material { 8 } else { 2 });
+            w.field("OvertimeRate", decimal(row.overtime_rate, digits, true));
+            w.field("OvertimeRateFormat", 2);
+            w.field("CostPerUse", cost(row.cost_per_use, digits));
+            w.close("Rate");
+        }
+    }
+    w.close("Rates");
 }
 
 fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
@@ -742,7 +773,8 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                 _ => {}
             }
         }
-        w.field("Cost", cost(p.assignment_cost(a), digits));
+        w.field("Cost", cost(p.assignment_cost(a, schedule), digits));
+        w.field("CostRateTable", a.rate_table);
         match a.units {
             Units::Work(u) => {
                 w.field("Units", decimal(i64::from(u), 4, false));

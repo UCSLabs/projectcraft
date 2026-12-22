@@ -154,7 +154,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 "{:>4}  {:<28} {:>5}  {:<10}  {:<10}  {:>4}  {:>5}  {:<12} {:>12}  resources",
                 "UID", "Task Name", "Dur", "Start", "Finish", "%", "Slack", "preds", "Cost"
             );
-            let costs = s.project.cost_by_task();
+            let costs = s.project.cost_by_task(s.schedule.as_ref().ok());
             let levels = projectcraft_engine::model::Outline::of(&s.project).levels;
             // Durations and slack are working minutes; shown in days, as entered.
             let day = s.project.minutes_per_day();
@@ -186,7 +186,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 );
                 println!("{}", line.trim_end());
             }
-            println!("Total cost {}", s.project.currency.format(s.project.total_cost()));
+            println!("Total cost {}", s.project.currency.format(s.project.total_cost(s.schedule.as_ref().ok())));
             Ok(())
         }
         _ => Err(USAGE.into()),
