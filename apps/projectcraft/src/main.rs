@@ -73,6 +73,8 @@ fn main() -> eframe::Result {
     };
     projectcraft_ui_egui::i18n::set_current(settings::load_language());
     let mut app = App::new(session, if sample { None } else { path.clone() });
+    // For the Status Date picker and when a baseline is saved; the project never reads the clock.
+    app.today = Some(today());
     app.recent = settings::load_recent();
     // `--sample` keeps nothing: no autosave, no recovery copy.
     if !sample {
@@ -95,7 +97,7 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             // macOS: an app menu whose Quit (Cmd+Q) asks about unsaved changes first; nothing
             // elsewhere. Without it Cmd+Q still quits, only without asking, so the app runs on.
-            if let Err(e) = craft_quit::install_app_menu(&cc.egui_ctx, "ProjectCraft") {
+            if let Err(e) = quit::install_app_menu(&cc.egui_ctx, "ProjectCraft") {
                 eprintln!("app menu: {e}");
             }
             Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now() }))

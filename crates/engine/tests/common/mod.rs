@@ -4,8 +4,8 @@
 
 use projectcraft_engine::Session;
 use projectcraft_engine::model::{
-    AccrueAt, Constraint, Currency, Date, DurationUnit, Link, LinkKind, Outline, Project, ResourceId, ResourceType, TaskId, TaskType, Units,
-    WorkingTime,
+    AccrueAt, Constraint, Currency, Date, DurationUnit, Link, LinkKind, Moment, Outline, Progress, Project, ResourceId, ResourceType, TaskId,
+    TaskType, Units, WorkingTime, schedule,
 };
 
 /// A small linear congruential generator: the same seed, the same project.
@@ -189,6 +189,49 @@ pub fn generated(seed: u64) -> Session {
         };
         let _ = p.assign(t, r, Some(units));
     }
+    track(&mut p, &mut Lcg(seed ^ 0x7ac4));
     let s = Session::new(p);
     Session::load_json(&s.save_json().unwrap()).unwrap()
+}
+
+/// Tracking through the model's own edits, from its own generator so the rest of a seed's plan
+/// stays as it was: a status date, Milestone marks, baselines in a few slots, and progress
+/// entered as an owner would (% complete, actual dates and durations), some of it out of order.
+fn track(p: &mut Project, rng: &mut Lcg) {
+    if rng.chance(50) {
+        p.status_date = p.start.add_days(rng.below(60) as i64);
+    }
+    let ids: Vec<TaskId> = p.tasks.iter().map(|t| t.id).collect();
+    for &id in &ids {
+        if rng.chance(20) {
+            let _ = p.set_milestone(id, *rng.pick(&[Some(true), Some(false), None]));
+        }
+    }
+    for _ in 0..rng.below(3) {
+        let Ok(s) = schedule(p) else { return };
+        let slot = rng.below(11) as u8;
+        let saved = rng.chance(70).then(|| p.start.add_days(rng.below(30) as i64)).flatten();
+        let some: Vec<TaskId> = ids.iter().copied().filter(|_| rng.chance(50)).collect();
+        let scope = if rng.chance(50) || some.is_empty() { None } else { Some(some.as_slice()) };
+        let _ = p.set_baseline(&s, slot, scope, saved);
+    }
+    for &id in &ids {
+        if !rng.chance(40) {
+            continue;
+        }
+        let Ok(s) = schedule(p) else { return };
+        let Some(d) = s.tasks.get(&id).copied() else { continue };
+        let later = |rng: &mut Lcg, m: Moment| Moment { date: m.date.add_days(rng.below(4) as i64).unwrap_or(m.date), minute: m.minute };
+        let g = match rng.below(5) {
+            0 => Progress { percent: Some(rng.below(101) as i64), ..Progress::default() },
+            1 => Progress { actual_start: Some(later(rng, d.start_at)), percent: Some(rng.below(100) as i64), ..Progress::default() },
+            2 => Progress { actual_duration: Some(rng.below(3_000) as i64), ..Progress::default() },
+            3 => Progress { remaining_duration: Some(rng.below(3_000) as i64), actual_duration: Some(rng.below(600) as i64), ..Progress::default() },
+            _ => Progress { actual_start: Some(d.start_at), actual_finish: Some(later(rng, d.finish_at)), ..Progress::default() },
+        };
+        let before = p.clone();
+        if p.set_progress(id, &g).is_err() {
+            *p = before;
+        }
+    }
 }

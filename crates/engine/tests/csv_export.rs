@@ -105,6 +105,18 @@ fn round_trip(p0: &Project) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// The Entry columns that round trip, then the actual dates, the baseline's dates and Milestone;
+/// with % Complete, Actual Duration and Remaining Duration when `amounts`.
+fn tracked_sheet(p: &Project, amounts: bool) -> String {
+    use interchange::{SheetColumn, TrackingColumn::*};
+    let mut columns: Vec<SheetColumn> = ROUND_TRIP.iter().map(|c| SheetColumn::Entry(*c)).collect();
+    columns.extend([ActualStart, ActualFinish, BaselineStart, BaselineFinish, Milestone].map(SheetColumn::Tracking));
+    if amounts {
+        columns.extend([PercentComplete, ActualDuration, RemainingDuration].map(SheetColumn::Tracking));
+    }
+    interchange::export_csv(p, None, &columns)
+}
+
 /// The first line two files differ on.
 fn first_line_difference(a: &str, b: &str) -> String {
     let (la, lb): (Vec<&str>, Vec<&str>) = (a.lines().collect(), b.lines().collect());
@@ -118,6 +130,23 @@ proptest! {
     #[test]
     fn generated_projects_round_trip(seed in any::<u64>()) {
         round_trip(&with_formulas(generated(seed).project, seed))?;
+    }
+
+    /// A tracked plan's actual dates, baseline dates and milestone marks come back as they were
+    /// shown. % complete and the durations are shown rounded (a duration to two decimals of its
+    /// unit, % to the whole number), and read back as shown, so they can move by their last digit
+    /// once; from then on exporting the imported plan writes the same cells.
+    #[test]
+    fn generated_tracked_projects_round_trip(seed in any::<u64>()) {
+        let p0 = lags_as_shown(generated(seed).project);
+        let x0 = tracked_sheet(&p0, true);
+        let back = interchange::import(Format::Csv, x0.as_bytes()).unwrap();
+        let (a, b) = (tracked_sheet(&p0, false), tracked_sheet(&back.project, false));
+        prop_assert!(a == b, "first difference: {}\n{}", first_line_difference(&b, &a), back.report.text());
+        let x1 = tracked_sheet(&back.project, true);
+        let again = interchange::import(Format::Csv, x1.as_bytes()).unwrap();
+        let x2 = tracked_sheet(&again.project, true);
+        prop_assert!(x1 == x2, "first difference: {}", first_line_difference(&x2, &x1));
     }
 
     /// Only the shown columns are written, in the column chooser's order, after ID and Task Name.
@@ -175,4 +204,25 @@ fn sheet_with_dates(s: &Session, columns: &[Column]) -> String {
     let mut p = s.project.clone();
     p.columns = Columns::new(columns.iter().copied());
     interchange::export(Format::Csv, &p, s.schedule.as_ref().ok()).unwrap()
+}
+
+/// `file.export` with a `table` writes that table's columns; a table is for CSV only.
+#[test]
+fn file_export_writes_a_chosen_table() {
+    let mut s = projectcraft_engine::sample();
+    let dir = std::env::temp_dir().join(format!("projectcraft-table-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tracking.csv");
+    let run = |s: &mut Session, params: serde_json::Value| s.run("file.export", &params);
+    run(&mut s, serde_json::json!({"format": "csv", "path": path.to_string_lossy(), "table": "Tracking"})).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text, s.export_table(interchange::Table::Tracking));
+    assert!(text.starts_with("\u{feff}ID,Task Name,Actual Start,Actual Finish,% Complete"), "{text}");
+    run(&mut s, serde_json::json!({"format": "csv", "path": path.to_string_lossy(), "table": "Entry"})).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), s.export(Format::Csv).unwrap(), "Entry is the plain export");
+    let xml = dir.join("x.xml");
+    assert!(run(&mut s, serde_json::json!({"format": "mspdi", "path": xml.to_string_lossy(), "table": "Tracking"})).is_err());
+    assert!(run(&mut s, serde_json::json!({"format": "csv", "path": path.to_string_lossy(), "table": "Gantt"})).is_err());
+    assert!(!xml.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
 }

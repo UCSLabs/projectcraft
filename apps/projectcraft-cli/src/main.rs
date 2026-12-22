@@ -12,7 +12,7 @@ const USAGE: &str = "\
 usage:
   projectcraft-cli commands [--json]                         list every command, its effect and params
   projectcraft-cli run SOURCE [--cmd ID[=JSON]]... [--save OUT]
-  projectcraft-cli schedule SOURCE                           print the task sheet with its dates
+  projectcraft-cli schedule SOURCE                           print the task sheet with its dates and % complete
   projectcraft-cli export SOURCE --format mspdi OUT.xml      write a copy as Microsoft Project XML
   projectcraft-cli export SOURCE --format csv OUT.csv        write the task sheet's shown columns as CSV
 
@@ -129,8 +129,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let sched = s.schedule.as_ref().map_err(|e| format!("can't schedule: {e}"))?;
             println!("{}  (start {}, finish {})", s.project.name, s.project.start, sched.finish);
             println!(
-                "{:>4}  {:<28} {:>5}  {:<10}  {:<10}  {:>5}  {:<12} {:>12}  resources",
-                "UID", "Task Name", "Dur", "Start", "Finish", "Slack", "preds", "Cost"
+                "{:>4}  {:<28} {:>5}  {:<10}  {:<10}  {:>4}  {:>5}  {:<12} {:>12}  resources",
+                "UID", "Task Name", "Dur", "Start", "Finish", "%", "Slack", "preds", "Cost"
             );
             let costs = s.project.cost_by_task();
             let levels = projectcraft_engine::model::Outline::of(&s.project).levels;
@@ -150,12 +150,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 // Subtasks indent two spaces a level.
                 let name = format!("{}{}", "  ".repeat(level.saturating_sub(1).min(20) as usize), t.name);
                 let line = format!(
-                    "{:>4}{crit} {:<28} {:>6}  {}  {}  {:>5}{warn} {:<12} {:>12}  {}",
+                    "{:>4}{crit} {:<28} {:>6}  {}  {}  {:>3}%  {:>5}{warn} {:<12} {:>12}  {}",
                     t.id,
                     name,
                     duration_text(t.duration, t.duration_unit, &s.project.options),
                     d.start,
                     d.finish,
+                    d.percent_complete,
                     days_text(d.slack, day),
                     preds_text(&t.preds, &s.project.options),
                     s.project.currency.format(costs.get(&t.id).copied().unwrap_or(0)),

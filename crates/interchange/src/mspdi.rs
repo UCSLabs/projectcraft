@@ -9,8 +9,9 @@
 //! outline level and duration (in the unit its `DurationFormat` gives), constraint, deadline, task
 //! type, effort-driven setting and fixed cost ([`fields`]), priority and leveling delay; the currency (`CurrencyCode`,
 //! `CurrencySymbol`, `CurrencyDigits`); and the resources, their calendars, the assignments and
-//! their costs ([`resources`]). Other base calendars and task calendars are dropped, a report
-//! line each. The project summary task (UID 0) is skipped:
+//! their costs ([`resources`]); the status date, and each task's progress, Milestone flag and
+//! baselines and each assignment's baselines ([`tracking`]). Other base calendars and task
+//! calendars are dropped, a report line each. The project summary task (UID 0) is skipped:
 //! ProjectCraft rolls the project up itself. Everything else that the file holds and the project
 //! can't is a report line.
 //!
@@ -30,7 +31,12 @@ use crate::{Format, Import, ImportError, ImportReport, Outcome, ReportLine};
 
 mod fields;
 mod number;
+pub(crate) mod own;
 mod resources;
+mod tracking;
+
+#[cfg(test)]
+pub(crate) use tracking::quantity as quantity_of;
 
 /// The MSPDI namespace Microsoft Project writes on its root `Project` element.
 pub(crate) const NAMESPACE: &str = "http://schemas.microsoft.com/project";
@@ -82,8 +88,6 @@ enum Note {
     Outline,
     Manual,
     Recurring,
-    Progress,
-    Baseline,
     Notes,
     Hyperlink,
     CustomFields,
@@ -95,7 +99,7 @@ enum Note {
 }
 
 impl Note {
-    const ALL: [Note; 19] = [
+    const ALL: [Note; 17] = [
         Note::NoDuration,
         Note::BadDuration,
         Note::NegativeDuration,
@@ -105,8 +109,6 @@ impl Note {
         Note::Outline,
         Note::Manual,
         Note::Recurring,
-        Note::Progress,
-        Note::Baseline,
         Note::Notes,
         Note::Hyperlink,
         Note::CustomFields,
@@ -140,8 +142,6 @@ impl Note {
             Note::Recurring => {
                 (Dropped, "Recurring task", "the recurrence is dropped; its occurrences are imported as ordinary tasks under a summary task")
             }
-            Note::Progress => (Dropped, "Progress (actuals, % complete)", "tracking comes in a later version"),
-            Note::Baseline => (Dropped, "Baselines", "baselines come in a later version"),
             Note::Notes => (Dropped, "Notes", "ProjectCraft doesn't hold task notes yet"),
             Note::Hyperlink => (Dropped, "Hyperlink", "ProjectCraft doesn't hold hyperlinks yet"),
             Note::CustomFields => (Dropped, "Custom fields", "ProjectCraft doesn't hold custom fields yet"),
@@ -152,7 +152,7 @@ impl Note {
                 "Leveling delay",
                 "elapsed, a percentage, negative, unreadable or longer than ProjectCraft holds; read as working time within 0 to 100,000 days (an elapsed span as the same number of working units, a percentage or an unreadable one as none)",
             ),
-            Note::Timephased => (Dropped, "Timephased data", "ProjectCraft works out each day's work itself"),
+            Note::Timephased => (Dropped, "Timephased data", "ProjectCraft works out each day's work, actual and remaining, itself"),
             Note::Subproject => (Dropped, "Inserted project", "inserted projects are imported as ordinary tasks"),
         }
     }
@@ -181,6 +181,11 @@ struct FileTask {
     /// `LevelingDelay`, in tenths of a minute, and `LevelingDelayFormat`, the unit it shows in.
     leveling_delay: Option<String>,
     leveling_delay_format: Option<i64>,
+    /// Progress, the Milestone flag and baselines ([`tracking`]).
+    tracking: tracking::TaskTracking,
+    /// Its custom field values (`FieldID`, `Value`), the one open last; a few kept, to find
+    /// ProjectCraft's own ([`own`]) once the definitions are known.
+    custom: Vec<(Option<i64>, String)>,
 }
 
 impl FileTask {
@@ -263,6 +268,7 @@ struct Fields {
     defaults: fields::ProjectDefaults,
     /// `WeekStartDay`: 0 Sunday … 6 Saturday.
     week_start: Option<i64>,
+    status_date: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -282,6 +288,10 @@ struct FileProject {
     /// The resources and assignments ([`resources`]).
     res: resources::Reader,
     custom_fields: usize,
+    /// The custom field definition open: its `FieldID` and `Alias`.
+    definition: Option<(Option<i64>, String)>,
+    /// ProjectCraft's own field's `FieldID` ([`own`]), when the file defines it.
+    own_field: Option<i64>,
     outline_codes: usize,
     /// Links kept, and links past [`mspdi_links::MAX_FILE_LINKS`], only counted.
     links: usize,
@@ -302,6 +312,11 @@ fn child<'a>(path: &'a [String], pattern: &[&str]) -> Option<&'a str> {
 
 const TASK: &[&str] = &["Project", "Tasks", "Task"];
 const LINK: &[&str] = &["Project", "Tasks", "Task", "PredecessorLink"];
+const TASK_BASELINE: &[&str] = &["Project", "Tasks", "Task", "Baseline"];
+const TASK_CUSTOM: &[&str] = &["Project", "Tasks", "Task", "ExtendedAttribute"];
+const DEFINITION: &[&str] = &["Project", "ExtendedAttributes", "ExtendedAttribute"];
+/// Custom field values read from one task; a task with more has the rest reported dropped.
+const MAX_CUSTOM: usize = 64;
 const CALENDAR: &[&str] = &["Project", "Calendars", "Calendar"];
 const WEEKDAY: &[&str] = &["Project", "Calendars", "Calendar", "WeekDays", "WeekDay"];
 const WORKING_TIME: &[&str] = &["Project", "Calendars", "Calendar", "WeekDays", "WeekDay", "WorkingTimes", "WorkingTime"];
@@ -318,11 +333,6 @@ fn int(text: &str) -> Option<i64> {
 /// An `xs:boolean`: `1` or `true`.
 fn truthy(text: &str) -> bool {
     matches!(text.trim(), "1" | "true")
-}
-
-/// Whether a number field holds something other than zero (or nothing).
-fn nonzero(text: &str) -> bool {
-    text.trim().parse::<f64>().is_ok_and(|n| n != 0.0)
 }
 
 /// The date of an `xs:dateTime` (`2026-11-02T08:00:00`).
@@ -348,7 +358,14 @@ impl Visitor for FileProject {
                     task.row.open_link();
                     None
                 }
-                "Baseline" => Some(Note::Baseline),
+                "Baseline" => {
+                    task.tracking.baselines.open();
+                    None
+                }
+                "ExtendedAttribute" if task.custom.len() < MAX_CUSTOM => {
+                    task.custom.push((None, String::new()));
+                    None
+                }
                 "ExtendedAttribute" | "EnterpriseExtendedAttribute" => Some(Note::CustomFields),
                 "OutlineCode" => Some(Note::OutlineCodes),
                 "TimephasedData" => Some(Note::Timephased),
@@ -357,6 +374,10 @@ impl Visitor for FileProject {
             };
             if let Some(n) = note {
                 task.note(n);
+            }
+        } else if child(path, TASK_BASELINE) == Some("TimephasedData") {
+            if let Some(b) = self.task.as_mut().and_then(|t| t.tracking.baselines.current()) {
+                b.timephased();
             }
         } else if is(path, CALENDAR) {
             self.calendar = Some(FileCalendar::default());
@@ -370,8 +391,8 @@ impl Visitor for FileProject {
             if is(path, WORK_WEEK) {
                 cal.work_weeks = cal.work_weeks.saturating_add(1);
             }
-        } else if child(path, &["Project", "ExtendedAttributes"]) == Some("ExtendedAttribute") {
-            self.custom_fields = self.custom_fields.saturating_add(1);
+        } else if is(path, DEFINITION) {
+            self.definition = Some((None, String::new()));
         } else if child(path, &["Project", "OutlineCodes"]) == Some("OutlineCode") {
             self.outline_codes = self.outline_codes.saturating_add(1);
         }
@@ -396,6 +417,35 @@ impl Visitor for FileProject {
         } else if let Some(name) = child(path, LINK) {
             if let Some(t) = self.task.as_mut() {
                 t.row.link_field(name, text);
+            }
+        } else if is(path, TASK_BASELINE) {
+            if let Some(t) = self.task.as_mut() {
+                t.tracking.baselines.close();
+            }
+        } else if let Some(name) = child(path, TASK_BASELINE) {
+            if let Some(b) = self.task.as_mut().and_then(|t| t.tracking.baselines.current()) {
+                b.read(name, text);
+            }
+        } else if let Some(name) = child(path, TASK_CUSTOM) {
+            if let Some((id, value)) = self.task.as_mut().and_then(|t| t.custom.last_mut()) {
+                match name {
+                    "FieldID" => *id = int(text),
+                    "Value" => text.trim().clone_into(value),
+                    _ => {}
+                }
+            }
+        } else if is(path, DEFINITION) {
+            match self.definition.take() {
+                Some((Some(id), alias)) if alias == own::ALIAS && self.own_field.is_none() => self.own_field = Some(id),
+                _ => self.custom_fields = self.custom_fields.saturating_add(1),
+            }
+        } else if let Some(name) = child(path, DEFINITION) {
+            if let Some((id, alias)) = self.definition.as_mut() {
+                match name {
+                    "FieldID" => *id = int(text),
+                    "Alias" => text.trim().clone_into(alias),
+                    _ => {}
+                }
             }
         } else if let Some(name) = child(path, TASK) {
             self.task_field(name, text);
@@ -551,6 +601,7 @@ impl FileProject {
             "CurrencySymbol" => f.currency_symbol = text_field(text).map(|c| c.chars().take(20).collect()),
             "CurrencyDigits" => f.currency_digits = int(text),
             "WeekStartDay" => f.week_start = int(text),
+            "StatusDate" => f.status_date = text_field(text),
             _ => {
                 f.defaults.read(name, text);
             }
@@ -602,10 +653,6 @@ impl FileProject {
                 t.calendar = int(text).filter(|c| *c != -1);
                 None
             }
-            "PercentComplete" | "PercentWorkComplete" | "PhysicalPercentComplete" => nonzero(text).then_some(Note::Progress),
-            "ActualStart" | "ActualFinish" => text_field(text).map(|_| Note::Progress),
-            "ActualDuration" | "ActualWork" | "ActualOvertimeWork" => duration_minutes(text).is_some_and(|m| m != 0).then_some(Note::Progress),
-            "ActualCost" | "ActualOvertimeCost" => nonzero(text).then_some(Note::Progress),
             "Notes" => text_field(text).map(|_| Note::Notes),
             "Hyperlink" | "HyperlinkAddress" | "HyperlinkSubAddress" => text_field(text).map(|_| Note::Hyperlink),
             "Priority" => {
@@ -621,7 +668,9 @@ impl FileProject {
                 None
             }
             _ => {
-                t.fields.read(name, text);
+                if !t.tracking.read(name, text) {
+                    t.fields.read(name, text);
+                }
                 None
             }
         };
@@ -639,6 +688,7 @@ impl FileProject {
             lines.push(line(Outcome::Converted, "Project start", "Project", "the file gives no start date; 1970-01-01 used"));
         }
         let mut p = Project::new(name.unwrap_or_else(|| "Imported project".into()), start.unwrap_or(Date::EPOCH));
+        p.status_date = f.status_date.as_deref().and_then(date_of);
         p.options = options(f, &mut lines);
         f.defaults.apply(&mut p.options, &mut lines);
         if f.from_finish {
@@ -651,7 +701,22 @@ impl FileProject {
         }
         p.currency = currency(f, &mut lines);
         p.calendar = self.calendar(&mut lines);
-        let (tasks, task_lines, on, rows) = tasks(std::mem::take(&mut self.tasks), &p.options, p.start, p.currency.digits, &p.calendar)?;
+        let mut saved = BTreeMap::new();
+        for t in &mut self.tasks {
+            for (id, value) in std::mem::take(&mut t.custom) {
+                match (id, self.own_field) {
+                    (Some(id), Some(own_id)) if id == own_id => {
+                        let o = own::parse(&value);
+                        for (slot, d) in &o.saved {
+                            saved.entry(*slot).or_insert(*d);
+                        }
+                        t.tracking.own_mark = Some(o.mark);
+                    }
+                    _ => t.note(Note::CustomFields),
+                }
+            }
+        }
+        let (tasks, task_lines, on, rows, tracked) = tasks(std::mem::take(&mut self.tasks), &p.options, p.start, p.currency.digits, &p.calendar)?;
         lines.extend(task_lines);
         let resource_calendars = self.res.calendar_uids();
         lines.extend(self.other_calendars(&tasks, &on, &resource_calendars));
@@ -663,8 +728,22 @@ impl FileProject {
         lines.extend(outline_lines(&mut p));
         lines.extend(mspdi_links::links(&mut p, &rows, self.links_overflow));
         let uids: Vec<Option<i64>> = rows.iter().map(|r| r.uid).collect();
-        lines.extend(resources::apply(&mut p, std::mem::take(&mut self.res), &uids, &built));
-        lines.extend(mspdi_links::date_lines(&p, &rows));
+        let (resource_lines, actuals) = resources::apply(&mut p, std::mem::take(&mut self.res), &uids, &built);
+        lines.extend(resource_lines);
+        let digits = p.currency.digits;
+        lines.extend(tracking::apply(&mut p, &tracked, digits));
+        // Saved dates of the slots some task holds a baseline in.
+        saved.retain(|slot, _| p.tasks.iter().any(|t| t.baselines.iter().any(|b| b.slot == *slot)));
+        p.baselines_saved = saved;
+        // Scheduled once, to compare the file's dates and actual amounts with ProjectCraft's.
+        let compare_amounts = tracking::has_actual_amounts(&tracked, &actuals);
+        if compare_amounts || mspdi_links::has_dates(&rows) {
+            let s = model::schedule(&p);
+            if let (true, Ok(s)) = (compare_amounts, &s) {
+                lines.extend(tracking::compare(&p, s, &tracked, &actuals));
+            }
+            lines.extend(mspdi_links::date_lines(&p, &rows, &s));
+        }
         lines.sort_by_key(|l| l.outcome);
         Ok(Import { project: p, report: ImportReport { format: Format::Mspdi, tasks: count, lines } })
     }
@@ -977,6 +1056,14 @@ fn day_times(d: &FileWeekDay) -> Option<Vec<WorkingTime>> {
 /// Minutes in an `xs:duration` (`PT16H0M0S`, `-PT1H30M`, `P1DT2H`, `PT0.5S`), rounded to the
 /// nearest minute; `None` when unreadable, or when it has years or months (no fixed length).
 pub(crate) fn duration_minutes(text: &str) -> Option<i64> {
+    let ms = duration_ms(text)?;
+    let minutes = (ms.abs() + 30_000) / 60_000;
+    let minutes = i64::try_from(minutes).unwrap_or(i64::MAX);
+    Some(if ms < 0 { -minutes } else { minutes })
+}
+
+/// Thousandths of a second in an `xs:duration`, signed; `None` as for [`duration_minutes`].
+pub(crate) fn duration_ms(text: &str) -> Option<i128> {
     let t = text.trim();
     let (negative, t) = match t.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -1015,9 +1102,7 @@ pub(crate) fn duration_minutes(text: &str) -> Option<i64> {
             return None;
         }
     }
-    let minutes = (ms + 30_000) / 60_000;
-    let minutes = i64::try_from(minutes).unwrap_or(i64::MAX);
-    Some(if negative { -minutes } else { minutes })
+    Some(if negative { -ms } else { ms })
 }
 
 /// `12` or `1.5` as thousandths (`12000`, `1500`); a fraction only where `fraction` allows.
@@ -1054,7 +1139,7 @@ fn unit_of(format: Option<i64>) -> (DurationUnit, bool, bool) {
 
 /// The project's tasks, the report lines about them, and by row each one's own calendar and its
 /// links and dates in the file.
-type Tasks = (Vec<Task>, Vec<ReportLine>, Vec<Option<i64>>, Vec<FileRow>);
+type Tasks = (Vec<Task>, Vec<ReportLine>, Vec<Option<i64>>, Vec<FileRow>, Vec<tracking::TaskTracking>);
 
 /// The file's tasks as the project's, in the file's ID order. An elapsed duration is read as the
 /// same number of working units.
@@ -1096,6 +1181,7 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
     let mut field_notes = Vec::with_capacity(kept.len());
     let mut on = Vec::with_capacity(kept.len());
     let mut rows = Vec::with_capacity(kept.len());
+    let mut tracked = Vec::with_capacity(kept.len());
     for (row, mut t) in kept.into_iter().enumerate() {
         let (unit, elapsed, estimated) = unit_of(t.format);
         let read =
@@ -1144,6 +1230,11 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             effort_driven: false,
             priority: model::DEFAULT_PRIORITY,
             leveling_delay: 0,
+            milestone: None,
+            actual_start: None,
+            actual_finish: None,
+            actual_duration: 0,
+            baselines: Vec::new(),
         };
         if let Some(text) = t.priority.as_deref() {
             match int(text).map(|p| p.clamp(0, i64::from(model::MAX_PRIORITY))) {
@@ -1169,10 +1260,11 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
         on.push(t.calendar);
         t.row.uid = t.uid;
         rows.push(std::mem::take(&mut t.row));
+        tracked.push(std::mem::take(&mut t.tracking));
     }
     lines.extend(task_lines(&out, &notes));
     lines.extend(fields::lines(&out, &field_notes));
-    Ok((out, lines, on, rows))
+    Ok((out, lines, on, rows, tracked))
 }
 
 /// A task's `LevelingDelay`, in tenths of a minute as MSPDI's other spans are (`LinkLag`,

@@ -19,15 +19,23 @@
 //!   in tenths of a minute, as MSPDI's other spans and Project Server's `ASSN_LEVELING_DELAY`,
 //!   shown in days), and its links (`PredecessorLink`: `Type` 0 FF, 1 FS,
 //!   2 SF, 3 SS; `LinkLag` in tenths of a minute; `LagFormat` the lag's unit). ProjectCraft's own
-//!   computed Start, Finish, total slack (tenths of a minute), critical, summary, milestone and
-//!   cost are written too, for the program that reads the file; the importer recomputes them.
+//!   computed Start, Finish, total slack (tenths of a minute), critical, summary and cost are
+//!   written too, for the program that reads the file; the importer recomputes them.
+//! - Tracking: the project's `StatusDate`; each task's `Milestone` (its mark, or a duration of 0),
+//!   `ActualStart`, `ActualFinish`, `ActualDuration` and `RemainingDuration` as entered (a
+//!   summary's rolled up), its `PercentComplete`, `ActualCost` and `ActualWork` as worked out,
+//!   and its `Baseline`s (`Number` 0 to 10, start, finish, duration, work, cost). A Milestone
+//!   mark and when each baseline was saved, which the schema has no field for, go in a task
+//!   custom field of ProjectCraft's own (Text30, aliased `ProjectCraft`: [`crate::mspdi::own`]),
+//!   defined only when some task has a value.
 //! - Each resource with its Unique ID and row: name, type (`Type` 0 material, 1 work; a cost
 //!   resource is `IsCostResource`), initials, group, material label, Max Units (`1` is 100%),
 //!   rates per hour (per unit of a material's label) and cost per use as decimal amounts, Accrue
 //!   At (1 start, 2 end, 3 prorated), and a work resource's own calendar (based on the project
 //!   calendar; only the weekdays that differ from it, and its own exceptions).
-//! - Each assignment: units (`0.5` is 50%; a material's quantity of its label), work, and a cost
-//!   resource's amount as its `Cost`.
+//! - Each assignment: units (`0.5` is 50%; a material's quantity of its label), work, a cost
+//!   resource's amount as its `Cost`, its actual cost and work as worked out, and its baselines.
+//!   A material's work is its quantity written as hours (`PT2H0M0S` is 2 of its label).
 //!
 //! A material used at a rate (`2 tons/d`) has no field in the published schema: it is written as
 //! the quantity it uses over its task, which is how it imports. The task sheet's columns and the
@@ -39,9 +47,9 @@ use std::fmt::Write as _;
 
 use crate::model::{
     AccrueAt, Constraint, DurationUnit, LinkKind, MINUTES_IN_DAY, Moment, Outline, Project, Resource, ResourceCalendar, ResourceType, Schedule,
-    TaskType, Units, WorkingTime, assignment_work,
+    TaskDates, TaskType, Units, WorkingTime, assignment_work,
 };
-use crate::mspdi::NAMESPACE;
+use crate::mspdi::{NAMESPACE, own};
 
 /// The schema version written: Project 2007's, the one Microsoft documents.
 const SAVE_VERSION: u32 = 12;
@@ -60,10 +68,20 @@ pub(crate) fn export(p: &Project, schedule: Option<&Schedule>) -> String {
     let _ = writeln!(w.out, "<Project xmlns=\"{NAMESPACE}\">");
     w.depth = 1;
     project_fields(&mut w, p, schedule);
+    let own = own_values(p);
+    if own.iter().any(Option::is_some) {
+        w.open("ExtendedAttributes");
+        w.open("ExtendedAttribute");
+        w.field("FieldID", own::FIELD_ID);
+        w.field("FieldName", own::FIELD_NAME);
+        w.field("Alias", own::ALIAS);
+        w.close("ExtendedAttribute");
+        w.close("ExtendedAttributes");
+    }
     calendars(&mut w, p);
-    tasks(&mut w, p, schedule);
+    tasks(&mut w, p, schedule, &own);
     resources(&mut w, p);
-    assignments(&mut w, p);
+    assignments(&mut w, p, schedule);
     w.out.push_str("</Project>\n");
     w.out
 }
@@ -221,6 +239,10 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     w.field("DaysPerMonth", p.options.days_per_month);
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
     w.flag("NewTasksEffortDriven", p.options.effort_driven);
+    if let Some(d) = p.status_date {
+        let (_, to) = day_bounds(p, d);
+        w.field("StatusDate", date_time(Moment { date: d, minute: to }));
+    }
 }
 
 /// MSPDI's `DayType` of weekday `i` (0 Monday): 1 Sunday … 7 Saturday.
@@ -369,7 +391,19 @@ fn constraint(p: &Project, c: Constraint) -> (u8, Option<Moment>) {
     }
 }
 
-fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
+/// Each task's value of ProjectCraft's own field ([`own`]): its Milestone mark (a summary has
+/// none) and, on the first task, when each baseline slot was saved.
+fn own_values(p: &Project) -> Vec<Option<String>> {
+    let outline = Outline::of(p);
+    let saved: Vec<(u8, crate::model::Date)> = p.baselines_saved.iter().map(|(s, d)| (*s, *d)).collect();
+    p.tasks
+        .iter()
+        .enumerate()
+        .map(|(row, t)| own::value(t.milestone.filter(|_| !outline.is_summary(row)), if row == 0 { &saved } else { &[] }))
+        .collect()
+}
+
+fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option<String>]) {
     if p.tasks.is_empty() {
         return;
     }
@@ -393,14 +427,16 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.field("Duration", duration(t.duration));
         w.field("DurationFormat", format_code(t.duration_unit));
         w.flag("EffortDriven", t.effort_driven);
-        w.flag("Milestone", t.duration == 0 && !summary);
+        w.flag("Milestone", t.milestone.unwrap_or(t.duration == 0) && !summary);
         w.flag("Summary", summary);
         if let Some(d) = dates {
             w.flag("Critical", d.critical);
             w.field("TotalSlack", d.slack.saturating_mul(10));
         }
         w.field("FixedCost", decimal(t.fixed_cost, p.currency.digits, true));
+        w.field("PercentComplete", dates.map_or_else(|| t.percent_complete(), |d| d.percent_complete));
         w.field("Cost", decimal(costs.get(&t.id).copied().unwrap_or(0), p.currency.digits, true));
+        progress(w, p, t, dates);
         let (code, date) = constraint(p, t.constraint);
         w.field("ConstraintType", code);
         if let Some(m) = date {
@@ -422,9 +458,53 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field("LagFormat", format_code(l.lag_unit));
             w.close("PredecessorLink");
         }
+        if let Some(v) = own.get(row).cloned().flatten() {
+            w.open("ExtendedAttribute");
+            w.field("FieldID", own::FIELD_ID);
+            w.field("Value", v);
+            w.close("ExtendedAttribute");
+        }
+        for b in &t.baselines {
+            w.open("Baseline");
+            w.field("Number", b.slot);
+            w.field("Start", date_time(b.start));
+            w.field("Finish", date_time(b.finish));
+            w.field("Duration", duration(b.duration));
+            w.field("DurationFormat", format_code(t.duration_unit));
+            w.field("Work", duration(b.work));
+            w.field("Cost", decimal(b.cost, p.currency.digits, true));
+            w.close("Baseline");
+        }
         w.close("Task");
     }
     w.close("Tasks");
+}
+
+/// A task's actual dates and durations as entered (a summary's from the schedule, where there is
+/// one), and its actual cost and work as worked out.
+fn progress(w: &mut Writer, p: &Project, t: &crate::model::Task, dates: Option<&TaskDates>) {
+    let (start, finish) = dates.map_or((t.actual_start, t.actual_finish), |d| (d.actual_start, d.actual_finish));
+    if let Some(m) = start {
+        w.field("ActualStart", date_time(m));
+    }
+    if let Some(m) = finish {
+        w.field("ActualFinish", date_time(m));
+    }
+    let (done, left) = dates.map_or((t.actual_duration, t.remaining_duration()), |d| (d.actual_duration, d.remaining_duration));
+    w.field("ActualDuration", duration(done));
+    if let Some(d) = dates {
+        w.field("ActualCost", decimal(d.amounts.actual_cost, p.currency.digits, true));
+        w.field("ActualWork", duration(d.amounts.actual_work));
+    }
+    w.field("RemainingDuration", duration(left));
+}
+
+/// A material's quantity in hundredths of its label as a work duration in hours (`PT2H0M0S` is
+/// 2): 36 seconds a hundredth, exact.
+fn quantity_duration(q: i64) -> String {
+    let sign = if q < 0 { "-" } else { "" };
+    let s = q.unsigned_abs().saturating_mul(36);
+    format!("{sign}PT{}H{}M{}S", s / 3600, s % 3600 / 60, s % 60)
 }
 
 fn accrue_code(a: AccrueAt) -> u8 {
@@ -469,7 +549,7 @@ fn resources(w: &mut Writer, p: &Project) {
     w.close("Resources");
 }
 
-fn assignments(w: &mut Writer, p: &Project) {
+fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     if p.assignments.is_empty() {
         return;
     }
@@ -481,6 +561,15 @@ fn assignments(w: &mut Writer, p: &Project) {
         w.field("UID", n.saturating_add(1));
         w.field("TaskUID", a.task.0);
         w.field("ResourceUID", a.resource.0);
+        let kind = p.resources.iter().find(|r| r.id == a.resource).map(|r| r.kind);
+        if let Some(amounts) = schedule.and_then(|s| s.assignment_amounts.get(&(a.task, a.resource))) {
+            w.field("ActualCost", decimal(amounts.actual_cost, digits, true));
+            match kind {
+                Some(ResourceType::Work) => w.field("ActualWork", self::duration(amounts.actual_work)),
+                Some(ResourceType::Material) => w.field("ActualWork", quantity_duration(amounts.actual_work)),
+                _ => {}
+            }
+        }
         w.field("Cost", decimal(p.assignment_cost(a), digits, true));
         match a.units {
             Units::Work(u) => {
@@ -495,6 +584,18 @@ fn assignments(w: &mut Writer, p: &Project) {
                 w.field("Units", decimal(q, 2, false));
             }
             Units::Cost(_) => {}
+        }
+        for b in &a.baselines {
+            w.open("Baseline");
+            w.field("Number", b.slot);
+            w.field("Start", date_time(b.start));
+            w.field("Finish", date_time(b.finish));
+            match kind {
+                Some(ResourceType::Material) => w.field("Work", quantity_duration(b.work)),
+                _ => w.field("Work", self::duration(b.work)),
+            }
+            w.field("Cost", decimal(b.cost, digits, true));
+            w.close("Baseline");
         }
         w.close("Assignment");
     }
@@ -525,6 +626,11 @@ mod tests {
         assert_eq!(duration(-90), "-PT1H30M0S");
         for m in [0, 1, 59, 960, 1_000_000_000] {
             assert_eq!(crate::mspdi::duration_minutes(&duration(m)), Some(m));
+        }
+        assert_eq!(quantity_duration(200), "PT2H0M0S");
+        assert_eq!(quantity_duration(-150), "-PT1H30M0S");
+        for q in [0, 1, 99, 12_345, 100_000_000] {
+            assert_eq!(crate::mspdi::quantity_of(&quantity_duration(q)), Some(q));
         }
         assert_eq!(clock(480), "08:00:00");
         assert_eq!(clock(1440), "00:00:00");

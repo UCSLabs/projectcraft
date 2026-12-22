@@ -299,13 +299,13 @@ fn wrapped_visual_lines(ctx: &egui::Context, lang: Lang, logical: &str, font_id:
 }
 
 /// Sets `r`'s AccessKit label to logical `label` without altering its visual display text.
-pub fn a11y_label(r: egui::Response, typ: egui::WidgetType, label: &str) -> egui::Response {
+pub fn a11y_label(r: egui::Response, typ: egui::Role, label: &str) -> egui::Response {
     r.widget_info(|| egui::WidgetInfo::labeled(typ, r.enabled(), label));
     r
 }
 
 /// Sets `r`'s AccessKit label and selection state to logical `label`.
-pub fn a11y_label_selected(r: egui::Response, typ: egui::WidgetType, selected: bool, label: &str) -> egui::Response {
+pub fn a11y_label_selected(r: egui::Response, typ: egui::Role, selected: bool, label: &str) -> egui::Response {
     r.widget_info(|| egui::WidgetInfo::selected(typ, r.enabled(), selected, label));
     r
 }
@@ -327,7 +327,7 @@ fn wrapped_label_for(ui: &mut egui::Ui, lang: Lang, logical: &str, style: impl F
     } else {
         ui.add(egui::Label::new(rich).wrap())
     };
-    a11y_label(response, egui::WidgetType::Label, logical)
+    a11y_label(response, egui::Role::Label, logical)
 }
 
 /// Render a **logical-order** wrapping label in the active interface language, deferring visual
@@ -338,13 +338,13 @@ pub fn wrapped_label(ui: &mut egui::Ui, logical: &str, style: impl FnOnce(egui::
 
 /// Translated button keeping logical text in AccessKit.
 pub fn button(ui: &mut egui::Ui, key: &str) -> egui::Response {
-    a11y_label(ui.button(t(key)), egui::WidgetType::Button, t_logical(key))
+    a11y_label(ui.button(t(key)), egui::Role::Button, t_logical(key))
 }
 
 /// Translated primary-accent button keeping logical text in AccessKit.
 pub fn primary_button(ui: &mut egui::Ui, key: &str, t_tokens: &crate::theme::Tokens) -> egui::Response {
     let btn = egui::Button::new(egui::RichText::new(t(key)).color(t_tokens.surface)).fill(t_tokens.accent);
-    a11y_label(ui.add(btn), egui::WidgetType::Button, t_logical(key))
+    a11y_label(ui.add(btn), egui::Role::Button, t_logical(key))
 }
 
 /// Translated button with enabled state and optional shortcut text, keeping logical text in AccessKit.
@@ -353,22 +353,22 @@ pub fn add_button(ui: &mut egui::Ui, enabled: bool, key: &str, shortcut: Option<
     if let Some(s) = shortcut {
         btn = btn.shortcut_text(s);
     }
-    a11y_label(ui.add_enabled(enabled, btn), egui::WidgetType::Button, t_logical(key))
+    a11y_label(ui.add_enabled(enabled, btn), egui::Role::Button, t_logical(key))
 }
 
 /// Translated small button keeping logical text in AccessKit.
 pub fn small_button(ui: &mut egui::Ui, key: &str) -> egui::Response {
-    a11y_label(ui.small_button(t(key)), egui::WidgetType::Button, t_logical(key))
+    a11y_label(ui.small_button(t(key)), egui::Role::Button, t_logical(key))
 }
 
 /// Translated label keeping logical text in AccessKit.
 pub fn label(ui: &mut egui::Ui, key: &str) -> egui::Response {
-    a11y_label(ui.label(t(key)), egui::WidgetType::Label, t_logical(key))
+    a11y_label(ui.label(t(key)), egui::Role::Label, t_logical(key))
 }
 
 /// Translated styled label keeping logical text in AccessKit.
 pub fn rich_label(ui: &mut egui::Ui, key: &str, style: impl FnOnce(egui::RichText) -> egui::RichText) -> egui::Response {
-    a11y_label(ui.label(style(egui::RichText::new(t(key)))), egui::WidgetType::Label, t_logical(key))
+    a11y_label(ui.label(style(egui::RichText::new(t(key)))), egui::Role::Label, t_logical(key))
 }
 
 /// Translated fixed-size styled label keeping logical text in AccessKit.
@@ -378,40 +378,45 @@ pub fn sized_label(
     key: &str,
     style: impl FnOnce(egui::RichText) -> egui::RichText,
 ) -> egui::Response {
-    a11y_label(ui.add_sized(size, egui::Label::new(style(egui::RichText::new(t(key))))), egui::WidgetType::Label, t_logical(key))
+    a11y_label(ui.add_sized(size, egui::Label::new(style(egui::RichText::new(t(key))))), egui::Role::Label, t_logical(key))
 }
 
 /// Translated heading keeping logical text in AccessKit.
 pub fn heading(ui: &mut egui::Ui, key: &str) -> egui::Response {
-    a11y_label(ui.heading(t(key)), egui::WidgetType::Label, t_logical(key))
+    a11y_label(ui.heading(t(key)), egui::Role::Label, t_logical(key))
 }
 
 /// Heading from already-formatted visual and logical strings, keeping logical text in AccessKit.
 pub fn heading_text(ui: &mut egui::Ui, visual: &str, logical: &str) -> egui::Response {
-    a11y_label(ui.heading(visual), egui::WidgetType::Label, logical)
+    a11y_label(ui.heading(visual), egui::Role::Label, logical)
 }
 
 /// Translated checkbox keeping logical text and post-click checked state in AccessKit.
 pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, key: &str) -> egui::Response {
     let r = ui.checkbox(checked, t(key));
-    a11y_label_selected(r, egui::WidgetType::Checkbox, *checked, t_logical(key))
+    a11y_label_selected(r, egui::Role::CheckBox, *checked, t_logical(key))
 }
 
 /// Translated checkbox with explicit enabled state, keeping logical text and post-click checked
 /// state in AccessKit.
 pub fn enabled_checkbox(ui: &mut egui::Ui, enabled: bool, checked: &mut bool, key: &str) -> egui::Response {
     let r = ui.add_enabled(enabled, egui::Checkbox::new(checked, t(key)));
-    a11y_label_selected(r, egui::WidgetType::Checkbox, *checked, t_logical(key))
+    a11y_label_selected(r, egui::Role::CheckBox, *checked, t_logical(key))
 }
 
 /// Translated radio button keeping logical text in AccessKit.
 pub fn radio(ui: &mut egui::Ui, selected: bool, key: &str) -> egui::Response {
-    a11y_label_selected(ui.radio(selected, t(key)), egui::WidgetType::RadioButton, selected, t_logical(key))
+    a11y_label_selected(ui.radio(selected, t(key)), egui::Role::RadioButton, selected, t_logical(key))
+}
+
+/// Translated radio button with explicit enabled state, keeping logical text in AccessKit.
+pub fn add_radio(ui: &mut egui::Ui, enabled: bool, selected: bool, key: &str) -> egui::Response {
+    a11y_label_selected(ui.add_enabled(enabled, egui::RadioButton::new(selected, t(key))), egui::Role::RadioButton, selected, t_logical(key))
 }
 
 /// Translated selectable label keeping logical text in AccessKit.
 pub fn selectable_label(ui: &mut egui::Ui, selected: bool, key: &str) -> egui::Response {
-    a11y_label_selected(ui.selectable_label(selected, t(key)), egui::WidgetType::SelectableLabel, selected, t_logical(key))
+    a11y_label_selected(ui.selectable_label(selected, t(key)), egui::Role::Button, selected, t_logical(key))
 }
 
 /// Translated selectable value keeping logical text and post-click selection state in AccessKit.
@@ -419,7 +424,7 @@ pub fn selectable_value<V: PartialEq>(ui: &mut egui::Ui, current_val: &mut V, se
     let was_selected = *current_val == selected;
     let r = ui.selectable_value(current_val, selected, t(key));
     let is_selected = was_selected || r.clicked();
-    a11y_label_selected(r, egui::WidgetType::SelectableLabel, is_selected, t_logical(key))
+    a11y_label_selected(r, egui::Role::Button, is_selected, t_logical(key))
 }
 
 /// Translated radio value keeping logical text and post-click selection state in AccessKit.
@@ -427,7 +432,7 @@ pub fn radio_value<V: PartialEq>(ui: &mut egui::Ui, current_val: &mut V, selecte
     let was_selected = *current_val == selected;
     let r = ui.radio_value(current_val, selected, t(key));
     let is_selected = was_selected || r.clicked();
-    a11y_label_selected(r, egui::WidgetType::RadioButton, is_selected, t_logical(key))
+    a11y_label_selected(r, egui::Role::RadioButton, is_selected, t_logical(key))
 }
 
 /// Translated menu button keeping logical text in AccessKit (`submenu` appends `" ⏵"` to match egui's submenu label).
@@ -435,7 +440,7 @@ pub fn menu_button<R>(ui: &mut egui::Ui, key: &str, submenu: bool, add_contents:
     let inner = ui.menu_button(t(key), add_contents);
     let logical = t_logical(key);
     let accessible = if submenu { format!("{logical} ⏵") } else { logical.to_owned() };
-    let response = a11y_label(inner.response, egui::WidgetType::Button, &accessible);
+    let response = a11y_label(inner.response, egui::Role::Button, &accessible);
     egui::InnerResponse::new(inner.inner, response)
 }
 
@@ -518,6 +523,12 @@ fn fmt_logical_for(lang: Lang, template: &str, args: &[(&str, &str)]) -> String 
 /// Fill `{name}` placeholders in a (translated) template in one pass, keeping logical text order.
 pub fn fmt_logical(template: &str, args: &[(&str, &str)]) -> String {
     fmt_logical_for(current(), template, args)
+}
+
+/// Logical text (for example from [`fmt_logical`]) in the order egui draws it in the active
+/// language (visually reordered when the interface reads right-to-left).
+pub fn visual(logical: &str) -> String {
+    if current().is_rtl() { visual_rtl(logical) } else { logical.to_owned() }
 }
 
 /// Fill `{name}` placeholders in `template` for `lang`. When [`Lang::Hebrew`] is selected,
@@ -663,6 +674,7 @@ mod tests {
                 "i18n::checkbox(",
                 "i18n::enabled_checkbox(",
                 "i18n::radio(",
+                "i18n::add_radio(",
                 "i18n::selectable_label(",
                 "i18n::selectable_value(",
                 "i18n::radio_value(",
@@ -828,6 +840,31 @@ mod tests {
             "Why",
             // `lib.rs` fixed column
             "ID",
+            // `tracking.rs` Table labels, View menu, Task Information labels and Milestone choices,
+            // plus the Tracking and Variance tables' `lib.rs` COLUMNS headings
+            "Entry",
+            "Tracking",
+            "Variance",
+            "Tracking Gantt",
+            "Name",
+            "% Complete",
+            "Automatic: a milestone when its duration is 0",
+            "Yes: shown as a milestone whatever its duration",
+            "No: shown as a task, even with no duration",
+            "Actual Start",
+            "Actual Finish",
+            "Actual Duration",
+            "Remaining Duration",
+            "Actual Cost",
+            "Actual Work",
+            "Milestone",
+            "Baseline Start",
+            "Baseline Finish",
+            "Start Variance",
+            "Finish Variance",
+            "Duration Variance",
+            "Work Variance",
+            "Cost Variance",
             // Model enum display strings: ResourceType, AccrueAt, TaskType, UnitsFormat, Yes/No, Outcome
             "End",
             "Prorated",

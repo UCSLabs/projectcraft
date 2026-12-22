@@ -29,7 +29,7 @@ impl App {
         let Some((file, report)) = self.import_report.as_ref() else { return };
         let t = Tokens::get(ctx);
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("import-report")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("import-report")).show(ctx, |ui| {
             ui.set_width(760.0);
             i18n::heading(ui, "Import Report");
             let intro = i18n::fmt_logical(

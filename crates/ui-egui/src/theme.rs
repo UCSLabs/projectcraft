@@ -4,6 +4,9 @@
 
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 
+/// A colour, for code outside this file that passes a token along.
+pub type Colour = Color32;
+
 /// Every colour the UI uses.
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
@@ -45,6 +48,12 @@ pub struct Tokens {
     pub overallocated: Color32,
     /// Behind a Resource Usage cell whose work is over Max Units.
     pub overallocated_fill: Color32,
+    /// The thin progress fill through a Gantt Chart task bar.
+    pub bar_progress: Color32,
+    /// A baseline bar or diamond on the Tracking Gantt.
+    pub bar_baseline: Color32,
+    /// The status date's vertical line on the Gantt charts.
+    pub status_date: Color32,
 }
 
 impl Tokens {
@@ -76,6 +85,9 @@ impl Tokens {
             row_selected: Color32::from_rgb(0xD4, 0xE6, 0xF8),
             overallocated: Color32::from_rgb(0xC6, 0x28, 0x28),
             overallocated_fill: Color32::from_rgb(0xFB, 0xE3, 0xE3),
+            bar_progress: Color32::from_rgb(0x14, 0x2F, 0x55),
+            bar_baseline: Color32::from_rgb(0x8C, 0x8C, 0x8C),
+            status_date: Color32::from_rgb(0x0E, 0x7C, 0x86),
         }
     }
 
@@ -107,6 +119,9 @@ impl Tokens {
             row_selected: Color32::from_rgb(0x23, 0x3F, 0x5C),
             overallocated: Color32::from_rgb(0xFF, 0x7A, 0x7A),
             overallocated_fill: Color32::from_rgb(0x4A, 0x24, 0x26),
+            bar_progress: Color32::from_rgb(0x0E, 0x22, 0x40),
+            bar_baseline: Color32::from_rgb(0x96, 0x96, 0x96),
+            status_date: Color32::from_rgb(0x4F, 0xD1, 0xC5),
         }
     }
 
@@ -136,15 +151,15 @@ pub fn apply(ctx: &egui::Context, preference: egui::ThemePreference) {
 }
 
 fn hebrew_available_key() -> egui::Id {
-    egui::Id::new("projectcraft_hebrew_fonts_available")
+    egui::Id::unique("projectcraft_hebrew_fonts_available")
 }
 
 fn hebrew_installed_key() -> egui::Id {
-    egui::Id::new("projectcraft_hebrew_fonts_installed")
+    egui::Id::unique("projectcraft_hebrew_fonts_installed")
 }
 
 fn hebrew_installed_pass_key() -> egui::Id {
-    egui::Id::new("projectcraft_hebrew_fonts_installed_pass")
+    egui::Id::unique("projectcraft_hebrew_fonts_installed_pass")
 }
 
 /// Simulates an environment with no Hebrew-capable fallback font for integration tests without
@@ -269,7 +284,7 @@ fn probe_font_data(data: &std::sync::Arc<egui::FontData>) -> bool {
     // Parse through epaint's loader so truncated/corrupt faces are skipped rather than panicking
     // during FontDefinitions initialization.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = egui::epaint::text::FontsImpl::new(egui::epaint::text::TextOptions::default(), defs);
+        let _ = egui::epaint::text::Fonts::new(egui::epaint::text::TextOptions::default(), defs);
     }))
     .is_ok()
 }
@@ -493,7 +508,7 @@ mod tests {
     #[test]
     fn corrupt_font_candidate_is_skipped_and_falls_through() {
         let valid_data = egui::FontDefinitions::default().font_data.into_values().next().expect("default egui font data present");
-        let valid_bytes = valid_data.font.as_ref();
+        let valid_bytes: &[u8] = AsRef::<[u8]>::as_ref(&*valid_data.font);
         assert!(is_valid_font_bytes(valid_bytes));
         assert!(!is_valid_font_bytes(b""));
         assert!(!is_valid_font_bytes(b"not a font"));

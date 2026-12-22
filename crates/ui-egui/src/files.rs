@@ -317,7 +317,7 @@ impl App {
         let name =
             self.path.as_deref().and_then(Path::file_name).map_or_else(|| self.session.project.name.clone(), |n| n.to_string_lossy().into_owned());
         let mut answer = None;
-        egui::Modal::new(egui::Id::new("unsaved-changes")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("unsaved-changes")).show(ctx, |ui| {
             i18n::heading(ui, "Save changes?");
             let prompt_logical = i18n::fmt_logical(tl_logical!("Do you want to save the changes you made to {name}?"), &[("name", &name)]);
             i18n::wrapped_label(ui, &prompt_logical, |r| r);
@@ -399,7 +399,7 @@ impl App {
                 for format in Format::EXPORTS {
                     let label = i18n::fmt(tl!("{format}…"), &[("format", format.name())]);
                     let logical = i18n::fmt_logical(tl_logical!("{format}…"), &[("format", format.name())]);
-                    if i18n::a11y_label(ui.button(label), egui::WidgetType::Button, &logical)
+                    if i18n::a11y_label(ui.button(label), egui::Role::Button, &logical)
                         .on_hover_text(tl!("Write a copy for another program; the project stays as it is"))
                         .clicked()
                     {

@@ -5,7 +5,8 @@
 //! The first row names the columns, matched to the task sheet's (any case; `_` reads as a space):
 //! `Task Name` (or `Name`) is required; `Duration`, `Predecessors` (by row), `Resource Names`,
 //! `Outline Level`, `Constraint Type` with `Constraint Date`, `Deadline`, `Fixed Cost`, `Type`,
-//! `Effort Driven`, `Priority` and `Leveling Delay` are read when there. `ID` is the row number
+//! `Effort Driven`, `Priority` and `Leveling Delay` are read when there, and so are the Tracking
+//! and Variance tables' columns and `Milestone` ([`tracking`]). `ID` is the row number
 //! and is passed over; the earliest `Start` is the project's start, and the symbol of the first
 //! `Fixed Cost` or `Cost` amount picks the currency. Every other column is a report line, and so
 //! is every cell that can't be read: the task keeps a default (1 day, level 1, As Soon As
@@ -27,6 +28,8 @@ use crate::model::{
     TaskId,
 };
 use crate::{Format, Import, ImportError, ImportReport, MAX_IMPORT_BYTES, Outcome, ReportLine};
+
+mod tracking;
 
 /// Columns read from the heading row; any past it are one report line.
 pub(crate) const MAX_COLUMNS: usize = 1_000;
@@ -92,6 +95,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
     links(&mut p, &rows, &mut notes);
     let resource_errors = resources(&mut p, &rows, &mut notes);
     lines.extend(task_lines(&p.tasks, &rows, &notes, &resource_errors));
+    lines.extend(tracking::apply(&mut p, &rows));
     lines.sort_by_key(|l| l.outcome);
     let count = p.tasks.len();
     Ok(Import { project: p, report: ImportReport { format: Format::Csv, tasks: count, lines } })
@@ -244,10 +248,21 @@ enum Field {
     Start,
     /// Worked out from the resources and fixed cost; its symbol can pick the currency.
     Cost,
+    ActualStart,
+    ActualFinish,
+    PercentComplete,
+    ActualDuration,
+    RemainingDuration,
+    BaselineStart,
+    BaselineFinish,
+    /// With the baseline's dates: the baseline's work and cost are the current ones less these.
+    WorkVariance,
+    CostVariance,
+    Milestone,
 }
 
 impl Field {
-    const READ: [Field; 15] = [
+    const READ: [Field; 25] = [
         Field::Name,
         Field::Duration,
         Field::Predecessors,
@@ -263,6 +278,16 @@ impl Field {
         Field::LevelingDelay,
         Field::Start,
         Field::Cost,
+        Field::ActualStart,
+        Field::ActualFinish,
+        Field::PercentComplete,
+        Field::ActualDuration,
+        Field::RemainingDuration,
+        Field::BaselineStart,
+        Field::BaselineFinish,
+        Field::WorkVariance,
+        Field::CostVariance,
+        Field::Milestone,
     ];
 
     fn of(heading: &str) -> Option<Field> {
@@ -284,6 +309,16 @@ impl Field {
             "id" => Field::Id,
             "start" => Field::Start,
             "cost" => Field::Cost,
+            "actual start" => Field::ActualStart,
+            "actual finish" => Field::ActualFinish,
+            "% complete" | "percent complete" => Field::PercentComplete,
+            "actual duration" => Field::ActualDuration,
+            "remaining duration" => Field::RemainingDuration,
+            "baseline start" => Field::BaselineStart,
+            "baseline finish" => Field::BaselineFinish,
+            "work variance" => Field::WorkVariance,
+            "cost variance" => Field::CostVariance,
+            "milestone" => Field::Milestone,
             _ => return None,
         })
     }
@@ -344,8 +379,26 @@ impl Sheet {
                     other.push((i, "ProjectCraft works out each task's work from its duration and Resource Names; the file's are not used"))
                 }
                 None if h.trim().eq_ignore_ascii_case("unique id") => other.push((i, "tasks are numbered from 1 in the file's order")),
+                None if ["actual cost", "actual work", "start variance", "finish variance", "duration variance"]
+                    .iter()
+                    .any(|c| h.trim().eq_ignore_ascii_case(c)) =>
+                {
+                    other.push((i, "ProjectCraft works this out from the progress, the baseline and the resources; the file's are not used"))
+                }
                 None => other.push((i, NOT_READ)),
             }
+        }
+        // A variance is read only as the way to the baseline's work and cost.
+        if !(at.contains_key(&Field::BaselineStart) && at.contains_key(&Field::BaselineFinish)) {
+            for f in [Field::WorkVariance, Field::CostVariance] {
+                if let Some(i) = at.remove(&f) {
+                    other.push((
+                        i,
+                        "ProjectCraft works variance out from the baseline; without Baseline Start and Baseline Finish columns there is none",
+                    ));
+                }
+            }
+            other.sort_by_key(|(i, _)| *i);
         }
         let read = Field::READ.iter().filter_map(|f| at.get(f).map(|&i| (*f, i))).collect();
         Sheet { at, read, headings: headings.iter().map(|h| h.trim().to_owned()).collect(), other, untitled_used: HashSet::new(), past }
@@ -748,6 +801,11 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
             effort_driven: effort_driven || task_type == model::TaskType::FixedWork,
             priority,
             leveling_delay,
+            milestone: None,
+            actual_start: None,
+            actual_finish: None,
+            actual_duration: 0,
+            baselines: Vec::new(),
         });
         notes.push(n);
     }
@@ -788,10 +846,10 @@ fn constraint(r: &Row, note: &mut impl FnMut(Note)) -> Constraint {
     }
 }
 
-/// The project's start: the earliest Start in the file, else the earliest constraint date, else
-/// 1970-01-01; a report line says which.
+/// The project's start: the earliest Start (or Actual Start) in the file, else the earliest
+/// constraint date, else 1970-01-01; a report line says which.
 fn start(rows: &[Row], p: &Project, lines: &mut Vec<ReportLine>) -> Date {
-    let earliest_start = rows.iter().filter_map(|r| r.get(Field::Start).and_then(date_of)).min();
+    let earliest_start = rows.iter().flat_map(|r| [Field::Start, Field::ActualStart].map(|f| r.get(f).and_then(date_of))).flatten().min();
     let earliest_constraint = p.tasks.iter().filter_map(|t| t.constraint.date()).min();
     let (date, why) = match (earliest_start, earliest_constraint) {
         (Some(d), _) => (d, format!("a CSV has no project start; the earliest Start in the file, {d}, is used")),
@@ -1015,6 +1073,25 @@ fn kind_of(units: Option<&str>, currency: &model::Currency) -> (model::ResourceT
     (Work, String::new())
 }
 
+/// The first few of these rows (indexes into `tasks` and `rows`) by row number and name, and how
+/// many more.
+fn named(tasks: &[Task], rows: &[Row], with: &[usize]) -> String {
+    let shown: Vec<String> = with
+        .iter()
+        .take(NAMED_IN_LINE)
+        .filter_map(|&i| {
+            let row = rows.get(i)?.row;
+            let name: String = tasks.get(i)?.name.chars().take(40).collect();
+            Some(if name.is_empty() { format!("Row {row}") } else { format!("Row {row} {name}") })
+        })
+        .collect();
+    let mut place = shown.join(", ");
+    if with.len() > NAMED_IN_LINE {
+        place = format!("{place} and {}", plural(with.len() - NAMED_IN_LINE, "more task"));
+    }
+    place
+}
+
 /// One line per note, naming the first few rows that have it.
 fn task_lines(tasks: &[Task], rows: &[Row], notes: &[u32], errors: &[(usize, String)]) -> Vec<ReportLine> {
     let mut out = Vec::new();
@@ -1023,19 +1100,7 @@ fn task_lines(tasks: &[Task], rows: &[Row], notes: &[u32], errors: &[(usize, Str
         if with.is_empty() {
             continue;
         }
-        let named: Vec<String> = with
-            .iter()
-            .take(NAMED_IN_LINE)
-            .filter_map(|&i| {
-                let row = rows.get(i)?.row;
-                let name: String = tasks.get(i)?.name.chars().take(40).collect();
-                Some(if name.is_empty() { format!("Row {row}") } else { format!("Row {row} {name}") })
-            })
-            .collect();
-        let mut place = named.join(", ");
-        if with.len() > NAMED_IN_LINE {
-            place = format!("{place} and {}", plural(with.len() - NAMED_IN_LINE, "more task"));
-        }
+        let place = named(tasks, rows, &with);
         let (outcome, feature, why) = n.line();
         let why = match n {
             Note::BadResources if !errors.is_empty() => {

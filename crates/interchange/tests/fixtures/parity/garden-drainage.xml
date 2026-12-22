@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Parity fixture, hand-written for ProjectCraft's tests from Microsoft's published MSPDI schema
+     documentation (learn.microsoft.com/office-project/xml-data-interchange). An invented plan:
+     the tasks, the person, the rates and the dates are made up. No Microsoft file was used.
+
+     What it exercises: a plan in progress. Actual starts and finishes pin their tasks over their
+     links, the remaining work of a started task follows straight on from its done part, a task
+     that finished late moves its successors, Baseline and Baseline1 on tasks and an assignment,
+     the status date, a milestone marked on a task with duration, and actual work and cost as
+     Microsoft Project works them out.
+
+     Each task's Start and Finish are written as Microsoft Project would work them out by its
+     published rules for actuals (support.microsoft.com, "Percent complete fields", "Actual Finish
+     fields"), worked by hand. The calendar: Monday to Friday 08:00 to 12:00 and 13:00 to 17:00,
+     a day is 8 hours. The project starts Monday 2 March 2026; the status date is Tuesday 10 March.
+
+      2 Survey the plot, planned 2d (Baseline: Mon 2 to Tue 3 Mar). It started on time and
+        finished late, Wed 4 Mar 17:00: complete, its duration the 3d it took. 2 to 4 Mar.
+      3 Dig the trenches, 4d, FS from 2: its link allows Thu 5 Mar, but it actually started Fri 6
+        Mar 08:00 (the actual start wins over the link). 50% complete: 2d done, Fri 6 and Mon 9;
+        the 2d remaining follow straight on, Tue 10 and Wed 11. 6 to 11 Mar. Rowan Ellery works
+        it full time at 30 an hour: 32h, 960; half done is 16h and 480 actual.
+        Baseline: Wed 4 to Mon 9 Mar; Baseline1 (a re-plan): Thu 5 to Tue 10 Mar.
+      4 Lay the pipes, 2d, FS from 3, not started: Thu 12 to Fri 13 Mar.
+      5 Drainage inspection, a milestone, FS from 4: Fri 13 Mar 17:00.
+      1 Garden drainage, the summary of 2 to 5: 2 to 13 Mar; 40h of its subtasks' 72h done, 56%.
+      6 Order the gravel, 1d, 120 fixed cost: done on Mon 2 Mar, all of the cost actual.
+      7 Site meeting, 1d, marked as a milestone, FS from 6: Tue 3 Mar. -->
+<Project xmlns="http://schemas.microsoft.com/project">
+  <SaveVersion>14</SaveVersion>
+  <Name>Garden drainage.xml</Name>
+  <Title>Garden drainage</Title>
+  <ScheduleFromStart>1</ScheduleFromStart>
+  <StartDate>2026-03-02T08:00:00</StartDate>
+  <FinishDate>2026-03-13T17:00:00</FinishDate>
+  <CurrencyDigits>2</CurrencyDigits>
+  <CurrencySymbol>£</CurrencySymbol>
+  <CurrencyCode>GBP</CurrencyCode>
+  <CalendarUID>1</CalendarUID>
+  <DefaultStartTime>08:00:00</DefaultStartTime>
+  <DefaultFinishTime>17:00:00</DefaultFinishTime>
+  <MinutesPerDay>480</MinutesPerDay>
+  <MinutesPerWeek>2400</MinutesPerWeek>
+  <DaysPerMonth>20</DaysPerMonth>
+  <StatusDate>2026-03-10T17:00:00</StatusDate>
+  <Calendars>
+    <Calendar>
+      <UID>1</UID>
+      <Name>Standard</Name>
+      <IsBaseCalendar>1</IsBaseCalendar>
+      <BaseCalendarUID>-1</BaseCalendarUID>
+      <WeekDays>
+        <WeekDay><DayType>1</DayType><DayWorking>0</DayWorking></WeekDay>
+        <WeekDay><DayType>2</DayType><DayWorking>1</DayWorking><WorkingTimes>
+          <WorkingTime><FromTime>08:00:00</FromTime><ToTime>12:00:00</ToTime></WorkingTime>
+          <WorkingTime><FromTime>13:00:00</FromTime><ToTime>17:00:00</ToTime></WorkingTime>
+        </WorkingTimes></WeekDay>
+        <WeekDay><DayType>3</DayType><DayWorking>1</DayWorking><WorkingTimes>
+          <WorkingTime><FromTime>08:00:00</FromTime><ToTime>12:00:00</ToTime></WorkingTime>
+          <WorkingTime><FromTime>13:00:00</FromTime><ToTime>17:00:00</ToTime></WorkingTime>
+        </WorkingTimes></WeekDay>
+        <WeekDay><DayType>4</DayType><DayWorking>1</DayWorking><WorkingTimes>
+          <WorkingTime><FromTime>08:00:00</FromTime><ToTime>12:00:00</ToTime></WorkingTime>
+          <WorkingTime><FromTime>13:00:00</FromTime><ToTime>17:00:00</ToTime></WorkingTime>
+        </WorkingTimes></WeekDay>
+        <WeekDay><DayType>5</DayType><DayWorking>1</DayWorking><WorkingTimes>
+          <WorkingTime><FromTime>08:00:00</FromTime><ToTime>12:00:00</ToTime></WorkingTime>
+          <WorkingTime><FromTime>13:00:00</FromTime><ToTime>17:00:00</ToTime></WorkingTime>
+        </WorkingTimes></WeekDay>
+        <WeekDay><DayType>6</DayType><DayWorking>1</DayWorking><WorkingTimes>
+          <WorkingTime><FromTime>08:00:00</FromTime><ToTime>12:00:00</ToTime></WorkingTime>
+          <WorkingTime><FromTime>13:00:00</FromTime><ToTime>17:00:00</ToTime></WorkingTime>
+        </WorkingTimes></WeekDay>
+        <WeekDay><DayType>7</DayType><DayWorking>0</DayWorking></WeekDay>
+      </WeekDays>
+    </Calendar>
+  </Calendars>
+  <Tasks>
+    <Task>
+      <UID>1</UID>
+      <ID>1</ID>
+      <Name>Garden drainage</Name>
+      <OutlineLevel>1</OutlineLevel>
+      <Start>2026-03-02T08:00:00</Start>
+      <Finish>2026-03-13T17:00:00</Finish>
+      <Duration>PT72H0M0S</Duration>
+      <DurationFormat>7</DurationFormat>
+      <Milestone>0</Milestone>
+      <Summary>1</Summary>
+      <PercentComplete>56</PercentComplete>
+      <ActualStart>2026-03-02T08:00:00</ActualStart>
+      <ActualDuration>PT40H0M0S</ActualDuration>
+      <ActualCost>480</ActualCost>
+      <ActualWork>PT16H0M0S</ActualWork>
+      <RemainingDuration>PT32H0M0S</RemainingDuration>
+      <Baseline><Number>0</Number><Start>2026-03-02T08:00:00</Start><Finish>2026-03-11T17:00:00</Finish><Duration>PT64H0M0S</Duration><Work>PT32H0M0S</Work><Cost>960</Cost></Baseline>
+    </Task>
+    <Task>
+      <UID>2</UID>
+      <ID>2</ID>
+      <Name>Survey the plot</Name>
+      <OutlineLevel>2</OutlineLevel>
+      <Start>2026-03-02T08:00:00</Start>
+      <Finish>2026-03-04T17:00:00</Finish>
+      <Duration>PT24H0M0S</Duration>
+      <DurationFormat>7</DurationFormat>
+      <Milestone>0</Milestone>
+      <Summary>0</Summary>
+      <PercentComplete>100</PercentComplete>
+      <ActualStart>2026-03-02T08:00:00</ActualStart>
+      <ActualFinish>2026-03-04T17:00:00</ActualFinish>
+      <ActualDuration>PT24H0M0S</ActualDuration>
+      <ActualCost>0</ActualCost>
+      <ActualWork>PT0H0M0S</ActualWork>
+      <RemainingDuration>PT0H0M0S</RemainingDuration>
+      <Baseline><Number>0</Number><Start>2026-03-02T08:00:00</Start><Finish>2026-03-03T17:00:00</Finish><Duration>PT16H0M0S</Duration><Work>PT0H0M0S</Work><Cost>0</Cost></Baseline>
+    </Task>
+    <Task>
+      <UID>3</UID>
+      <ID>3</ID>
+      <Name>Dig the trenches</Name>
+      <OutlineLevel>2</OutlineLevel>
+      <Start>2026-03-06T08:00:00</Start>
+      <Finish>2026-03-11T17:00:00</Finish>
+      <Duration>PT32H0M0S</Duration>
+      <DurationFormat>7</DurationFormat>
+      <Milestone>0</Milestone>
+      <Summary>0</Summary>
+      <PercentComplete>50</PercentComplete>
+      <ActualStart>2026-03-06T08:00:00</ActualStart>
+      <ActualDuration>PT16H0M0S</ActualDuration>
+      <ActualCost>480</ActualCost>
+      <ActualWork>PT16H0M0S</ActualWork>
+      <RemainingDuration>PT16H0M0S</RemainingDuration>
+      <PredecessorLink><PredecessorUID>2</PredecessorUID><Type>1</Type></PredecessorLink>
+      <Baseline><Number>0</Number><Start>2026-03-04T08:00:00</Start><Finish>2026-03-09T17:00:00</Finish><Duration>PT32H0M0S</Duration><Work>PT32H0M0S</Work><Cost>960</Cost></Baseline>
+      <Baseline><Number>1</Number><Start>2026-03-05T08:00:00</Start><Finish>2026-03-10T17:00:00</Finish><Duration>PT32H0M0S</Duration><Work>PT32H0M0S</Work><Cost>960</Cost></Baseline>
+    </Task>
+    <Task>
+      <UID>4</UID>
+      <ID>4</ID>
+      <Name>Lay the pipes</Name>
+      <OutlineLevel>2</OutlineLevel>
+      <Start>2026-03-12T08:00:00</Start>
+      <Finish>2026-03-13T17:00:00</Finish>
+      <Duration>PT16H0M0S</Duration>
+      <DurationFormat>7</DurationFormat>
+      <Milestone>0</Milestone>
+      <Summary>0</Summary>
+      <PercentComplete>0</PercentComplete>
+      <ActualDuration>PT0H0M0S</ActualDuration>
+      <ActualCost>0</ActualCost>
+      <ActualWork>PT0H0M0S</ActualWork>
+      <RemainingDuration>PT16H0M0S</RemainingDuration>
+      <PredecessorLink><PredecessorUID>3</PredecessorUID><Type>1</Type></PredecessorLink>
+      <Baseline><Number>0</Number><Start>2026-03-10T08:00:00</Start><Finish>2026-03-11T17:00:00</Finish><Duration>PT16H0M0S</Duration><Work>PT0H0M0S</Work><Cost>0</Cost></Baseline>
+    </Task>
+    <Task>
+      <UID>5</UID>
+      <ID>5</ID>
+      <Name>Drainage inspection</Name>
+      <OutlineLevel>2</OutlineLevel>
+      <Start>2026-03-13T17:00:00</Start>
+      <Finish>2026-03-13T17:00:00</Finish>
+      <Duration>PT0H0M0S</Duration>
+      <DurationFormat>7</DurationFormat>
+      <Milestone>1</Milestone>
+      <Summary>0</Summary>
+      <PercentComplete>0</PercentComplete>
+      <ActualDuration>PT0H0M0S</ActualDuration>
+      <ActualCost>0</ActualCost>
+      <ActualWork>PT0H0M0S</ActualWork>
+      <RemainingDuration>PT0H0M0S</RemainingDuration>
+      <PredecessorLink><PredecessorUID>4</PredecessorUID><Type>1</Type></PredecessorLink>
+      <Baseline><Number>0</Number><Start>2026-03-11T17:00:00</Start><Finish>2026-03-11T17:00:00</Finish><Duration>PT0H0M0S</Duration><Work>PT0H0M0S</Work><Cost>0</Cost></Baseline>
+    </Task>
+    <Task>
+      <UID>6</UID>
+      <ID>6</ID>
+      <Name>Order the gravel</Name>
+      <OutlineLevel>1</OutlineLevel>
+      <Start>2026-03-02T08:00:00</Start>
+      <Finish>2026-03-02T17:00:00</Finish>
+      <Duration>PT8H0M0S</Duration>
+      <DurationFormat>7</DurationFormat>
+      <FixedCost>120</FixedCost>
+      <Milestone>0</Milestone>
+      <Summary>0</Summary>
+      <PercentComplete>100</PercentComplete>
+      <ActualStart>2026-03-02T08:00:00</ActualStart>
+      <ActualFinish>2026-03-02T17:00:00</ActualFinish>
+      <ActualDuration>PT8H0M0S</ActualDuration>
+      <ActualCost>120</ActualCost>
+      <ActualWork>PT0H0M0S</ActualWork>
+      <RemainingDuration>PT0H0M0S</RemainingDuration>
+      <Baseline><Number>0</Number><Start>2026-03-02T08:00:00</Start><Finish>2026-03-02T17:00:00</Finish><Duration>PT8H0M0S</Duration><Work>PT0H0M0S</Work><Cost>120</Cost></Baseline>
+    </Task>
+    <Task>
+      <UID>7</UID>
+      <ID>7</ID>
+      <Name>Site meeting</Name>
+      <OutlineLevel>1</OutlineLevel>
+      <Start>2026-03-03T08:00:00</Start>
+      <Finish>2026-03-03T17:00:00</Finish>
+      <Duration>PT8H0M0S</Duration>
+      <DurationFormat>7</DurationFormat>
+      <Milestone>1</Milestone>
+      <Summary>0</Summary>
+      <PercentComplete>0</PercentComplete>
+      <ActualDuration>PT0H0M0S</ActualDuration>
+      <ActualCost>0</ActualCost>
+      <ActualWork>PT0H0M0S</ActualWork>
+      <RemainingDuration>PT8H0M0S</RemainingDuration>
+      <PredecessorLink><PredecessorUID>6</PredecessorUID><Type>1</Type></PredecessorLink>
+    </Task>
+  </Tasks>
+  <Resources>
+    <Resource>
+      <UID>1</UID>
+      <ID>1</ID>
+      <Name>Rowan Ellery</Name>
+      <Type>1</Type>
+      <Initials>RE</Initials>
+      <MaxUnits>1.00</MaxUnits>
+      <StandardRate>30</StandardRate>
+      <StandardRateFormat>2</StandardRateFormat>
+      <OvertimeRate>0</OvertimeRate>
+      <OvertimeRateFormat>2</OvertimeRateFormat>
+      <CostPerUse>0</CostPerUse>
+      <AccrueAt>3</AccrueAt>
+    </Resource>
+  </Resources>
+  <Assignments>
+    <Assignment>
+      <UID>1</UID>
+      <TaskUID>3</TaskUID>
+      <ResourceUID>1</ResourceUID>
+      <PercentWorkComplete>50</PercentWorkComplete>
+      <ActualCost>480</ActualCost>
+      <ActualStart>2026-03-06T08:00:00</ActualStart>
+      <ActualWork>PT16H0M0S</ActualWork>
+      <Cost>960</Cost>
+      <Units>1</Units>
+      <Work>PT32H0M0S</Work>
+      <Baseline><Number>0</Number><Start>2026-03-04T08:00:00</Start><Finish>2026-03-09T17:00:00</Finish><Work>PT32H0M0S</Work><Cost>960</Cost></Baseline>
+      <Baseline><Number>1</Number><Start>2026-03-05T08:00:00</Start><Finish>2026-03-10T17:00:00</Finish><Work>PT32H0M0S</Work><Cost>960</Cost></Baseline>
+    </Assignment>
+  </Assignments>
+</Project>
