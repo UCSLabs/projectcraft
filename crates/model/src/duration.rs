@@ -138,6 +138,12 @@ pub fn parse_duration(text: &str, options: &Options) -> Result<(i64, DurationUni
     })
 }
 
+/// A duration's text without the `?` that marks it as an estimate (`3d?`), and whether it had one.
+pub fn split_estimate(text: &str) -> (&str, bool) {
+    let t = text.trim();
+    t.strip_suffix('?').map_or((t, false), |t| (t.trim_end(), true))
+}
+
 /// Reads work as the Work column takes it, into working minutes: hours when no unit is given
 /// (`20`, `7.5`), otherwise as a duration (`30m`, `2d`, `1w`). Clamped as a duration is.
 pub fn parse_work(text: &str, options: &Options) -> Result<i64, ModelError> {

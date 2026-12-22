@@ -76,7 +76,7 @@ impl<'a> SheetText<'a> {
         match column {
             // A summary's duration is rolled up, and shown in days.
             Column::Duration if summary => duration_text(t.duration, DurationUnit::Days, &p.options),
-            Column::Duration => duration_text(t.duration, t.duration_unit, &p.options),
+            Column::Duration => duration_text(t.duration, t.duration_unit, &p.options) + if t.estimated { "?" } else { "" },
             Column::Work if summary => work_text(self.work.get(&t.id).copied().unwrap_or(0), p),
             Column::Work => work_text(self.own_work(t), p),
             Column::Start => date(dates.map(|d| d.start)),

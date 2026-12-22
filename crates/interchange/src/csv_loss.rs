@@ -79,7 +79,7 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     let mut lines = Vec::new();
     // What each written column carries, to compare with what comes back.
     let part: [fn(&Side, &Task) -> String; 12] = [
-        |_, t| t.duration.to_string(),
+        |_, t| format!("{}{}", t.duration, t.estimated),
         |s, t| format!("{:?}", t.preds.iter().map(|l| (s.rows.get(&l.pred), l.kind, l.lag)).collect::<Vec<_>>()),
         |s, t| format!("{:?}", s.assigned.get(&t.id)),
         |_, _| String::new(),
@@ -122,6 +122,10 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.calendar.is_some()).map(|(r, _)| r).collect();
     if !rows.is_empty() {
         lines.push(line("Task calendar", &rows_named(&p.tasks, &rows), "a CSV has no calendars; the tasks import on the project's"));
+    }
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.details.is_empty()).map(|(r, _)| r).collect();
+    if !rows.is_empty() {
+        lines.push(line("Notes, hyperlinks and WBS codes", &rows_named(&p.tasks, &rows), "a CSV has no columns for them"));
     }
     if p.assignments.iter().any(|a| !a.baselines.is_empty()) {
         lines.push(line("Assignment baselines", "Project", "a CSV has a row a task, none for assignments"));

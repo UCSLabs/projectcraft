@@ -129,6 +129,8 @@ impl Project {
             baselines: Vec::new(),
             calendar: None,
             ignore_resource_calendar: false,
+            estimated: false,
+            details: crate::Details::default(),
         })
     }
 

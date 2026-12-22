@@ -84,12 +84,10 @@ enum Note {
     NegativeDuration,
     LongDuration,
     Elapsed,
-    Estimated,
     Outline,
     Manual,
     Recurring,
-    Notes,
-    Hyperlink,
+    Details,
     CustomFields,
     OutlineCodes,
     Priority,
@@ -99,18 +97,16 @@ enum Note {
 }
 
 impl Note {
-    const ALL: [Note; 17] = [
+    const ALL: [Note; 15] = [
         Note::NoDuration,
         Note::BadDuration,
         Note::NegativeDuration,
         Note::LongDuration,
         Note::Elapsed,
-        Note::Estimated,
         Note::Outline,
         Note::Manual,
         Note::Recurring,
-        Note::Notes,
-        Note::Hyperlink,
+        Note::Details,
         Note::CustomFields,
         Note::OutlineCodes,
         Note::Priority,
@@ -136,14 +132,12 @@ impl Note {
                 "Elapsed duration",
                 "ProjectCraft counts durations in working time, so the elapsed span is the same number of working units (3ed becomes 3d, for example)",
             ),
-            Note::Estimated => (Dropped, "Estimated duration (?)", "ProjectCraft has no estimate mark; the duration is kept"),
             Note::Outline => (Converted, "Outline level", "deeper than the row above allows; moved up to fit the outline"),
             Note::Manual => (Converted, "Manually scheduled", "auto-scheduled: ProjectCraft schedules every task"),
             Note::Recurring => {
                 (Dropped, "Recurring task", "the recurrence is dropped; its occurrences are imported as ordinary tasks under a summary task")
             }
-            Note::Notes => (Dropped, "Notes", "ProjectCraft doesn't hold task notes yet"),
-            Note::Hyperlink => (Dropped, "Hyperlink", "ProjectCraft doesn't hold hyperlinks yet"),
+            Note::Details => (Converted, "Notes, hyperlink or WBS", "longer than ProjectCraft holds; cut to fit"),
             Note::CustomFields => (Dropped, "Custom fields", "ProjectCraft doesn't hold custom fields yet"),
             Note::OutlineCodes => (Dropped, "Outline codes", "ProjectCraft doesn't hold custom outline codes yet"),
             Note::Priority => (Converted, "Priority", "unreadable or outside 0 to 1,000; brought within it (500 if unreadable)"),
@@ -188,6 +182,8 @@ struct FileTask {
     /// Its custom field values (`FieldID`, `Value`), the one open last; a few kept, to find
     /// ProjectCraft's own ([`own`]) once the definitions are known.
     custom: Vec<(Option<i64>, String)>,
+    /// Notes, hyperlink and `WBS`, as the file writes them.
+    details: model::Details,
 }
 
 impl FileTask {
@@ -688,8 +684,17 @@ impl FileProject {
                 t.calendar = int(text).filter(|c| *c != -1);
                 None
             }
-            "Notes" => text_field(text).map(|_| Note::Notes),
-            "Hyperlink" | "HyperlinkAddress" | "HyperlinkSubAddress" => text_field(text).map(|_| Note::Hyperlink),
+            "Notes" | "Hyperlink" | "HyperlinkAddress" | "HyperlinkSubAddress" | "WBS" => {
+                let d = &mut t.details;
+                *match name {
+                    "Notes" => &mut d.notes,
+                    "Hyperlink" => &mut d.hyperlink.text,
+                    "HyperlinkAddress" => &mut d.hyperlink.address,
+                    "HyperlinkSubAddress" => &mut d.hyperlink.sub_address,
+                    _ => &mut d.wbs,
+                } = text.to_owned();
+                None
+            }
             "Priority" => {
                 t.priority = text_field(text).map(|p| p.chars().take(64).collect());
                 None
@@ -1114,8 +1119,8 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
         if elapsed {
             t.note(Note::Elapsed);
         }
-        if estimated {
-            t.note(Note::Estimated);
+        if t.details.fit() {
+            t.note(Note::Details);
         }
         let id = match (keep_uids, t.uid.and_then(|u| u32::try_from(u).ok())) {
             (true, Some(u)) => u,
@@ -1143,6 +1148,8 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             baselines: Vec::new(),
             calendar: None,
             ignore_resource_calendar: false,
+            estimated,
+            details: std::mem::take(&mut t.details),
         };
         if let Some(text) = t.priority.as_deref() {
             match int(text).map(|p| p.clamp(0, i64::from(model::MAX_PRIORITY))) {
@@ -1202,6 +1209,13 @@ fn outline_lines(p: &mut Project) -> Vec<ReportLine> {
         if t.outline_level != l {
             t.outline_level = l;
             *m = Note::Outline.bit();
+        }
+    }
+    // A code that is the outline number is no code of its own.
+    let numbers = Outline::of(p).numbers();
+    for (t, number) in p.tasks.iter_mut().zip(numbers) {
+        if t.details.wbs == number {
+            t.details.wbs.clear();
         }
     }
     task_lines(&p.tasks, &moved)

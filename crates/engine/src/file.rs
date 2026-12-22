@@ -22,7 +22,7 @@ use crate::{CmdError, Session};
 /// The extension of a ProjectCraft project file.
 pub(crate) const EXTENSION: &str = "projectcraft";
 /// The version this build writes and the newest it reads.
-pub const FORMAT_VERSION: u64 = 4;
+pub const FORMAT_VERSION: u64 = 5;
 /// Most days the named exceptions and work weeks of all a file's calendars cover together, so a
 /// small hostile file can't fill memory. An edit that would pass it is refused ([`Session::apply`]),
 /// so every plan saved opens again; an import stops well short of it.
@@ -136,6 +136,7 @@ fn migrate(v: &mut Value, version: u64) -> Result<(), CmdError> {
     }
     // 2 → 3: same fields; a version-2 file has no tracking data, so it reads with no status date.
     // 3 → 4: same fields; a version-3 file has one base calendar and no named exceptions or work weeks.
+    // 4 → 5: same fields; a version-4 file has no notes, hyperlinks, WBS codes or estimates.
     Ok(())
 }
 
@@ -191,6 +192,7 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
         model::check_money(t.fixed_cost).map_err(|e| bad(format!("task {}: fixed cost: {e}", t.id)))?;
         model::check_priority(i64::from(t.priority)).map_err(|e| bad(format!("task {}: {e}", t.id)))?;
         model::check_minutes(t.leveling_delay).map_err(|e| bad(format!("task {}: leveling delay: {e}", t.id)))?;
+        t.details.check().map_err(|e| bad(format!("task {}: {e}", t.id)))?;
     }
     for t in &p.tasks {
         for l in &t.preds {
@@ -455,6 +457,8 @@ mod tests {
                 baselines: vec![],
                 calendar: None,
                 ignore_resource_calendar: false,
+                estimated: false,
+                details: model::Details::default(),
             },
             // A subtask of task 2, which is a summary storing its rolled-up duration.
             Task {
@@ -496,6 +500,8 @@ mod tests {
                 ],
                 calendar: Some(model::CalendarId(4)),
                 ignore_resource_calendar: true,
+                estimated: true,
+                details: model::Details { notes: "Ask first\nThen dig".into(), wbs: "CIV-2".into(), ..Default::default() },
             },
             Task {
                 id: TaskId(5),
@@ -518,6 +524,8 @@ mod tests {
                 baselines: vec![],
                 calendar: None,
                 ignore_resource_calendar: false,
+                estimated: false,
+                details: model::Details::default(),
             },
         ];
         p.next_id = 9;
@@ -597,7 +605,7 @@ mod tests {
     /// version-3 file reads its status date back; a bad one is refused.
     #[test]
     fn a_version_2_file_opens_unchanged_and_saves_as_the_newest() {
-        assert_eq!(FORMAT_VERSION, 4);
+        assert_eq!(FORMAT_VERSION, 5);
         let v2 = json!({"name": "Old", "start": "2026-01-05", "format_version": 2,
             "tasks": [{"id": 1, "name": "A", "duration": 960}, {"id": 2, "name": "B", "duration": 480, "preds": [{"pred": 1, "kind": "FS", "lag": 480}]}],
             "next_id": 3});
@@ -612,7 +620,7 @@ mod tests {
         assert_eq!((sch.tasks[&TaskId(2)].start, sch.tasks[&TaskId(2)].finish), (d("2026-01-08"), d("2026-01-08")));
         let text = s.save_json().unwrap();
         let saved = serde_json::from_str::<Value>(&text).unwrap();
-        assert_eq!(saved["format_version"], json!(4));
+        assert_eq!(saved["format_version"], json!(5));
         assert!(saved.get("status_date").is_none(), "no status date, none written");
         assert_eq!(Session::load_json(&text).unwrap().project, s.project);
 

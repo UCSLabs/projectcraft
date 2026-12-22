@@ -122,6 +122,14 @@ pub fn generated(seed: u64) -> Session {
             t.fixed_cost = fixed_cost;
             t.priority = if rng.chance(30) { rng.below(1001) as u32 } else { 500 };
             t.leveling_delay = if rng.chance(20) { rng.below(5_000) as i64 } else { 0 };
+            t.estimated = rng.chance(20);
+        }
+        if rng.chance(20) {
+            let notes = format!("{}\n\\{{{}}}\t😀", text(&mut rng), text(&mut rng));
+            p.set_notes(id, &notes).unwrap();
+            let part = |rng: &mut Lcg| if rng.chance(60) { text(rng) } else { String::new() };
+            p.set_hyperlink(id, &model::Hyperlink { text: part(&mut rng), address: part(&mut rng), sub_address: part(&mut rng) }).unwrap();
+            p.set_wbs(id, if rng.chance(50) { "CIV-1" } else { "1.1.x" }).unwrap();
         }
         let ty = *rng.pick(&[TaskType::FixedUnits, TaskType::FixedDuration, TaskType::FixedWork]);
         let _ = p.set_task_type(id, Some(ty), Some(rng.chance(50)));

@@ -4,7 +4,7 @@
 //! refused one changes nothing.
 
 use egui::RichText;
-use projectcraft_engine::model::{CalendarId, Columns, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
+use projectcraft_engine::model::{CalendarId, Columns, Details, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
 use projectcraft_engine::time::Date;
 use serde_json::json;
 
@@ -169,14 +169,25 @@ fn typed(field: Field, id: TaskId, text: &str) -> Result<(&'static str, serde_js
     Ok(("task.setProgress", json!({"id": id.0, key: text})))
 }
 
+/// Task Information's tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum InfoTab {
+    #[default]
+    General,
+    Advanced,
+    Notes,
+}
+
 /// The Task Information dialog's own state: the task it shows, the tab, and General's fields as
 /// typed (`None`: not editable, as a summary's duration).
 pub(crate) struct InfoForm {
     pub task: TaskId,
-    pub advanced: bool,
+    pub tab: InfoTab,
     pub general: Vec<(Field, Option<String>)>,
     /// The task calendar, if any, and whether it is used alone, without the resources' own.
     pub calendar: (Option<CalendarId>, bool),
+    /// Notes, hyperlink and WBS code (the outline number shown when there is none), as typed.
+    pub details: Details,
 }
 
 /// General's editable fields, in order; each runs its command as the sheet's cell does.
@@ -220,7 +231,10 @@ impl App {
             }
             let general = GENERAL.iter().map(|(f, _)| (*f, self.cell_text(task, *f))).collect();
             let calendar = self.session.project.task(task).map_or((None, false), |t| (t.calendar, t.ignore_resource_calendar));
-            self.info = Some(InfoForm { task, advanced: false, general, calendar });
+            let row = self.session.project.row_of(task).and_then(|r| r.checked_sub(1));
+            let mut details = self.session.project.task(task).map(|t| t.details.clone()).unwrap_or_default();
+            details.wbs = row.and_then(|r| self.session.project.wbs_codes().into_iter().nth(r)).unwrap_or_default();
+            self.info = Some(InfoForm { task, tab: InfoTab::General, general, calendar, details });
             self.status.clear();
         }
     }
@@ -254,11 +268,34 @@ impl App {
             ui.heading(tl!("Task Information"));
             ui.label(RichText::new(name.as_str()).strong());
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut form.advanced, false, tl!("General"));
-                ui.selectable_value(&mut form.advanced, true, tl!("Advanced"));
+                ui.selectable_value(&mut form.tab, InfoTab::General, tl!("General"));
+                ui.selectable_value(&mut form.tab, InfoTab::Advanced, tl!("Advanced"));
+                ui.selectable_value(&mut form.tab, InfoTab::Notes, tl!("Notes"));
             });
             ui.separator();
-            if form.advanced {
+            if form.tab == InfoTab::Notes {
+                let label = ui.label(tl!("Notes"));
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    ui.add(egui::TextEdit::multiline(&mut form.details.notes).desired_rows(8).desired_width(f32::INFINITY)).labelled_by(label.id);
+                });
+                ui.add_space(6.0);
+                let link = &mut form.details.hyperlink;
+                egui::Grid::new("task_information_link").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (label, text) in
+                        [("Hyperlink address", &mut link.address), ("Place in it", &mut link.sub_address), ("Text to show", &mut link.text)]
+                    {
+                        let l = ui.label(tl!(label));
+                        ui.add(egui::TextEdit::singleline(text).desired_width(230.0)).labelled_by(l.id);
+                        ui.end_row();
+                    }
+                });
+                if let Some(url) = form.details.hyperlink.url() {
+                    let link = &form.details.hyperlink;
+                    ui.hyperlink_to(if link.text.is_empty() { &link.address } else { &link.text }, &url).on_hover_text(&url);
+                } else if !form.details.hyperlink.address.is_empty() {
+                    ui.label(RichText::new(tl!("Only web and e-mail addresses open from here")).color(t.text_dim));
+                }
+            } else if form.tab == InfoTab::Advanced {
                 ui.label(tl!("Milestone"));
                 ui.add_enabled_ui(!summary, |ui| {
                     for (value, now, label) in [
@@ -293,6 +330,11 @@ impl App {
                 });
                 ui.add_enabled_ui(form.calendar.0.is_some(), |ui| {
                     ui.checkbox(&mut form.calendar.1, tl!("Scheduling ignores resource calendars"));
+                });
+                ui.horizontal(|ui| {
+                    let label = ui.label(tl!("WBS code"));
+                    ui.add(egui::TextEdit::singleline(&mut form.details.wbs).desired_width(160.0)).labelled_by(label.id);
+                    ui.label(RichText::new(tl!("blank: the outline number")).color(t.text_dim));
                 });
             } else {
                 egui::Grid::new("task_information_general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -337,6 +379,29 @@ impl App {
                 if let Some(text) = text {
                     self.commit(form.task, *field, text.clone());
                     if !self.status.is_empty() {
+                        break;
+                    }
+                }
+            }
+            let id = form.task.0;
+            if self.status.is_empty()
+                && let Ok(had) = self.session.project.task(form.task).map(|t| t.details.clone())
+            {
+                let (d, link) = (&form.details, &form.details.hyperlink);
+                let shown = self.session.project.row_of(form.task).and_then(|r| self.session.project.wbs_codes().into_iter().nth(r.checked_sub(1)?));
+                let mut changes = Vec::new();
+                if d.notes != had.notes {
+                    changes.push(("task.setNotes", json!({"id": id, "notes": d.notes})));
+                }
+                if *link != had.hyperlink {
+                    let params = json!({"id": id, "address": link.address, "display": link.text, "subAddress": link.sub_address});
+                    changes.push(("task.setHyperlink", params));
+                }
+                if shown.as_ref() != Some(&d.wbs) {
+                    changes.push(("task.setWbs", json!({"id": id, "code": d.wbs})));
+                }
+                for (cmd, params) in changes {
+                    if !self.run(cmd, params) {
                         break;
                     }
                 }

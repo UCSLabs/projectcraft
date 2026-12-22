@@ -302,13 +302,24 @@ fn physical_percent_complete_is_dropped_reported() {
 }
 
 #[test]
-fn notes_are_dropped_reported() {
-    dropped("<Notes>Ask Priya about the hinges</Notes>", "Notes");
-}
-
-#[test]
-fn hyperlinks_are_dropped_reported() {
-    dropped("<Hyperlink>Gate catalogue</Hyperlink><HyperlinkAddress>https://example.org/gates</HyperlinkAddress>", "Hyperlink");
+fn notes_hyperlinks_wbs_and_estimates_are_imported() {
+    let i = mspdi(&plan(&[
+        (1, "Lay the patio", 16, "<WBS>1</WBS><DurationFormat>39</DurationFormat>"),
+        (
+            2,
+            "Fit the gate",
+            16,
+            "<WBS>G.2</WBS><Notes>Ask Priya\nabout the hinges</Notes><Hyperlink>Gate catalogue</Hyperlink>\
+<HyperlinkAddress>https://example.org/gates</HyperlinkAddress><HyperlinkSubAddress>oak</HyperlinkSubAddress>",
+        ),
+    ]));
+    assert!(others(&i).is_empty(), "{:#?}", others(&i));
+    let [patio, gate] = &i.project.tasks[..] else { panic!() };
+    assert!(patio.estimated && !gate.estimated);
+    assert!(patio.details.is_empty(), "the outline number is no code of its own");
+    let d = &gate.details;
+    assert_eq!((d.wbs.as_str(), d.notes.as_str()), ("G.2", "Ask Priya\nabout the hinges"));
+    assert_eq!(d.hyperlink.url().as_deref(), Some("https://example.org/gates#oak"));
 }
 
 #[test]

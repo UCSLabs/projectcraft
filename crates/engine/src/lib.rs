@@ -261,7 +261,7 @@ fn duration() -> Value {
         "type": ["integer", "string"],
         "minimum": 0,
         "maximum": model::MAX_DAYS,
-        "description": "working days as a whole number (3), or text with a unit: 30m, 4h, 1.5d, 2w, 1mo (d, w and mo at the project's hours per day, hours per week and days per month; rounded to the minute; elapsed units are refused). Shown in the unit given.",
+        "description": "working days as a whole number (3), or text with a unit: 30m, 4h, 1.5d, 2w, 1mo (d, w and mo at the project's hours per day, hours per week and days per month; rounded to the minute; elapsed units are refused). Shown in the unit given. A `?` after it (3d?) marks it as an estimate.",
     })
 }
 
@@ -277,10 +277,18 @@ fn duration_param(p: &Project, v: &Value, default_days: Option<i64>) -> Result<(
     }
 }
 
+/// Whether the `duration` param is marked as an estimate (`3d?`).
+fn estimate_param(v: &Value) -> bool {
+    v.get("duration").and_then(Value::as_str).is_some_and(|t| model::split_estimate(t).1)
+}
+
 /// Param `k`, a duration: a whole number of days or text such as `4h`, in working minutes.
 fn duration_at(p: &Project, v: &Value, k: &str) -> Result<(i64, model::DurationUnit), CmdError> {
     match v.get(k) {
-        Some(Value::String(text)) => Ok(model::parse_duration(text, &p.options)?),
+        Some(Value::String(text)) => {
+            let text = if k == "duration" { model::split_estimate(text).0 } else { text };
+            Ok(model::parse_duration(text, &p.options)?)
+        }
         Some(n) => {
             let days = n.as_i64().ok_or_else(|| CmdError::Params(format!("`{k}` must be a whole number of days or text such as 4h")))?;
             Ok((p.days_to_minutes(days)?, model::DurationUnit::Days))
@@ -902,6 +910,7 @@ const COMMANDS: &[CommandSpec] = &[
             }
             let (duration, unit) = duration_param(p, v, None)?;
             p.set_duration(id, duration, unit)?;
+            p.task_mut(id)?.estimated = estimate_param(v);
             Ok(())
         },
     },
@@ -1096,6 +1105,45 @@ const COMMANDS: &[CommandSpec] = &[
             p.task_mut(id_param(v)?)?.deadline = date;
             Ok(())
         },
+    },
+    CommandSpec {
+        id: "task.setNotes",
+        label: "Task Notes",
+        effect: Effect::Edit,
+        schema: || {
+            let text = json!({"type": "string", "description": format!("plain text, up to {} characters; empty clears it", model::MAX_NOTES)});
+            object(json!({"id": task_id(), "notes": text}), &["id", "notes"])
+        },
+        run: |p, v| Ok(p.set_notes(id_param(v)?, str_param(v, "notes")?)?),
+    },
+    CommandSpec {
+        id: "task.setHyperlink",
+        label: "Hyperlink",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "address": {"type": "string", "description": "such as https://example.org/plan; only web and e-mail addresses open when clicked. Absent, with no display text, clears the hyperlink"},
+                    "display": {"type": "string", "description": "shown in place of the address"},
+                    "subAddress": {"type": "string", "description": "a place inside the address"},
+                }),
+                &["id"],
+            )
+        },
+        run: |p, v| {
+            let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+            Ok(p.set_hyperlink(id_param(v)?, &model::Hyperlink { text: text("display"), address: text("address"), sub_address: text("subAddress") })?)
+        },
+    },
+    CommandSpec {
+        id: "task.setWbs",
+        label: "WBS",
+        effect: Effect::Edit,
+        schema: || {
+            object(json!({"id": task_id(), "code": {"type": "string", "description": "absent or empty: the outline number (1.2.3)"}}), &["id"])
+        },
+        run: |p, v| Ok(p.set_wbs(id_param(v)?, v.get("code").and_then(Value::as_str).unwrap_or(""))?),
     },
     CommandSpec {
         id: "task.setPriority",
@@ -2170,6 +2218,9 @@ mod tests {
             "calendar.rename" => vec![json!({"calendar": 1, "name": "Office"}), json!({"calendar": 3, "name": "Vans"})],
             "calendar.delete" => vec![json!({"calendar": 3})],
             "calendar.setProject" => vec![json!({"calendar": 2})],
+            "task.setNotes" => vec![json!({"id": 4, "notes": "Ring first\nAsk for Jo"})],
+            "task.setHyperlink" => vec![json!({"id": 4, "address": "https://example.org", "display": "Supplier", "subAddress": "top"})],
+            "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
             "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],
             "resource.setBaseCalendar" => vec![json!({"id": 2, "calendar": 2})],
             "resource.set" => vec![

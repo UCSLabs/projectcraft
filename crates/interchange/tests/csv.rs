@@ -158,7 +158,7 @@ fn bad_cells_are_report_lines_not_failures() {
     let r = &i.report.lines;
     let place = |f: &str| find(r, f).place.clone();
     assert_eq!(place("Duration"), "Row 1 A, Row 2 B");
-    assert_eq!(place("Estimated duration (?)"), "Row 4 D");
+    assert!(p.tasks[3].estimated);
     assert_eq!(place("Predecessors"), "Row 4 D");
     assert!(lines_about(r, "Links (predecessors)").iter().any(|l| l.place == "Row 2 B" && l.why.contains("isn't a task")), "{r:#?}");
     assert!(lines_about(r, "Links (predecessors)").iter().any(|l| l.place == "Row 3 C" && l.why.contains("twice")), "{r:#?}");

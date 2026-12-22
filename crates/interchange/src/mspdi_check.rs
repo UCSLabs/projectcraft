@@ -251,6 +251,12 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         }
     }
     let outline = Outline::of(p);
+    // A code that is the outline number reads back as none: the same code.
+    for ((u, t), number) in b.tasks.iter_mut().zip(&p.tasks).zip(outline.numbers()) {
+        if u.details.wbs.is_empty() && t.details.wbs == number {
+            u.details.wbs = number;
+        }
+    }
     let mut summaries = Vec::new();
     for (row, (u, t)) in b.tasks.iter_mut().zip(&p.tasks).enumerate() {
         if u.milestone.is_none() && t.milestone.is_some() {

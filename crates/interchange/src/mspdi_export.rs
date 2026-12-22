@@ -517,6 +517,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
     }
     let outline = Outline::of(p);
     let costs = p.cost_by_task();
+    let (codes, numbers) = (p.wbs_codes(), outline.numbers());
     w.open("Tasks");
     for (row, t) in p.tasks.iter().enumerate() {
         let dates = schedule.and_then(|s| s.tasks.get(&t.id));
@@ -526,6 +527,10 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         w.field("ID", row.saturating_add(1));
         w.field("Name", text(&t.name));
         w.field("Type", task_type_code(t.task_type));
+        if let (Some(code), Some(number)) = (codes.get(row), numbers.get(row)) {
+            w.field("WBS", text(code));
+            w.field("OutlineNumber", number);
+        }
         w.field("OutlineLevel", outline.level(row));
         w.field("Priority", t.priority);
         if let Some(d) = dates {
@@ -533,7 +538,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("Finish", date_time(d.finish_at));
         }
         w.field("Duration", duration(t.duration));
-        w.field("DurationFormat", format_code(t.duration_unit));
+        w.field("DurationFormat", format_code(t.duration_unit) + if t.estimated { 32 } else { 0 });
         w.flag("EffortDriven", t.effort_driven);
         w.flag("Milestone", t.milestone.unwrap_or(t.duration == 0) && !summary);
         w.flag("Summary", summary);
@@ -561,6 +566,14 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         }
         w.field("LevelingDelay", t.leveling_delay.saturating_mul(10));
         w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
+        let link = &t.details.hyperlink;
+        for (name, value) in
+            [("Notes", &t.details.notes), ("Hyperlink", &link.text), ("HyperlinkAddress", &link.address), ("HyperlinkSubAddress", &link.sub_address)]
+        {
+            if !value.is_empty() {
+                w.field(name, text(value));
+            }
+        }
         for l in &t.preds {
             w.open("PredecessorLink");
             w.field("PredecessorUID", l.pred.0);

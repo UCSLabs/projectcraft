@@ -487,7 +487,6 @@ enum Note {
     NoDuration,
     BadDuration,
     LongDuration,
-    Estimated,
     BadLevel,
     Outline,
     BadPreds,
@@ -513,13 +512,12 @@ enum Note {
 }
 
 impl Note {
-    const ALL: [Note; 28] = [
+    const ALL: [Note; 27] = [
         Note::NoName,
         Note::NameLines,
         Note::NoDuration,
         Note::BadDuration,
         Note::LongDuration,
-        Note::Estimated,
         Note::BadLevel,
         Note::Outline,
         Note::BadPreds,
@@ -560,7 +558,6 @@ impl Note {
                 (Converted, "Duration", "unreadable (a number with m, h, d, w or mo; elapsed durations aren't supported yet); 1 day used")
             }
             Note::LongDuration => (Converted, "Duration", "longer than ProjectCraft holds; cut to 100,000 days"),
-            Note::Estimated => (Dropped, "Estimated duration (?)", "ProjectCraft has no estimate mark; the duration is kept"),
             Note::BadLevel => (Converted, "Outline Level", "unreadable or out of range (1 to 100); level 1 used"),
             Note::Outline => (Converted, "Outline level", "deeper than the row above allows; moved up to fit the outline"),
             Note::BadPreds => {
@@ -706,13 +703,7 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
         let (duration, unit) = match r.get(Field::Duration) {
             None => (options.day(), DurationUnit::Days),
             Some(text) => {
-                let text = match text.strip_suffix('?') {
-                    Some(t) => {
-                        note(Note::Estimated);
-                        t
-                    }
-                    None => text,
-                };
+                let (text, _) = model::split_estimate(text);
                 match model::parse_duration(&decimal_point(text), options) {
                     Ok((m, unit)) if m >= MAX_MINUTES => {
                         note(Note::LongDuration);
@@ -808,6 +799,8 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
             baselines: Vec::new(),
             calendar: None,
             ignore_resource_calendar: false,
+            estimated: r.get(Field::Duration).is_some_and(|t| model::split_estimate(t).1),
+            details: model::Details::default(),
         });
         notes.push(n);
     }

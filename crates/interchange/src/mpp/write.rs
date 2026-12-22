@@ -442,6 +442,13 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
             table.var.push((uid, TASK | 0x0478, guid(CALENDAR, c).to_vec()));
         }
         table.text(uid, TASK | 0x0E, t.text("Name"));
+        table.text(uid, TASK | 0x10, t.text("WBS"));
+        if let Some(notes) = t.text("Notes") {
+            table.var.push((uid, TASK | 0x0F, rtf(notes)));
+        }
+        if let Some(link) = hyperlink(t) {
+            table.var.push((uid, TASK | 0xD7, link));
+        }
         for a in t.all("ExtendedAttribute") {
             // ProjectCraft's own field, a text one.
             table.text(uid, a.num("FieldID").unwrap_or(0), a.text("Value"));
@@ -465,6 +472,43 @@ fn tasks(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
     if !own.is_empty() {
         out.push(("   114/TBkndTask/Props".to_string(), props(&[(0x0440_0001, false, definitions(&own))])));
     }
+}
+
+/// A note as RTF: plain text, characters outside ASCII as UTF-16 units.
+fn rtf(text: &str) -> Vec<u8> {
+    let mut out = String::from("{\\rtf1\\ansi ");
+    for c in text.chars() {
+        match c {
+            '\\' | '{' | '}' => out.extend(['\\', c]),
+            '\n' => out.push_str("\\par "),
+            '\t' => out.push_str("\\tab "),
+            c if c.is_ascii() => out.push(c),
+            c => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\u{}?", i32::from(*unit) - if *unit >= 0x8000 { 0x1_0000 } else { 0 }));
+                }
+            }
+        }
+    }
+    out.push_str("}\0");
+    out.into_bytes()
+}
+
+/// A hyperlink blob, as [`super::xml_out`] reads it: text, address and sub-address.
+fn hyperlink(t: &Node) -> Option<Vec<u8>> {
+    let parts = ["Hyperlink", "HyperlinkAddress", "HyperlinkSubAddress"].map(|n| t.text(n).unwrap_or(""));
+    if parts.iter().all(|p| p.is_empty()) {
+        return None;
+    }
+    let mut out = vec![0; 0x0C];
+    for (index, part) in (0u32..).zip(parts) {
+        let text = utf16(part);
+        for n in [u32::try_from(text.len()).unwrap_or(0), index, 0x0C] {
+            out.extend(n.to_le_bytes());
+        }
+        out.extend(text);
+    }
+    Some(out)
 }
 
 /// Work, cost and what remains of each, on a task record.

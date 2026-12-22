@@ -822,8 +822,17 @@ fn hyperlink(o: &mut Out, b: &[u8]) {
     }
 }
 
+/// A Windows-1252 byte: Latin-1 but for 0x80 to 0x9F, the typographic characters.
+fn windows_1252(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8D}', 'Ž', '\u{8F}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—',
+        '˜', '™', 'š', '›', 'œ', '\u{9D}', 'ž', 'Ÿ',
+    ];
+    b.checked_sub(0x80).and_then(|i| HIGH.get(usize::from(i))).copied().unwrap_or(char::from(b))
+}
+
 /// The text of a note stored as RTF: control words and destinations left out, `\par` a new
-/// line, `\'hh` a Windows-1252 byte read as Latin-1, `\uN` a character.
+/// line, `\'hh` a Windows-1252 byte, `\uN` a character.
 fn rtf_text(b: &[u8]) -> String {
     let src: &[u8] = b.split(|&c| c == 0).next().unwrap_or_default();
     if !src.starts_with(b"{\\rtf") {
@@ -832,6 +841,7 @@ fn rtf_text(b: &[u8]) -> String {
     let mut out = String::new();
     // Depth at which a skipped destination ({\* …}, {\fonttbl …}) started.
     let (mut depth, mut skip_from): (usize, Option<usize>) = (0, None);
+    let mut high: Option<u16> = None;
     let mut i = 0;
     while let Some(&c) = src.get(i) {
         i += 1;
@@ -850,7 +860,7 @@ fn rtf_text(b: &[u8]) -> String {
                         Some(b'\'') => {
                             let hex = src.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
                             if let (Some(h), None) = (hex, skip_from) {
-                                out.push(char::from(h));
+                                out.push(windows_1252(h));
                             }
                             i += 3;
                         }
@@ -878,10 +888,22 @@ fn rtf_text(b: &[u8]) -> String {
                     b"fonttbl" | b"colortbl" | b"stylesheet" | b"info" | b"pict" => skip_from = skip_from.or(Some(depth)),
                     b"par" | b"line" if skip_from.is_none() => out.push('\n'),
                     b"tab" if skip_from.is_none() => out.push('\t'),
+                    b"endash" if skip_from.is_none() => out.push('–'),
+                    b"emdash" if skip_from.is_none() => out.push('—'),
+                    b"lquote" if skip_from.is_none() => out.push('‘'),
+                    b"rquote" if skip_from.is_none() => out.push('’'),
+                    b"ldblquote" if skip_from.is_none() => out.push('“'),
+                    b"rdblquote" if skip_from.is_none() => out.push('”'),
+                    b"bullet" if skip_from.is_none() => out.push('•'),
                     b"u" if skip_from.is_none() => {
                         let n = std::str::from_utf8(&num).ok().and_then(|n| n.parse::<i32>().ok()).unwrap_or(0);
-                        if let Some(ch) = char::from_u32(if n < 0 { (n + 65_536) as u32 } else { n as u32 }) {
-                            out.push(ch);
+                        // A UTF-16 unit, negative past 32,767; two make a character past U+FFFF.
+                        let unit = (n & 0xFFFF) as u16;
+                        let pair = high.take().map(|h| [h, unit]);
+                        match pair.and_then(|p| char::decode_utf16(p).next()).and_then(Result::ok) {
+                            Some(ch) => out.push(ch),
+                            None if (0xD800..0xDC00).contains(&unit) => high = Some(unit),
+                            None => out.extend(char::from_u32(u32::from(unit))),
                         }
                         // The fallback character after \uN.
                         if src.get(i).is_some_and(|&c| c != b'\\' && c != b'{' && c != b'}') {
@@ -892,7 +914,7 @@ fn rtf_text(b: &[u8]) -> String {
                 }
             }
             b'\r' | b'\n' => {}
-            c if skip_from.is_none() => out.push(char::from(c)),
+            c if skip_from.is_none() => out.push(windows_1252(c)),
             _ => {}
         }
     }
@@ -1101,8 +1123,8 @@ mod tests {
 
     #[test]
     fn rtf_notes_read_as_text() {
-        let rtf = br"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\*\generator x;}\f0 NOTE for T003 \'e9t\'e9\par line \u10003?.}";
-        assert_eq!(rtf_text(rtf), "NOTE for T003 \u{e9}t\u{e9}\nline \u{2713}.");
+        let rtf = br"{\rtf1\ansi{\fonttbl{\f0 Arial;}}{\*\generator x;}\f0 NOTE for T003 \'e9t\'e9 \'96\endash\par line \u10003?.}";
+        assert_eq!(rtf_text(rtf), "NOTE for T003 \u{e9}t\u{e9} ––\nline \u{2713}.");
         assert_eq!(rtf_text(b"plain"), "plain");
         assert_eq!(rtf_text(b"{\\rtf\\"), "");
     }

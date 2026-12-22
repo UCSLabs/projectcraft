@@ -9,6 +9,7 @@ mod base_calendar;
 mod baseline;
 mod calendar_rules;
 mod cost;
+mod details;
 mod duration;
 mod level;
 mod outline;
@@ -37,7 +38,8 @@ pub use base_calendar::{BaseCalendar, CalendarId, CalendarOf, MAX_CALENDARS, New
 pub use baseline::{AssignmentBaseline, BASELINE_SLOTS, Baseline, check_baselines};
 pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
 pub use cost::{Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, assignment_cost, div_half_even};
-pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work};
+pub use details::{Details, Hyperlink, MAX_DETAIL, MAX_NOTES, MAX_WBS, clean_notes};
+pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work, split_estimate};
 pub use level::{DEFAULT_PRIORITY, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority, level};
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
 pub use progress::{MAX_ACTUAL_DAYS, Progress};
@@ -280,6 +282,12 @@ pub struct Task {
     /// With a calendar of its own: its resources' calendars don't count (Ignore Resource Calendar).
     #[serde(default, skip_serializing_if = "is_false")]
     pub ignore_resource_calendar: bool,
+    /// Its duration is a guess, shown with a `?` (Microsoft Project's Estimated). It schedules the same.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub estimated: bool,
+    /// Notes, hyperlink and WBS code. A file without them has none.
+    #[serde(default, skip_serializing_if = "Details::is_empty")]
+    pub details: Details,
 }
 
 fn default_priority() -> u32 {
