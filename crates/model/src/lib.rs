@@ -56,7 +56,7 @@ pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, 
 pub use cost::{Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, assignment_cost, div_half_even};
 pub use details::{Details, Hyperlink, MAX_DETAIL, MAX_NOTES, MAX_WBS, clean_notes};
 pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work, parse_working_duration, split_estimate};
-pub use level::{DEFAULT_PRIORITY, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority, level};
+pub use level::{DEFAULT_PRIORITY, LevelBasis, LevelOptions, LevelOrder, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority};
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
 pub use progress::{MAX_ACTUAL_DAYS, Progress};
 pub use projectcraft_time::Date;

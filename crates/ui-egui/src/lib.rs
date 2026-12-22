@@ -33,6 +33,7 @@ mod files;
 mod import_report;
 mod options;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
+mod level_options;
 mod recovery;
 mod resource_info;
 mod resource_sheet;
@@ -348,6 +349,7 @@ pub struct App {
     update: Option<tracking::UpdateForm>,
     status_date: Option<tracking::StatusForm>,
     /// Resource Information, while open.
+    level_form: level_options::LevelForm,
     resource_info: Option<resource_info::ResourceInfo>,
     /// Move Project, while open.
     move_project: Option<tracking::MoveForm>,
@@ -415,6 +417,7 @@ impl App {
             project_dates: None,
             split: None,
             move_project: None,
+            level_form: Default::default(),
             resource_info: None,
             today: None,
         }
@@ -706,6 +709,7 @@ impl App {
         self.split_dialog(&ctx);
         self.move_project_dialog(&ctx);
         self.resource_information(&ctx);
+        self.leveling_options(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
         self.update_title(&ctx);
@@ -731,6 +735,7 @@ impl App {
             || self.project_dates.is_some()
             || self.split.is_some()
             || self.move_project.is_some()
+            || self.level_form.open
             || self.resource_info.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
@@ -969,20 +974,19 @@ impl App {
                 self.level_all();
                 ui.close();
             }
-            let levelled = self.session.project.tasks.iter().any(|t| t.leveling_delay > 0);
+            if ui.button(tl!("Leveling Options…")).clicked() {
+                self.level_form.open = true;
+                self.status.clear();
+                ui.close();
+            }
+            let p = &self.session.project;
+            let levelled = p.tasks.iter().any(|t| t.leveling_delay > 0) || p.assignments.iter().any(|a| a.leveling_delay > 0);
             let clear = egui::Button::new(tl!("Clear Leveling"));
             if ui.add_enabled(levelled, clear).on_hover_text(tl!("Take away every levelling delay")).clicked() {
                 self.run("project.clearLeveling", json!({}));
                 ui.close();
             }
         });
-    }
-
-    /// Level All, with what it did in the status bar.
-    pub fn level_all(&mut self) {
-        if self.run("project.level", json!({})) {
-            self.status = self.session.level_report().map(|r| r.text(&self.session.project)).unwrap_or_default();
-        }
     }
 
     /// View: the timescale presets and zoom.

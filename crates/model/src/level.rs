@@ -1,5 +1,6 @@
 //! Resource levelling: Level All resolves overallocation by delaying tasks, as Microsoft
-//! Project's "Level resource assignments" with its defaults
+//! Project's "Level resource assignments"; [`LevelOptions`] are its Leveling Options, and these their
+//! defaults
 //! (<https://support.microsoft.com/en-US/project/distribute-project-work-evenly-level-resource-assignments>):
 //! overallocations are looked for **day by day**, the **Standard** levelling order decides which
 //! task is delayed, levelling values are **cleared before levelling**, levelling may delay the
@@ -104,8 +105,127 @@ impl LevelReport {
     }
 }
 
-/// A task's place in the Standard levelling order: the smaller is kept first.
-type Key = (bool, bool, i64, Moment, Reverse<u32>, bool, usize);
+/// How much of a resource's time is looked at together: a week with too much work on Monday but
+/// room on Friday is overallocated by the day and not by the week.
+/// lean: not by the minute or hour, as Microsoft Project can: usage is worked out by the day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LevelBasis {
+    #[default]
+    Day,
+    Week,
+    Month,
+}
+
+impl LevelBasis {
+    pub const ALL: [LevelBasis; 3] = [LevelBasis::Day, LevelBasis::Week, LevelBasis::Month];
+    pub const NAMES: [&'static str; 3] = ["Day by Day", "Week by Week", "Month by Month"];
+
+    pub fn name(self) -> &'static str {
+        LevelBasis::NAMES.get(self as usize).copied().unwrap_or("Day by Day")
+    }
+
+    pub fn from_name(text: &str) -> Result<LevelBasis, ModelError> {
+        crate::resource::pick(text.trim(), &LevelBasis::ALL, LevelBasis::name, "levelling basis")
+    }
+
+    /// The first day of the period `d` is in; weeks start on Monday.
+    fn start(self, d: Date) -> Date {
+        let back = match self {
+            LevelBasis::Day => 0,
+            LevelBasis::Week => i64::from(d.weekday()),
+            LevelBasis::Month => i64::from(d.ymd().2) - 1,
+        };
+        d.add_days(-back).unwrap_or(d)
+    }
+}
+
+/// Which of the tasks that clash is delayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LevelOrder {
+    /// The lower row.
+    IdOnly,
+    /// By links, slack, dates, priority and constraint (see the module).
+    #[default]
+    Standard,
+    /// The lower priority, then as Standard.
+    PriorityStandard,
+}
+
+impl LevelOrder {
+    pub const ALL: [LevelOrder; 3] = [LevelOrder::IdOnly, LevelOrder::Standard, LevelOrder::PriorityStandard];
+    pub const NAMES: [&'static str; 3] = ["ID Only", "Standard", "Priority, Standard"];
+
+    pub fn name(self) -> &'static str {
+        LevelOrder::NAMES.get(self as usize).copied().unwrap_or("Standard")
+    }
+
+    pub fn from_name(text: &str) -> Result<LevelOrder, ModelError> {
+        crate::resource::pick(text.trim(), &LevelOrder::ALL, LevelOrder::name, "levelling order")
+    }
+}
+
+/// Leveling Options. The default is what Level All does.
+/// lean: levelling doesn't split work that has started nor move manually scheduled tasks; add when
+/// plans need it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LevelOptions {
+    pub basis: LevelBasis,
+    pub order: LevelOrder,
+    /// Only overallocations from and to these days; none for no limit.
+    pub from: Option<Date>,
+    pub to: Option<Date>,
+    /// Delays no task by more than its slack, so the project's finish stays.
+    pub within_slack: bool,
+    /// Only these resources (Level Resource); empty for all.
+    pub resources: Vec<ResourceId>,
+    /// Levels resources with the Proposed booking type too.
+    pub proposed: bool,
+    /// Adds to the levelling delays there are, instead of clearing them first.
+    pub keep_delays: bool,
+}
+
+/// A task's place in the levelling order: the smaller is kept first. The Standard order's from the
+/// fourth on, with what the other orders put before it; its row last.
+type Key = (bool, Reverse<u32>, usize, bool, i64, Moment, Reverse<u32>, bool, usize);
+
+/// A resource's room, and the periods it is over it.
+struct Room {
+    resource: crate::Resource,
+    cal: Calendar,
+}
+
+impl Room {
+    fn on(&self, day: Date) -> i128 {
+        i128::from(self.resource.units_on(day)).saturating_mul(i128::from(self.cal.minutes_on(day)))
+    }
+
+    /// The room of the period of `basis` that starts on `start`.
+    fn of(&self, basis: LevelBasis, start: Date) -> i128 {
+        if basis == LevelBasis::Day {
+            return self.on(start);
+        }
+        // A month at most.
+        let days = (0..31).filter_map(|n| start.add_days(n)).take_while(|d| basis.start(*d) == start);
+        days.fold(0i128, |sum, d| sum.saturating_add(self.on(d)))
+    }
+
+    /// The first days of the periods with more regular work than room.
+    fn over(&self, basis: LevelBasis, u: &crate::ResourceUsage) -> BTreeSet<Date> {
+        if basis == LevelBasis::Day {
+            return u.over.clone();
+        }
+        let mut work: BTreeMap<Date, i64> = BTreeMap::new();
+        for (d, w) in &u.days {
+            let e = work.entry(basis.start(*d)).or_insert(0);
+            *e = e.saturating_add(*w);
+        }
+        for ((d, _), w) in &u.overtime {
+            let e = work.entry(basis.start(*d)).or_insert(0);
+            *e = e.saturating_sub(*w);
+        }
+        work.into_iter().filter(|(d, w)| i128::from(*w) * i128::from(FULL_TIME) > self.of(basis, *d)).map(|(d, _)| d).collect()
+    }
+}
 
 /// What levelling knows of a task through the rounds.
 #[derive(Default, Clone, Copy)]
@@ -129,20 +249,45 @@ impl Project {
 
     /// Level All ([`level`]).
     pub fn level(&mut self) -> Result<LevelReport, ModelError> {
-        level(self)
+        level(self, &LevelOptions::default())
+    }
+
+    /// Level All, or a resource, with Leveling Options.
+    pub fn level_with(&mut self, options: &LevelOptions) -> Result<LevelReport, ModelError> {
+        options.resources.iter().try_for_each(|r| self.resource(*r).map(|_| ()))?;
+        if options.from.zip(options.to).is_some_and(|(f, t)| t < f) {
+            return Err(ModelError::Invalid("the levelling range ends before it begins".into()));
+        }
+        level(self, options)
     }
 }
 
-/// Level All: clears every levelling delay, then delays tasks until no work resource is
+/// Level All: clears every levelling delay (unless told to keep them), then delays tasks until no work resource is
 /// overallocated on a day levelling can do something about (see the module). An error only when
 /// the plan can't be scheduled or its usage worked out; the caller keeps the project as it was.
-pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
-    p.clear_leveling();
+fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelError> {
+    if !options.keep_delays {
+        p.clear_leveling();
+    }
+    let basis = options.basis;
+    let had: BTreeMap<TaskId, i64> = p.tasks.iter().filter(|t| t.leveling_delay > 0).map(|t| (t.id, t.leveling_delay)).collect();
     let size = u64::try_from(p.tasks.len().saturating_add(p.assignments.len())).unwrap_or(u64::MAX).max(1);
     let rounds = usize::try_from(LEVEL_BUDGET / size).unwrap_or(MAX_LEVEL_ROUNDS).clamp(1, MAX_LEVEL_ROUNDS);
-    // Each work resource, with its calendar, for its room each day: levelling changes neither.
-    let room: BTreeMap<ResourceId, (crate::Resource, Calendar)> =
-        p.resources.iter().filter(|r| r.kind == ResourceType::Work).map(|r| (r.id, (r.clone(), p.calendar_of(r).into_owned()))).collect();
+    // Each work resource to level, with its calendar, for its room each day: levelling changes neither.
+    let chosen = |r: &crate::Resource| {
+        r.kind == ResourceType::Work
+            && (options.proposed || !r.details.proposed)
+            && (options.resources.is_empty() || options.resources.contains(&r.id))
+    };
+    let room: BTreeMap<ResourceId, Room> =
+        p.resources.iter().filter(|r| chosen(r)).map(|r| (r.id, Room { resource: r.clone(), cal: p.calendar_of(r).into_owned() })).collect();
+    // The periods each is over in, in the range, by resource.
+    let first = options.from.map(|d| basis.start(d));
+    let over_in = |u: &crate::Usage| -> Vec<(ResourceId, BTreeSet<Date>)> {
+        let within = |d: &Date| first.is_none_or(|f| f <= *d) && options.to.is_none_or(|t| *d <= t);
+        let of = |r: &crate::ResourceUsage| Some((r.id, room.get(&r.id)?.over(basis, r).into_iter().filter(within).collect()));
+        u.resources.iter().filter_map(of).collect()
+    };
     let has_succs: BTreeSet<TaskId> = p.tasks.iter().flat_map(|t| t.preds.iter().map(|l| l.pred)).collect();
     let row: BTreeMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let outline = crate::Outline::of(p);
@@ -163,6 +308,7 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
         let s = schedule_dates(p)?;
         settle(p, &row, &s, &mut pending, &mut track)?;
         let u = usage(p, &s)?;
+        let periods = over_in(&u);
         let movable = |id: TaskId, track: &BTreeMap<TaskId, Track>| {
             row.get(&id).and_then(|&i| p.tasks.get(i)).is_some_and(|t| {
                 t.priority < MAX_PRIORITY
@@ -178,21 +324,23 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
         // The earliest day with something to delay, and what.
         let mut delay: BTreeMap<TaskId, Date> = BTreeMap::new();
         while delay.is_empty() {
-            let first = u.resources.iter().filter_map(|r| r.over.iter().find(|d| !skip.contains(&(**d, r.id))).copied()).min();
+            let first = periods.iter().filter_map(|(r, over)| over.iter().find(|d| !skip.contains(&(**d, *r))).copied()).min();
             let Some(day) = first else {
                 done = true;
                 break;
             };
-            let over: Vec<&crate::ResourceUsage> = u.resources.iter().filter(|r| r.over.contains(&day) && !skip.contains(&(day, r.id))).collect();
+            let clash: BTreeSet<ResourceId> =
+                periods.iter().filter(|(r, over)| over.contains(&day) && !skip.contains(&(day, *r))).map(|(r, _)| *r).collect();
+            let over: Vec<&crate::ResourceUsage> = u.resources.iter().filter(|r| clash.contains(&r.id)).collect();
             for r in over {
-                let Some((resource, cal)) = room.get(&r.id) else { continue };
-                let room = i128::from(resource.units_on(day)) * i128::from(cal.minutes_on(day));
-                // Its tasks that day, with their work, in the Standard order.
+                let Some(room) = room.get(&r.id).map(|x| x.of(basis, day)) else { continue };
+                // Its tasks in that day (or week, or month), with their work, in the levelling order.
                 let mut work: BTreeMap<TaskId, i64> = BTreeMap::new();
                 for (task, days) in &r.assignments {
-                    if let Some(w) = days.get(&day).filter(|w| **w > 0) {
+                    let inside = days.range(day..).take_while(|(d, _)| basis.start(**d) == day);
+                    for (d, w) in inside.filter(|(_, w)| **w > 0) {
                         let e = work.entry(*task).or_insert(0);
-                        *e = e.saturating_add(w.saturating_sub(r.overtime.get(&(day, *task)).copied().unwrap_or(0)));
+                        *e = e.saturating_add(w.saturating_sub(r.overtime.get(&(*d, *task)).copied().unwrap_or(0)));
                     }
                 }
                 let mut order: Vec<(Key, TaskId, i64)> = Vec::with_capacity(work.len());
@@ -200,6 +348,8 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
                     let (Some(t), Some(d)) = (row.get(&id).and_then(|&i| p.tasks.get(i)), unlevelled.tasks.get(&id)) else { continue };
                     let key = (
                         movable(id, &track),
+                        Reverse(if options.order == LevelOrder::PriorityStandard { t.priority } else { 0 }),
+                        if options.order == LevelOrder::IdOnly { row.get(&id).copied().unwrap_or(usize::MAX) } else { 0 },
                         !has_succs.contains(&id),
                         d.slack,
                         d.start_at,
@@ -210,7 +360,7 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
                     order.push((key, id, w));
                 }
                 order.sort_unstable();
-                let rows: BTreeSet<usize> = order.iter().map(|(key, _, _)| key.6).collect();
+                let rows: BTreeSet<usize> = order.iter().map(|(key, _, _)| key.8).collect();
                 let (mut kept, mut any) = (0i128, false);
                 let mut moved = false;
                 for (key, id, w) in order {
@@ -222,7 +372,7 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
                     let fits = (kept + i128::from(w)) * i128::from(FULL_TIME) <= room;
                     // Delaying a task that the others that day follow would take them along: the
                     // overallocation would follow it for ever.
-                    if fits || !any || !key.0 || moves.reaches(key.6, &rows) {
+                    if fits || !any || !key.0 || moves.reaches(key.8, &rows) {
                         kept += i128::from(w);
                         any = true;
                     } else {
@@ -240,8 +390,9 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
         }
         for (id, day) in delay {
             let Some(d) = s.tasks.get(&id) else { continue };
-            let k = track.entry(id).or_default();
-            match to_next_day(&p.calendar, d.start_at, day) {
+            let k = track.entry(id).or_insert_with(|| Track { good: had.get(&id).copied().unwrap_or(0), ..Track::default() });
+            // By the week or month, a day at a time until it fits.
+            match to_next_day(&p.calendar, d.start_at, day.max(d.start)).filter(|more| !options.within_slack || *more <= d.slack) {
                 Some(more) => {
                     let t = task_mut(p, &row, id)?;
                     t.leveling_delay = t.leveling_delay.saturating_add(more).min(MAX_MINUTES);
@@ -265,8 +416,8 @@ pub fn level(p: &mut Project) -> Result<LevelReport, ModelError> {
     }
     let s = schedule_dates(p)?;
     let u = usage(p, &s)?;
-    report.still_over = u.resources.iter().filter_map(|r| r.over.first().map(|d| (r.id, *d))).collect();
-    report.delayed = p.tasks.iter().filter(|t| t.leveling_delay > 0).map(|t| t.id).collect();
+    report.still_over = over_in(&u).iter().filter_map(|(r, over)| over.first().map(|d| (*r, *d))).collect();
+    report.delayed = p.tasks.iter().filter(|t| t.leveling_delay > had.get(&t.id).copied().unwrap_or(0)).map(|t| t.id).collect();
     Ok(report)
 }
 
@@ -449,7 +600,7 @@ mod tests {
         let b = task(&mut p, "B", 2, &[(ann, 100)]);
         let before = p.clone();
         assert!(over(&p));
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![b]);
         assert!(r.still_over.is_empty() && !r.stopped);
         assert_eq!(dates(&p, a), ("2026-01-05".into(), "2026-01-06".into()));
@@ -460,7 +611,7 @@ mod tests {
         assert_eq!(schedule(&p).unwrap().tasks[&b].driver, crate::Driver::LevelingDelay);
         // Levelling again gives the same: it clears first.
         let again = p.clone();
-        assert_eq!(level(&mut p).unwrap(), r);
+        assert_eq!(p.level().unwrap(), r);
         assert_eq!(p, again);
         p.clear_leveling();
         assert_eq!(p, before);
@@ -472,7 +623,7 @@ mod tests {
         // A has two days of slack; B is the critical path.
         let a = task(&mut p, "A", 1, &[(ann, 100)]);
         let b = task(&mut p, "B", 3, &[(ann, 100)]);
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![a]);
         assert_eq!(dates(&p, b), ("2026-01-05".into(), "2026-01-07".into()));
         assert_eq!(dates(&p, a), ("2026-01-08".into(), "2026-01-08".into()));
@@ -484,14 +635,14 @@ mod tests {
         let a = task(&mut p, "A", 2, &[(ann, 100)]);
         let b = task(&mut p, "B", 2, &[(ann, 100)]);
         p.task_mut(a).unwrap().priority = 400;
-        assert_eq!(level(&mut p).unwrap().delayed, vec![a]);
+        assert_eq!(p.level().unwrap().delayed, vec![a]);
         assert_eq!(dates(&p, a), ("2026-01-07".into(), "2026-01-08".into()));
         // 1000 on the lower priority: it is never delayed, so the other one is.
         p.task_mut(a).unwrap().priority = MAX_PRIORITY;
-        assert_eq!(level(&mut p).unwrap().delayed, vec![b]);
+        assert_eq!(p.level().unwrap().delayed, vec![b]);
         // Both at 1000: nothing moves, and the report says Ann is still overallocated.
         p.task_mut(b).unwrap().priority = MAX_PRIORITY;
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert!(r.delayed.is_empty());
         assert_eq!(r.still_over, vec![(ann, d("2026-01-05"))]);
         assert_eq!(r.text(&p), "Levelling delayed no task. Still overallocated: Ann (from 2026-01-05).");
@@ -505,11 +656,11 @@ mod tests {
         let b = task(&mut p, "B", 2, &[(ann, 100)]);
         let c = task(&mut p, "C", 1, &[(bob, 100)]);
         link(&mut p, c, a);
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![b]);
         // When A is the one delayed (B can't move), C goes with it.
         p.task_mut(b).unwrap().priority = MAX_PRIORITY;
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![a]);
         assert_eq!(dates(&p, a), ("2026-01-07".into(), "2026-01-08".into()));
         assert_eq!(dates(&p, c), ("2026-01-09".into(), "2026-01-09".into()));
@@ -521,13 +672,13 @@ mod tests {
         let a = task(&mut p, "A", 2, &[(ann, 50)]);
         task(&mut p, "B", 2, &[(ann, 50)]);
         let before = p.clone();
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r, LevelReport { rounds: 1, ..LevelReport::default() });
         assert_eq!(r.text(&p), "Nothing to level: no resource is overallocated.");
         assert_eq!(p, before);
         // At 50% Max Units, two half-time tasks are one too many.
         p.resource_mut(ann).unwrap().max_units = FULL_TIME / 2;
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r.delayed.len(), 1);
         assert!(!over(&p));
         assert_eq!(dates(&p, a), ("2026-01-05".into(), "2026-01-06".into()));
@@ -537,15 +688,96 @@ mod tests {
     fn one_assignment_over_max_units_can_not_be_levelled_and_says_so() {
         let (mut p, ann) = plan();
         let a = task(&mut p, "A", 3, &[(ann, 200)]);
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert!(r.delayed.is_empty() && !r.stopped);
         assert_eq!(r.still_over, vec![(ann, d("2026-01-05"))]);
         assert_eq!(dates(&p, a).0, "2026-01-05");
         // With a second task, that one waits until the first is done.
         let b = task(&mut p, "B", 1, &[(ann, 100)]);
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![b]);
         assert_eq!(dates(&p, b).0, "2026-01-08");
+    }
+
+    fn with(p: &mut Project, f: impl FnOnce(&mut LevelOptions)) -> LevelReport {
+        let mut o = LevelOptions::default();
+        f(&mut o);
+        p.level_with(&o).unwrap()
+    }
+
+    /// Monday has two days' work and Tuesday to Friday two more: too much by the day, not the week.
+    #[test]
+    fn a_week_looked_at_as_a_whole_can_have_room() {
+        let (mut p, ann) = plan();
+        let a = task(&mut p, "A", 1, &[(ann, 100)]);
+        let b = task(&mut p, "B", 1, &[(ann, 100)]);
+        assert!(with(&mut p, |o| o.basis = LevelBasis::Week).delayed.is_empty());
+        assert!(with(&mut p, |o| o.basis = LevelBasis::Month).delayed.is_empty());
+        assert_eq!(p.level().unwrap().delayed, [b]);
+        // Six days' work in a week of five: the second waits until the first week has room.
+        p.set_duration(a, 4 * D, DurationUnit::Days).unwrap();
+        p.set_duration(b, 2 * D, DurationUnit::Days).unwrap();
+        let r = with(&mut p, |o| o.basis = LevelBasis::Week);
+        assert_eq!((r.delayed.as_slice(), r.still_over.len()), ([b].as_slice(), 0));
+        assert_eq!(dates(&p, b).0, "2026-01-09");
+    }
+
+    #[test]
+    fn a_range_and_a_resource_leave_the_rest_alone() {
+        let (mut p, ann) = plan();
+        let bob = p.add_resource(Some("Bob"), ResourceType::Work, None).unwrap();
+        for who in [ann, bob] {
+            task(&mut p, "First", 1, &[(who, 100)]);
+            task(&mut p, "Second", 1, &[(who, 100)]);
+        }
+        assert_eq!(with(&mut p, |o| o.resources = vec![bob]).delayed, [TaskId(4)]);
+        assert!(with(&mut p, |o| o.from = Some(d("2026-01-06"))).delayed.is_empty());
+        assert!(with(&mut p, |o| o.to = Some(d("2026-01-04"))).delayed.is_empty());
+        assert_eq!(with(&mut p, |o| (o.from, o.to) = (Some(d("2026-01-05")), Some(d("2026-01-05")))).delayed.len(), 2);
+        // A proposed resource only when asked.
+        p.resource_mut(ann).unwrap().details.proposed = true;
+        assert_eq!(p.level().unwrap().delayed, [TaskId(4)]);
+        assert_eq!(with(&mut p, |o| o.proposed = true).delayed.len(), 2);
+        // Kept delays stay, and aren't counted as this time's.
+        assert!(with(&mut p, |o| o.keep_delays = true).delayed.is_empty());
+        assert_eq!(p.tasks.iter().filter(|t| t.leveling_delay > 0).count(), 2);
+        for bad in [
+            LevelOptions { resources: vec![ResourceId(9)], ..Default::default() },
+            LevelOptions { from: Some(d("2026-01-06")), to: Some(d("2026-01-05")), ..Default::default() },
+        ] {
+            assert!(p.level_with(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn within_slack_the_project_finish_stays() {
+        let (mut p, ann) = plan();
+        task(&mut p, "Long", 2, &[(ann, 100)]);
+        let short = task(&mut p, "Short", 1, &[(ann, 100)]);
+        // Both are over on Monday and Tuesday; the second could only follow on Wednesday.
+        let r = with(&mut p, |o| o.within_slack = true);
+        assert_eq!((dates(&p, short).0.as_str(), r.still_over.len()), ("2026-01-06", 1));
+        assert_eq!(schedule(&p).unwrap().finish, d("2026-01-06"));
+        assert_eq!(p.level().unwrap().still_over, []);
+        assert_eq!(schedule(&p).unwrap().finish, d("2026-01-07"));
+    }
+
+    /// The first row has the lower priority and no slack; which goes first depends on the order.
+    #[test]
+    fn the_levelling_order_decides_who_waits() {
+        let (mut p, ann) = plan();
+        let low = task(&mut p, "Low", 2, &[(ann, 100)]);
+        let high = task(&mut p, "High", 1, &[(ann, 100)]);
+        p.task_mut(low).unwrap().priority = 100;
+        assert_eq!(with(&mut p, |o| o.order = LevelOrder::Standard).delayed, [high]);
+        assert_eq!(with(&mut p, |o| o.order = LevelOrder::IdOnly).delayed, [high]);
+        assert_eq!(with(&mut p, |o| o.order = LevelOrder::PriorityStandard).delayed, [low]);
+        for o in LevelOrder::ALL {
+            assert_eq!(LevelOrder::from_name(o.name()).unwrap(), o);
+        }
+        for b in LevelBasis::ALL {
+            assert_eq!(LevelBasis::from_name(b.name()).unwrap(), b);
+        }
     }
 
     #[test]
@@ -555,7 +787,7 @@ mod tests {
         let b = task(&mut p, "B", 2, &[(ann, 100)]);
         p.task_mut(a).unwrap().constraint = Constraint::MustStartOn(d("2026-01-05"));
         p.task_mut(b).unwrap().priority = 900;
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![b], "the Must Start On task stays, whatever the priorities");
         assert_eq!(dates(&p, a).0, "2026-01-05");
     }
@@ -567,7 +799,7 @@ mod tests {
         let b = task(&mut p, "B", 2, &[(ann, 100)]);
         p.task_mut(a).unwrap().priority = MAX_PRIORITY;
         p.task_mut(b).unwrap().constraint = Constraint::StartNoLaterThan(d("2026-01-05"));
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert!(r.delayed.is_empty(), "a delay that can't move the task is taken back");
         assert_eq!(r.still_over, vec![(ann, d("2026-01-05"))]);
         assert!(!r.stopped);
@@ -581,7 +813,7 @@ mod tests {
         let a = task(&mut p, "A", 2, &[(ann, 100)]);
         let b = task(&mut p, "B", 1, &[(ann, 100)]);
         p.task_mut(a).unwrap().priority = 900;
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![b]);
         assert!(!over(&p));
         assert_eq!(dates(&p, a), ("2026-01-05".into(), "2026-01-07".into()));
@@ -597,7 +829,7 @@ mod tests {
         let c = task(&mut p, "C", 1, &[(ann, 100)]);
         link(&mut p, b, a);
         link(&mut p, c, a);
-        let r = level(&mut p).unwrap();
+        let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![c]);
         let s = schedule(&p).unwrap();
         // Day by day: B works Monday and two hours of Tuesday, so C waits for Wednesday.
@@ -648,9 +880,9 @@ mod tests {
             if schedule(&p).is_err() {
                 return Ok(());
             }
-            let r = level(&mut p).unwrap();
+            let r = p.level().unwrap();
             let once = p.clone();
-            proptest::prop_assert_eq!(&level(&mut p).unwrap(), &r);
+            proptest::prop_assert_eq!(&p.level().unwrap(), &r);
             proptest::prop_assert_eq!(&p, &once);
             proptest::prop_assert!(r.rounds <= MAX_LEVEL_ROUNDS);
             // Every overallocation it leaves is reported.

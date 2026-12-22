@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-22 · **Change:** minor (dated cost rates)
+> **Status:** current · **Written:** 2026-12-22 · **Change:** minor (assignment details, levelling options)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -52,10 +52,21 @@ A project scheduled from its finish date is still walked from its start. `Projec
 `Schedule::project` is the whole project as one task, the sheet's row 0 (Project Summary Task).
 
 ## Resource usage
-`model::usage` works out, from a project and its schedule, each work resource's work day by day and the days it is overallocated (work over Max Units × the day's working time on its calendar). Each assignment's work is spread over the working minutes it spans on its resource's calendar (the span the scheduler recorded, or the task's start for the assignment's duration), rounded so the days add up to its work; the walk is bounded in total days. `Session::usage` works it out once per change, on first use; the Resource Sheet, the task sheet's indicator and the Resource Usage view read it. Materials and cost resources are not in it.
+`model::usage` works out, from a project and its schedule, each work resource's work day by day and the days it is overallocated (regular work over the units it has that day × the day's working time on its calendar; overtime doesn't count). Each assignment's work is spread over the working minutes it spans on its resource's calendar (the span the scheduler recorded, or the task's start for the assignment's duration), rounded so the days add up to its work; the walk is bounded in total days. `Session::usage` works it out once per change, on first use; the Resource Sheet, the task sheet's indicator and the Resource Usage view read it. Materials and cost resources are not in it.
+
+## Assignments
+An assignment's work, units and duration hold each other through its task's type (`model::task_type`). Three more things shape it, all kept on the assignment:
+- **Contour** (`model::contour`): how its work is spread over its duration. The shape's average is part of the sum, so a contoured assignment takes longer for the same work and units.
+- **Delays** (`model::assignment_delay`): working time before it starts, its own and levelling's. The task lasts as long as its last assignment.
+- **Overtime**: the part of its work done outside the working time. Only the rest, the regular work, makes its duration.
+
+A resource's units can change over time (`model::availability`): Max Units is the figure at the project's start, and usage and levelling use each day's own.
+
+## Levelling
+`model::level` delays tasks until no resource has more regular work than room, a round at a time, each round a reschedule; the rounds are capped by the plan's size. `LevelOptions` says how much time to look at together, which task gives way, and what to leave alone. Its default is what Level All does.
 
 ## Costs
-An assignment's cost is its work at its rate, rounded once, plus the cost per use. Each resource has five rate tables, and a table's rates can change on a date. When they do, the cost depends on when the work happens: the scheduler's tracking pass spreads the work over its days, as the usage does, and prices each day at the rate in force. So costs are read from the schedule (`Schedule::assignment_amounts`); `Project::assignment_cost` without one uses each table's first rates.
+An assignment's cost is its regular work at its standard rate and its overtime at its overtime rate, rounded once, plus the cost per use. Each resource has five rate tables, and a table's rates can change on a date. When they do, the cost depends on when the work happens: the scheduler's tracking pass spreads the work over its days, as the usage does, and prices each day at the rate in force. So costs are read from the schedule (`Schedule::assignment_amounts`); `Project::assignment_cost` without one uses each table's first rates.
 
 ## Security
 What the program protects, from whom, and which code does it: [threat-model.md](threat-model.md).
@@ -81,3 +92,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-22 | minor | Several base calendars, task calendars, exceptions and work weeks as rules |
 | 2026-12-22 | minor | Manual, inactive, elapsed and split tasks, scheduling from the finish, the project summary task |
 | 2026-12-22 | minor | Cost rate tables: costs from the schedule when a rate changes on a date |
+| 2026-12-22 | minor | Availability, contours, assignment delays, overtime and levelling options |

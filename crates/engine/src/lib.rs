@@ -159,7 +159,7 @@ impl Session {
             "project.level" => {
                 let mut report = None;
                 self.apply(id, |p| {
-                    report = Some(p.level()?);
+                    report = Some(p.level_with(&level_options(params)?)?);
                     Ok(())
                 })?;
                 self.level_report = report;
@@ -620,6 +620,24 @@ fn resource_ids_param(v: &Value) -> Result<Vec<ResourceId>, CmdError> {
         .collect()
 }
 
+/// Leveling Options, those not given as Level All has them.
+fn level_options(v: &Value) -> Result<model::LevelOptions, CmdError> {
+    let day = |k: &str| if v.get(k).is_some() { date_param(v, k).map(Some) } else { Ok(None) };
+    let on = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let name = |k: &str| v.get(k).map(|_| str_param(v, k)).transpose();
+    let ids = v.get("resources").and_then(Value::as_array).into_iter().flatten();
+    Ok(model::LevelOptions {
+        basis: name("basis")?.map(model::LevelBasis::from_name).transpose()?.unwrap_or_default(),
+        order: name("order")?.map(model::LevelOrder::from_name).transpose()?.unwrap_or_default(),
+        from: day("start")?,
+        to: day("finish")?,
+        within_slack: on("withinSlack"),
+        resources: ids.filter_map(Value::as_u64).map(|n| model::ResourceId(u32::try_from(n).unwrap_or(u32::MAX))).collect(),
+        proposed: on("proposed"),
+        keep_delays: on("keepDelays"),
+    })
+}
+
 /// A percentage as units: the number exactly as written (`37.5`), never through a float.
 fn percent_param(v: &Value, k: &str) -> Result<u32, CmdError> {
     let n = v.get(k).and_then(Value::as_number).ok_or_else(|| CmdError::Params(format!("`{k}` must be a number")))?;
@@ -912,9 +930,23 @@ const COMMANDS: &[CommandSpec] = &[
         id: "project.level",
         label: "Level All",
         effect: Effect::Edit,
-        schema: no_params,
-        run: |p, _| {
-            p.level()?;
+        schema: || {
+            object(
+                json!({
+                    "basis": {"type": "string", "enum": model::LevelBasis::NAMES, "description": "how much of a resource's time is looked at together; Day by Day unless given"},
+                    "order": {"type": "string", "enum": model::LevelOrder::NAMES, "description": "which of the tasks that clash is delayed; Standard unless given"},
+                    "start": {"type": "string", "format": "date", "description": "YYYY-MM-DD: only overallocations from this day"},
+                    "finish": {"type": "string", "format": "date", "description": "YYYY-MM-DD: only overallocations up to this day"},
+                    "withinSlack": {"type": "boolean", "description": "delay no task past its slack, so the project's finish stays"},
+                    "resources": {"type": "array", "items": resource_id(" to level; all of them unless given"), "maxItems": 1000},
+                    "proposed": {"type": "boolean", "description": "level resources with the Proposed booking type too"},
+                    "keepDelays": {"type": "boolean", "description": "add to the levelling delays there are instead of clearing them first"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            p.level_with(&level_options(v)?)?;
             Ok(())
         },
     },
@@ -2576,6 +2608,7 @@ mod tests {
                 json!({"id": 1, "type": "Cost"}),
             ],
             "assignment.add" => vec![json!({"task": 4, "resource": 4, "units": "5 boxes"}), json!({"tasks": [4, 5], "resource": 1, "units": "50%"})],
+            "project.level" => vec![json!({}), json!({"order": "Priority, Standard", "start": "2026-11-02", "resources": [1]})],
             "resource.setAvailability" => vec![
                 json!({"id": 2, "periods": [{"to": "2026-11-06", "units": 50}, {"from": "2026-11-09", "units": 37.5}]}),
                 json!({"id": 2, "periods": [{"units": 50}]}),

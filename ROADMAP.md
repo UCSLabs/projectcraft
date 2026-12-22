@@ -114,14 +114,14 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Split tasks: the work stops and resumes, bars in pieces, no work in the gaps; Microsoft Project XML keeps them both ways, an `.mpp` file doesn't yet
 - [x] Project summary task (View ▸ Project Summary Task: the whole project as row 0), Move Project, Mark on Track, and an option for new tasks to have estimated durations
 
-## M9 — Resources and costs (in progress)
+## M9 — Resources and costs (done)
 - [x] Resource Information: email, code, booking type, generic, budget and inactive marks, notes and a hyperlink
 - [x] Cost rate tables A to E with effective dates: work costs the rate in force on its day, and each assignment picks a table
 - [x] Availability over time: periods with their own units, which overallocation and levelling follow
 - [x] Work contours: the seven named shapes
 - [x] Assignment delays, levelling delays and notes
 - [x] Overtime work: part of the work, outside the working time, at the overtime rate
-- [ ] Levelling options
+- [x] Levelling options: by the day, week or month, the order, a range of dates, only within slack, one resource, proposed resources, and keeping the delays there are
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -226,6 +226,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | M9: work contours (`assignment.setContour`, Assign Resources): the seven shapes Microsoft Project names, each a tenth of the time at a share of the peak units; the work stays and the task takes longer, or a Fixed Duration task's units rise; day by day in overallocation, levelling and dated rates; kept in Microsoft Project XML and read from `.mpp` files; work edited by hand comes in flat with a report line |
 | 2026-12-22 | M9: assignment delay, levelling delay and notes (`assignment.set`, Assign Resources' Details): a resource can start after its task does, and the task lasts until its last assignment is done; Clear Leveling takes back only what levelling added; kept in Microsoft Project XML, spread evenly over the same dates in `.mpp` files |
 | 2026-12-22 | M9: overtime work (`assignment.set`, Assign Resources' Details): the part of an assignment's work done outside the working time; the task gets shorter (a Fixed Duration task's units come down), it costs the overtime rate and doesn't overallocate; kept in Microsoft Project XML, written as regular work in `.mpp` files with a report line |
+| 2026-12-22 | M9: Leveling Options (`project.level`, Resource ▸ Leveling Options): overallocations by the day, week or month; ID Only, Standard or Priority, Standard order; a range of dates; only within slack; one resource; proposed resources, now left out unless asked for; and adding to the delays there are |
 
 ## Revision history
 | Date | Change | Summary |
@@ -307,3 +308,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | minor | M9: work contours |
 | 2026-12-22 | minor | M9: assignment delays and notes |
 | 2026-12-22 | minor | M9: overtime work |
+| 2026-12-22 | minor | M9: levelling options |

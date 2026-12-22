@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-22 · **Change:** minor (resource details) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-22 · **Change:** minor (assignment details) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -45,6 +45,11 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   duration; an import keeps a bounded number of timephased periods for each assignment. Working
   out a start from the finish date tries a bounded number of schedules, and has a speed gate at the
   most tasks a plan holds.
+- **No assignment surprises.** A resource holds at most `MAX_AVAILABILITY` periods and
+  `MAX_TABLE_RATES` rates a table, in date order; an assignment's delays stay within
+  `MAX_MINUTES`, its overtime below its work, and its notes within `MAX_NOTES`. A file that breaks
+  one of these is refused on load, and an import brings it within them and says so. Levelling has a
+  cap on its rounds whatever its options, and a speed gate at the most assignments a plan holds.
 - **No calendar bombs.** A calendar holds at most `MAX_RULES` exceptions and as many work weeks,
   working out their days is bounded (`MAX_RULE_STEPS`), a file whose rules cover more than
   `MAX_RULE_DAYS` days in all is refused before any is worked out, and an edit past that is refused
@@ -240,3 +245,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-22 | minor | Calendar exceptions and work weeks as rules: counts, days and combinations capped |
 | 2026-12-22 | minor | Split tasks and timephased periods capped; the search for a start from the finish date bounded |
 | 2026-12-22 | minor | Resources can hold an email address and notes (personal data), kept from imported files |
+| 2026-12-22 | minor | Availability, rates, delays, overtime and assignment notes capped; levelling options bounded |

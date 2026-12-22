@@ -844,10 +844,17 @@ fn levelling_a_staffed_plan_stays_bounded() {
     if !cfg!(debug_assertions) {
         assert!(t < LEVEL_GATE, "Level All took {t:.2?}, over the {LEVEL_GATE:?} gate");
     }
-    for (what, p) in [("5,000 tasks with 20,000 assignments", crowded()), ("the assignment cap", staffed_to_the_cap())] {
+    // By the week or month a task moves a day at a time, so it takes more rounds.
+    for (what, p, options) in [
+        ("5,000 tasks with 20,000 assignments", crowded(), json!({})),
+        ("the same by the week", crowded(), json!({"basis": "Week by Week"})),
+        ("the same by the month, within slack", crowded(), json!({"basis": "Month by Month", "withinSlack": true})),
+        ("the assignment cap", staffed_to_the_cap(), json!({})),
+        ("the assignment cap by the month", staffed_to_the_cap(), json!({"basis": "Month by Month"})),
+    ] {
         let mut s = Session::new(p);
         let t0 = Instant::now();
-        s.run("project.level", &json!({})).unwrap();
+        s.run("project.level", &options).unwrap();
         let t = t0.elapsed();
         let r = s.level_report().unwrap();
         println!(
