@@ -67,6 +67,19 @@ impl App {
         }
     }
 
+    /// The plan whose tasks follow this one's is picked: they get rows here.
+    pub(crate) fn show_followers(&mut self, path: &Path) {
+        let Some(name) = self.path.as_deref().map(crate::import_report::file_name) else { return };
+        if self.is_open_plan(path) {
+            return;
+        }
+        if self.run("project.showFollowers", json!({"path": path.display().to_string(), "name": name})) {
+            self.check_links_with(path);
+        } else {
+            self.status = i18n::fmt(tl!("Couldn't show what follows: {error}"), &[("error", &self.status)]);
+        }
+    }
+
     pub(crate) fn external_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.external.take() else { return };
         let t = Tokens::get(ctx);
@@ -177,6 +190,12 @@ impl App {
         ui.horizontal(|ui| {
             if ui.button(tl!("Check a Plan…")).clicked() {
                 self.file_request = Some(FileRequest::CheckLinks);
+            }
+            let tip =
+                tl!("Give the tasks of another plan that follow this one's a row here. This plan must have been saved, and linked to from there");
+            let saved = self.path.is_some();
+            if ui.add_enabled(saved, egui::Button::new(tl!("Show What Follows…"))).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+                self.file_request = Some(FileRequest::Followers);
             }
             let changed = checked.as_ref().filter(|(_, list)| list.iter().any(|c| !c.is_same() && c.now.is_some()));
             if ui.add_enabled(changed.is_some(), egui::Button::new(tl!("Accept Changes"))).clicked()

@@ -63,6 +63,7 @@ impl Dialogs {
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
+            | FileRequest::Followers
             | FileRequest::NewWindow
             | FileRequest::NewFrom => dialog
                 .add_filter("ProjectCraft project, Microsoft Project, XML, CSV or text", &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"])
@@ -85,6 +86,7 @@ impl Dialogs {
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
+            | FileRequest::Followers
             | FileRequest::NewWindow
             | FileRequest::NewFrom => Box::pin(dialog.pick_file()),
             FileRequest::SaveAs => Box::pin(dialog.set_file_name(app.save_as_name()).save_file()),

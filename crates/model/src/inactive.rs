@@ -10,7 +10,18 @@ use crate::{ModelError, Outline, Project, TaskId};
 impl Project {
     /// By row, whether the task is inactive. A summary is when every task below it is.
     pub fn inactive_rows(&self) -> Vec<bool> {
-        let mut out: Vec<bool> = self.tasks.iter().map(|t| t.inactive).collect();
+        self.rolled(self.tasks.iter().map(|t| t.inactive).collect())
+    }
+
+    /// By row, whether it counts for nothing in the schedule: inactive, or another plan's task that
+    /// only follows this one's ([`Project::followers`]).
+    pub(crate) fn aside_rows(&self) -> Vec<bool> {
+        let followers = self.followers();
+        self.rolled(self.tasks.iter().map(|t| t.inactive || followers.contains(&t.id)).collect())
+    }
+
+    /// `out`, by row, with each summary as every task below it is.
+    fn rolled(&self, mut out: Vec<bool>) -> Vec<bool> {
         if !out.contains(&true) {
             return out;
         }

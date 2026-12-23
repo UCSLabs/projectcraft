@@ -240,6 +240,7 @@ struct Tree {
     kids: Vec<Vec<usize>>,
     /// Every subtask.
     all: Vec<Vec<usize>>,
+    /// Those that count for nothing: inactive ones, and other plans' that only follow this one's.
     inactive: Vec<bool>,
     parent: Vec<Option<usize>>,
     outline: Outline,
@@ -249,7 +250,7 @@ impl Tree {
     fn of(p: &Project) -> Tree {
         let outline = Outline::of(p);
         let all = outline.children();
-        let inactive = p.inactive_rows();
+        let inactive = p.aside_rows();
         let off = |i: usize| inactive.get(i).copied().unwrap_or(false);
         let kids = all.iter().enumerate().map(|(s, ks)| ks.iter().copied().filter(|&k| !off(k) || off(s)).collect()).collect();
         let mut parent = vec![None; all.len()];
@@ -1338,6 +1339,7 @@ const WAIT_BUDGET: usize = 2_000_000;
 /// longer than their splits do, with how long the break has to be.
 fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> {
     let tree = Tree::of(p);
+    let marked = p.inactive_rows();
     // An inactive task drives no active one; it still follows its own links.
     let view = p.without_inactive_links(&tree.inactive);
     let p = view.as_ref();
@@ -1633,7 +1635,7 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
                 free_slack: (on_project(free.get(i).copied().unwrap_or(end), false) - on_project(f, false)).min(slack).max(0),
                 // A complete task is never critical: nothing about it can still change.
                 critical: slack <= critical_slack && !complete && !tree.inactive(i),
-                inactive: tree.inactive(i),
+                inactive: marked.get(i).copied().unwrap_or(false),
                 constraint_conflict: conflict.get(i).copied().unwrap_or(false),
                 deadline_missed: t.deadline.is_some_and(|dl| finish > dl),
                 driver: driver.get(i).copied().unwrap_or(Driver::ProjectStart),

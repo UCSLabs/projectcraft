@@ -53,6 +53,7 @@ pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str]
         | FileRequest::OtherPlan
         | FileRequest::LinkTo
         | FileRequest::CheckLinks
+        | FileRequest::Followers
         | FileRequest::NewWindow
         | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"],
         FileRequest::SaveAs => &[EXTENSION],
@@ -210,6 +211,7 @@ impl FileBrowser {
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
+            | FileRequest::Followers
             | FileRequest::NewWindow
             | FileRequest::NewFrom => {
                 if path.is_file() {
@@ -275,6 +277,7 @@ impl App {
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
+            | FileRequest::Followers
             | FileRequest::NewWindow
             | FileRequest::NewFrom => String::new(),
             FileRequest::SaveAs => self.save_as_name(),
@@ -315,6 +318,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::OtherPlan => tl!("Count Another Plan's Work").to_owned(),
         FileRequest::LinkTo => tl!("Link to Another Plan's Task").to_owned(),
         FileRequest::CheckLinks => tl!("Links Between Projects").to_owned(),
+        FileRequest::Followers => tl!("Show What Follows").to_owned(),
         FileRequest::NewFrom => tl!("New from Existing").to_owned(),
         FileRequest::NewWindow => tl!("Open in New Window").to_owned(),
         FileRequest::SaveAs => tl!("Save As").to_owned(),
@@ -432,7 +436,9 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::OtherPlan => {
             tl!("A plan that shares resources with this one, by name, in any format ProjectCraft opens; it is only read")
         }
-        FileRequest::LinkTo | FileRequest::CheckLinks => tl!("The other plan, in any format ProjectCraft opens; it is only read"),
+        FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers => {
+            tl!("The other plan, in any format ProjectCraft opens; it is only read")
+        }
         FileRequest::Pool => {
             tl!("A plan whose resources to take, in any format ProjectCraft opens; it is only read. Resources both have become the pool's")
         }
@@ -456,7 +462,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             FileRequest::Compare => tl!("Compare"),
             FileRequest::Pool => tl!("Take"),
             FileRequest::OtherPlan => tl!("Count"),
-            FileRequest::LinkTo | FileRequest::CheckLinks => tl!("Choose"),
+            FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers => tl!("Choose"),
             FileRequest::NewFrom => tl!("New"),
             FileRequest::SaveAs => tl!("Save"),
             FileRequest::Export(_) => tl!("Export"),

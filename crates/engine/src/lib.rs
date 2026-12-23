@@ -233,7 +233,7 @@ impl Session {
                 return Ok(());
             }
             "project.countPlan" => return self.count_plan_command(params),
-            "task.linkExternal" | "project.updateExternal" => return self.external_command(id, params),
+            "task.linkExternal" | "project.updateExternal" | "project.showFollowers" => return self.external_command(id, params),
             "file.compare" => return self.compare_command(params),
             "project.takeResources" => return self.take_resources_command(params),
             "file.export" => return self.export_command(params, true),
@@ -285,7 +285,7 @@ impl Session {
         let result = catch_unwind(AssertUnwindSafe(|| {
             edit(&mut self.project)?;
             self.project.settle_manual(&before);
-            if !matches!(id, "task.linkExternal" | "project.updateExternal") {
+            if !matches!(id, "task.linkExternal" | "project.updateExternal" | "project.showFollowers") {
                 self.project.keep_external(&before, named)?;
             }
             // One that can't be scheduled keeps its start; the schedule says why.
@@ -3423,6 +3423,21 @@ const COMMANDS: &[CommandSpec] = &[
         run: |_, _| Ok(()),
     },
     CommandSpec {
+        id: "project.showFollowers",
+        label: "Show What Follows in Another Plan",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "a plan with tasks that follow this one's: each gets a row here, held at its dates there; it is only read"},
+                    "name": {"type": "string", "description": "this plan's file name, as the other plan was linked to it"},
+                }),
+                &["path", "name"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
         id: "project.countPlan",
         label: "Count Another Plan's Work",
         effect: Effect::Edit,
@@ -4191,6 +4206,16 @@ mod tests {
                         json!({"id": 5, "path": path, "predecessor": 2, "type": "SS", "lag": "2d"}),
                     ]
                 }
+            }
+            "project.showFollowers" => {
+                let dir = std::env::temp_dir();
+                let own = dir.join(format!("projectcraft-hostile-own-{}.projectcraft", std::process::id()));
+                std::fs::write(&own, hostile_base().save_json().unwrap()).unwrap();
+                let mut other = sample();
+                other.run("task.linkExternal", &json!({"id": 5, "path": own.display().to_string(), "predecessor": 1})).unwrap();
+                let path = dir.join(format!("projectcraft-hostile-follows-{}.projectcraft", std::process::id()));
+                std::fs::write(&path, other.save_json().unwrap()).unwrap();
+                vec![json!({"path": path.display().to_string(), "name": own.file_name().unwrap().to_string_lossy()})]
             }
             "project.forgetPlan" => vec![json!({"name": "Other.projectcraft"})],
             "file.compare" => vec![json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")})],

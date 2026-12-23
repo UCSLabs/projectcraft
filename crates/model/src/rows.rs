@@ -236,7 +236,7 @@ impl Project {
     }
 
     /// The 0-based row of a task.
-    fn row_index(&self, id: TaskId) -> Result<usize, ModelError> {
+    pub(crate) fn row_index(&self, id: TaskId) -> Result<usize, ModelError> {
         self.tasks.iter().position(|t| t.id == id).ok_or(ModelError::NoTask(id))
     }
 

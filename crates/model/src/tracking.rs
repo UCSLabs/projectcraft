@@ -222,8 +222,8 @@ fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration
 pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
     let n = p.tasks.len();
     let summary = |row: usize| outline.is_summary(row);
-    // An inactive task counts for nothing but summaries that are inactive too.
-    let inactive = p.inactive_rows();
+    // An inactive task, or one of another plan that only follows, counts for nothing but summaries that are inactive too.
+    let inactive = p.aside_rows();
     let off = |row: usize| inactive.get(row).copied().unwrap_or(false);
     // Nor does a task of another plan for how much of this one is done.
     let here = |row: usize| p.tasks.get(row).is_some_and(|t| !t.is_external());

@@ -1,9 +1,12 @@
-//! Tasks of other plans that tasks of this one follow, as Microsoft Project's external tasks:
+//! Tasks of other plans that tasks of this one follow, or that follow them, as Microsoft Project's external tasks:
 //! each has a row here, held at the dates it had when the other plan was last looked at. So this
 //! plan's dates never depend on another file; bringing them up to date is a command.
 //!
-//! lean: the other plan isn't written to, so it shows nothing of the link; and a file read by
-//! Microsoft Project's XML names the plan but not the task in it, found by its name.
+//! The other plan isn't written to: it shows what follows its tasks once told where to look
+//! ([`Project::show_followers`]). A file read by Microsoft Project's XML names the plan but not the
+//! task in it, found by its name.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -103,24 +106,81 @@ impl Project {
         if self.task(successor)?.details.external.is_some() {
             return Err(ModelError::Invalid("the successor is itself a task of another plan".into()));
         }
-        let has = |t: &&Task| t.details.external.as_ref().is_some_and(|x| x.task == Some(theirs) && same_plan(&x.plan, plan));
-        let id = match self.tasks.iter().find(has).map(|t| t.id) {
+        let id = match self.row_of_external(plan, theirs) {
             Some(id) => id,
-            None => {
-                // Its row isn't a step in a chain here.
-                let autolink = std::mem::take(&mut self.options.autolink);
-                let id = self.insert_task(Some(successor), there.name.clone(), 0);
-                self.options.autolink = autolink;
-                id?
-            }
+            None => self.insert_external(Some(successor), &there)?,
         };
-        let t = self.task_mut(id)?;
-        t.estimated = false;
-        there.put(t, plan);
+        there.put(self.task_mut(id)?, plan);
         let mut preds = self.task(successor)?.preds.clone();
         preds.retain(|l| l.pred != id);
         preds.push(Link { pred: id, kind, lag, lag_unit });
         self.set_preds(successor, preds)
+    }
+
+    /// Shows the tasks of `other`, the plan in the file `plan` scheduled as `s`, that follow this
+    /// one's: each gets a row after the task it follows, unless it has one, and its links. `own` is
+    /// this plan's file, as `other` knows it, and `here` its schedule.
+    /// lean: a link since taken away there stays here until its row is deleted.
+    pub fn show_followers(&mut self, (own, here): (&str, &Schedule), plan: &str, (other, s): (&Project, &Schedule)) -> Result<(), ModelError> {
+        // This plan's tasks, by their rows there.
+        let ours = |t: &Task| {
+            let from = t.details.external.as_ref().filter(|x| same_plan(&x.plan, own))?;
+            let task = Theirs::find(t, from, self, here)?.id;
+            self.task(task).is_ok_and(|t| !t.is_external()).then_some((t.id, task))
+        };
+        let ours: BTreeMap<TaskId, TaskId> = other.tasks.iter().filter_map(ours).collect();
+        // The last first, as each goes right after what it follows.
+        let mut any = false;
+        for t in other.tasks.iter().rev().filter(|t| !t.is_external()) {
+            let links: Vec<Link> = t.preds.iter().filter_map(|l| Some(Link { pred: *ours.get(&l.pred)?, ..*l })).collect();
+            let (Some(first), Some(there)) = (links.first(), Theirs::of(t, s)) else { continue };
+            any = true;
+            let id = match self.row_of_external(plan, t.id) {
+                Some(id) => id,
+                None => {
+                    let outline = Outline::of(self);
+                    let row = self.row_index(first.pred)?;
+                    let below = self.tasks.get(outline.subtree_end(row)).map(|t| t.id);
+                    let id = self.insert_external(below, &there)?;
+                    self.task_mut(id)?.outline_level = outline.level(row);
+                    id
+                }
+            };
+            there.put(self.task_mut(id)?, plan);
+            let mut preds = self.task(id)?.preds.clone();
+            preds.retain(|l| links.iter().all(|x| x.pred != l.pred));
+            preds.extend(links);
+            self.set_preds(id, preds)?;
+        }
+        if any { Ok(()) } else { Err(ModelError::Invalid(format!("nothing in {} follows a task of {}", file_name(plan), file_name(own)))) }
+    }
+
+    /// Other plans' tasks that only follow this one's: they show where the work goes on, and move
+    /// neither the finish of this plan nor what is critical in it.
+    pub(crate) fn followers(&self) -> BTreeSet<TaskId> {
+        let mut out: BTreeSet<TaskId> = self.tasks.iter().filter(|t| t.is_external() && !t.preds.is_empty()).map(|t| t.id).collect();
+        if !out.is_empty() {
+            self.tasks.iter().flat_map(|t| &t.preds).for_each(|l| {
+                out.remove(&l.pred);
+            });
+        }
+        out
+    }
+
+    /// The row here of task `theirs` of the plan in the file `plan`.
+    fn row_of_external(&self, plan: &str, theirs: TaskId) -> Option<TaskId> {
+        let has = |t: &&Task| t.details.external.as_ref().is_some_and(|x| x.task == Some(theirs) && same_plan(&x.plan, plan));
+        self.tasks.iter().find(has).map(|t| t.id)
+    }
+
+    /// A row above `before` for another plan's task: not a step in a chain here.
+    fn insert_external(&mut self, before: Option<TaskId>, there: &Theirs) -> Result<TaskId, ModelError> {
+        let autolink = std::mem::take(&mut self.options.autolink);
+        let id = self.insert_task(before, there.name.clone(), 0);
+        self.options.autolink = autolink;
+        let id = id?;
+        self.task_mut(id)?.estimated = false;
+        Ok(id)
     }
 
     /// How the tasks here of the plan in the file `plan` are in `other`, scheduled as `s`. An
@@ -154,7 +214,7 @@ impl Project {
             return Vec::new();
         }
         let outline = Outline::of(self);
-        let staffed: std::collections::BTreeSet<TaskId> = self.assignments.iter().map(|a| a.task).collect();
+        let staffed: BTreeSet<TaskId> = self.assignments.iter().map(|a| a.task).collect();
         let bad = |(row, t): &(usize, &Task)| {
             t.details.external.as_ref().is_some_and(|x| {
                 x.plan.is_empty() || t.manual.is_none_or(|m| m.start.is_none()) || outline.is_summary(*row) || staffed.contains(&t.id)
@@ -260,5 +320,47 @@ mod tests {
         assert_eq!(p.external_changes("Frame", &frame, &s).unwrap()[0].now, None);
         p.update_external("Frame", &frame, &s).unwrap();
         assert_eq!(p.tasks.len(), 3);
+    }
+
+    /// Cladding, of the shell's plan, follows Steel and lasts past the frame's finish: the frame's
+    /// plan shows it after Steel, and its own finish and critical path stay as they were.
+    #[test]
+    fn a_plan_shows_what_follows_it_in_another() {
+        let day = "2026-01-05".parse().unwrap();
+        let mut frame = Project::new("Frame", day);
+        frame.options.autolink = true;
+        let steel = frame.add_task("Steel", 4 * 480).unwrap();
+        let paint = frame.add_task("Paint", 480).unwrap();
+        frame.set_preds(paint, vec![Link { pred: steel, kind: LinkKind::FS, lag: 0, lag_unit: DurationUnit::Days }]).unwrap();
+        let before = schedule(&frame).unwrap();
+        let mut shell = Project::new("Shell", day);
+        let clad = shell.add_task("Cladding", 20 * 480).unwrap();
+        let glaze = shell.add_task("Glazing", 480).unwrap();
+        for t in [clad, glaze] {
+            shell.link_external("Frame.projectcraft", (&frame, &before), steel, t, (LinkKind::SS, 480, DurationUnit::Days)).unwrap();
+        }
+        let s = schedule(&shell).unwrap();
+        for _ in 0..2 {
+            let here = schedule(&frame).unwrap();
+            frame.show_followers(("frame.projectcraft", &here), "Shell.projectcraft", (&shell, &s)).unwrap();
+            assert_eq!(frame.tasks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Steel", "Cladding", "Glazing", "Paint"]);
+        }
+        let row = frame.tasks[1].clone();
+        assert_eq!(row.preds, [Link { pred: steel, kind: LinkKind::SS, lag: 480, lag_unit: DurationUnit::Days }]);
+        assert_eq!(frame.task(paint).unwrap().preds[0].pred, steel, "the chain is as it was");
+        let now = schedule(&frame).unwrap();
+        assert_eq!((now.tasks[&row.id].start_at, now.tasks[&row.id].finish_at), (s.tasks[&clad].start_at, s.tasks[&clad].finish_at));
+        assert!(now.tasks[&row.id].finish > now.finish && !now.tasks[&row.id].critical && !now.tasks[&row.id].inactive);
+        assert_eq!(now.finish, before.finish);
+        for t in [steel, paint] {
+            assert_eq!(now.tasks[&t], before.tasks[&t]);
+        }
+        assert!(now.project.unwrap().finish_at == before.project.unwrap().finish_at);
+
+        // Another file name, or a plan with no such link.
+        assert!(frame.show_followers(("Roof.projectcraft", &now), "Shell.projectcraft", (&shell, &s)).is_err());
+        // A loop through both plans is refused.
+        let mut loops = frame.clone();
+        assert!(loops.link_external("Shell.projectcraft", (&shell, &s), clad, steel, (LinkKind::FS, 0, DurationUnit::Days)).is_err());
     }
 }

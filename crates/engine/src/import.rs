@@ -91,13 +91,18 @@ impl Session {
         Ok(self.project.external_changes(&own_name(path), &other.project, s)?)
     }
 
-    /// `task.linkExternal` and `project.updateExternal`, one undo step; the other plan is only read.
+    /// `task.linkExternal`, `project.updateExternal` and `project.showFollowers`, one undo step; the other plan is only read.
     pub(crate) fn external_command(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
         let path = Path::new(crate::str_param(params, "path")?);
         let other = Session::open_any(path)?;
         let s = other.schedule.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
         let name = own_name(path);
+        let here = self.schedule.clone();
         self.apply(id, |p| {
+            if id == "project.showFollowers" {
+                let here = here.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
+                return Ok(p.show_followers((crate::str_param(params, "name")?, here), &name, (&other.project, s))?);
+            }
             if id == "project.updateExternal" {
                 return Ok(p.update_external(&name, &other.project, s)?);
             }

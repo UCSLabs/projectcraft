@@ -165,6 +165,33 @@ fn a_task_of_another_plan_is_kept() {
     std::fs::remove_file(&xml).unwrap();
 }
 
+/// So does one that follows a task here, which still moves nothing.
+#[test]
+fn a_follower_in_another_plan_is_kept() {
+    let dir = std::env::temp_dir();
+    let file = |what: &str, kind: &str| dir.join(format!("projectcraft-xml-{what}-{}.{kind}", std::process::id()));
+    let (own, theirs, xml) = (file("own", "projectcraft"), file("follows", "projectcraft"), file("follower", "xml"));
+    let (mut s, mut other) = (projectcraft_engine::sample(), projectcraft_engine::sample());
+    let finish = s.schedule.as_ref().unwrap().finish;
+    std::fs::write(&own, s.save_json().unwrap()).unwrap();
+    other.run("task.linkExternal", &serde_json::json!({"id": 3, "path": own.display().to_string(), "predecessor": 8, "lag": "3d"})).unwrap();
+    std::fs::write(&theirs, other.save_json().unwrap()).unwrap();
+    let name = own.file_name().unwrap().to_string_lossy();
+    s.run("project.showFollowers", &serde_json::json!({"path": theirs.display().to_string(), "name": name})).unwrap();
+    s.run("file.export", &serde_json::json!({"format": "mspdi", "path": xml.display().to_string()})).unwrap();
+    let back = projectcraft_engine::Session::import_file(&xml, None).unwrap();
+    for f in [own, theirs, xml] {
+        std::fs::remove_file(f).unwrap();
+    }
+    let row = |s: &Session| s.project.tasks.iter().find(|t| t.is_external()).unwrap().clone();
+    let (was, now) = (row(&s), row(&back));
+    assert_eq!((was.preds.len(), &was.preds, was.manual), (1, &now.preds, now.manual));
+    for s in [&s, &back] {
+        let sch = s.schedule.as_ref().unwrap();
+        assert!(sch.finish == finish && sch.tasks[&was.id].finish > finish);
+    }
+}
+
 /// Work typed by day comes back from Microsoft Project XML as it was; on a task split as a whole
 /// too, the report says it is evened out.
 #[test]

@@ -829,9 +829,8 @@ impl App {
                         self.file_request = Some(files::FileRequest::LinkTo);
                         ui.close();
                     }
-                    let any = self.session.project.tasks.iter().any(|t| t.is_external());
-                    let tip = tl!("See how the tasks of other plans are there now, and take the changes");
-                    if ui.add_enabled(any, egui::Button::new(tl!("Links Between Projects…"))).on_hover_text(tip).clicked() {
+                    let tip = tl!("See how the tasks of other plans are there now, and what follows this one there");
+                    if ui.button(tl!("Links Between Projects…")).on_hover_text(tip).clicked() {
                         self.external = Some(external::ExternalForm::List(None));
                         ui.close();
                     }
@@ -2831,9 +2830,25 @@ mod tests {
         h.state_mut().file_picked(files::FileRequest::CheckLinks, Some(path.clone()));
         h.run_steps(3);
         click(&mut h, "Accept Changes", Modifiers::NONE);
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(&path).unwrap();
         assert!(h.query_by_label("the same").is_some());
         assert_eq!(h.state().session.project.task(ghost).unwrap().duration, 9 * 480);
+
+        // The other way: Order furniture is shown in the plan it follows.
+        let shell = std::env::temp_dir().join(format!("projectcraft-follows-{}.projectcraft", std::process::id()));
+        std::fs::write(&shell, h.state().session.save_json().unwrap()).unwrap();
+        let mut h = sheet(other);
+        h.state_mut().path = Some(path);
+        for label in ["Project", "Links Between Projects…", "Show What Follows…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Followers));
+        h.state_mut().file_picked(files::FileRequest::Followers, Some(shell.clone()));
+        h.run_steps(3);
+        std::fs::remove_file(shell).unwrap();
+        let t = h.state().session.project.tasks.iter().find(|t| t.is_external()).unwrap();
+        assert_eq!((t.name.as_str(), t.preds[0].pred), ("Order furniture", TaskId(5)));
+        assert!(h.query_by_label("the same").is_some());
     }
 
     /// Keys meant for the start screen don't reach the sheet, and unsaved work is asked about.
