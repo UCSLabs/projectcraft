@@ -1,0 +1,213 @@
+//! Custom fields on screen: the Custom Fields tab of Task and Resource Information, and the Custom
+//! Fields dialog (Project ▸ Custom Fields…), where each is given a name.
+
+use egui::RichText;
+use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, FieldValues, Project};
+use serde_json::json;
+
+use crate::App;
+use crate::theme::Tokens;
+
+const NONE: &str = "";
+
+/// The tab's fields with their values as typed: those with a value or a name, and any added.
+pub(crate) struct FieldRows {
+    table: FieldTable,
+    had: Vec<(CustomField, String)>,
+    rows: Vec<(CustomField, String)>,
+}
+
+/// A value as the tab and the sheet show it: a flag is always Yes or No.
+fn text(p: &Project, values: &FieldValues, f: CustomField) -> String {
+    values.get(&f).map_or_else(|| if f.kind() == FieldKind::Flag { "No" } else { NONE }.to_owned(), |v| p.field_text(v))
+}
+
+/// A field's name, with its original one after it when it has another.
+fn label(p: &Project, table: FieldTable, f: CustomField) -> String {
+    let name = p.field_name(table, f);
+    if name == f.name() { name } else { format!("{name} ({f})") }
+}
+
+impl FieldRows {
+    pub fn new(p: &Project, table: FieldTable, values: &FieldValues) -> FieldRows {
+        let named = |f: &CustomField| p.fields(table).contains_key(f);
+        let rows: Vec<_> = CustomField::all().filter(|f| values.contains_key(f) || named(f)).map(|f| (f, text(p, values, f))).collect();
+        FieldRows { table, had: rows.clone(), rows }
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, p: &Project, dim: crate::theme::Colour) {
+        if self.rows.is_empty() {
+            ui.label(RichText::new(tl!("No custom field has a name or a value here yet")).color(dim));
+        }
+        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+            egui::Grid::new("custom_field_values").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                for (f, value) in &mut self.rows {
+                    let l = ui.label(label(p, self.table, *f));
+                    if f.kind() == FieldKind::Flag {
+                        let mut on = value == "Yes";
+                        if ui.checkbox(&mut on, NONE).labelled_by(l.id).changed() {
+                            *value = if on { "Yes" } else { "No" }.to_owned();
+                        }
+                    } else {
+                        let hint = match f.kind() {
+                            FieldKind::Date | FieldKind::Start | FieldKind::Finish => "YYYY-MM-DD",
+                            _ => NONE,
+                        };
+                        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(200.0)).labelled_by(l.id);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        ui.add_space(4.0);
+        let have: Vec<CustomField> = self.rows.iter().map(|r| r.0).collect();
+        if let Some(f) = pick(ui, "add_field", tl!("Add Field…"), |f| (!have.contains(&f)).then(|| label(p, self.table, f))) {
+            self.rows.push((f, text(p, &FieldValues::new(), f)));
+        }
+    }
+
+    /// The fields whose text changed.
+    pub fn changes(&self) -> impl Iterator<Item = (CustomField, &str)> {
+        let blank = |f: CustomField| if f.kind() == FieldKind::Flag { "No" } else { NONE };
+        self.rows.iter().filter_map(move |(f, now)| {
+            let had = self.had.iter().find(|h| h.0 == *f).map_or(blank(*f), |h| h.1.as_str());
+            (had != now).then_some((*f, now.as_str()))
+        })
+    }
+}
+
+/// A menu of every custom field by kind, those `name` gives a name; the one picked.
+pub(crate) fn pick(ui: &mut egui::Ui, id: &str, title: &str, name: impl Fn(CustomField) -> Option<String>) -> Option<CustomField> {
+    let mut picked = None;
+    ui.push_id(id, |ui| {
+        ui.menu_button(title, |ui| {
+            for kind in FieldKind::ALL {
+                ui.menu_button(tl!(kind.name()), |ui| {
+                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        for f in CustomField::all().filter(|f| f.kind() == kind) {
+                            if let Some(n) = name(f)
+                                && ui.button(n).clicked()
+                            {
+                                picked = Some(f);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    });
+    picked
+}
+
+/// The Custom Fields dialog: whose fields and which kind show, and every field's own name as typed.
+pub(crate) struct FieldNames {
+    table: FieldTable,
+    kind: FieldKind,
+    names: Vec<(FieldTable, CustomField, String)>,
+}
+
+fn own_name(p: &Project, table: FieldTable, f: CustomField) -> &str {
+    p.fields(table).get(&f).map_or(NONE, |s| s.name.as_str())
+}
+
+impl App {
+    pub fn open_custom_fields(&mut self) {
+        let p = &self.session.project;
+        let table = if self.view == crate::View::ResourceSheet { FieldTable::Resource } else { FieldTable::Task };
+        let all = [FieldTable::Task, FieldTable::Resource].into_iter().flat_map(|t| CustomField::all().map(move |f| (t, f)));
+        let names = all.map(|(t, f)| (t, f, own_name(p, t, f).to_owned())).collect();
+        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names });
+        self.status.clear();
+    }
+
+    pub(crate) fn custom_fields_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.field_names.take() else { return };
+        let t = Tokens::get(ctx);
+        let (mut ok, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("custom_fields")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(tl!("Custom Fields"));
+            ui.label(RichText::new(tl!("Name the spare fields every task and resource has")).color(t.text_dim));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut form.table, FieldTable::Task, tl!("Task"));
+                ui.radio_value(&mut form.table, FieldTable::Resource, tl!("Resource"));
+                ui.add_space(16.0);
+                let l = ui.label(tl!("Type"));
+                egui::ComboBox::from_id_salt("field_kind")
+                    .width(110.0)
+                    .selected_text(tl!(form.kind.name()))
+                    .show_ui(ui, |ui| {
+                        for k in FieldKind::ALL {
+                            ui.selectable_value(&mut form.kind, k, tl!(k.name()));
+                        }
+                    })
+                    .response
+                    .labelled_by(l.id);
+            });
+            ui.separator();
+            let (table, kind) = (form.table, form.kind);
+            egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
+                egui::Grid::new("field_names").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                    for h in ["Field", "Name"] {
+                        ui.label(RichText::new(tl!(h)).strong());
+                    }
+                    ui.end_row();
+                    for (_, f, name) in form.names.iter_mut().filter(|(t, f, _)| *t == table && f.kind() == kind) {
+                        let l = ui.label(f.name());
+                        ui.push_id((table == FieldTable::Task, f.name()), |ui| {
+                            ui.add(egui::TextEdit::singleline(name).desired_width(220.0)).labelled_by(l.id);
+                        });
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            self.status.clear();
+            let done = form.names.iter().all(|(table, f, name)| {
+                name.trim() == own_name(&self.session.project, *table, *f) || {
+                    let whose = if *table == FieldTable::Task { "Task" } else { "Resource" };
+                    self.run("project.setFieldName", json!({"table": whose, "field": f.name(), "name": name}))
+                }
+            });
+            if done {
+                return;
+            }
+        }
+        self.field_names = Some(form);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tab_shows_fields_in_use_and_sends_only_what_changed() {
+        let mut p = projectcraft_engine::sample().project;
+        let f = |n: &str| CustomField::from_name(n).unwrap();
+        p.set_field_name(FieldTable::Task, f("Flag2"), "Signed off").unwrap();
+        let values: FieldValues = [(f("Text1"), p.parse_field(f("Text1"), "North").unwrap().unwrap())].into();
+        let mut rows = FieldRows::new(&p, FieldTable::Task, &values);
+        assert_eq!(rows.rows, [(f("Text1"), "North".to_owned()), (f("Flag2"), "No".to_owned())]);
+        rows.rows.push((f("Number1"), String::new()));
+        assert_eq!(rows.changes().count(), 0);
+        rows.rows[0].1.clear();
+        rows.rows[1].1 = "Yes".into();
+        assert_eq!(rows.changes().collect::<Vec<_>>(), [(f("Text1"), ""), (f("Flag2"), "Yes")]);
+        assert_eq!(label(&p, FieldTable::Task, f("Flag2")), "Signed off (Flag2)");
+    }
+}

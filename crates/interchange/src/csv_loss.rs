@@ -151,7 +151,14 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     }
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.details.custom.is_empty()).map(|(r, _)| r).collect();
     if !rows.is_empty() {
-        lines.push(line("Custom fields", &rows_named(&p.tasks, &rows), "a CSV has no columns for them"));
+        lines.push(line(
+            "Custom fields",
+            &rows_named(&p.tasks, &rows),
+            "those shown as columns are written, but an import of the CSV doesn't read them",
+        ));
+    }
+    if p.resources.iter().any(|r| !r.details.custom.is_empty()) || !p.task_fields.is_empty() || !p.resource_fields.is_empty() {
+        lines.push(line("Resource custom fields and field names", "Project", "a CSV has a row a task, none for these"));
     }
     if p.assignments.iter().any(|a| !a.contour.is_flat() || a.rate_table > 0 || a.offset() > 0 || a.overtime > 0 || !a.notes.is_empty()) {
         let why = "work contours, cost rate tables, delays, overtime and notes: a CSV has a row a task, none for assignments";

@@ -79,6 +79,14 @@ impl CustomField {
         self.number
     }
 
+    /// Its original name: `Text1`.
+    pub fn name(self) -> &'static str {
+        static NAMES: std::sync::LazyLock<Vec<String>> =
+            std::sync::LazyLock::new(|| CustomField::all().map(|f| format!("{}{}", f.kind.name(), f.number)).collect());
+        let before: usize = FieldKind::ALL.into_iter().take_while(|k| *k != self.kind).map(|k| usize::from(k.count())).sum();
+        NAMES.get(before.saturating_add(usize::from(self.number)).saturating_sub(1)).map_or("", String::as_str)
+    }
+
     /// Every field, by kind and number.
     pub fn all() -> impl Iterator<Item = CustomField> {
         FieldKind::ALL.into_iter().flat_map(|kind| (1..=kind.count()).map(move |number| CustomField { kind, number }))
@@ -99,7 +107,7 @@ impl CustomField {
 
 impl std::fmt::Display for CustomField {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}{}", self.kind.name(), self.number)
+        f.write_str(self.name())
     }
 }
 

@@ -199,6 +199,7 @@ pub(crate) enum InfoTab {
     General,
     Advanced,
     Notes,
+    Custom,
 }
 
 /// The Task Information dialog's own state: the task it shows, the tab, and General's fields as
@@ -213,6 +214,7 @@ pub(crate) struct InfoForm {
     pub calendar: (Option<CalendarId>, bool),
     /// Notes, hyperlink and WBS code (the outline number shown when there is none), as typed.
     pub details: Details,
+    pub custom: crate::custom_fields::FieldRows,
 }
 
 /// General's editable fields, in order; each runs its command as the sheet's cell does.
@@ -260,7 +262,8 @@ impl App {
             let mut details = self.session.project.task(task).map(|t| t.details.clone()).unwrap_or_default();
             details.wbs = row.and_then(|r| self.session.project.wbs_codes().into_iter().nth(r)).unwrap_or_default();
             let inactive = self.is_inactive(task);
-            self.info = Some(InfoForm { task, tab: InfoTab::General, general, inactive, calendar, details });
+            let custom = crate::custom_fields::FieldRows::new(&self.session.project, projectcraft_engine::model::FieldTable::Task, &details.custom);
+            self.info = Some(InfoForm { task, tab: InfoTab::General, general, inactive, calendar, details, custom });
             self.status.clear();
         }
     }
@@ -297,9 +300,12 @@ impl App {
                 ui.selectable_value(&mut form.tab, InfoTab::General, tl!("General"));
                 ui.selectable_value(&mut form.tab, InfoTab::Advanced, tl!("Advanced"));
                 ui.selectable_value(&mut form.tab, InfoTab::Notes, tl!("Notes"));
+                ui.selectable_value(&mut form.tab, InfoTab::Custom, tl!("Custom Fields"));
             });
             ui.separator();
-            if form.tab == InfoTab::Notes {
+            if form.tab == InfoTab::Custom {
+                form.custom.show(ui, &self.session.project, t.text_dim);
+            } else if form.tab == InfoTab::Notes {
                 let label = ui.label(tl!("Notes"));
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                     ui.add(egui::TextEdit::multiline(&mut form.details.notes).desired_rows(8).desired_width(f32::INFINITY)).labelled_by(label.id);
@@ -416,6 +422,7 @@ impl App {
                 if shown.as_ref() != Some(&d.wbs) {
                     changes.push(("task.setWbs", json!({"id": id, "code": d.wbs})));
                 }
+                changes.extend(form.custom.changes().map(|(f, v)| ("task.setField", json!({"ids": [id], "field": f.name(), "value": v}))));
                 for (cmd, params) in changes {
                     if !self.run(cmd, params) {
                         break;

@@ -126,7 +126,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M10 — Custom fields and outline codes (in progress)
 - [x] Custom fields on tasks and resources: Text, Number, Flag, Cost, Duration, Date, Start and Finish, each with a name of its own
 - [x] Kept in Microsoft Project XML and `.mpp` files
-- [ ] Custom Fields tabs and dialog, and custom fields as columns
+- [x] Custom Fields tabs in Task and Resource Information, the Custom Fields dialog, and custom fields as task sheet columns
 - [ ] Lookup tables
 - [ ] Outline codes
 - [ ] WBS code definition and renumbering
@@ -237,6 +237,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | M9: overtime work (`assignment.set`, Assign Resources' Details): the part of an assignment's work done outside the working time; the task gets shorter (a Fixed Duration task's units come down), it costs the overtime rate and doesn't overallocate; kept in Microsoft Project XML, written as regular work in `.mpp` files with a report line |
 | 2026-12-22 | M9: Leveling Options (`project.level`, Resource ▸ Leveling Options): overallocations by the day, week or month; ID Only, Standard or Priority, Standard order; a range of dates; only within slack; one resource; proposed resources, now left out unless asked for; and adding to the delays there are |
 | 2026-12-22 | M10: custom fields on tasks and resources (`task.setField`, `resource.setField`, `project.setFieldName`), kept in Microsoft Project XML and `.mpp` files; a resource's flags aren't written in `.mpp`, and assignments' custom fields are now reported |
+| 2026-12-23 | M10: Custom Fields tabs in Task and Resource Information, Project ▸ Custom Fields… to name them, and any custom field as a column of the task sheet and its CSV |
 
 ## Revision history
 | Date | Change | Summary |
@@ -320,3 +321,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | minor | M9: overtime work |
 | 2026-12-22 | minor | M9: levelling options |
 | 2026-12-22 | minor | M10: custom fields in the model and files |
+| 2026-12-23 | minor | M10: custom fields on screen |

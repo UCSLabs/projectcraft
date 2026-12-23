@@ -54,6 +54,8 @@ pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: 
         for &c in columns {
             cells.push(match c {
                 SheetColumn::Entry(Column::ResourceNames) => guard(sheet.cell(row, Column::ResourceNames)),
+                // Free text, which a spreadsheet mustn't take for a formula.
+                SheetColumn::Entry(c @ Column::Custom(f)) if f.kind() == crate::model::FieldKind::Text => guard(sheet.cell(row, c)),
                 SheetColumn::Entry(c) => Cow::Owned(sheet.cell(row, c)),
                 SheetColumn::Tracking(c) => Cow::Owned(tracking.cell(row, c)),
             });

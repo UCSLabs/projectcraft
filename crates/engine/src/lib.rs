@@ -785,7 +785,7 @@ fn units(what: &str) -> Value {
 }
 
 /// Most headings `view.setColumns` reads: every column and Task Name and ID, with room for repeats.
-const MAX_COLUMN_NAMES: usize = 64;
+const MAX_COLUMN_NAMES: usize = 200;
 
 const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -2020,7 +2020,7 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Columns",
         effect: Effect::Edit,
         schema: || {
-            let names: Vec<&str> = model::Column::ALL.iter().map(|c| c.name()).collect();
+            let names: Vec<&str> = model::Column::ALL.iter().map(|c| c.name()).chain(model::CustomField::all().map(|f| f.name())).collect();
             object(
                 json!({"columns": {
                     "type": "array",
@@ -2260,6 +2260,22 @@ mod tests {
         assert_eq!(s.project, before);
         s.run("task.add", &json!(null)).unwrap();
         s.run("task.add", &json!({"name": "Snag list", "duration": 3})).unwrap();
+    }
+
+    /// Shown, saved and exported under its own field name; text that a spreadsheet would run is
+    /// written as text.
+    #[test]
+    fn a_custom_field_can_be_a_column() {
+        let mut s = sample();
+        s.run("task.setField", &json!({"ids": [1], "field": "Text3", "value": "=1+1"})).unwrap();
+        s.run("task.setField", &json!({"ids": [2], "field": "Flag1", "value": true})).unwrap();
+        s.run("view.setColumns", &json!({"columns": ["Duration", "Text3", "Flag1"]})).unwrap();
+        let back = Session::load_json(&s.save_json().unwrap()).unwrap();
+        assert_eq!(back.project.columns, s.project.columns);
+        let csv = s.export(interchange::Format::Csv).unwrap();
+        let rows: Vec<&str> = csv.lines().map(|l| l.trim_start_matches('\u{feff}')).collect();
+        assert!(rows[0].starts_with("ID,Task Name,Duration,Text3,Flag1"), "{}", rows[0]);
+        assert!(rows[1].contains(",'=1+1,No") && rows[2].contains(",,Yes"), "{csv}");
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub(crate) struct ResourceInfo {
     rates: Vec<Vec<RateText>>,
     /// Each availability period as typed: from, to and units.
     periods: Vec<[String; 3]>,
+    custom: crate::custom_fields::FieldRows,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -28,6 +29,7 @@ enum Tab {
     General,
     Costs,
     Notes,
+    Custom,
 }
 
 /// A rate row as typed: the date it takes effect (not the first's), then the rates.
@@ -136,7 +138,8 @@ impl App {
         let Some(r) = self.resources.sel.cursor.and_then(|id| self.session.project.resource(id).ok()) else { return };
         let rates = rate_texts(r, &self.session.project.currency);
         let periods = period_texts(r, self.session.project.options.units_format);
-        self.resource_info = Some(ResourceInfo { resource: r.id, tab: Tab::General, details: r.details.clone(), table: 0, rates, periods });
+        let custom = crate::custom_fields::FieldRows::new(&self.session.project, projectcraft_engine::model::FieldTable::Resource, &r.details.custom);
+        self.resource_info = Some(ResourceInfo { resource: r.id, tab: Tab::General, details: r.details.clone(), table: 0, rates, periods, custom });
         self.status.clear();
     }
 
@@ -156,13 +159,15 @@ impl App {
             ui.heading(tl!("Resource Information"));
             ui.label(RichText::new(name.as_str()).strong());
             ui.horizontal(|ui| {
-                for (tab, label) in [(Tab::General, "General"), (Tab::Costs, "Costs"), (Tab::Notes, "Notes")] {
+                for (tab, label) in [(Tab::General, "General"), (Tab::Costs, "Costs"), (Tab::Notes, "Notes"), (Tab::Custom, "Custom Fields")] {
                     ui.selectable_value(&mut form.tab, tab, tl!(label));
                 }
             });
             ui.separator();
             let d = &mut form.details;
-            if form.tab == Tab::Costs {
+            if form.tab == Tab::Custom {
+                form.custom.show(ui, &self.session.project, t.text_dim);
+            } else if form.tab == Tab::Costs {
                 costs(ui, &mut form.table, &mut form.rates, kind, t.text_dim);
             } else if form.tab == Tab::Notes {
                 let label = ui.label(tl!("Notes"));
@@ -227,6 +232,7 @@ impl App {
                 params.insert("id".to_owned(), json!(id));
                 runs.push(("resource.set", Value::Object(params)));
             }
+            runs.extend(form.custom.changes().map(|(f, v)| ("resource.setField", json!({"id": id, "field": f.name(), "value": v}))));
             if let Some(e) = bad {
                 self.status = e;
             } else if runs.into_iter().all(|(cmd, v)| self.run(cmd, v)) {

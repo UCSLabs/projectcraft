@@ -101,6 +101,11 @@ impl<'a> SheetText<'a> {
             Column::Priority => t.priority.to_string(),
             Column::LevelingDelay if summary => String::new(),
             Column::LevelingDelay => duration_text(t.leveling_delay, DurationUnit::Days, &p.options),
+            Column::Custom(f) => match t.details.custom.get(&f) {
+                Some(v) => p.field_text(v),
+                None if f.kind() == crate::FieldKind::Flag => yes_no(false).to_owned(),
+                None => String::new(),
+            },
         }
     }
 

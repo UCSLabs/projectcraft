@@ -11,6 +11,7 @@
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::model::{Column, Columns, Moment, Outline, Project, Schedule, SheetText, TaskId, TaskType};
+use projectcraft_engine::model::{CustomField, FieldKind, FieldTable};
 use projectcraft_engine::{Session, time::Date};
 use serde_json::{Value, json};
 
@@ -29,6 +30,7 @@ pub mod timescale;
 use theme::Tokens;
 mod assign;
 mod browser;
+mod custom_fields;
 mod files;
 mod import_report;
 mod options;
@@ -85,6 +87,7 @@ enum Field {
     DurationVariance,
     WorkVariance,
     CostVariance,
+    Custom(CustomField),
 }
 
 /// The columns, left to right: each field, its heading and its width.
@@ -137,22 +140,30 @@ impl Field {
             Column::EffortDriven => Field::EffortDriven,
             Column::Priority => Field::Priority,
             Column::LevelingDelay => Field::LevelingDelay,
+            Column::Custom(f) => Field::Custom(f),
         }
     }
 
     /// The hideable column it shows; `None` for Task Name.
     fn hideable(self) -> Option<Column> {
-        Column::ALL.into_iter().find(|c| Field::of(*c) == self)
+        match self {
+            Field::Custom(f) => Some(Column::Custom(f)),
+            _ => Column::ALL.into_iter().find(|c| Field::of(*c) == self),
+        }
     }
 
     /// Its heading and width.
     fn column(self) -> (&'static str, f32) {
+        if let Field::Custom(f) = self {
+            return (f.name(), 100.0);
+        }
         COLUMNS.iter().find(|c| c.0 == self).map_or(("", 80.0), |c| (c.1, c.2))
     }
 
     /// An amount of money: shown on the right, so the digits line up.
     fn amount(self) -> bool {
-        matches!(self, Field::Cost | Field::FixedCost | Field::ActualCost | Field::CostVariance)
+        let custom = matches!(self, Field::Custom(f) if matches!(f.kind(), FieldKind::Cost | FieldKind::Number));
+        custom || matches!(self, Field::Cost | Field::FixedCost | Field::ActualCost | Field::CostVariance)
     }
 }
 
@@ -170,7 +181,11 @@ pub(crate) fn shown_cell(sheet: &SheetText, project: &Project, schedule: Option<
         None => tracking::cell(sheet, project, schedule, row, field),
         Some(c) => {
             let text = sheet.cell(row, c);
-            let text = if matches!(c, Column::Type | Column::EffortDriven) { tl!(text.as_str()).to_owned() } else { text };
+            let text = if matches!(c, Column::Type | Column::EffortDriven) || matches!(c, Column::Custom(f) if f.kind() == FieldKind::Flag) {
+                tl!(text.as_str()).to_owned()
+            } else {
+                text
+            };
             (text, sheet.editable(row, c))
         }
     }
@@ -351,6 +366,7 @@ pub struct App {
     /// Resource Information, while open.
     level_form: level_options::LevelForm,
     resource_info: Option<resource_info::ResourceInfo>,
+    field_names: Option<custom_fields::FieldNames>,
     /// Move Project, while open.
     move_project: Option<tracking::MoveForm>,
     /// Split Task, while open.
@@ -419,6 +435,7 @@ impl App {
             move_project: None,
             level_form: Default::default(),
             resource_info: None,
+            field_names: None,
             today: None,
         }
     }
@@ -584,6 +601,10 @@ impl App {
                         self.open_task_information();
                         ui.close();
                     }
+                    if ui.button(tl!("Custom Fields…")).clicked() {
+                        self.open_custom_fields();
+                        ui.close();
+                    }
                     let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
                     let manual = self.sel.cursor.is_some_and(|id| self.is_manual(id));
                     let (label, tip) = if manual {
@@ -709,6 +730,7 @@ impl App {
         self.split_dialog(&ctx);
         self.move_project_dialog(&ctx);
         self.resource_information(&ctx);
+        self.custom_fields_dialog(&ctx);
         self.leveling_options(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
@@ -737,6 +759,7 @@ impl App {
             || self.move_project.is_some()
             || self.level_form.open
             || self.resource_info.is_some()
+            || self.field_names.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -923,6 +946,9 @@ impl App {
                 Err(e) => self.status = e.to_string(),
             },
             Field::Cost => {}
+            Field::Custom(f) => {
+                self.run("task.setField", json!({"ids": [id.0], "field": f.name(), "value": text}));
+            }
             // Hours when no unit is typed; shared among the work resources as the type says.
             Field::Work => {
                 self.run("task.setWork", json!({"id": id.0, "work": text.trim()}));
@@ -1080,10 +1106,27 @@ impl App {
                     chosen = Some(current.with(c, on));
                 }
             }
+            // The custom fields in use: named, shown, or with a value.
+            let p = &self.session.project;
+            let valued: std::collections::BTreeSet<CustomField> = p.tasks.iter().flat_map(|t| t.details.custom.keys().copied()).collect();
+            let used = |f: &CustomField| valued.contains(f) || p.task_fields.contains_key(f) || current.contains(Column::Custom(*f));
+            egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                for f in CustomField::all().filter(used) {
+                    let mut on = current.contains(Column::Custom(f));
+                    if ui.checkbox(&mut on, p.field_name(FieldTable::Task, f)).on_hover_text(f.name()).changed() {
+                        chosen = Some(current.with(Column::Custom(f), on));
+                    }
+                }
+            });
+            if let Some(f) = custom_fields::pick(ui, "add_column", tl!("Add Custom Field…"), |f| (!used(&f)).then(|| f.name().to_owned())) {
+                chosen = Some(current.with(Column::Custom(f), true));
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(current != Columns::all(), egui::Button::new(tl!("Show All"))).clicked() {
-                    chosen = Some(Columns::all());
+                let custom = current.shown().iter().copied().filter(|c| matches!(c, Column::Custom(_)));
+                let all = Columns::new(Column::ALL.into_iter().chain(custom));
+                if ui.add_enabled(current != all, egui::Button::new(tl!("Show All"))).clicked() {
+                    chosen = Some(all);
                 }
                 if ui.button(tl!("Close")).clicked() {
                     close = true;
@@ -1167,16 +1210,24 @@ impl App {
             let fields = self.fields();
             for &field in &fields {
                 let (h, width) = field.column();
+                // A custom field's own name, if it has one.
+                let named = match field {
+                    Field::Custom(f) => Some(self.session.project.field_name(FieldTable::Task, f)),
+                    _ => None,
+                };
+                let text = named.as_deref().unwrap_or(tl!(h));
                 if field.amount() {
                     // Over the amounts, on the right as they are.
-                    let text = tl!(h);
                     let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let colour = ui.visuals().strong_text_color();
                     ui.painter().with_clip_rect(rect).text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, text, font, colour);
                 } else {
-                    ui.label(RichText::new(tl!(h)).strong());
+                    let r = ui.add(egui::Label::new(RichText::new(text).strong()).truncate());
+                    if named.is_some() {
+                        r.on_hover_text(h);
+                    }
                 }
             }
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
@@ -2599,6 +2650,32 @@ mod tests {
         assert!(!h.state().status().is_empty());
         assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().percent_complete(), 50, "the fields before it ran");
         click(&mut h, "Cancel", Modifiers::NONE);
+        assert!(h.state().info.is_none());
+    }
+
+    /// Project ▸ Custom Fields… names a field; as a column it shows that name, and a cell sets it;
+    /// Task Information's tab shows the value.
+    #[test]
+    fn a_custom_field_is_named_shown_as_a_column_and_typed() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Custom Fields…", Modifiers::NONE);
+        assert!(h.query_by_label("Text1").is_some());
+        click(&mut h, "Cancel", Modifiers::NONE);
+        h.state_mut().run("project.setFieldName", json!({"field": "Text1", "name": "Site"}));
+        h.state_mut().run("view.setColumns", json!({"columns": ["Duration", "Text1", "Number1"]}));
+        h.run_steps(3);
+        assert!(h.query_by_label("Site").is_some() && h.query_by_label("Number1").is_some());
+        let (site, number) = (CustomField::from_name("Text1").unwrap(), CustomField::from_name("Number1").unwrap());
+        h.state_mut().commit(TaskId(7), Field::Custom(site), "North yard".into());
+        h.state_mut().commit(TaskId(7), Field::Custom(number), "lots".into());
+        assert!(h.state().status().contains("not a number"), "{}", h.state().status());
+        h.run_steps(3);
+        click(&mut h, "North yard", Modifiers::NONE);
+        key(&mut h, Modifiers::SHIFT, Key::F2);
+        click(&mut h, "Custom Fields", Modifiers::NONE);
+        assert!(h.query_by_label("Site (Text1)").is_some());
+        click(&mut h, "OK", Modifiers::NONE);
         assert!(h.state().info.is_none());
     }
 
