@@ -40,8 +40,14 @@ pub struct GanttFormat {
     pub slack: bool,
     /// Tasks behind at the status date in their own colour.
     pub late: bool,
-    /// Baseline under each bar.
+    /// The baseline shown, under each bar.
     pub baseline: bool,
+    /// Which baseline the bars and the Tracking Gantt show: 0 is Baseline.
+    #[serde(skip_serializing_if = "crate::earned::is_zero")]
+    pub baseline_shown: u8,
+    /// A line from where that baseline starts to where the task does.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub slippage: bool,
     /// Lines for the links.
     pub links: bool,
     pub text: BarText,
@@ -49,7 +55,16 @@ pub struct GanttFormat {
 
 impl Default for GanttFormat {
     fn default() -> Self {
-        GanttFormat { critical: true, slack: false, late: false, baseline: false, links: true, text: BarText::ResourceNames }
+        GanttFormat {
+            critical: true,
+            slack: false,
+            late: false,
+            baseline: false,
+            baseline_shown: 0,
+            slippage: false,
+            links: true,
+            text: BarText::ResourceNames,
+        }
     }
 }
 

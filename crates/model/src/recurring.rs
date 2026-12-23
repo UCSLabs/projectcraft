@@ -154,5 +154,13 @@ mod tests {
         assert_eq!(critical(&p), [true, false, false]);
         p.options.critical_slack = 2;
         assert_eq!(critical(&p), [true, true, false]);
+        // A critical path for each chain: what nothing waits on, and what holds it up.
+        p.options.critical_slack = 0;
+        p.options.multiple_critical = true;
+        assert_eq!(critical(&p), [true, true, true]);
+        let link = |pred| crate::Link { pred, kind: crate::LinkKind::FS, lag: 0, lag_unit: crate::DurationUnit::Days };
+        let end = p.add_task("End", 480).unwrap();
+        p.set_preds(end, vec![link(near), link(far)]).unwrap();
+        assert_eq!(critical(&p), [true, true, false]);
     }
 }

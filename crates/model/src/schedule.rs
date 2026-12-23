@@ -1602,6 +1602,25 @@ fn backward(
 
     // Backward pass.
     let mut lf = vec![end; n];
+    // With a critical path for each chain, a task nothing waits on ends its own.
+    if p.options.multiple_critical && !caps {
+        let mut waited_on = vec![false; n];
+        for l in p.tasks.iter().enumerate().filter(|(i, _)| !tree.inactive(*i)).flat_map(|(_, t)| &t.preds) {
+            if let Some(w) = index.get(&l.pred).and_then(|&i| waited_on.get_mut(i)) {
+                *w = true;
+            }
+        }
+        for i in 0..n {
+            // What waits on a summary waits on all under it, which come after it.
+            let waited = waited_on.get(i) == Some(&true) || tree.parent(i).is_some_and(|s| waited_on.get(s) == Some(&true));
+            if let Some(w) = waited_on.get_mut(i) {
+                *w = waited;
+            }
+            if let (false, Some(x), Some(f)) = (waited || summary(i).is_some(), lf.get_mut(i), ef.get(i)) {
+                *x = *f;
+            }
+        }
+    }
     let mut start_cap = vec![i64::MAX; n];
     for &node in order.iter().rev() {
         if let Some(s) = node.checked_sub(n) {

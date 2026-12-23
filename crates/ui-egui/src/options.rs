@@ -115,6 +115,7 @@ pub(crate) struct OptionsForm {
     units_format: UnitsFormat,
     earned_baseline: u8,
     earned_physical: bool,
+    multiple_critical: bool,
     periods: Periods,
 }
 
@@ -131,6 +132,7 @@ impl OptionsForm {
             units_format: project.options.units_format,
             earned_baseline: project.options.earned_baseline,
             earned_physical: project.options.earned_physical,
+            multiple_critical: project.options.multiple_critical,
             periods: project.options.periods,
         }
     }
@@ -165,6 +167,9 @@ impl OptionsForm {
         }
         if self.earned_physical != project.options.earned_physical {
             params.insert("newTasksPhysicalPercent".to_owned(), json!(self.earned_physical));
+        }
+        if self.multiple_critical != project.options.multiple_critical {
+            params.insert("multipleCriticalPaths".to_owned(), json!(self.multiple_critical));
         }
         let had = project.options.periods;
         if self.periods.week_start != had.week_start {
@@ -213,6 +218,7 @@ impl App {
                         ui.end_row();
                     }
                 });
+                ui.checkbox(&mut form.multiple_critical, tl!("A critical path for each chain of tasks"));
                 ui.add_space(10.0);
                 ui.label(RichText::new(tl!("New tasks")).strong());
                 ui.add_space(4.0);

@@ -1018,6 +1018,18 @@ const COMMANDS: &[CommandSpec] = &[
         run: |p, v| Ok(p.move_to(date_param(v, "date")?, v.get("deadlines").and_then(Value::as_bool).unwrap_or(false))?),
     },
     CommandSpec {
+        id: "project.startOver",
+        label: "Start Over",
+        effect: Effect::Destructive,
+        schema: || {
+            object(
+                json!({"date": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the project's new start (its new finish, when it is scheduled from its finish). Every task's progress and baselines go, and constraints, deadlines and manually scheduled dates move with it: a new plan from an old one"}}),
+                &["date"],
+            )
+        },
+        run: |p, v| Ok(p.start_over(date_param(v, "date")?)?),
+    },
+    CommandSpec {
         id: "project.setStatusDate",
         label: "Status Date",
         effect: Effect::Edit,
@@ -1071,6 +1083,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "newTasksEstimated": {"type": "boolean", "description": "whether a new task's duration is marked as an estimate (1d?) until one is typed; default false"},
                     "earnedValueBaseline": {"type": "integer", "minimum": 0, "maximum": 10, "description": "the baseline earned value is measured against; default 0"},
                     "criticalSlack": {"type": "integer", "minimum": 0, "maximum": model::MAX_CRITICAL_SLACK, "description": "tasks with this many days of total slack or fewer are critical; default 0"},
+                    "multipleCriticalPaths": {"type": "boolean", "description": "every chain of tasks has a critical path of its own; default false, only the one to the project's finish"},
                     "weekStartsOn": {"type": "string", "enum": WEEKDAYS, "description": "the first day of the week in the views; default Mon"},
                     "fiscalYearStarts": {"type": "integer", "minimum": 1, "maximum": 12, "description": "the fiscal year's first month; default 1, January"},
                     "fiscalYearByStart": {"type": "boolean", "description": "a fiscal year is named after the year it starts in, not the one it ends in; default false"},
@@ -1111,6 +1124,9 @@ const COMMANDS: &[CommandSpec] = &[
             }
             if v.get("criticalSlack").is_some() {
                 o.critical_slack = u32::try_from(int_param(v, "criticalSlack")?).unwrap_or(u32::MAX);
+            }
+            if let Some(b) = v.get("multipleCriticalPaths").and_then(Value::as_bool) {
+                o.multiple_critical = b;
             }
             if v.get("weekStartsOn").is_some() {
                 let day = str_param(v, "weekStartsOn")?;
@@ -2530,6 +2546,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "late": on("tasks behind at the status date in their own colour"),
                     "baseline": on("Baseline under each bar"),
                     "links": on("lines for the links"),
+                    "slippage": on("a line from where the baseline shown starts to where the task does"),
+                    "baselineShown": {"type": "integer", "minimum": 0, "maximum": model::BASELINE_SLOTS - 1, "description": "which baseline the bars and the Tracking Gantt show: 0 is Baseline; absent: as it is"},
                     "barText": {"type": "string", "enum": model::BarText::NAMES, "description": "what to write beside each bar; absent: as it is"},
                 }),
                 &[],
@@ -2543,11 +2561,15 @@ const COMMANDS: &[CommandSpec] = &[
                 ("late", &mut g.late),
                 ("baseline", &mut g.baseline),
                 ("links", &mut g.links),
+                ("slippage", &mut g.slippage),
             ] {
                 *part = v.get(key).and_then(Value::as_bool).unwrap_or(*part);
             }
             if v.get("barText").is_some() {
                 g.text = model::BarText::from_name(str_param(v, "barText")?)?;
+            }
+            if v.get("baselineShown").is_some() {
+                g.baseline_shown = u8::try_from(int_param(v, "baselineShown")?).unwrap_or(0);
             }
             p.gantt = g;
             Ok(())
@@ -3417,7 +3439,12 @@ mod tests {
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
-            "view.setGanttFormat" => vec![json!({"critical": false, "slack": true, "barText": "Task Name"}), json!({"links": false})],
+            "project.startOver" => vec![json!({"date": "2027-01-04"})],
+            "view.setGanttFormat" => vec![
+                json!({"baselineShown": 3, "slippage": true}),
+                json!({"critical": false, "slack": true, "barText": "Task Name"}),
+                json!({"links": false}),
+            ],
             "task.insertRecurring" => vec![
                 json!({"name": "Site meeting", "duration": "1h", "date": "2026-11-02", "occurrences": 4, "recurrence": {"type": "weekly", "days": ["Mon"]}}),
                 json!({"name": "Report", "date": "2026-11-02", "finish": "2027-02-28", "recurrence": {"type": "monthly", "nth": "last", "item": "Fri"}, "before": 2}),

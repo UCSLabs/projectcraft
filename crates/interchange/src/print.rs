@@ -254,10 +254,14 @@ impl<'a> Bars<'a> {
         let format = &self.p.gantt;
         let middle = top + ROW / 2.0;
         let after = |d: Date| d.days_since(self.origin) >= self.days;
-        if let Some(b) = task.baselines.iter().find(|b| b.slot == 0).filter(|_| format.baseline) {
+        if let Some(b) = task.baselines.iter().find(|b| b.slot == format.baseline_shown) {
             let (x0, x1) = (self.at(b.start), self.at(b.finish));
-            if x1 > x0 {
+            if x1 > x0 && format.baseline {
                 page.rect(x0, top + ROW - 3.5, x1, top + ROW - 1.5, BASELINE);
+            }
+            let start = self.at(d.start_at);
+            if format.slippage && x0 != start {
+                page.line(vec![(x0, middle), (start, middle)], 1.0, BASELINE);
             }
         }
         if d.finish < self.origin || after(d.start) {

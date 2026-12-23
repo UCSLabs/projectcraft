@@ -997,6 +997,7 @@ mod tests {
         earned_baseline: 0,
         earned_physical: false,
         critical_slack: 0,
+        multiple_critical: false,
         periods: Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
 

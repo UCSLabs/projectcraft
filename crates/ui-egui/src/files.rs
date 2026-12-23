@@ -32,6 +32,8 @@ pub fn is_import(path: &Path) -> bool {
 pub enum FileRequest {
     Open,
     SaveAs,
+    /// File › New from Existing: a plan or a template to start a new one from.
+    NewFrom,
     /// Project › Compare: an earlier version, only read.
     Compare,
     /// File › Export: a copy in another program's format, never the project's own file.
@@ -45,6 +47,9 @@ pub(crate) enum Then {
     Close,
     /// Open this file, or ask which with the Open dialog.
     Open(Option<PathBuf>),
+    /// Start an empty project, or one from the file picked.
+    New,
+    NewFrom,
 }
 
 /// `path` moved to the front of `list`, without duplicates, at most [`MAX_RECENT`] long.
@@ -124,6 +129,7 @@ impl App {
                     }
                 }
             }
+            (FileRequest::NewFrom, Some(p)) => self.new_from(&p),
             (FileRequest::Compare, Some(p)) => self.compare_with(&p),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,
@@ -239,6 +245,42 @@ impl App {
         }
     }
 
+    /// `session` in place of the project open, as one with no file yet.
+    fn start_new(&mut self, session: Session) {
+        // The project being left was saved or its changes dropped: its recovery copy goes.
+        self.drop_recovery();
+        self.saved = session.project.clone();
+        self.replace_session(session);
+        self.path = None;
+        self.unsaved_import = false;
+        self.report_dialog = None;
+        self.editing = None;
+        self.sel = Selection::default();
+        self.resources = crate::resource_sheet::ResourceSheet::default();
+    }
+
+    /// A new project from the one at `path`: its tasks, resources and settings, with none of its
+    /// progress or baselines, starting today. The file is only read.
+    pub(crate) fn new_from(&mut self, path: &Path) {
+        let date = self.today;
+        let made = Session::open_any(path).and_then(|mut s| {
+            let from_finish = s.project.finish;
+            let date = from_finish.or(date).unwrap_or(s.project.start);
+            s.run("project.startOver", &serde_json::json!({"date": date.to_string()}))?;
+            Ok(Session::new(s.project))
+        });
+        match made {
+            Ok(session) => {
+                self.start_new(session);
+                // Worth keeping, though nothing in it has been changed yet.
+                self.unsaved_import = true;
+                let file = crate::import_report::file_name(path);
+                self.status = i18n::fmt(tl!("Started a new project from {file}; Save keeps it"), &[("file", &file)]);
+            }
+            Err(e) => self.status = i18n::fmt(tl!("Couldn't open: {error}"), &[("error", &e.to_string())]),
+        }
+    }
+
     /// Imports `path` (Microsoft Project XML or CSV) as a new, untitled project in place of the current
     /// one, scheduled by ProjectCraft, and shows the import report. The file itself is never
     /// written: Save asks for a `.projectcraft` name. One that can't be imported leaves the current
@@ -336,6 +378,12 @@ impl App {
             Then::Close => self.closing = true,
             Then::Open(Some(p)) => self.open_path(&p),
             Then::Open(None) => self.file_request = Some(FileRequest::Open),
+            Then::NewFrom => self.file_request = Some(FileRequest::NewFrom),
+            Then::New => {
+                let start = self.today.unwrap_or(self.session.project.start);
+                self.start_new(Session::new(projectcraft_engine::model::Project::new(tl!("New project"), start)));
+                self.status = tl!("Started a new project").to_owned();
+            }
         }
     }
 
@@ -416,9 +464,16 @@ impl App {
         }
     }
 
-    /// The File menu: Open, Open Recent, Save, Save As.
+    /// The File menu: New, Open, Open Recent, Save, Save As.
     pub(crate) fn file_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(tl!("File"), |ui| {
+            if ui.add(egui::Button::new(tl!("New")).shortcut_text(ui.ctx().format_shortcut(&NEW))).clicked() {
+                self.request(Then::New);
+            }
+            let why = tl!("A new project with another's tasks and resources, or a template's: no progress, starting today");
+            if ui.button(tl!("New from Existing…")).on_hover_text(why).clicked() {
+                self.request(Then::NewFrom);
+            }
             if ui.add(egui::Button::new(tl!("Open…")).shortcut_text(ui.ctx().format_shortcut(&OPEN))).clicked() {
                 self.request(Then::Open(None));
             }
@@ -460,13 +515,16 @@ impl App {
         });
     }
 
-    /// Ctrl+O, Ctrl+S, Ctrl+Shift+S (Cmd on macOS). Ignored while the prompt is open.
+    /// Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S (Cmd on macOS). Ignored while the prompt is open.
     pub(crate) fn file_keys(&mut self, ctx: &egui::Context) {
         if self.prompt.is_some() || self.recovery_offered() || self.browser.is_some() || self.report_dialog.is_some() || self.print_dialog.is_some() {
             return;
         }
         if ctx.input_mut(|i| i.consume_shortcut(&PRINT)) {
             self.open_print(self.view_printout());
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&NEW)) {
+            self.request(Then::New);
         }
         // Save As first: Ctrl+S would match Ctrl+Shift+S too.
         let (open, save_as, save) = ctx.input_mut(|i| (i.consume_shortcut(&OPEN), i.consume_shortcut(&SAVE_AS), i.consume_shortcut(&SAVE)));
@@ -487,6 +545,7 @@ enum Answer {
     Cancel,
 }
 
+const NEW: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
 const OPEN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
 const PRINT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::P);
 const SAVE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
@@ -526,6 +585,32 @@ mod tests {
     /// File › Export › Microsoft Project XML… asks for a name, then writes a copy: the project,
     /// its file and its undo history stay as they are, and the project's own file is never
     /// written.
+    #[test]
+    fn a_new_project_is_empty_or_has_another_s_plan_without_its_history() {
+        let dir = std::env::temp_dir().join(format!("projectcraft-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Fair.projectcraft");
+        let mut s = projectcraft_engine::sample();
+        s.run("baseline.set", &serde_json::json!({"slot": 0})).unwrap();
+        s.run("task.setProgress", &serde_json::json!({"id": 1, "percent": 50})).unwrap();
+        s.save_to(&file).unwrap();
+        let mut a = App::new(projectcraft_engine::sample(), Some(dir.join("other.projectcraft")));
+        a.today = "2027-01-04".parse().ok();
+        a.request(Then::NewFrom);
+        assert_eq!(a.take_file_request(), Some(FileRequest::NewFrom));
+        a.file_picked(FileRequest::NewFrom, Some(file.clone()));
+        let p = &a.session.project;
+        assert_eq!((p.tasks.len(), p.start.to_string(), a.path.clone(), a.is_dirty()), (8, "2027-01-04".into(), None, true));
+        assert!(p.tasks.iter().all(|t| t.actual_start.is_none() && t.baselines.is_empty()));
+        assert!(!a.session.can_undo());
+        // Unsaved, so New asks first.
+        a.request(Then::New);
+        assert_eq!(a.prompt.take(), Some(Then::New));
+        a.proceed(Then::New);
+        assert!(a.session.project.tasks.is_empty() && !a.is_dirty() && a.session.project.start.to_string() == "2027-01-04");
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn file_export_writes_a_copy_and_never_the_project() {
         use egui_kittest::kittest::Queryable;

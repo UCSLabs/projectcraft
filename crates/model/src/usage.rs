@@ -87,6 +87,15 @@ impl Usage {
         }
         out
     }
+
+    /// Each overallocated assignment with the first day it is, the earliest first.
+    pub fn overallocations(&self) -> Vec<(Date, TaskId, ResourceId)> {
+        let first = |r: &ResourceUsage, days: &BTreeMap<Date, i64>| days.keys().find(|d| r.over.contains(d)).copied();
+        let of = |r: &ResourceUsage| r.assignments.iter().filter_map(|(t, days)| Some((first(r, days)?, *t, r.id))).collect::<Vec<_>>();
+        let mut out: Vec<_> = self.resources.iter().flat_map(of).collect();
+        out.sort();
+        out
+    }
 }
 
 /// The working minutes of `times` between minutes `lo` and `hi` of the day.

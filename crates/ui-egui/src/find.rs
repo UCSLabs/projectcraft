@@ -250,6 +250,25 @@ impl App {
         self.go_to = Some(form);
     }
 
+    /// Shows the next task whose resource is overallocated, by the day it first is; then round again.
+    pub(crate) fn next_overallocation(&mut self) {
+        let all = self.session.usage().map(projectcraft_engine::model::Usage::overallocations).unwrap_or_default();
+        let shown = self.order();
+        let mut all = all.into_iter().filter(|(_, t, _)| shown.contains(t)).peekable();
+        let first = all.peek().copied();
+        let Some(next) = all.find(|x| self.overbooked.is_none_or(|last| *x > last)).or(first) else {
+            self.overbooked = None;
+            self.status = tl!("No resource has too much to do").to_owned();
+            return;
+        };
+        self.overbooked = Some(next);
+        let (date, task, resource) = next;
+        self.sel.select_only(task);
+        (self.reveal, self.reveal_date) = (Some(task), Some(date));
+        let name = self.session.project.resource(resource).map_or_else(|_| String::new(), |r| r.name.clone());
+        self.status = i18n::fmt(tl!("{name} has too much to do from {date}"), &[("name", &name), ("date", &date.to_string())]);
+    }
+
     /// Shows a task by its row's ID, or the chart at a date.
     pub(crate) fn go_to(&mut self, text: &str) -> Result<(), String> {
         let text = text.trim();

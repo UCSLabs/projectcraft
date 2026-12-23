@@ -441,6 +441,7 @@ mod tests {
             earned_baseline: 2,
             earned_physical: true,
             critical_slack: 3,
+            multiple_critical: true,
             periods: model::Periods { week_start: 6, fiscal_month: 4, fiscal_by_start: true },
         };
         p.tasks = vec![
@@ -617,7 +618,16 @@ mod tests {
         }];
         p.baselines_saved = [(0, Date::from_ymd(2026, 3, 1).unwrap()), (10, Date::from_ymd(2026, 3, 2).unwrap())].into();
         p.status_date = Some(Date::from_ymd(2026, 3, 20).unwrap());
-        p.gantt = model::GanttFormat { critical: false, slack: true, late: true, baseline: true, links: false, text: model::BarText::Dates };
+        p.gantt = model::GanttFormat {
+            critical: false,
+            slack: true,
+            late: true,
+            baseline: true,
+            baseline_shown: 4,
+            slippage: true,
+            links: false,
+            text: model::BarText::Dates,
+        };
         p.page = model::PageSetup {
             paper: model::Paper::A3,
             landscape: false,
@@ -923,7 +933,7 @@ mod tests {
         assert_eq!(v["calendar"]["times"][4], json!([{"from": 450, "to": 930}]));
         assert_eq!(
             v["options"],
-            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "earned_baseline": 2, "earned_physical": true, "critical_slack": 3,
+            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "earned_baseline": 2, "earned_physical": true, "critical_slack": 3, "multiple_critical": true,
                 "periods": {"week_start": 6, "fiscal_month": 4, "fiscal_by_start": true}})
         );
         // The task-type options are written only when they differ from Project's defaults.

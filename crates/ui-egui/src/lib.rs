@@ -466,6 +466,8 @@ pub struct App {
     /// A task, or a day of the chart, to scroll to when the sheet is next drawn.
     reveal: Option<TaskId>,
     reveal_date: Option<Date>,
+    /// Where Next Overallocation got to.
+    overbooked: Option<(Date, TaskId, projectcraft_engine::model::ResourceId)>,
     /// What a PDF holds: chosen in the Print dialog, or the view showing.
     printout: projectcraft_engine::interchange::Printout,
     /// How far the Team Planner's bar being dragged has come.
@@ -555,6 +557,7 @@ impl App {
             go_to: None,
             reveal: None,
             reveal_date: None,
+            overbooked: None,
             printout: Default::default(),
             team_pull: Vec2::ZERO,
             today: None,
@@ -1191,6 +1194,10 @@ impl App {
                 self.level_all();
                 ui.close();
             }
+            if ui.button(tl!("Next Overallocation")).on_hover_text(tl!("Go to the next task whose resource has too much to do")).clicked() {
+                self.next_overallocation();
+                ui.close();
+            }
             if ui.button(tl!("Leveling Options…")).clicked() {
                 self.level_form.open = true;
                 self.status.clear();
@@ -1288,12 +1295,24 @@ impl App {
             ("slack", "Slack", g.slack),
             ("late", "Late Tasks", g.late),
             ("baseline", "Baseline", g.baseline),
+            ("slippage", "Slippage", g.slippage),
             ("links", "Links", g.links),
         ] {
             if ui.checkbox(&mut on, tl!(label)).changed() {
                 run = Some(json!({key: on}));
             }
         }
+        ui.menu_button(tl!("Baseline Shown"), |ui| {
+            for slot in 0..projectcraft_engine::model::BASELINE_SLOTS {
+                let used = self.session.project.baseline_used(slot, None);
+                if ui
+                    .add_enabled(used || g.baseline_shown == slot, egui::RadioButton::new(g.baseline_shown == slot, tracking::slot_name(slot)))
+                    .clicked()
+                {
+                    run = Some(json!({"baselineShown": slot}));
+                }
+            }
+        });
         ui.separator();
         ui.label(RichText::new(tl!("Text beside bars")).color(Tokens::get(ui.ctx()).text_dim));
         for text in projectcraft_engine::model::BarText::ALL {
@@ -1421,8 +1440,13 @@ impl App {
             format: self.session.project.gantt,
             status,
         };
-        let baselines: Vec<Option<(Moment, Moment)>> =
-            self.session.project.tasks.iter().map(|t| t.baselines.iter().find(|b| b.slot == 0).map(|b| (b.start, b.finish))).collect();
+        let baselines: Vec<Option<(Moment, Moment)>> = self
+            .session
+            .project
+            .tasks
+            .iter()
+            .map(|t| t.baselines.iter().find(|b| b.slot == chart.format.baseline_shown).map(|b| (b.start, b.finish)))
+            .collect();
         let shown = self.session.rows().clone();
         let ids: Vec<TaskId> = self.session.project.tasks.iter().map(|t| t.id).collect();
         // Each line's task; none for a group's heading.
@@ -1932,6 +1956,9 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
         let y = if chart.tracking { top + 7.0 } else { rect.center().y };
         p.hline(x1..=end, y, Stroke::new(1.5, t.text_dim));
         p.vline(end, egui::Rangef::new(y - 3.0, y + 3.0), Stroke::new(1.5, t.text_dim));
+    }
+    if let Some((b0, _)) = base.filter(|(b0, _)| chart.format.slippage && !chart.tracking && *b0 != x0) {
+        p.hline(b0.min(x0)..=b0.max(x0), rect.center().y, Stroke::new(1.5, t.bar_baseline));
     }
     if let Some((b0, b1)) = base.filter(|_| chart.format.baseline && !chart.tracking) {
         p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, rect.bottom() - 4.0..=rect.bottom() - 1.0), 0.0, t.bar_baseline);
@@ -3420,6 +3447,20 @@ mod tests {
 
     /// Project ▸ Custom Fields… names a field; as a column it shows that name, and a cell sets it;
     /// Task Information's tab shows the value.
+    #[test]
+    fn next_overallocation_goes_through_them_and_round_again() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            for label in ["Resource", "Next Overallocation"] {
+                click(&mut h, label, Modifiers::NONE);
+            }
+            seen.push(h.state().sel.cursor.unwrap().0);
+        }
+        assert_eq!(seen, [2, 3, 2]);
+        assert_eq!(h.state().status(), "Priya Shah has too much to do from 2026-11-04");
+    }
+
     #[test]
     fn a_field_s_marks_are_chosen_and_drawn_beside_its_values() {
         let mut h = sheet(projectcraft_engine::sample());

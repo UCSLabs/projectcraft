@@ -261,6 +261,9 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.flag("FiscalYearStart", true);
     }
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
+    if p.options.multiple_critical {
+        w.flag("MultipleCriticalPaths", true);
+    }
     w.flag("NewTasksEffortDriven", p.options.effort_driven);
     w.flag("NewTasksEstimated", p.options.estimated);
     w.field("BaselineForEarnedValue", p.options.earned_baseline);

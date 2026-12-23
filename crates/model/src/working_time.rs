@@ -151,6 +151,9 @@ pub struct Options {
     /// critical if slack is less than or equal to": 0 unless changed.
     #[serde(skip_serializing_if = "is_no_slack")]
     pub critical_slack: u32,
+    /// Every chain of tasks has a critical path of its own, not only the one to the project's finish.
+    #[serde(skip_serializing_if = "is_false")]
+    pub multiple_critical: bool,
     /// Where weeks and fiscal years start, for the views and the timescale: no date depends on it.
     #[serde(skip_serializing_if = "Periods::is_default")]
     pub periods: Periods,
@@ -282,6 +285,7 @@ impl Default for Options {
             earned_baseline: 0,
             earned_physical: false,
             critical_slack: 0,
+            multiple_critical: false,
             periods: Periods::default(),
         }
     }

@@ -35,6 +35,20 @@ impl Project {
         }
         self.settle_start()
     }
+
+    /// Makes the plan one that hasn't begun, to start (or finish) on `date`: no progress, baselines
+    /// or status date, and its typed dates moved with it. For a new plan made from an old one.
+    pub fn start_over(&mut self, date: Date) -> Result<(), ModelError> {
+        for t in &mut self.tasks {
+            (t.actual_start, t.actual_finish, t.actual_duration) = (None, None, 0);
+            t.baselines.clear();
+            t.details.earned_by.percent = 0;
+        }
+        self.assignments.iter_mut().for_each(|a| a.baselines.clear());
+        self.baselines_saved.clear();
+        self.status_date = None;
+        self.move_to(date, true)
+    }
 }
 
 #[cfg(test)]
@@ -61,6 +75,20 @@ mod tests {
         kept.move_to(d("2026-02-02"), false).unwrap();
         assert_eq!(kept.task(b).unwrap().deadline, Some(d("2026-01-16")));
         assert!(kept.move_to(d("9999-12-31"), true).is_err(), "off the calendar");
+    }
+
+    #[test]
+    fn a_plan_started_over_has_no_history() {
+        let d = |t: &str| t.parse::<Date>().unwrap();
+        let mut p = Project::new("Fair", d("2026-01-05"));
+        let a = p.add_task("Book", 480).unwrap();
+        let fresh = p.clone();
+        let s = schedule(&p).unwrap();
+        p.set_baseline(&s, 3, None, Some(d("2026-01-05"))).unwrap();
+        p.set_progress(a, &crate::Progress { percent: Some(50), ..Default::default() }).unwrap();
+        p.status_date = Some(d("2026-01-06"));
+        p.start_over(d("2026-02-02")).unwrap();
+        assert_eq!(p, Project { start: d("2026-02-02"), ..fresh });
     }
 
     #[test]

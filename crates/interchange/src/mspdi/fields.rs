@@ -293,6 +293,7 @@ pub(super) struct ProjectDefaults {
     earned_baseline: u8,
     earned_physical: bool,
     critical_slack: u32,
+    multiple_critical: bool,
     periods: crate::model::Periods,
 }
 
@@ -304,6 +305,7 @@ impl ProjectDefaults {
             "BaselineForEarnedValue" => {
                 self.earned_baseline = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| *n < crate::model::BASELINE_SLOTS).unwrap_or(0);
             }
+            "MultipleCriticalPaths" => self.multiple_critical = matches!(text.trim(), "1" | "true"),
             "FYStartDate" => {
                 let month = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=12).contains(n));
                 self.periods.fiscal_month = month.unwrap_or(1);
@@ -347,6 +349,7 @@ impl ProjectDefaults {
         o.earned_baseline = self.earned_baseline;
         o.earned_physical = self.earned_physical;
         o.critical_slack = self.critical_slack;
+        o.multiple_critical = self.multiple_critical;
         o.periods = self.periods;
         o.effort_driven = self.effort_driven.unwrap_or(false);
     }

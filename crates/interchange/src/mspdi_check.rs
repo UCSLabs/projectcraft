@@ -100,6 +100,10 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         lines.push(line(Outcome::Dropped, "Fiscal year", "Project", "when it starts isn't written; Microsoft Project XML keeps it"));
         p.to_mut().options.periods = calendar_year;
     }
+    if p.options.multiple_critical {
+        lines.push(line(Outcome::Dropped, "Multiple critical paths", "Project", "the option isn't written; Microsoft Project XML keeps it"));
+        p.to_mut().options.multiple_critical = false;
+    }
     if p.options.critical_slack != 0 {
         lines.push(line(Outcome::Dropped, "Critical slack limit", "Project", "isn't written; Microsoft Project XML keeps it"));
         p.to_mut().options.critical_slack = 0;
