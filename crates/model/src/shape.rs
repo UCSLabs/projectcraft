@@ -119,7 +119,13 @@ impl Assignment {
 
     /// Its shape as stretched to its duration and work now: the same days, in whole minutes.
     pub fn settle_shape(&mut self) {
-        let (Some(shape), Units::Work(units)) = (&self.shape, self.units) else { return };
+        if matches!(self.units, Units::Work(_)) {
+            self.shape = self.settled();
+        }
+    }
+
+    fn settled(&self) -> Option<Shape> {
+        let (Some(shape), Units::Work(units)) = (&self.shape, self.units) else { return None };
         let ends: Vec<i128> = shape.ends().collect();
         let all = ends.last().copied().unwrap_or(1).max(1);
         let mut parts: Vec<(i64, i64)> = Vec::with_capacity(ends.len());
@@ -136,7 +142,7 @@ impl Assignment {
             }
             (begun, given) = (end, given.max(upto));
         }
-        self.shape = Shape::new(parts, units);
+        Shape::new(parts, units)
     }
 
     /// How long it works at which units, one after the other: a gap in days typed is at none. Without
@@ -152,19 +158,20 @@ impl Assignment {
             };
             return (1..).zip(self.contour.shares()).map(tenth).filter(|(length, _)| *length > 0).collect();
         }
-        let mut whole = self.clone();
-        whole.settle_shape();
         let part = |(length, work): &(i64, i64)| {
             let regular = i128::from(*work) * i128::from(FULL_TIME) * i128::from(self.regular_work());
             let all = i128::from((*length).max(1)) * i128::from(self.work.max(1));
             (*length, i64::try_from(regular / all).unwrap_or(i64::MAX))
         };
-        whole.shape.map_or_else(|| vec![(self.duration, i64::from(units))], |s| s.parts.iter().map(part).collect())
+        self.settled().map_or_else(|| vec![(self.duration, i64::from(units))], |s| s.parts.iter().map(part).collect())
     }
 
-    /// Its work on each of these days, which have so many minutes for it.
+    /// Its work on each of these days, which have so many minutes for it. By its shape in whole
+    /// minutes, as a file has it: a fraction of one over midnight could cost another day's rate.
     pub(crate) fn spread(&self, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
-        let Some(shape) = &self.shape else { return crate::usage::spread(self.work, self.contour, minutes) };
+        let Some(stretched) = &self.shape else { return crate::usage::spread(self.work, self.contour, minutes) };
+        let settled = self.settled();
+        let shape = settled.as_ref().unwrap_or(stretched);
         let all: i128 = minutes.iter().map(|(_, m)| i128::from(*m)).sum();
         let mut end = 0i128;
         let ends = minutes.iter().map(|(_, m)| {

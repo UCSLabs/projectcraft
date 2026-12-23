@@ -209,10 +209,12 @@ fn days_add_up_to_the_amounts() {
 
 /// Plans that once didn't round trip: an assignment's duration a minute from its work ÷ units
 /// (53 minutes at 50%; an effort-driven Fixed Work task's work shared out rounded), material
-/// and cost resources, and every kind of text.
+/// and cost resources, and every kind of text; work typed by day, since stretched, over a change of rate.
 #[test]
 fn plans_that_once_failed_round_trip() {
-    for seed in [12171069806144644276, 12171255513429957426, 16235999543351105870, 2118350416455198788, 9653999539, 5239053456218871172] {
+    for seed in
+        [12171069806144644276, 12171255513429957426, 16235999543351105870, 2118350416455198788, 9653999539, 5239053456218871172, 5070594058828440244]
+    {
         round_trip(&generated(seed)).unwrap();
     }
 }

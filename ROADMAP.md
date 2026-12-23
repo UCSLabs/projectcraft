@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M54: leveling round other plans) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M55: typed days in whole minutes) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -537,6 +537,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M52: what a task cost on a day is typed on its own line in Task Usage (`task.setDayActualCost`) and shared among its resources and its fixed cost |
 | 2026-12-23 | M53: a baseline of the whole project saves its budgets, by day too, shown beside the budgets as they are now; a new plan made from an old one no longer keeps typed actual costs |
 | 2026-12-23 | M54: leveling by the minute or the hour goes round the work other plans give a shared resource, as leveling by the day does |
+| 2026-12-23 | M55: work typed by day and since stretched is spread in whole minutes everywhere, so its cost over a change of pay rate is the same after Microsoft Project XML |
 
 ## Revision history
 | Date | Change | Summary |
@@ -684,3 +685,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M52: a task's actual costs by day |
 | 2026-12-23 | minor | M53: baselines of budgets |
 | 2026-12-23 | minor | M54: leveling round other plans |
+| 2026-12-23 | patch | M55: typed days in whole minutes |
