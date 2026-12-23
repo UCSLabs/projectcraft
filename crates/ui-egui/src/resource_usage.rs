@@ -13,7 +13,6 @@
 //! An assignment's work on a day can be typed into its cell, day by day on the timescale
 //! (`assignment.setDayWork`). All else only shows: the figures come from the engine ([`projectcraft_engine::Session::usage`] and
 //! [`projectcraft_engine::Session::day_amounts`]).
-//! lean: on paper always the work alone.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

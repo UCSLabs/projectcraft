@@ -216,6 +216,8 @@ impl App {
             o.insert("table".into(), self.table.name().into());
             if format == Format::Pdf {
                 o.insert("print".into(), self.printout.name().into());
+                let figures: Vec<&str> = self.usage_figures.iter().map(|f| f.name()).collect();
+                o.insert("figures".into(), figures.join(", ").into());
             }
         }
         params

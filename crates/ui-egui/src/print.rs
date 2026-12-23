@@ -57,7 +57,7 @@ impl App {
 
     fn lay_out(&self, dialog: &mut PrintDialog) {
         let p = &self.session.project;
-        let printed = report::pages(p, self.session.schedule.as_ref().ok(), self.printout, &self.table.columns(p));
+        let printed = report::pages(p, self.session.schedule.as_ref().ok(), self.printout, &self.table.columns(p), &self.usage_figures);
         dialog.at = dialog.at.min(printed.pages.len().saturating_sub(1));
         (dialog.pages, dialog.left_off) = (printed.pages, printed.left_off);
     }

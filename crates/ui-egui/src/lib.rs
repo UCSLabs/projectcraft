@@ -3017,7 +3017,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("projectcraft-print-{}.pdf", std::process::id()));
         h.state_mut().set_table(tracking::Table::Cost);
         h.state_mut().file_picked(files::FileRequest::Export(pdf), Some(path.clone()));
-        let printed = |h: &Harness<App>, what| h.state().session.printed(what, tracking::Table::Cost).bytes;
+        let printed = |h: &Harness<App>, what| h.state().session.printed(what, tracking::Table::Cost, &[]).bytes;
         use projectcraft_engine::interchange::Printout;
         assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::Tasks), "the table shown is printed");
         // A report opens in the same dialog, and is what is saved from it.

@@ -3,7 +3,7 @@
 //! show; nothing is worked out here but the length of a bar.
 
 use crate::csv_export::Cells;
-use crate::model::{Amounts, Column, Date, Figure, ModelError, Project, ResourceFigure, ResourceType, Schedule};
+use crate::model::{Amounts, Column, Date, DayFigure, Figure, ModelError, Project, ResourceFigure, ResourceType, Schedule};
 use crate::page::{Page, Rgb, text_width};
 use crate::print::{BAR, CRITICAL, DIM, HEADING, INK, Place, Printed, RULE, SHADE, SIZE, SUMMARY, WHITE, cell, sheet};
 use crate::table::{SheetColumn, TrackingColumn};
@@ -82,7 +82,7 @@ impl Printout {
 }
 
 /// The pages of `what`, scaled or fitted as the page setup says; the task sheet's with `columns`.
-pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn]) -> Printed {
+pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure]) -> Printed {
     let mut p = std::borrow::Cow::Borrowed(p);
     let dates = schedule.and_then(|s| s.project.as_ref()).map_or((p.start, p.start), |d| (d.start, d.finish));
     let dated = |t: &String| t.contains("[Start]") || t.contains("[Finish]");
@@ -103,18 +103,18 @@ pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: 
             }
         }
     }
-    let Some(most) = p.page.fit.map(usize::from) else { return scaled(&p, schedule, what, columns) };
+    let Some(most) = p.page.fit.map(usize::from) else { return scaled(&p, schedule, what, columns, figures) };
     let mut p = p.into_owned();
     p.page.fit = None;
     p.page.scale = 100;
-    let whole = scaled(&p, schedule, what, columns);
+    let whole = scaled(&p, schedule, what, columns, figures);
     if whole.pages.len() <= most {
         return whole;
     }
     // The largest that does it, halving what is left to try.
     let (mut low, mut high) = (crate::model::PageSetup::MIN_SCALE, 100u8);
     p.page.scale = low;
-    let mut best = scaled(&p, schedule, what, columns);
+    let mut best = scaled(&p, schedule, what, columns, figures);
     if best.pages.len() > most {
         best.left_off.push(format!("everything on {most} pages"));
         return best;
@@ -122,7 +122,7 @@ pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: 
     while high.saturating_sub(low) > 1 {
         let middle = low.saturating_add(high.saturating_sub(low) / 2);
         p.page.scale = middle;
-        let next = scaled(&p, schedule, what, columns);
+        let next = scaled(&p, schedule, what, columns, figures);
         if next.pages.len() <= most {
             (low, best) = (middle, next);
         } else {
@@ -132,8 +132,8 @@ pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: 
     best
 }
 
-fn scaled(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn]) -> Printed {
-    let mut out = laid_out(p, schedule, what, columns);
+fn scaled(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure]) -> Printed {
+    let mut out = laid_out(p, schedule, what, columns, figures);
     let k = p.page.factor();
     if p.page.scale != 100 {
         out.pages.iter_mut().for_each(|page| page.scale(k));
@@ -141,7 +141,7 @@ fn scaled(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[S
     out
 }
 
-fn laid_out(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn]) -> Printed {
+fn laid_out(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure]) -> Printed {
     let blocks = match (what, schedule) {
         (Printout::Tasks, _) => return sheet(p, schedule, columns),
         (Printout::Resources, _) => {
@@ -152,7 +152,9 @@ fn laid_out(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &
         (Printout::Calendar, Some(s)) => return calendar(p, s),
         (Printout::NetworkDiagram, Some(s)) => return crate::views::network(p, s),
         (Printout::TeamPlanner, Some(s)) => return crate::views::team(p, s),
-        (Printout::TaskUsage | Printout::ResourceUsage, Some(s)) => return crate::usage_print::usage(p, s, what == Printout::TaskUsage, what.name()),
+        (Printout::TaskUsage | Printout::ResourceUsage, Some(s)) => {
+            return crate::usage_print::usage(p, s, what == Printout::TaskUsage, what.name(), figures);
+        }
         (Printout::ResourceGraph, Some(s)) => return crate::usage_print::graph(p, s, what.name()),
         (_, Some(s)) => Report { p, s, cells: Cells::new(p, schedule) }.blocks(what),
     };

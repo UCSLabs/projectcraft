@@ -1,7 +1,16 @@
 //! Printed pages: every row once, everything within the page, whatever a plan holds.
 
 use projectcraft_interchange::page::Mark;
-use projectcraft_interchange::{Format, ImportError, Printout, Table, export, import, model, report::pages};
+use projectcraft_interchange::{Format, ImportError, Printout, Table, export, import, model};
+
+fn pages(
+    p: &model::Project,
+    s: Option<&model::Schedule>,
+    what: Printout,
+    columns: &[projectcraft_interchange::SheetColumn],
+) -> projectcraft_interchange::print::Printed {
+    projectcraft_interchange::report::pages(p, s, what, columns, &[])
+}
 
 fn texts(page: &projectcraft_interchange::page::Page) -> Vec<&str> {
     page.marks.iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(text.as_str()) } else { None }).collect()
@@ -184,4 +193,35 @@ fn reports_pick_the_tasks_they_say() {
         assert_eq!(Printout::from_name(what.name()).unwrap(), what);
         assert!(!pages(&model::Project::new("", "2026-01-05".parse().unwrap()), None, what, &[]).pages.is_empty(), "{what:?}");
     }
+}
+
+/// Dig, two days of Ann at 10.00 an hour and 40.00 of fixed cost: a line for each figure, the
+/// money with its days, and materials listed once there is money to show for them.
+#[test]
+fn usage_prints_the_figures_chosen() {
+    use model::{DayFigure, ResourceField, ResourceType};
+    let mut p = model::Project::new("t", "2026-01-05".parse().unwrap());
+    let dig = p.add_task("Dig", 960).unwrap();
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    let sand = p.add_resource(Some("Sand"), ResourceType::Material, None).unwrap();
+    p.set_resource(ann, &[ResourceField::StandardRate(1_000)]).unwrap();
+    p.set_resource(sand, &[ResourceField::StandardRate(500)]).unwrap();
+    p.assign(dig, ann, None).unwrap();
+    p.assign(dig, sand, None).unwrap();
+    p.set_fixed_cost(dig, 4_000).unwrap();
+    let s = model::schedule(&p).unwrap();
+    let print = |what, figures: &[DayFigure]| {
+        let pages = projectcraft_interchange::report::pages(&p, Some(&s), what, &[], figures).pages;
+        texts(&pages[0]).into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let count = |t: &[String], x: &str| t.iter().filter(|y| *y == x).count();
+    let money = |n: i64| p.currency.format(n);
+    let work = print(Printout::TaskUsage, &[]);
+    assert_eq!((count(&work, "Sand"), count(&work, "Details"), count(&work, "8h")), (0, 0, 4));
+    let both = print(Printout::TaskUsage, &[DayFigure::Work, DayFigure::Cost]);
+    assert_eq!((count(&both, "Dig"), count(&both, "Sand"), count(&both, "Work"), count(&both, "Cost")), (1, 1, 3, 3));
+    // 80.00 of Ann a day, and with the sand and fixed cost 102.50.
+    assert_eq!((count(&both, &money(8_000)), count(&both, &money(10_250)), count(&both, &money(20_500))), (2, 2, 1));
+    let running = print(Printout::ResourceUsage, &[DayFigure::CumulativeCost]);
+    assert_eq!((count(&running, &money(8_000)), count(&running, &money(16_000))), (2, 4), "Ann, and her one task");
 }

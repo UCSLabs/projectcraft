@@ -10,6 +10,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::interchange::{self, Export, Format, Printout, Report, Table};
+use crate::model::DayFigure;
 use crate::{CmdError, Session};
 
 impl Session {
@@ -28,16 +29,16 @@ impl Session {
             Some(t) if format == Format::Xlsx => {
                 interchange::export_xlsx(&self.project, schedule, &t.columns(&self.project)).map_err(|e| CmdError::Io(e.to_string()))
             }
-            Some(t) if format == Format::Pdf => Ok(self.printed(Printout::Tasks, t)),
+            Some(t) if format == Format::Pdf => Ok(self.printed(Printout::Tasks, t, &[])),
             Some(t) if format == Format::Txt => Ok(interchange::export_txt(&self.project, schedule, &t.columns(&self.project))),
             Some(_) if format != Format::Csv => Err(CmdError::Params("a table is chosen for a CSV, text, Excel or PDF export only".into())),
             Some(t) => Ok(interchange::export_csv(&self.project, schedule, &t.columns(&self.project))),
         }
     }
 
-    /// `what` as a PDF; the task sheet with `table`'s columns.
-    pub fn printed(&self, what: Printout, table: Table) -> Export {
-        interchange::export_pdf(&self.project, self.schedule.as_ref().ok(), what, &table.columns(&self.project))
+    /// `what` as a PDF; the task sheet with `table`'s columns, a usage view with `figures`.
+    pub fn printed(&self, what: Printout, table: Table, figures: &[DayFigure]) -> Export {
+        interchange::export_pdf(&self.project, self.schedule.as_ref().ok(), what, &table.columns(&self.project), figures)
     }
 
     /// Writes the project to `path` in `format`, atomically: the file there is always the
@@ -82,10 +83,19 @@ impl Session {
             }
         };
         check_export_path(path, format)?;
+        let figures = params.get("figures").and_then(Value::as_str).unwrap_or_default();
+        let figures = figures.split(',').map(str::trim).filter(|f| !f.is_empty()).map(|name| {
+            let known = DayFigure::ALL.into_iter().find(|f| f.name().eq_ignore_ascii_case(name));
+            known.ok_or_else(|| CmdError::Params(format!("`figures` are some of {}", DayFigure::ALL.map(DayFigure::name).join(", "))))
+        });
+        let figures = figures.collect::<Result<Vec<DayFigure>, CmdError>>()?;
+        if figures.len() > DayFigure::ALL.len() {
+            return Err(CmdError::Params("a figure is named twice".into()));
+        }
         let e = match params.get("print").and_then(Value::as_str) {
             None => self.exported(format, table)?,
             Some(_) if format != Format::Pdf => return Err(CmdError::Params("what to print is chosen for a PDF only".into())),
-            Some(name) => self.printed(Printout::from_name(name)?, table.unwrap_or(Table::Entry)),
+            Some(name) => self.printed(Printout::from_name(name)?, table.unwrap_or(Table::Entry), &figures),
         };
         if write {
             write_export(path, format, &e.bytes)?;
