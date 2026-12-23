@@ -100,7 +100,7 @@
 //! started task runs its whole duration straight on from the actual start, but for its splits; and
 //! what is left of it (all of it, with nothing done yet) waits for a finish-to-start or start-to-start predecessor that
 //! turns out late (Project's "Split in-progress tasks", on unless [`crate::Options::whole_in_progress`]).
-//! Such a link then holds the rest, not the start: no negative slack, no conflict. A complete task (an actual finish) runs from its actual
+//! Such a link, its own or of a summary over it, then holds the rest, not the start: no negative slack, no conflict. A complete task (an actual finish) runs from its actual
 //! start to its actual finish, is never critical, bounds none of its predecessors' late dates,
 //! and its finish is left out of the finish the late dates count back from. The task's start
 //! and finish shown are the actual moments, as entered. Plans with no actual dates schedule as if
@@ -491,6 +491,21 @@ struct Forward {
     driver: Vec<Driver>,
     /// Where it is held to start: a task on its resources' calendars is worked from here.
     held: Vec<i64>,
+    /// Where the finish-to-start and start-to-start links of a summary, and of those over it, let
+    /// what is left of a started task under it go on.
+    awaits: Vec<i64>,
+}
+
+impl Forward {
+    /// Where row `i`'s links, and its summaries', let what is left of it go on, once started.
+    fn rest_from(&self, t: &Task, i: usize, o: &Days, index: &RowOf, tree: &Tree) -> i64 {
+        let (own, _) = link_start(t, o, index, &self.es, &self.ef, &|f| f, Links::Starts);
+        own.max(self.awaits_over(i, tree))
+    }
+
+    fn awaits_over(&self, i: usize, tree: &Tree) -> i64 {
+        tree.parent(i).and_then(|up| self.awaits.get(up).copied()).unwrap_or(0)
+    }
 }
 
 /// Which of a task's links to read.
@@ -657,6 +672,7 @@ fn forward<'a>(
         conflict: vec![false; n],
         driver: vec![Driver::ProjectStart; n],
         held: vec![0; n],
+        awaits: vec![0; n],
     };
     let index = RowOf::new(&p.tasks);
     let mut pass = Pass { p, o, tree, order, at, index, dur, crews, alap, pins, rests, f, hold: vec![0; n], source: vec![None; n], steps: 0 };
@@ -724,9 +740,11 @@ impl Pass<'_> {
         let crews = self.crews;
         let back = |f: i64| crews.back(i, f).unwrap_or(f - d);
         // Those a task in progress waits for hold its remaining work, not the start it has made.
-        let which = if self.rests.get(i).copied().flatten().is_some() { Links::Finishes } else { Links::All };
+        let rest = self.rests.get(i).copied().flatten();
+        let which = if rest.is_some() { Links::Finishes } else { Links::All };
         let (mut start, mut why) = link_start(t, o, &self.index, &self.f.es, &self.f.ef, &back, which);
-        if let Some((h, src)) = self.held_by(i, start) {
+        let over = if rest.is_some() { self.f.awaits_over(i, tree) } else { 0 };
+        if let Some((h, src)) = self.held_by(i, start).filter(|(h, _)| *h > over) {
             start = h;
             why = src.map_or(Driver::ProjectStart, |u| Driver::ParentSummary(self.id(u)));
         }
@@ -742,10 +760,7 @@ impl Pass<'_> {
                 None => crews.fwd(i, pin.start).unwrap_or_else(|| {
                     // The rest of it waits for a late predecessor. (On resources' calendars that
                     // shows only once its splits have the break: see `schedule_dates`.)
-                    let wait = self.rests.get(i).copied().flatten().map_or(0, |rest| {
-                        let (from, _) = link_start(t, o, &self.index, &self.f.es, &self.f.ef, &|f| f, Links::Starts);
-                        from.saturating_sub(rest).max(0)
-                    });
+                    let wait = rest.map_or(0, |rest| self.f.rest_from(t, i, o, &self.index, tree).saturating_sub(rest).max(0));
                     (pin.start, (pin.start + d).saturating_add(wait))
                 }),
             };
@@ -809,6 +824,10 @@ impl Pass<'_> {
         // A manually scheduled summary's links move only it, so not its subtasks.
         if self.pins.get(s).copied().flatten().is_some() {
             let (h, src) = self.held_by(s, 0).unwrap_or((0, None));
+            let over = self.f.awaits_over(s, self.tree);
+            if let Some(x) = self.f.awaits.get_mut(s) {
+                *x = over;
+            }
             if let (Some(a), Some(b)) = (self.hold.get_mut(s), self.source.get_mut(s)) {
                 (*a, *b) = (h, src);
             }
@@ -836,6 +855,7 @@ impl Pass<'_> {
                 }
             }
         }
+        let awaits = start.max(self.f.awaits_over(s, self.tree));
         let mut src = Some(s);
         if let Some((h, up_src)) = self.held_by(s, start) {
             (start, src) = (h, up_src);
@@ -877,6 +897,10 @@ impl Pass<'_> {
             src = Some(s);
         }
         let f = &mut self.f;
+        if let Some(x) = f.awaits.get_mut(s) {
+            // No later than a hard constraint lets the subtasks be.
+            *x = awaits.min(held);
+        }
         if let (Some(h), Some(sr), Some(w), Some(c)) = (self.hold.get_mut(s), self.source.get_mut(s), f.driver.get_mut(s), f.conflict.get_mut(s)) {
             *h = held;
             *sr = src;
@@ -1438,8 +1462,16 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
         Cow::Borrowed(c) if std::ptr::eq(*c, &p.calendar) => f(&base),
         c => f(c.as_ref()),
     };
+    // The rows with links of their own or over them. A summary comes before its subtasks.
+    let mut linked: Vec<bool> = p.tasks.iter().map(|t| !t.preds.is_empty()).collect();
+    for i in 0..n {
+        if let (Some(true), Some(x)) = (tree.parent(i).and_then(|up| linked.get(up).copied()), linked.get_mut(i)) {
+            *x = true;
+        }
+    }
     // Where the remaining work of each task in progress starts, when it may wait for a predecessor.
     let resumes = |i: usize, t: &Task| -> Option<i64> {
+        linked.get(i).filter(|x| **x)?;
         let a = t.actual_start.filter(|_| t.can_wait() && !p.options.whole_in_progress && summary(i).is_none() && !tree.inactive(i))?;
         let time = breaks_on(t);
         counted(&time, &|time| {
@@ -1483,7 +1515,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     let waits_in = |fw: &Forward| -> Vec<(usize, i64)> {
         let wait = |(i, t): (usize, &Task)| {
             let (rest, a) = (rests.get(i).copied().flatten()?, t.actual_start?);
-            let (from, _) = link_start(t, o, &index, &fw.es, &fw.ef, &|f| f, Links::Starts);
+            let from = fw.rest_from(t, i, o, &index, &tree);
             if from <= rest {
                 return None;
             }
@@ -1520,7 +1552,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     let waited_end = |fw: &Forward, end: i64| -> i64 {
         let wait = |(i, t): (usize, &Task)| {
             let rest = rests.get(i).copied().flatten().filter(|_| crews.has(i))?;
-            let (from, _) = link_start(t, o, &index, &fw.es, &fw.ef, &|f| f, Links::Starts);
+            let from = fw.rest_from(t, i, o, &index, &tree);
             Some(fw.ef.get(i)?.saturating_add(from.saturating_sub(rest).max(0)))
         };
         p.tasks.iter().enumerate().filter_map(wait).max().map_or(end, |w| w.max(end))
@@ -1554,7 +1586,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     }
     // Every offset shown, a complete task's finish included.
     let last_off = fw.ef.iter().copied().max().unwrap_or(0).max(end);
-    let Forward { es, ef, early, conflict, driver, held } = fw;
+    let Forward { es, ef, early, conflict, driver, held, .. } = fw;
     let Late { lf, ls, dur } = late;
     let d = |i: usize| dur.get(i).copied().unwrap_or(0);
 
@@ -1794,6 +1826,12 @@ fn backward(
     };
 
     let span = |j: usize| (es.get(j).copied().unwrap_or(0), ef.get(j).copied().unwrap_or(0));
+    // Where what a task's predecessors hold has to start, to finish at `lf`: only the remaining
+    // work of a task in progress.
+    let late_rest = |i: usize, lf: i64| {
+        let rest = rests.get(i).copied().flatten()?;
+        Some(lf.saturating_sub(ef.get(i).copied().unwrap_or(rest).saturating_sub(rest)))
+    };
 
     // Backward pass.
     let mut lf = vec![end; n];
@@ -1826,7 +1864,8 @@ fn backward(
                 continue;
             }
             let my_lf = tree.leaves(s).filter_map(|r| lf.get(r).copied()).max().unwrap_or(end);
-            let my_ls = tree.leaves(s).filter_map(|r| lf.get(r).map(|x| late_start(r, *x))).min().unwrap_or(my_lf);
+            let my_ls =
+                tree.leaves(s).filter_map(|r| lf.get(r).map(|x| late_rest(r, *x).unwrap_or_else(|| late_start(r, *x)))).min().unwrap_or(my_lf);
             bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d, &span);
             cap_summary_preds(t, o, index, tree, &mut start_cap, my_ls, my_lf, &span);
             continue;
@@ -1878,11 +1917,7 @@ fn backward(
         if pin.is_some_and(|x| x.finish.is_some() && !x.manual) || tree.inactive(i) {
             continue;
         }
-        // Its predecessors hold only the remaining work of a task in progress.
-        let my_ls = match rests.get(i).copied().flatten() {
-            Some(rest) => my_lf.saturating_sub(ef.get(i).copied().unwrap_or(rest).saturating_sub(rest)),
-            None => my_ls,
-        };
+        let my_ls = late_rest(i, my_lf).unwrap_or(my_ls);
         bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d, &span);
         cap_summary_preds(t, o, index, tree, &mut start_cap, my_ls, my_lf, &span);
     }
@@ -1984,7 +2019,9 @@ fn free_finishes(
         // As in the backward pass, a complete task or an inactive one holds nothing back.
         if !tree.inactive(i) && !done.get(i).copied().unwrap_or(false) {
             let (s, f) = span(i);
-            let s = rests.get(i).copied().flatten().unwrap_or(s);
+            // A summary's hold what its subtasks have left to start.
+            let from = |r: usize| rests.get(r).copied().flatten().or_else(|| es.get(r).copied());
+            let s = if t.preds.is_empty() || tree.summary(i).is_none() { from(i) } else { tree.leaves(i).filter_map(from).min() }.unwrap_or(s);
             bound_preds(t, o, index, &mut free, s, f, d, &span);
         }
     }
@@ -3000,6 +3037,53 @@ mod tests {
         p.set_progress(b, &crate::Progress { percent: Some(50), ..Default::default() }).unwrap();
         p.task(b).unwrap().check_splits().unwrap();
         assert_eq!(day(&schedule(&p).unwrap(), b), ("2026-01-06".into(), "2026-01-09".into()));
+    }
+
+    /// The same when it is a summary over the task, or over that, that follows the late one. A
+    /// constraint on the summary holds the task as it always did.
+    #[test]
+    fn a_started_task_waits_for_its_summary_s_late_predecessor() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        for (name, days) in [("A", 4), ("Phase", 1), ("Part", 1), ("B", 2), ("C", 1)] {
+            p.add_task(name, days * 480).unwrap();
+        }
+        for (i, level) in [(1, 1), (2, 2), (3, 3), (4, 3)] {
+            p.tasks[i].outline_level = level;
+        }
+        p.tasks[1].preds = crate::parse_preds("1", &crate::Options::default()).unwrap();
+        let [a, phase, b, c] = [0, 1, 3, 4].map(|i| p.tasks[i].id);
+        let start = Moment { date: "2026-01-05".parse().unwrap(), minute: 480 };
+        p.set_progress(b, &crate::Progress { percent: Some(50), actual_start: Some(start), ..Default::default() }).unwrap();
+        let day = |s: &Schedule, id: TaskId| (s.tasks[&id].start_at.date.to_string(), s.tasks[&id].finish_at.date.to_string());
+        // A runs to the 8th; B's other day is the 9th, as is C, not started.
+        let waits = |p: &Project| {
+            let s = schedule(p).unwrap();
+            assert_eq!((day(&s, b), day(&s, c)), (("2026-01-05".into(), "2026-01-09".into()), ("2026-01-09".into(), "2026-01-09".into())));
+            assert_eq!([a, b, c].map(|t| (s.tasks[&t].slack, s.tasks[&t].free_slack, s.tasks[&t].constraint_conflict)), [(0, 0, false); 3]);
+            assert_eq!(s.waits[&b], [crate::Split::new(480, 3 * 480)]);
+        };
+        waits(&p);
+        // With someone on it, off on no day the project works; and then away on the 9th.
+        let mut crewed = p.clone();
+        let ann = crewed.add_resource(Some("Ann"), crate::ResourceType::Work, None).unwrap();
+        crewed.assign(b, ann, None).unwrap();
+        waits(&crewed);
+        crewed.set_resource_exception(ann, "2026-01-09".parse().unwrap(), vec![]).unwrap();
+        assert_eq!(day(&schedule(&crewed).unwrap(), b), ("2026-01-05".into(), "2026-01-12".into()));
+        // Half as late, it waits half as long; and one that isn't late holds nothing.
+        let mut early = p.clone();
+        early.set_duration(a, 480, crate::DurationUnit::Days).unwrap();
+        let s = schedule(&early).unwrap();
+        assert_eq!((day(&s, b).1, s.waits.len()), ("2026-01-06".to_string(), 0));
+        // Kept whole, or held by the summary's own date: as before, a conflict.
+        let mut whole = p.clone();
+        whole.options.whole_in_progress = true;
+        let mut dated = p.clone();
+        dated.task_mut(phase).unwrap().constraint = Constraint::StartNoEarlierThan("2026-01-19".parse().unwrap());
+        for p in [whole, dated] {
+            let s = schedule(&p).unwrap();
+            assert!(s.tasks[&b].constraint_conflict && s.tasks[&b].slack < 0, "{:?}", day(&s, b));
+        }
     }
 
     /// Each half done in the morning of the first day, before the one it follows: a half day each,

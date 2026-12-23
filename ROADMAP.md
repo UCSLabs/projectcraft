@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M77: the task path on paper) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M78: late predecessors of summaries) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -245,7 +245,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The rest of a task in progress waits for a finish-to-start or start-to-start predecessor that turns out late, unless tasks in progress aren't split
 - [x] A task's break is counted in the working time of whoever works on it
 - [x] The same for a task started with nothing done yet (M51)
-- [ ] And for a late predecessor of its summary
+- [x] And for a late predecessor of its summary (M78)
 
 ## M33 — Leveling that splits
 - [x] Leveling splits work under way, and what is left of a started task, instead of delaying it whole
@@ -350,7 +350,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M51 — Started tasks wait
 
 - [x] A task with an actual start and nothing done yet waits for a late finish-to-start or start-to-start predecessor, unless tasks in progress are kept whole
-- [ ] The same for a late predecessor of its summary task
+- [x] The same for a late predecessor of its summary task (M78)
 
 ## M52 — A task's actual costs by day
 
@@ -579,6 +579,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M75: Microsoft Project files: outline code values picked from their list in Project come in (they were left blank), and a `.mpp` export has them, the gap of a split task and the cost of cost resources as Project reads them |
 | 2026-12-23 | M76: large plans are scheduled and leveled faster, with the same dates: the largest a plan can be, a million assignments, in about half the time |
 | 2026-12-23 | M77: the task path on paper: with View ▸ Task Path on, the print preview and the PDF colour the selected task's path as the screen does, and the legend names the parts shown (`file.export`: `pathOf`, `pathShows`) |
+| 2026-12-23 | M78: what is left of a started task waits for a late finish-to-start or start-to-start predecessor of any summary over it, as it does for its own. A date on the summary still holds the task as before |
 
 ## Revision history
 | Date | Change | Summary |
@@ -749,3 +750,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | patch | M75: `.mpp` import and export |
 | 2026-12-23 | patch | M76: speed |
 | 2026-12-23 | patch | M77: the task path on paper |
+| 2026-12-23 | patch | M78: late predecessors of summaries |

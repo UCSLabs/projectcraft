@@ -52,11 +52,7 @@ impl Task {
     /// Started and not finished, so that the rest (all of it, with nothing done yet) can wait: not
     /// typed by hand.
     pub(crate) fn can_wait(&self) -> bool {
-        self.actual_start.is_some()
-            && self.actual_duration < self.duration
-            && self.actual_finish.is_none()
-            && self.manual.is_none()
-            && !self.preds.is_empty()
+        self.actual_start.is_some() && self.actual_duration < self.duration && self.actual_finish.is_none() && self.manual.is_none()
     }
 
     /// How long the split just after the work done lasts, 0 without one.
