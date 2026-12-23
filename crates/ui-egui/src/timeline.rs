@@ -118,7 +118,7 @@ impl App {
 }
 
 /// A name in a bar, cut to fit; left out of one too narrow to say anything.
-pub(crate) fn bar_text(ui: &egui::Ui, painter: &egui::Painter, bar: Rect, name: &str, colour: egui::Color32) {
+pub(crate) fn bar_text(ui: &egui::Ui, painter: &egui::Painter, bar: Rect, name: &str, colour: crate::theme::Colour) {
     if bar.width() < 24.0 {
         return;
     }

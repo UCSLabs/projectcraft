@@ -428,7 +428,7 @@ pub struct App {
     /// The Resource Usage view's day width in points, likewise.
     usage_day_w: f32,
     /// What the usage views show in each day.
-    usage_figure: projectcraft_engine::model::DayFigure,
+    usage_figures: Vec<projectcraft_engine::model::DayFigure>,
     /// The view showing: view state, not saved and not undone.
     pub view: View,
     /// The Resource Sheet's selection and editing.
@@ -542,7 +542,7 @@ impl App {
             browser_dir: None,
             day_w: timescale::Preset::Days.day_w(),
             usage_day_w: resource_usage::day_w(timescale::Preset::Days),
-            usage_figure: Default::default(),
+            usage_figures: vec![Default::default()],
             view: View::default(),
             resources: resource_sheet::ResourceSheet::default(),
             assign: None,
@@ -2227,21 +2227,14 @@ mod tests {
     /// Colours live in `theme.rs` only: every other source file takes them from `Tokens`.
     #[test]
     fn no_colours_outside_the_token_set() {
-        for (file, src) in [
-            ("lib.rs", include_str!("lib.rs")),
-            ("i18n.rs", include_str!("i18n.rs")),
-            ("files.rs", include_str!("files.rs")),
-            ("recovery.rs", include_str!("recovery.rs")),
-            ("timescale.rs", include_str!("timescale.rs")),
-            ("selection.rs", include_str!("selection.rs")),
-            ("resource_sheet.rs", include_str!("resource_sheet.rs")),
-            ("resource_usage.rs", include_str!("resource_usage.rs")),
-            ("options.rs", include_str!("options.rs")),
-            ("assign.rs", include_str!("assign.rs")),
-            ("tracking.rs", include_str!("tracking.rs")),
-            ("working_time.rs", include_str!("working_time.rs")),
-        ] {
-            let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = file.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.extension().is_none_or(|e| e != "rs") || file == "theme.rs" {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            let code = src.split("#[cfg(test)]").next().unwrap_or(&src);
             for needle in ["Color32", "from_rgb", "from_gray", "from_black_alpha", "from_white_alpha"] {
                 assert!(!code.contains(needle), "{file} names a colour ({needle}); add a token in theme.rs");
             }
@@ -2865,6 +2858,27 @@ mod tests {
         assert_eq!(h.state().session.project.name, "Conference");
     }
 
+    /// Work and Cost together: a line of each under every task and resource, in both views.
+    #[test]
+    fn the_usage_views_show_several_figures_at_once() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for view in [View::TaskUsage, View::ResourceUsage] {
+            h.state_mut().set_view(view);
+            h.state_mut().usage_figures = vec![Default::default()];
+            h.run_steps(3);
+            let names = h.query_all_by_label("Priya Shah").count();
+            for label in ["Show", "Cost"] {
+                click(&mut h, label, Modifiers::NONE);
+            }
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+            assert_eq!(h.state().usage_figures.len(), 2);
+            assert!(h.query_by_label("Details").is_some() && h.query_by_label("Total").is_some());
+            assert_eq!(h.query_all_by_label("Priya Shah").count(), names, "each named once");
+            assert!(h.query_all_by_label("Cost").count() >= h.state().session.project.resources.len());
+        }
+    }
+
     #[test]
     fn recurring_tasks_and_interim_plans_are_made_from_their_dialogs() {
         let mut h = sheet(projectcraft_engine::sample());
@@ -3067,7 +3081,7 @@ mod tests {
         h.state_mut().view = View::TaskUsage;
         h.run_steps(3);
         for f in projectcraft_engine::model::DayFigure::ALL {
-            h.state_mut().usage_figure = f;
+            h.state_mut().usage_figures = vec![f];
             h.run_steps(3);
             // The box and the column's heading.
             assert!(h.query_all_by_label_contains(f.name()).count() >= 1, "{}", f.name());

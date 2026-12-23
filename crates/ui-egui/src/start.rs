@@ -18,7 +18,7 @@ pub(crate) struct StartScreen {
 }
 
 /// A wide button of a name over a line about it.
-fn tile(ui: &mut egui::Ui, name: &str, about: &str, dim: egui::Color32) -> bool {
+fn tile(ui: &mut egui::Ui, name: &str, about: &str, dim: crate::theme::Colour) -> bool {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let small = egui::FontId::new(font.size - 1.5, font.family.clone());
     let mut text = egui::text::LayoutJob::default();

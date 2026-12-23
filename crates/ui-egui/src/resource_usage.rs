@@ -7,11 +7,12 @@
 //! Task Usage: each task the sheet shows with its assignments under it, a summary's work the sum of
 //! its subtasks'.
 //!
-//! Either shows the work, the work done, or the costs of each day ([`DayFigure`]).
+//! Either shows the work, the work done, and the costs of each day ([`DayFigure`]), as many of
+//! them as are chosen, a line for each.
 //!
 //! They only show: the figures come from the engine ([`projectcraft_engine::Session::usage`] and
 //! [`projectcraft_engine::Session::day_amounts`]).
-//! lean: one figure at a time, and on paper always the work.
+//! lean: on paper always the work alone.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -27,6 +28,7 @@ use crate::{App, ID_W, INDENT_W, ROW_H, assign, timescale};
 
 const NAME_W: f32 = 220.0;
 const WORK_W: f32 = 110.0;
+const DETAIL_W: f32 = 110.0;
 
 /// The timescale presets' day widths in this view: wide enough for "7.5h" in a day.
 pub(crate) fn day_w(preset: timescale::Preset) -> f32 {
@@ -89,6 +91,10 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
             };
             let days = mine.iter().filter_map(|a| other.assignment(a.task, r.id)).collect();
             out.push(row(Some(i.saturating_add(1)), r.name.as_str(), true, 0, days));
+            // The same rows whatever the figure: what other plans cost isn't known.
+            if u.is_some_and(|u| !u.elsewhere.is_empty()) {
+                out.push(Row { work: String::new(), ..row(None, tl!("Other plans"), false, 1, Vec::new()) });
+            }
             for a in mine {
                 let name = p.task(a.task).map_or("", |t| t.name.as_str());
                 out.push(row(None, name, false, 1, other.assignment(a.task, r.id).into_iter().collect()));
@@ -213,15 +219,22 @@ impl App {
         let t = Tokens::get(ui.ctx());
         ui.horizontal(|ui| {
             let l = ui.label(tl!("Show"));
-            let combo = egui::ComboBox::from_id_salt("usage_figure").width(140.0).selected_text(tl!(self.usage_figure.name()));
-            let shown = combo.show_ui(ui, |ui| {
+            let names: Vec<&str> = self.usage_figures.iter().map(|f| tl!(f.name())).collect();
+            let combo = egui::ComboBox::from_id_salt("usage_figure").width(180.0).selected_text(names.join(", ")).truncate();
+            let shown = combo.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
                 for f in DayFigure::ALL {
-                    ui.selectable_value(&mut self.usage_figure, f, tl!(f.name()));
+                    let mut on = self.usage_figures.contains(&f);
+                    // The last one stays.
+                    let last = on && self.usage_figures.len() == 1;
+                    if ui.add_enabled(!last, egui::Checkbox::new(&mut on, tl!(f.name()))).changed() {
+                        self.usage_figures =
+                            DayFigure::ALL.into_iter().filter(|x| if *x == f { on } else { self.usage_figures.contains(x) }).collect();
+                    }
                 }
             });
             shown.response.labelled_by(l.id);
         });
-        let figure = self.usage_figure;
+        let figures = self.usage_figures.clone();
         let p = &self.session.project;
         if p.resources.is_empty() && !tasks {
             ui.add_space(12.0);
@@ -232,54 +245,58 @@ impl App {
         if let Err(e) = &usage {
             ui.label(RichText::new(e.to_string()).color(t.text_dim));
         }
-        let other = if figure == DayFigure::Work { None } else { self.session.day_amounts().ok().map(|days| Other { figure, days }) };
-        let rows = if tasks {
-            by_task(p, self.session.schedule.as_ref().ok(), usage.ok(), self.session.rows(), other.as_ref())
-        } else {
-            by_resource(p, usage.ok(), other.as_ref())
+        let usage = usage.ok();
+        let rows_of = |figure: DayFigure| {
+            let other = if figure == DayFigure::Work { None } else { self.session.day_amounts().ok().map(|days| Other { figure, days }) };
+            if tasks {
+                by_task(p, self.session.schedule.as_ref().ok(), usage, self.session.rows(), other.as_ref())
+            } else {
+                by_resource(p, usage, other.as_ref())
+            }
         };
+        // The same rows for each figure, a line of each in turn.
+        let each: Vec<(DayFigure, Vec<Row<'_>>)> = figures.iter().map(|f| (*f, rows_of(*f))).collect();
+        let several = each.len() > 1;
+        let count = each.first().map_or(0, |(_, rows)| rows.len());
+        let lines = (0..count).flat_map(|i| each.iter().enumerate().filter_map(move |(k, (figure, rows))| Some((k == 0, *figure, rows.get(i)?))));
         // Amounts of money take more room than hours.
-        let money = !matches!(figure, DayFigure::Work | DayFigure::ActualWork);
+        let money = figures.iter().any(|f| !matches!(f, DayFigure::Work | DayFigure::ActualWork));
+        let heading = if several { "Total" } else { figures.first().map_or("", |f| f.name()) };
         let scale = timescale::Scale::for_project(p.start, self.usage_day_w * if money { 1.8 } else { 1.0 }, p.options.periods);
         let finish = self.session.schedule.as_ref().map_or(p.start, |s| s.finish);
         let chart_w = timescale::chart_width(scale, finish, ui.clip_rect().width());
-        egui::Grid::new(("usage", tasks)).striped(true).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {
+        egui::Grid::new(("usage", tasks, several)).striped(true).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {
             ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
             ui.add_sized([NAME_W, ROW_H], egui::Label::new(RichText::new(if tasks { tl!("Task Name") } else { tl!("Resource Name") }).strong()));
+            if several {
+                ui.add_sized([DETAIL_W, ROW_H], egui::Label::new(RichText::new(tl!("Details")).strong()));
+            }
             let (rect, r) = ui.allocate_exact_size(Vec2::new(WORK_W, ROW_H), Sense::hover());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tl!(figure.name())));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tl!(heading)));
             let font = egui::TextStyle::Body.resolve(ui.style());
             ui.painter().text(
                 rect.right_center() - Vec2::new(6.0, 0.0),
                 egui::Align2::RIGHT_CENTER,
-                tl!(figure.name()),
+                tl!(heading),
                 font,
                 ui.visuals().strong_text_color(),
             );
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
             timescale::header(ui, header, scale);
             ui.end_row();
-            for row in &rows {
+            for (first, figure, row) in lines {
                 let colour = if row.over_anywhere { t.overallocated } else { t.text };
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(ID_W, ROW_H), Sense::hover());
-                if let Some(n) = row.id {
+                if let Some(n) = row.id.filter(|_| first) {
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, n.to_string(), font.clone(), colour);
                 }
                 let (rect, r) = ui.allocate_exact_size(Vec2::new(NAME_W, ROW_H), Sense::hover());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row.name));
-                let lead = 4.0 + INDENT_W * row.indent as f32;
-                let name = RichText::new(row.name.as_ref());
-                let name = if row.strong { name.strong() } else { name };
-                let galley = egui::WidgetText::from(name.color(colour)).into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Truncate),
-                    NAME_W - lead,
-                    egui::TextStyle::Body,
-                );
-                ui.painter().galley(rect.left_center() + Vec2::new(lead, -galley.size().y / 2.0), galley, colour);
-                if row.over_anywhere {
-                    r.on_hover_text(tl!("Overallocated: red days have more work than Max Units allow on this resource's calendar"));
+                if first {
+                    name_cell(ui, rect, r, row, colour);
+                }
+                if several {
+                    ui.add_sized([DETAIL_W, ROW_H], egui::Label::new(RichText::new(tl!(figure.name())).color(t.text_dim)));
                 }
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(WORK_W, ROW_H), Sense::hover());
                 ui.painter().with_clip_rect(rect).text(
@@ -293,6 +310,19 @@ impl App {
                 ui.end_row();
             }
         });
+    }
+}
+
+/// A row's name, in the cell `rect` that `r` is.
+fn name_cell(ui: &mut egui::Ui, rect: egui::Rect, r: egui::Response, row: &Row<'_>, colour: crate::theme::Colour) {
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row.name));
+    let lead = 4.0 + INDENT_W * row.indent as f32;
+    let name = RichText::new(row.name.as_ref());
+    let name = if row.strong { name.strong() } else { name };
+    let galley = egui::WidgetText::from(name.color(colour)).into_galley(ui, Some(egui::TextWrapMode::Truncate), NAME_W - lead, egui::TextStyle::Body);
+    ui.painter().galley(rect.left_center() + Vec2::new(lead, -galley.size().y / 2.0), galley, colour);
+    if row.over_anywhere {
+        r.on_hover_text(tl!("Overallocated: red days have more work than Max Units allow on this resource's calendar"));
     }
 }
 
