@@ -194,7 +194,7 @@ impl MaskForm {
 }
 
 /// A text box in a row, named by its column and row.
-fn named(ui: &mut egui::Ui, text: &mut String, name: &str, row: usize, width: f32) {
+pub(crate) fn named(ui: &mut egui::Ui, text: &mut String, name: &str, row: usize, width: f32) {
     let e = ui.add(egui::TextEdit::singleline(text).desired_width(width).min_size(egui::vec2(width, 0.0)));
     let label = format!("{} {}", tl!(name), row + 1);
     e.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &label));

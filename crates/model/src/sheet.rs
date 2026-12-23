@@ -102,8 +102,22 @@ impl<'a> SheetText<'a> {
         self.project.tasks.get(row).and_then(|t| self.costs.get(&t.id)).copied().unwrap_or(0)
     }
 
+    /// [`SheetText::new`] with the custom fields already worked out.
+    pub(crate) fn with_fields(project: &'a Project, schedule: Option<&'a Schedule>, fields: crate::ShownFields) -> Self {
+        SheetText { fields: std::cell::OnceCell::from(fields), ..SheetText::new(project, schedule) }
+    }
+
+    pub(crate) fn into_fields(self) -> crate::ShownFields {
+        self.fields.into_inner().unwrap_or_default()
+    }
+
+    /// The mark beside a row's value in a custom field.
+    pub fn mark(&self, row: usize, f: crate::CustomField) -> Option<(crate::Mark, crate::MarkColour)> {
+        self.fields().marks.get(&(row, f)).copied()
+    }
+
     fn fields(&self) -> &crate::ShownFields {
-        let ready = self.schedule.and_then(|s| s.fields.as_ref());
+        let ready = self.fields.get().or_else(|| self.schedule.and_then(|s| s.fields.as_ref()));
         ready.unwrap_or_else(|| self.fields.get_or_init(|| self.project.shown_fields(self.schedule)))
     }
 

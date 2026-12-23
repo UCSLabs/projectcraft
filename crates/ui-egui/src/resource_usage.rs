@@ -155,7 +155,7 @@ impl App {
             ui.label(RichText::new(e.to_string()).color(t.text_dim));
         }
         let rows = if tasks { by_task(p, self.session.schedule.as_ref().ok(), usage.ok(), self.session.rows()) } else { by_resource(p, usage.ok()) };
-        let scale = timescale::Scale::for_project(p.start, self.usage_day_w);
+        let scale = timescale::Scale::for_project(p.start, self.usage_day_w, p.options.periods);
         let finish = self.session.schedule.as_ref().map_or(p.start, |s| s.finish);
         let chart_w = timescale::chart_width(scale, finish, ui.clip_rect().width());
         egui::Grid::new(("usage", tasks)).striped(true).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {

@@ -8,7 +8,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ModelError, TaskType};
+use crate::{Date, ModelError, TaskType};
 
 /// Minutes in a day: a working time ends at most here (24:00).
 pub const MINUTES_IN_DAY: u16 = 1440;
@@ -151,6 +151,71 @@ pub struct Options {
     /// critical if slack is less than or equal to": 0 unless changed.
     #[serde(skip_serializing_if = "is_no_slack")]
     pub critical_slack: u32,
+    /// Where weeks and fiscal years start, for the views and the timescale: no date depends on it.
+    #[serde(skip_serializing_if = "Periods::is_default")]
+    pub periods: Periods,
+}
+
+/// Where weeks and fiscal years start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Periods {
+    /// 0 Monday to 6 Sunday.
+    pub week_start: u8,
+    /// The fiscal year's first month, 1 to 12.
+    pub fiscal_month: u8,
+    /// A fiscal year is named after the year it starts in, not the one it ends in.
+    pub fiscal_by_start: bool,
+}
+
+impl Default for Periods {
+    fn default() -> Self {
+        Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false }
+    }
+}
+
+impl Periods {
+    pub fn is_default(&self) -> bool {
+        *self == Periods::default()
+    }
+
+    fn check(&self) -> Result<(), ModelError> {
+        if self.week_start > 6 || !(1..=12).contains(&self.fiscal_month) {
+            return Err(ModelError::Invalid("a week starts on one of its seven days, and a fiscal year in month 1 to 12".into()));
+        }
+        Ok(())
+    }
+
+    /// The first day of `d`'s week.
+    pub fn week_of(self, d: Date) -> Date {
+        let into = (i64::from(d.weekday()) - i64::from(self.week_start)).rem_euclid(7);
+        d.add_days(-into).unwrap_or(d)
+    }
+
+    /// The first day of `d`'s fiscal year.
+    pub fn year_of(self, d: Date) -> Date {
+        let (y, m, _) = d.ymd();
+        let month = u32::from(self.fiscal_month);
+        Date::from_ymd(if m < month { y.saturating_sub(1) } else { y }, month, 1).unwrap_or(d)
+    }
+
+    /// The first day of `d`'s fiscal quarter, and which it is, from 1.
+    pub fn quarter_of(self, d: Date) -> (Date, u32) {
+        let (y, m, _) = d.ymd();
+        let into = (m.saturating_add(12).saturating_sub(u32::from(self.fiscal_month))) % 12;
+        let back = into % 3;
+        let start = if m > back { Date::from_ymd(y, m - back, 1) } else { Date::from_ymd(y.saturating_sub(1), m + 12 - back, 1) };
+        (start.unwrap_or(d), into / 3 + 1)
+    }
+
+    /// The name of the fiscal year `d` is in: `2026`, or `FY2027` for one that isn't a calendar year.
+    pub fn year_name(self, d: Date) -> String {
+        let y = self.year_of(d).ymd().0;
+        match self.fiscal_month {
+            1 => y.to_string(),
+            _ => format!("FY{}", if self.fiscal_by_start { y } else { y.saturating_add(1) }),
+        }
+    }
 }
 
 /// The most days of slack a critical task may have.
@@ -217,6 +282,7 @@ impl Default for Options {
             earned_baseline: 0,
             earned_physical: false,
             critical_slack: 0,
+            periods: Periods::default(),
         }
     }
 }
@@ -236,6 +302,7 @@ impl Options {
         if self.earned_baseline >= crate::BASELINE_SLOTS {
             return Err(ModelError::Invalid("the earned value baseline is 0 to 10".into()));
         }
+        self.periods.check()?;
         if self.critical_slack > MAX_CRITICAL_SLACK {
             return Err(ModelError::Invalid(format!("the critical slack limit is 0 to {MAX_CRITICAL_SLACK} days")));
         }
@@ -246,6 +313,22 @@ impl Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weeks_and_fiscal_years_start_where_asked() {
+        let d = |s: &str| s.parse::<Date>().unwrap();
+        // 1 March 2026 is a Sunday.
+        let p = Periods { week_start: 6, fiscal_month: 4, fiscal_by_start: false };
+        assert_eq!((p.week_of(d("2026-03-01")), p.week_of(d("2026-03-07"))), (d("2026-03-01"), d("2026-03-01")));
+        assert_eq!(Periods::default().week_of(d("2026-03-01")), d("2026-02-23"));
+        assert_eq!((p.year_of(d("2026-03-31")), p.year_of(d("2026-04-01"))), (d("2025-04-01"), d("2026-04-01")));
+        assert_eq!((p.year_name(d("2026-03-31")), p.year_name(d("2026-04-01"))), ("FY2026".into(), "FY2027".into()));
+        assert_eq!(Periods { fiscal_by_start: true, ..p }.year_name(d("2026-04-01")), "FY2026");
+        assert_eq!(p.quarter_of(d("2026-02-10")), (d("2026-01-01"), 4));
+        assert_eq!(Periods { fiscal_month: 11, ..p }.quarter_of(d("2026-01-10")), (d("2025-11-01"), 1));
+        assert_eq!(Periods::default().quarter_of(d("2026-12-31")), (d("2026-10-01"), 4));
+        assert!(Periods { fiscal_month: 0, ..p }.check().is_err() && Periods { week_start: 7, ..p }.check().is_err());
+    }
 
     #[test]
     fn clock_times_parse_and_print() {

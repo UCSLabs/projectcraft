@@ -29,7 +29,7 @@ impl App {
             ui.label(RichText::new(e.to_string()).color(t.text_dim));
         }
         let used = usage.as_ref().ok().and_then(|u| u.resource(r.id));
-        let scale = timescale::Scale::for_project(p.start, self.usage_day_w);
+        let scale = timescale::Scale::for_project(p.start, self.usage_day_w, p.options.periods);
         let finish = self.session.schedule.as_ref().map_or(p.start, |s| s.finish);
         let mut chosen = None;
         ui.horizontal_top(|ui| {

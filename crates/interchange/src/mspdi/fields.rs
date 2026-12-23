@@ -293,6 +293,7 @@ pub(super) struct ProjectDefaults {
     earned_baseline: u8,
     earned_physical: bool,
     critical_slack: u32,
+    periods: crate::model::Periods,
 }
 
 impl ProjectDefaults {
@@ -302,6 +303,16 @@ impl ProjectDefaults {
             "DefaultTaskType" => self.task_type = kept(text),
             "BaselineForEarnedValue" => {
                 self.earned_baseline = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| *n < crate::model::BASELINE_SLOTS).unwrap_or(0);
+            }
+            "FYStartDate" => {
+                let month = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=12).contains(n));
+                self.periods.fiscal_month = month.unwrap_or(1);
+            }
+            "FiscalYearStart" => self.periods.fiscal_by_start = matches!(text.trim(), "1" | "true"),
+            // 0 Sunday to 6 Saturday; here from Monday.
+            "WeekStartDay" => {
+                let day = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| *n < 7);
+                self.periods.week_start = day.map_or(0, |n| (n + 6) % 7);
             }
             "CriticalSlackLimit" => {
                 self.critical_slack = int(text).and_then(|n| u32::try_from(n).ok()).unwrap_or(0).min(crate::model::MAX_CRITICAL_SLACK);
@@ -336,6 +347,7 @@ impl ProjectDefaults {
         o.earned_baseline = self.earned_baseline;
         o.earned_physical = self.earned_physical;
         o.critical_slack = self.critical_slack;
+        o.periods = self.periods;
         o.effort_driven = self.effort_driven.unwrap_or(false);
     }
 }

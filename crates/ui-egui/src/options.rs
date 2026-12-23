@@ -6,7 +6,8 @@
 //! of range says why and changes nothing. A new typed option is a new row in [`ROWS`].
 
 use egui::RichText;
-use projectcraft_engine::model::{Project, TaskType, UnitsFormat};
+use projectcraft_engine::WEEKDAYS;
+use projectcraft_engine::model::{Periods, Project, TaskType, UnitsFormat};
 use serde_json::{Map, Value, json};
 
 use crate::App;
@@ -114,7 +115,10 @@ pub(crate) struct OptionsForm {
     units_format: UnitsFormat,
     earned_baseline: u8,
     earned_physical: bool,
+    periods: Periods,
 }
+
+const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 impl OptionsForm {
     fn read(project: &Project) -> Self {
@@ -127,6 +131,7 @@ impl OptionsForm {
             units_format: project.options.units_format,
             earned_baseline: project.options.earned_baseline,
             earned_physical: project.options.earned_physical,
+            periods: project.options.periods,
         }
     }
 
@@ -161,6 +166,16 @@ impl OptionsForm {
         if self.earned_physical != project.options.earned_physical {
             params.insert("newTasksPhysicalPercent".to_owned(), json!(self.earned_physical));
         }
+        let had = project.options.periods;
+        if self.periods.week_start != had.week_start {
+            params.insert("weekStartsOn".to_owned(), json!(WEEKDAYS.get(usize::from(self.periods.week_start))));
+        }
+        if self.periods.fiscal_month != had.fiscal_month {
+            params.insert("fiscalYearStarts".to_owned(), json!(self.periods.fiscal_month));
+        }
+        if self.periods.fiscal_by_start != had.fiscal_by_start {
+            params.insert("fiscalYearByStart".to_owned(), json!(self.periods.fiscal_by_start));
+        }
         Ok(params)
     }
 }
@@ -180,86 +195,125 @@ impl App {
         let t = Tokens::get(ctx);
         let (mut apply, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("project_options")).show(ctx, |ui| {
-            ui.set_width(400.0);
+            ui.set_width(720.0);
             ui.heading(tl!("Project Options"));
             ui.label(
                 RichText::new(tl!("Converting durations between hours, days, weeks and months; the currency of every amount; how units show"))
                     .color(t.text_dim),
             );
             ui.add_space(10.0);
-            egui::Grid::new("project_options_rows").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-                for (row, text) in ROWS.iter().zip(form.texts.iter_mut()) {
-                    let label = ui.label(tl!(row.label));
-                    ui.add(egui::TextEdit::singleline(text).desired_width(72.0)).labelled_by(label.id);
-                    ui.label(RichText::new(tl!(row.unit)).color(t.text_dim));
+            ui.columns(2, |sides| {
+                let [left, right] = sides else { return };
+                let ui = left;
+                egui::Grid::new("project_options_rows").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (row, text) in ROWS.iter().zip(form.texts.iter_mut()) {
+                        let label = ui.label(tl!(row.label));
+                        ui.add(egui::TextEdit::singleline(text).desired_width(72.0)).labelled_by(label.id);
+                        ui.label(RichText::new(tl!(row.unit)).color(t.text_dim));
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(10.0);
+                ui.label(RichText::new(tl!("New tasks")).strong());
+                ui.add_space(4.0);
+                egui::Grid::new("project_options_schedule").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    let label = ui.label(tl!("Default task type"));
+                    egui::ComboBox::from_id_salt("default_task_type")
+                        .selected_text(tl!(form.task_type.name()))
+                        .show_ui(ui, |ui| {
+                            for ty in TaskType::ALL {
+                                ui.selectable_value(&mut form.task_type, ty, tl!(ty.name()));
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
                     ui.end_row();
+                });
+                // A Fixed Work task is always effort-driven.
+                let fixed_work = form.task_type == TaskType::FixedWork;
+                let mut on = form.effort_driven || fixed_work;
+                ui.add_enabled(!fixed_work, egui::Checkbox::new(&mut on, tl!("New tasks are effort driven")))
+                    .on_disabled_hover_text(tl!("Fixed Work tasks are always effort driven"));
+                if !fixed_work {
+                    form.effort_driven = on;
                 }
+                ui.checkbox(&mut form.manual, tl!("New tasks are manually scheduled"));
+                ui.checkbox(&mut form.estimated, tl!("New tasks have estimated durations"));
+                let ui = right;
+                ui.label(RichText::new(tl!("Assignment units")).strong());
+                ui.add_space(4.0);
+                egui::Grid::new("project_options_units").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    let label = ui.label(tl!("Show assignment units as a"));
+                    egui::ComboBox::from_id_salt("units_format")
+                        .selected_text(tl!(form.units_format.name()))
+                        .show_ui(ui, |ui| {
+                            for f in UnitsFormat::ALL {
+                                ui.selectable_value(&mut form.units_format, f, tl!(f.name()));
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    ui.end_row();
+                });
+                let example = match form.units_format {
+                    UnitsFormat::Percentage => tl!("Half time shows as 50%, full time as 100%."),
+                    UnitsFormat::Decimal => tl!("Half time shows as 0.5, full time as 1. Typing 50% still works."),
+                };
+                ui.label(RichText::new(example).color(t.text_dim));
+                ui.add_space(10.0);
+                ui.label(RichText::new(tl!("Earned value")).strong());
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let label = ui.label(tl!("Measured against"));
+                    let name = |slot: u8| if slot == 0 { tl!("Baseline").to_owned() } else { format!("{} {slot}", tl!("Baseline")) };
+                    egui::ComboBox::from_id_salt("earned_baseline")
+                        .height(300.0)
+                        .selected_text(name(form.earned_baseline))
+                        .show_ui(ui, |ui| {
+                            for slot in 0..projectcraft_engine::model::BASELINE_SLOTS {
+                                ui.selectable_value(&mut form.earned_baseline, slot, name(slot));
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                });
+                ui.checkbox(&mut form.earned_physical, tl!("New tasks use physical % complete"));
+                ui.add_space(10.0);
+                ui.label(RichText::new(tl!("Weeks and years")).strong());
+                ui.add_space(4.0);
+                egui::Grid::new("project_options_periods").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    let l = ui.label(tl!("Week starts on"));
+                    let day = |d: u8| tl!(DAYS.get(usize::from(d)).copied().unwrap_or(""));
+                    egui::ComboBox::from_id_salt("week_start")
+                        .height(300.0)
+                        .selected_text(day(form.periods.week_start))
+                        .show_ui(ui, |ui| {
+                            for d in 0..7 {
+                                ui.selectable_value(&mut form.periods.week_start, d, day(d));
+                            }
+                        })
+                        .response
+                        .labelled_by(l.id);
+                    ui.end_row();
+                    let l = ui.label(tl!("Fiscal year starts in"));
+                    let month = |m: u8| crate::working_time::month_name(u32::from(m));
+                    egui::ComboBox::from_id_salt("fiscal_month")
+                        .height(300.0)
+                        .selected_text(month(form.periods.fiscal_month))
+                        .show_ui(ui, |ui| {
+                            for m in 1..=12 {
+                                ui.selectable_value(&mut form.periods.fiscal_month, m, month(m));
+                            }
+                        })
+                        .response
+                        .labelled_by(l.id);
+                    ui.end_row();
+                });
+                ui.add_enabled(
+                    form.periods.fiscal_month != 1,
+                    egui::Checkbox::new(&mut form.periods.fiscal_by_start, tl!("Name a fiscal year after the year it starts in")),
+                );
             });
-            ui.add_space(10.0);
-            ui.label(RichText::new(tl!("New tasks")).strong());
-            ui.add_space(4.0);
-            egui::Grid::new("project_options_schedule").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                let label = ui.label(tl!("Default task type"));
-                egui::ComboBox::from_id_salt("default_task_type")
-                    .selected_text(tl!(form.task_type.name()))
-                    .show_ui(ui, |ui| {
-                        for ty in TaskType::ALL {
-                            ui.selectable_value(&mut form.task_type, ty, tl!(ty.name()));
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-                ui.end_row();
-            });
-            // A Fixed Work task is always effort-driven.
-            let fixed_work = form.task_type == TaskType::FixedWork;
-            let mut on = form.effort_driven || fixed_work;
-            ui.add_enabled(!fixed_work, egui::Checkbox::new(&mut on, tl!("New tasks are effort driven")))
-                .on_disabled_hover_text(tl!("Fixed Work tasks are always effort driven"));
-            if !fixed_work {
-                form.effort_driven = on;
-            }
-            ui.checkbox(&mut form.manual, tl!("New tasks are manually scheduled"));
-            ui.checkbox(&mut form.estimated, tl!("New tasks have estimated durations"));
-            ui.add_space(10.0);
-            ui.label(RichText::new(tl!("Assignment units")).strong());
-            ui.add_space(4.0);
-            egui::Grid::new("project_options_units").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                let label = ui.label(tl!("Show assignment units as a"));
-                egui::ComboBox::from_id_salt("units_format")
-                    .selected_text(tl!(form.units_format.name()))
-                    .show_ui(ui, |ui| {
-                        for f in UnitsFormat::ALL {
-                            ui.selectable_value(&mut form.units_format, f, tl!(f.name()));
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-                ui.end_row();
-            });
-            let example = match form.units_format {
-                UnitsFormat::Percentage => tl!("Half time shows as 50%, full time as 100%."),
-                UnitsFormat::Decimal => tl!("Half time shows as 0.5, full time as 1. Typing 50% still works."),
-            };
-            ui.label(RichText::new(example).color(t.text_dim));
-            ui.add_space(10.0);
-            ui.label(RichText::new(tl!("Earned value")).strong());
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let label = ui.label(tl!("Measured against"));
-                let name = |slot: u8| if slot == 0 { tl!("Baseline").to_owned() } else { format!("{} {slot}", tl!("Baseline")) };
-                egui::ComboBox::from_id_salt("earned_baseline")
-                    .height(300.0)
-                    .selected_text(name(form.earned_baseline))
-                    .show_ui(ui, |ui| {
-                        for slot in 0..projectcraft_engine::model::BASELINE_SLOTS {
-                            ui.selectable_value(&mut form.earned_baseline, slot, name(slot));
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-            });
-            ui.checkbox(&mut form.earned_physical, tl!("New tasks use physical % complete"));
             if !error.is_empty() {
                 ui.add_space(6.0);
                 ui.label(RichText::new(error.as_str()).color(t.warning));

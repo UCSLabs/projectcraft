@@ -192,6 +192,9 @@ pub struct FieldSetup {
     /// Summary tasks use the formula too, in place of a roll-up.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub formula_on_summaries: bool,
+    /// The marks its values are given ([`Project::set_indicators`]). Tasks' fields only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub indicators: Vec<crate::Indicator>,
 }
 
 /// Whose fields: tasks and resources each have the whole set.
@@ -348,8 +351,8 @@ impl Project {
             if table == FieldTable::Resource && self.fields(table).values().any(|s| s.rollup.is_some()) {
                 return Err(ModelError::Invalid("a resource's field can't be rolled up".into()));
             }
-            if table == FieldTable::Resource && self.fields(table).values().any(|s| !s.formula.is_empty()) {
-                return Err(ModelError::Invalid("a resource's field can't have a formula".into()));
+            if table == FieldTable::Resource && self.fields(table).values().any(|s| !s.formula.is_empty() || !s.indicators.is_empty()) {
+                return Err(ModelError::Invalid("a resource's field can't have a formula or indicators".into()));
             }
             if table == FieldTable::Task {
                 let worked: Vec<CustomField> = self.task_fields.iter().filter(|(_, s)| !s.formula.is_empty()).map(|(f, _)| *f).collect();
@@ -387,6 +390,7 @@ fn check_fields(fields: &BTreeMap<CustomField, FieldSetup>) -> Result<(), ModelE
         s.lookup.check(*f)?;
         crate::rollup::check_rollup(*f, s.rollup)?;
         within(&s.formula, crate::MAX_FORMULA, "a formula")?;
+        crate::indicator::check_indicators(&s.indicators)?;
         let on_summaries = s.formula_on_summaries && (s.rollup.is_some() || s.formula.is_empty());
         if on_summaries || (!s.formula.is_empty() && (!s.lookup.is_empty() || f.kind == FieldKind::OutlineCode)) {
             return Err(ModelError::Invalid(format!("{f} can't have that and a formula")));

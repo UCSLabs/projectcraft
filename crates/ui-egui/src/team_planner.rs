@@ -38,7 +38,7 @@ impl App {
             ui.label(RichText::new(tl!("Nothing to show: the plan can't be scheduled.")).color(t.text_dim));
             return;
         };
-        let scale = timescale::Scale::for_project(p.start, self.usage_day_w);
+        let scale = timescale::Scale::for_project(p.start, self.usage_day_w, p.options.periods);
         let chart_w = timescale::chart_width(scale, schedule.finish, ui.clip_rect().right() - ui.min_rect().left() - NAME_W);
         let outline = projectcraft_engine::model::Outline::of(p);
         let x = |m| timescale::moment_x(scale, &p.calendar, m);

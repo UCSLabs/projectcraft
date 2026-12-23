@@ -44,6 +44,7 @@ mod files;
 mod find;
 mod formula;
 mod import_report;
+mod indicator;
 mod network;
 mod options;
 mod print;
@@ -1398,7 +1399,7 @@ impl App {
     }
 
     fn sheet(&mut self, ui: &mut egui::Ui) {
-        let scale = timescale::Scale::for_project(self.session.project.start, self.day_w);
+        let scale = timescale::Scale::for_project(self.session.project.start, self.day_w, self.session.project.options.periods);
         let finish = self.session.schedule.as_ref().map_or(self.session.project.start, |s| s.finish);
         // The chart reaches past the last deadline it can draw, too.
         // And past the status date and every Baseline finish.
@@ -1546,10 +1547,17 @@ impl App {
                 for (k, &field) in fields.iter().enumerate() {
                     let width = field.column().1;
                     let name = field == Field::Name;
-                    let lead = if name { indent + gutter } else { 0.0 };
+                    let mark = match field {
+                        Field::Custom(f) => self.session.schedule.as_ref().ok().and_then(|s| s.fields.as_ref()?.marks.get(&(i, f)).copied()),
+                        _ => None,
+                    };
+                    let lead = if name { indent + gutter } else { mark.map_or(0.0, |_| indicator::MARK_W) };
                     let (shown, editable) = row_cells.get(k).cloned().unwrap_or_default();
                     let inner = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
+                        if let Some((m, colour)) = mark {
+                            indicator::mark(ui, m, colour);
+                        }
                         if name && gutter > 0.0 {
                             ui.add_space(indent);
                             if fold_button(ui, summary && !grouped, collapsed.contains(&id), &shown) {
@@ -3412,6 +3420,29 @@ mod tests {
 
     /// Project ▸ Custom Fields… names a field; as a column it shows that name, and a cell sets it;
     /// Task Information's tab shows the value.
+    #[test]
+    fn a_field_s_marks_are_chosen_and_drawn_beside_its_values() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let f = projectcraft_engine::model::CustomField::from_name("Number1").unwrap();
+        assert!(h.state_mut().run("task.setField", json!({"ids": [3], "field": "Number1", "value": 12})));
+        assert!(h.state_mut().run("view.setColumns", json!({"columns": ["Number1"]})));
+        h.state_mut().open_custom_fields();
+        h.state_mut().field_names.as_mut().unwrap().show_kind(f.kind());
+        h.run();
+        h.get_all_by_label("Indicators…").next().unwrap().click();
+        h.run();
+        click(&mut h, "Add Test", Modifiers::NONE);
+        h.get_by_label("Value 1").focus();
+        h.run();
+        h.get_by_label("Value 1").type_text("12");
+        h.run();
+        for label in ["OK", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state().session.project.task_fields[&f].indicators.len(), 1);
+        assert!(h.query_by_label("Green Circle").is_some());
+    }
+
     #[test]
     fn a_formula_is_typed_shown_and_never_typed_over() {
         let mut h = sheet(projectcraft_engine::sample());

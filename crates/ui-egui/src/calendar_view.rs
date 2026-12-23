@@ -32,7 +32,7 @@ impl App {
 
     /// The first day of the month showing: the project's first until another is chosen.
     fn month(&self) -> Date {
-        self.calendar_month.unwrap_or_else(|| unit_start(Unit::Month, self.session.project.start))
+        self.calendar_month.unwrap_or_else(|| unit_start(Unit::Month, self.session.project.start, self.session.project.options.periods))
     }
 
     pub(crate) fn calendar_view(&mut self, ui: &mut egui::Ui) {
@@ -65,12 +65,12 @@ impl App {
 
         let (days, _) = ui.allocate_exact_size(Vec2::new(DAY_W * 7.0, 20.0), Sense::hover());
         let font = egui::TextStyle::Body.resolve(ui.style());
-        for (i, name) in WEEKDAYS.iter().enumerate() {
+        for (i, name) in WEEKDAYS.iter().cycle().skip(usize::from(p.options.periods.week_start)).take(7).enumerate() {
             let at = pos2(days.left() + DAY_W * (i as f32 + 0.5), days.center().y);
             ui.painter().text(at, egui::Align2::CENTER_CENTER, tl!(name), font.clone(), t.text);
         }
         let mut clicked: Option<(TaskId, bool)> = None;
-        let mut monday = unit_start(Unit::Week, month);
+        let mut first_day = p.options.periods.week_of(month);
         ui.spacing_mut().item_spacing.y = 0.0;
         // Six weeks hold any month.
         for _ in 0..6 {
@@ -79,7 +79,7 @@ impl App {
             let cell = |day: usize| Rect::from_min_size(pos2(grid.left() + DAY_W * day as f32, grid.top()), Vec2::new(DAY_W, DAY_H));
             let mut hidden = [0usize; 7];
             for day in 0..7 {
-                let Some(d) = monday.add_days(day as i64) else { continue };
+                let Some(d) = first_day.add_days(day as i64) else { continue };
                 let (_, m, n) = d.ymd();
                 if !p.calendar.is_workday(d) {
                     painter.rect_filled(cell(day), 0.0, t.nonworking);
@@ -89,7 +89,7 @@ impl App {
                 let at = cell(day).right_top() + Vec2::new(-6.0, 3.0);
                 painter.text(at, egui::Align2::RIGHT_TOP, n.to_string(), font.clone(), colour);
             }
-            for piece in week(&spans, monday) {
+            for piece in week(&spans, first_day) {
                 let Some((task, d)) = tasks.get(piece.task) else { continue };
                 if piece.lane >= LANES {
                     hidden.iter_mut().skip(piece.from).take(piece.to - piece.from + 1).for_each(|n| *n += 1);
@@ -97,7 +97,7 @@ impl App {
                 }
                 let y = grid.top() + TOP + piece.lane as f32 * BAR_H;
                 let bar = Rect::from_min_max(pos2(cell(piece.from).left() + 3.0, y), pos2(cell(piece.to).right() - 3.0, y + BAR_H - 2.0));
-                let r = ui.interact(bar, ui.scope_id().with((task.id.0, monday)), Sense::click());
+                let r = ui.interact(bar, ui.scope_id().with((task.id.0, first_day)), Sense::click());
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &task.name));
                 if r.clicked() || r.double_clicked() {
                     clicked = Some((task.id, r.double_clicked()));
@@ -127,8 +127,8 @@ impl App {
                 let at = cell(day).left_bottom() + Vec2::new(5.0, -2.0);
                 painter.text(at, egui::Align2::LEFT_BOTTOM, format!("+{n} {}", tl!("more")), egui::TextStyle::Small.resolve(ui.style()), t.text_dim);
             }
-            let Some(next) = monday.add_days(7) else { break };
-            monday = next;
+            let Some(next) = first_day.add_days(7) else { break };
+            first_day = next;
         }
         ui.add_space(16.0);
         if home {

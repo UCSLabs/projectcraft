@@ -663,7 +663,10 @@ impl FileProject {
             "CurrencyCode" => f.currency = text_field(text).map(|c| c.chars().take(20).collect()),
             "CurrencySymbol" => f.currency_symbol = text_field(text).map(|c| c.chars().take(20).collect()),
             "CurrencyDigits" => f.currency_digits = int(text),
-            "WeekStartDay" => f.week_start = int(text),
+            "WeekStartDay" => {
+                f.week_start = int(text);
+                f.defaults.read(name, text);
+            }
             "StatusDate" => f.status_date = text_field(text),
             _ => {
                 f.defaults.read(name, text);

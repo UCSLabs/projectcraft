@@ -29,6 +29,7 @@ mod figures;
 mod find;
 mod formula;
 mod gantt;
+mod indicator;
 mod page_setup;
 mod recurring;
 pub use clipboard::Clip;
@@ -37,6 +38,7 @@ pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics};
 pub use find::{find_text, replace_text};
 pub use formula::{FORMULA_ERROR, FUNCTIONS, MAX_FORMULA, ShownFields, formula_fields};
 pub use gantt::{BarText, GanttFormat};
+pub use indicator::{Indicator, MAX_INDICATORS, Mark, MarkColour};
 pub use page_setup::{PageSetup, Paper};
 pub use recurring::InterimFrom;
 mod earned;
@@ -101,8 +103,8 @@ pub use tracking::{Amounts, Variance};
 pub use usage::{MAX_USAGE_DAYS, ResourceUsage, Usage, usage};
 pub use view::{Column, Columns};
 pub use working_time::{
-    DEFAULT_WORKING_TIMES, MAX_CRITICAL_SLACK, MAX_WORKING_TIMES, MINUTES_IN_DAY, Options, UnitsFormat, WorkingTime, check_working_times, clock,
-    minutes_of, parse_clock, parse_working_time,
+    DEFAULT_WORKING_TIMES, MAX_CRITICAL_SLACK, MAX_WORKING_TIMES, MINUTES_IN_DAY, Options, Periods, UnitsFormat, WorkingTime, check_working_times,
+    clock, minutes_of, parse_clock, parse_working_time,
 };
 
 /// Longest duration or lag accepted in days (about 400 years of working days): keeps all
@@ -995,6 +997,7 @@ mod tests {
         earned_baseline: 0,
         earned_physical: false,
         critical_slack: 0,
+        periods: Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
 
     fn link(pred: u32, kind: LinkKind, lag: i64, lag_unit: DurationUnit) -> Link {

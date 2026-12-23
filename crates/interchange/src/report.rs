@@ -467,13 +467,13 @@ pub struct Piece {
     pub to: usize,
 }
 
-/// The bars of the week starting on `monday`, each on the first line free for all its days.
+/// The bars of the week starting on `first_day`, each on the first line free for all its days.
 /// Tasks are taken in order, as the sheet shows them.
-pub fn week(spans: &[(Date, Date)], monday: Date) -> Vec<Piece> {
+pub fn week(spans: &[(Date, Date)], first_day: Date) -> Vec<Piece> {
     let mut busy: Vec<[bool; 7]> = Vec::new();
     let mut out = Vec::new();
     for (task, (start, finish)) in spans.iter().enumerate() {
-        let day = |d: Date| d.days_since(monday);
+        let day = |d: Date| d.days_since(first_day);
         if day(*finish) < 0 || day(*start) > 6 {
             continue;
         }
@@ -528,14 +528,14 @@ fn calendar(p: &Project, s: &Schedule) -> Printed {
         let mut page = Page::new(width, height);
         let name = usize::try_from(number).ok().and_then(|n| MONTHS.get(n.checked_sub(1)?)).copied().unwrap_or("");
         frame(&mut page, p, &format!("{name} {year}"), i + 1, months.len());
-        for (k, day) in DAYS.iter().enumerate() {
+        for (k, day) in DAYS.iter().cycle().skip(usize::from(p.options.periods.week_start)).take(7).enumerate() {
             page.text((left + day_w * k as f32 + 3.0, top - 5.0), day_w - 6.0, SIZE, true, INK, day);
         }
-        let mut monday = month.add_days(-i64::from(month.weekday())).unwrap_or(*month);
+        let mut first_day = p.options.periods.week_of(*month);
         for w in 0..6 {
             let y = top + week_h * w as f32;
             let x = |day: usize| left + day_w * day as f32;
-            for (k, d) in (0..7usize).filter_map(|k| Some((k, monday.add_days(k as i64)?))) {
+            for (k, d) in (0..7usize).filter_map(|k| Some((k, first_day.add_days(k as i64)?))) {
                 if !p.calendar.is_workday(d) {
                     page.rect(x(k), y, x(k + 1), y + week_h, SHADE);
                 }
@@ -548,7 +548,7 @@ fn calendar(p: &Project, s: &Schedule) -> Printed {
                 page.line(vec![(x(k), y), (x(k), y + week_h)], 0.5, RULE);
             }
             let mut hidden = [0usize; 7];
-            for piece in week(&spans, monday) {
+            for piece in week(&spans, first_day) {
                 let Some((task, d)) = tasks.get(piece.task) else { continue };
                 // The last line says how many more there are.
                 if piece.lane + 1 >= lanes {
@@ -564,8 +564,8 @@ fn calendar(p: &Project, s: &Schedule) -> Printed {
                 page.text((x(k) + 3.0, y + week_h - 3.0), day_w - 6.0, 6.5, false, DIM, &format!("{n} more"));
             }
             page.line(vec![(left, y), (right, y)], 0.5, RULE);
-            let Some(next) = monday.add_days(7) else { break };
-            monday = next;
+            let Some(next) = first_day.add_days(7) else { break };
+            first_day = next;
         }
         let bottom = top + week_h * 6.0;
         page.line(vec![(left, bottom), (right, bottom)], 0.5, RULE);

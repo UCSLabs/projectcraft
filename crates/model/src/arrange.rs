@@ -234,15 +234,22 @@ pub struct RowTest {
 }
 
 /// A test ready to run on every row.
-struct Ready<'a> {
+pub(crate) struct Ready<'a> {
     test: &'a RowTest,
     value: Option<RowValue>,
     /// What Contains looks for.
     part: String,
 }
 
-impl Ready<'_> {
-    fn passes(&self, sheet: &SheetText, row: usize) -> bool {
+impl<'a> Ready<'a> {
+    /// A test ready to put to rows; refused when its value isn't one its field has.
+    pub(crate) fn of(p: &Project, test: &'a RowTest) -> Result<Ready<'a>, ModelError> {
+        let contains = matches!(test.compare, Compare::Contains | Compare::DoesNotContain);
+        let value = if contains { None } else { typed(p, test.field, &test.value)? };
+        Ok(Ready { test, value, part: test.value.trim().to_lowercase() })
+    }
+
+    pub(crate) fn passes(&self, sheet: &SheetText, row: usize) -> bool {
         let part = |has: bool| {
             let shown = sheet.row_text(row, self.test.field).to_lowercase();
             shown.contains(&self.part) == has
@@ -459,13 +466,7 @@ impl SheetText<'_> {
     /// currency has changed, passes none.
     fn passing(&self, filter: &Filter) -> Vec<bool> {
         let p = self.project();
-        let ready = |test: &'_ RowTest| {
-            let contains = matches!(test.compare, Compare::Contains | Compare::DoesNotContain);
-            let value = if contains { None } else { typed(p, test.field, &test.value).ok()? };
-            Some((value, test.value.trim().to_lowercase()))
-        };
-        let lists: Vec<Vec<Ready>> =
-            filter.any.iter().filter_map(|l| l.iter().map(|test| ready(test).map(|(value, part)| Ready { test, value, part })).collect()).collect();
+        let lists: Vec<Vec<Ready>> = filter.any.iter().filter_map(|l| l.iter().map(|t| Ready::of(p, t).ok()).collect()).collect();
         (0..self.len()).map(|row| lists.iter().any(|l| l.iter().all(|t| t.passes(self, row)))).collect()
     }
 

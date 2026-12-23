@@ -7,7 +7,7 @@
 //! spanning decades costs no more to draw than one spanning a month.
 
 use egui::{FontId, Rect, Stroke, pos2};
-use projectcraft_engine::model::{Calendar, Moment};
+use projectcraft_engine::model::{Calendar, Moment, Periods};
 use projectcraft_engine::time::Date;
 
 use crate::theme::Tokens;
@@ -70,7 +70,7 @@ impl Preset {
     }
 }
 
-/// A unit of one header tier. Weeks start on Monday.
+/// A unit of one header tier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Day,
@@ -112,14 +112,16 @@ pub fn zoom_out(day_w: f32) -> f32 {
 pub struct Scale {
     pub origin: Date,
     pub day_w: f32,
+    /// Where weeks and fiscal years start.
+    pub periods: Periods,
 }
 
 impl Scale {
-    /// The chart for a project starting on `start`: it opens on the Monday of the week before,
+    /// The chart for a project starting on `start`: it opens on the first day of the week before,
     /// so the first bar has room and the first week is whole.
-    pub fn for_project(start: Date, day_w: f32) -> Scale {
-        let monday = start.add_days(-i64::from(start.weekday())).unwrap_or(start);
-        Scale { origin: monday.add_days(-7).unwrap_or(monday), day_w: clamp_day_w(day_w) }
+    pub fn for_project(start: Date, day_w: f32, periods: Periods) -> Scale {
+        let week = periods.week_of(start);
+        Scale { origin: week.add_days(-7).unwrap_or(week), day_w: clamp_day_w(day_w), periods }
     }
 
     /// The x of the left edge of `d`.
@@ -138,15 +140,14 @@ impl Scale {
 }
 
 /// The first day of the `unit` holding `d`.
-pub fn unit_start(unit: Unit, d: Date) -> Date {
+pub fn unit_start(unit: Unit, d: Date, periods: Periods) -> Date {
     let (y, m, _) = d.ymd();
     match unit {
-        Unit::Day => Some(d),
-        Unit::Week => d.add_days(-i64::from(d.weekday())),
-        Unit::Month => Date::from_ymd(y, m, 1),
-        Unit::Year => Date::from_ymd(y, 1, 1),
+        Unit::Day => d,
+        Unit::Week => periods.week_of(d),
+        Unit::Month => Date::from_ymd(y, m, 1).unwrap_or(d),
+        Unit::Year => periods.year_of(d),
     }
-    .unwrap_or(d)
 }
 
 /// The first day of the next `unit` after the one starting on `start`.
@@ -157,7 +158,7 @@ fn next(unit: Unit, start: Date) -> Option<Date> {
         Unit::Week => start.add_days(7),
         Unit::Month if m == 12 => Date::from_ymd(y.checked_add(1)?, 1, 1),
         Unit::Month => Date::from_ymd(y, m + 1, 1),
-        Unit::Year => Date::from_ymd(y.checked_add(1)?, 1, 1),
+        Unit::Year => Date::from_ymd(y.checked_add(1)?, m, 1),
     }
 }
 
@@ -166,7 +167,7 @@ fn next(unit: Unit, start: Date) -> Option<Date> {
 pub fn spans(scale: Scale, unit: Unit, left: f32, right: f32) -> Vec<(Date, f32, f32)> {
     let mut out = Vec::new();
     let Some(first) = scale.date_at(left) else { return out };
-    let mut d = unit_start(unit, first);
+    let mut d = unit_start(unit, first, scale.periods);
     while out.len() < MAX_SPANS {
         let x0 = scale.x(d);
         if x0 >= right {
@@ -203,7 +204,7 @@ pub fn nonworking_runs(calendar: &Calendar, scale: Scale, left: f32, right: f32)
 }
 
 /// A unit's label, longest first; the header shows the first that fits.
-fn labels(unit: Unit, top: bool, d: Date) -> Vec<String> {
+fn labels(unit: Unit, top: bool, d: Date, periods: Periods) -> Vec<String> {
     let (y, m, day) = d.ymd();
     let month = MONTHS.get(m.saturating_sub(1) as usize).map_or("", |s| tl!(s));
     match (unit, top) {
@@ -212,7 +213,7 @@ fn labels(unit: Unit, top: bool, d: Date) -> Vec<String> {
         (Unit::Week, false) => vec![day.to_string()],
         (Unit::Month, true) => vec![format!("{month} {y}"), month.to_string()],
         (Unit::Month, false) => vec![month.to_string(), month.chars().take(1).collect()],
-        (Unit::Year, _) => vec![y.to_string()],
+        (Unit::Year, _) => vec![periods.year_name(d)],
     }
 }
 
@@ -239,7 +240,7 @@ pub fn header(ui: &egui::Ui, rect: Rect, scale: Scale) {
             // than the view keeps its label on screen; the bottom tier's sits in the middle.
             let from = if row == 0.0 { sx0.max(clip.left()) } else { sx0 };
             let room = if row == 0.0 { sx1.min(clip.right()) } else { sx1 } - from - 4.0;
-            for text in labels(unit, row == 0.0, d) {
+            for text in labels(unit, row == 0.0, d, scale.periods) {
                 let galley = p.layout_no_wrap(text, font.clone(), if row == 0.0 { t.text } else { t.text_dim });
                 if galley.size().x <= room {
                     let x = if row == 0.0 { from + 3.0 } else { (sx0 + sx1 - galley.size().x) / 2.0 };
@@ -310,7 +311,7 @@ mod tests {
     #[test]
     fn dates_and_x_map_both_ways_at_every_zoom() {
         // 2026-11-02 is a Monday; a project starting Wednesday the 4th opens on Monday 26 October.
-        let s = Scale::for_project(date("2026-11-04"), 18.0);
+        let s = Scale::for_project(date("2026-11-04"), 18.0, Periods::default());
         assert_eq!(s.origin, date("2026-10-26"));
         assert_eq!(s.x(date("2026-10-26")), 0.0);
         assert_eq!(s.x(date("2026-11-04")), 9.0 * 18.0);
@@ -336,7 +337,7 @@ mod tests {
         assert_eq!(zoom_in(1e9), MAX_DAY_W);
         assert_eq!(zoom_out(-5.0), MIN_DAY_W);
         assert_eq!(clamp_day_w(f32::NAN), 18.0);
-        assert_eq!(Scale::for_project(date("2026-11-04"), 0.0).day_w, MIN_DAY_W);
+        assert_eq!(Scale::for_project(date("2026-11-04"), 0.0, Periods::default()).day_w, MIN_DAY_W);
         let mut w = MIN_DAY_W;
         for _ in 0..LADDER.len() * 2 {
             w = zoom_in(w);
@@ -354,7 +355,7 @@ mod tests {
 
     #[test]
     fn tier_units_line_up_with_day_columns() {
-        let s = Scale::for_project(date("2026-11-04"), 6.0);
+        let s = Scale::for_project(date("2026-11-04"), 6.0, Periods::default());
         let weeks = spans(s, Unit::Week, 0.0, 6.0 * 21.0);
         assert_eq!(weeks.len(), 3);
         assert_eq!(weeks[0], (date("2026-10-26"), 0.0, 42.0));
@@ -377,7 +378,7 @@ mod tests {
         let mut cal = Calendar::default();
         cal.add_exception(date("2026-11-04"), false).unwrap(); // a Wednesday off
         cal.add_exception(date("2026-11-07"), true).unwrap(); // a Saturday worked
-        let s = Scale::for_project(date("2026-11-04"), 10.0); // origin Monday 26 October
+        let s = Scale::for_project(date("2026-11-04"), 10.0, Periods::default()); // origin Monday 26 October
         let runs = nonworking_runs(&cal, s, 7.0 * 10.0, 14.0 * 10.0); // the week of 2 November
         let x = |d: &str| s.x(date(d));
         assert_eq!(runs, vec![(x("2026-11-04"), x("2026-11-05")), (x("2026-11-08"), x("2026-11-09"))]);
@@ -389,7 +390,7 @@ mod tests {
 
     #[test]
     fn chart_width_is_bounded_and_fills_the_view() {
-        let s = Scale::for_project(date("2026-11-04"), 18.0);
+        let s = Scale::for_project(date("2026-11-04"), 18.0, Periods::default());
         assert_eq!(chart_width(s, date("2026-11-04"), 0.0), (9.0 + 15.0) * 18.0);
         assert_eq!(chart_width(s, date("2026-11-04"), 2000.0), 2000.0);
         assert!(chart_width(Scale { day_w: MAX_DAY_W, ..s }, date("9999-12-31"), 0.0) <= 4_000_000.0);
@@ -398,7 +399,7 @@ mod tests {
 
     #[test]
     fn deadline_markers_sit_at_the_end_of_their_day_and_far_dates_are_left_out() {
-        let s = Scale::for_project(date("2026-11-04"), 18.0);
+        let s = Scale::for_project(date("2026-11-04"), 18.0, Periods::default());
         let w = chart_width(s, date("2026-11-20"), 0.0);
         assert_eq!(end_of_day_x(s, date("2026-11-20"), w), Some(s.x(date("2026-11-21"))));
         assert_eq!(end_of_day_x(s, date("2026-10-01"), w), None);
@@ -411,7 +412,7 @@ mod tests {
 
     #[test]
     fn moments_sit_at_their_share_of_the_day_s_working_time() {
-        let s = Scale::for_project(date("2026-11-04"), 16.0);
+        let s = Scale::for_project(date("2026-11-04"), 16.0, Periods::default());
         let cal = Calendar::default(); // 8:00-12:00, 13:00-17:00
         let at = |d: &str, h: u16, m: u16| moment_x(s, &cal, Moment { date: date(d), minute: h * 60 + m });
         let x = s.x(date("2026-11-04"));
@@ -429,8 +430,8 @@ mod tests {
 
     #[test]
     fn labels_fall_back_to_shorter_forms() {
-        assert_eq!(labels(Unit::Week, true, date("2026-11-02")), vec!["2 Nov 2026", "2 Nov"]);
-        assert_eq!(labels(Unit::Month, false, date("2026-11-01")), vec!["Nov", "N"]);
-        assert_eq!(labels(Unit::Year, true, date("2026-01-01")), vec!["2026"]);
+        assert_eq!(labels(Unit::Week, true, date("2026-11-02"), Periods::default()), vec!["2 Nov 2026", "2 Nov"]);
+        assert_eq!(labels(Unit::Month, false, date("2026-11-01"), Periods::default()), vec!["Nov", "N"]);
+        assert_eq!(labels(Unit::Year, true, date("2026-01-01"), Periods::default()), vec!["2026"]);
     }
 }

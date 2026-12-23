@@ -65,7 +65,7 @@ fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
         let all = p.to_mut();
         for fields in [&mut all.task_fields, &mut all.resource_fields] {
             fields.values_mut().for_each(|s| s.lookup = Default::default());
-            fields.retain(|_, s| !s.name.is_empty());
+            fields.retain(|_, s| *s != Default::default());
         }
     }
     if units || flags {
@@ -93,6 +93,12 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
     if p.options.estimated {
         lines.push(line(Outcome::Dropped, "New tasks have estimated durations", "Project", "the option isn't written; tasks keep their own marks"));
         p.to_mut().options.estimated = false;
+    }
+    // lean: the file's place for the fiscal year isn't known.
+    let calendar_year = crate::model::Periods { week_start: p.options.periods.week_start, ..Default::default() };
+    if p.options.periods != calendar_year {
+        lines.push(line(Outcome::Dropped, "Fiscal year", "Project", "when it starts isn't written; Microsoft Project XML keeps it"));
+        p.to_mut().options.periods = calendar_year;
     }
     if p.options.critical_slack != 0 {
         lines.push(line(Outcome::Dropped, "Critical slack limit", "Project", "isn't written; Microsoft Project XML keeps it"));
@@ -452,6 +458,27 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     if !on.is_empty() {
         lines.push(line(Outcome::Dropped, "Timeline", &rows_named(&p.tasks, &on), "which tasks the Timeline shows isn't in the file"));
         b.tasks.iter_mut().zip(&p.tasks).for_each(|(u, t)| u.details.on_timeline = t.details.on_timeline);
+    }
+    if b.options.periods.week_start != p.options.periods.week_start {
+        lines.push(line(
+            Outcome::Converted,
+            "Week start",
+            "Project",
+            "the file has one first day of the week, and a calendar's exception every few weeks needs another",
+        ));
+        b.options.periods.week_start = p.options.periods.week_start;
+    }
+    let marked: Vec<_> = p.task_fields.iter().filter(|(_, s)| !s.indicators.is_empty()).collect();
+    if !marked.is_empty() {
+        lines.push(line(
+            Outcome::Dropped,
+            "Graphical indicators",
+            "Project",
+            "the marks beside a field's values have no place in the file; the values are in it",
+        ));
+        for (f, s) in marked {
+            b.task_fields.entry(*f).or_default().indicators.clone_from(&s.indicators);
+        }
     }
     let mut summaries = Vec::new();
     for (row, (u, t)) in b.tasks.iter_mut().zip(&p.tasks).enumerate() {

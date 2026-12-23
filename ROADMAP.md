@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M14: formulas) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M14 complete) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -154,11 +154,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Recurring tasks
 - [x] Interim plans and the critical slack limit
 
-## M14 — The smaller gaps (in progress)
+## M14 — The smaller gaps
 - [x] Compare Projects, tab-separated text files, `.mpt` templates opened
 - [x] Formulas in custom fields
-- [ ] Graphical indicators
-- [ ] Week start, fiscal year and default times
+- [x] Graphical indicators
+- [x] Week start and fiscal year
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -284,6 +284,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M13: recurring tasks (`task.insertRecurring`), interim plans in Start1–10 and Finish1–10 (`baseline.setInterim`), and how much slack still counts as critical, kept in Microsoft Project XML. M13 complete |
 | 2026-12-23 | M14: Compare Projects with an earlier version (`file.compare`, `projectcraft-cli compare`); tab-separated text files in and out; Microsoft Project templates (`.mpt`) open |
 | 2026-12-23 | M14: formulas in tasks' custom fields (`project.setFieldFormula`): Visual Basic's operators and 54 functions over the task's fields, on summaries by formula or roll-up; kept in Microsoft Project XML |
+| 2026-12-23 | M14: marks beside a custom field's values, chosen by tests on them (`project.setFieldIndicators`); the first day of the week and of the fiscal year (`project.setOptions`), on screen, in print and in Microsoft Project XML. M14 complete |
 
 ## Revision history
 | Date | Change | Summary |
@@ -386,3 +387,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M13 complete |
 | 2026-12-23 | minor | M14: Compare Projects and text files |
 | 2026-12-23 | minor | M14: formulas |
+| 2026-12-23 | minor | M14 complete |

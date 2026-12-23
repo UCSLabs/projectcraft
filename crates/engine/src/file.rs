@@ -441,6 +441,7 @@ mod tests {
             earned_baseline: 2,
             earned_physical: true,
             critical_slack: 3,
+            periods: model::Periods { week_start: 6, fiscal_month: 4, fiscal_by_start: true },
         };
         p.tasks = vec![
             Task {
@@ -638,7 +639,20 @@ mod tests {
         p.wbs = model::WbsCodes { prefix: "P-".into(), mask: vec![model::MaskLevel::default()], unique: true };
         p.task_fields = [
             (model::CustomField::from_name("Text1").unwrap(), model::FieldSetup { name: "Site".into(), lookup: lookup(), ..Default::default() }),
-            (model::CustomField::from_name("Cost2").unwrap(), model::FieldSetup { rollup: Some(model::Rollup::Sum), ..Default::default() }),
+            (
+                model::CustomField::from_name("Cost2").unwrap(),
+                model::FieldSetup {
+                    rollup: Some(model::Rollup::Sum),
+                    formula: "[Cost] * 2".into(),
+                    indicators: vec![model::Indicator {
+                        compare: model::Compare::IsAtLeast,
+                        value: "£5.00".into(),
+                        mark: model::Mark::Flag,
+                        colour: model::MarkColour::Amber,
+                    }],
+                    ..Default::default()
+                },
+            ),
         ]
         .into();
         p.resource_fields =
@@ -909,7 +923,8 @@ mod tests {
         assert_eq!(v["calendar"]["times"][4], json!([{"from": 450, "to": 930}]));
         assert_eq!(
             v["options"],
-            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "earned_baseline": 2, "earned_physical": true, "critical_slack": 3})
+            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "earned_baseline": 2, "earned_physical": true, "critical_slack": 3,
+                "periods": {"week_start": 6, "fiscal_month": 4, "fiscal_by_start": true}})
         );
         // The task-type options are written only when they differ from Project's defaults.
         let plain = serde_json::from_str::<Value>(&Session::new(Project::new("x", Date::EPOCH)).save_json().unwrap()).unwrap();

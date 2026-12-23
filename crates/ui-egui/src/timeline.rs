@@ -57,7 +57,7 @@ impl App {
         let last = tasks.iter().map(|(_, d)| d.finish).fold(schedule.finish, Date::max);
         let days = last.days_since(first).saturating_add(1).max(1);
         let w = (ui.available_width() - 24.0).max(200.0);
-        let scale = Scale { origin: first, day_w: w / days as f32 };
+        let scale = Scale { origin: first, day_w: w / days as f32, periods: p.options.periods };
         // The finest unit whose dates have room to be read.
         let unit = [(Unit::Day, 1.0), (Unit::Week, 7.0), (Unit::Month, 30.0)]
             .into_iter()

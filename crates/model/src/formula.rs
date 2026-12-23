@@ -1077,6 +1077,8 @@ pub struct ShownFields {
     pub rows: std::collections::BTreeMap<usize, FieldValues>,
     /// Where a formula couldn't be worked out.
     pub errors: std::collections::BTreeSet<(usize, CustomField)>,
+    /// The mark beside a value ([`Project::set_indicators`]).
+    pub marks: std::collections::BTreeMap<(usize, CustomField), (crate::Mark, crate::MarkColour)>,
 }
 
 /// A formula ready to work out: its field, itself if it can be read, and if summaries use it.
@@ -1218,9 +1220,13 @@ impl Project {
         }
     }
 
-    /// Each row's custom fields as shown: what formulas and roll-ups work out. Empty when no field
-    /// has either, as then every row shows its own.
+    /// Each row's custom fields as shown: what formulas and roll-ups work out, and their marks.
+    /// Empty when no field has any, as then every row shows its own.
     pub fn shown_fields(&self, schedule: Option<&crate::Schedule>) -> ShownFields {
+        self.mark_fields(schedule, self.worked_fields(schedule))
+    }
+
+    fn worked_fields(&self, schedule: Option<&crate::Schedule>) -> ShownFields {
         let mut out = ShownFields::default();
         let formulas = self.task_fields.values().any(|s| !s.formula.is_empty());
         let rolled = |formula: bool| self.task_fields.iter().filter(move |(_, s)| s.rollup.is_some() && s.formula.is_empty() != formula);

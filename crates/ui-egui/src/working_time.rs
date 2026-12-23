@@ -6,8 +6,8 @@
 use egui::{Key, RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::WEEKDAYS;
 use projectcraft_engine::model::{
-    CalendarException, CalendarId, CalendarOf, DayItem, DaySource, MAX_WORKING_TIMES, Nth, Project, Recurrence, Resource, ResourceType, Rules,
-    WorkingTime, check_working_times, clock, parse_clock,
+    CalendarException, CalendarId, CalendarOf, DayItem, DaySource, MAX_WORKING_TIMES, Nth, Periods, Project, Recurrence, Resource, ResourceType,
+    Rules, WorkingTime, check_working_times, clock, parse_clock,
 };
 use projectcraft_engine::time::Date;
 use serde_json::{Value, json};
@@ -360,7 +360,7 @@ fn colours(t: &Tokens, look: Look) -> (theme::Colour, theme::Colour) {
 
 /// The month: its name with buttons either side, and a day a cell. Colour is never the only sign:
 /// each day says what it is on hover and to a screen reader, and beside the month once picked.
-fn month_view(ui: &mut egui::Ui, form: &mut WorkingTimeForm, start: Date, of: impl Fn(Date) -> Look, t: &Tokens) {
+fn month_view(ui: &mut egui::Ui, form: &mut WorkingTimeForm, (start, periods): (Date, Periods), of: impl Fn(Date) -> Look, t: &Tokens) {
     const CELL: Vec2 = Vec2::new(32.0, 26.0);
     let first = first_of_month(form.month.unwrap_or(start));
     let (y, m, _) = first.ymd();
@@ -375,11 +375,11 @@ fn month_view(ui: &mut egui::Ui, form: &mut WorkingTimeForm, start: Date, of: im
         ui.label(RichText::new(format!("{} {y}", tl!(name))).strong());
     });
     egui::Grid::new("month").spacing([2.0, 2.0]).min_col_width(CELL.x).show(ui, |ui| {
-        for w in WEEKDAYS {
-            ui.vertical_centered(|ui| ui.label(RichText::new(tl!(w)).small().color(t.text_dim)));
+        for w in WEEKDAYS.iter().cycle().skip(usize::from(periods.week_start)).take(7) {
+            ui.vertical_centered(|ui| ui.label(RichText::new(tl!(*w)).small().color(t.text_dim)));
         }
         ui.end_row();
-        let lead = i64::from(first.weekday());
+        let lead = first.days_since(periods.week_of(first));
         for week in 0..6i64 {
             for wd in 0..7i64 {
                 let d = first.add_days(week * 7 + wd - lead).filter(|d| d.ymd().1 == m);
@@ -509,7 +509,7 @@ impl App {
                 ui.vertical(|ui| {
                     ui.set_width(256.0);
                     let look = |d: Date| day(project, (base, base_name), resource, d).look;
-                    month_view(ui, &mut form, project.start, look, &t);
+                    month_view(ui, &mut form, (project.start, project.options.periods), look, &t);
                     ui.add_space(6.0);
                     match form.picked {
                         Some(d) => {

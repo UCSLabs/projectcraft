@@ -1071,6 +1071,9 @@ const COMMANDS: &[CommandSpec] = &[
                     "newTasksEstimated": {"type": "boolean", "description": "whether a new task's duration is marked as an estimate (1d?) until one is typed; default false"},
                     "earnedValueBaseline": {"type": "integer", "minimum": 0, "maximum": 10, "description": "the baseline earned value is measured against; default 0"},
                     "criticalSlack": {"type": "integer", "minimum": 0, "maximum": model::MAX_CRITICAL_SLACK, "description": "tasks with this many days of total slack or fewer are critical; default 0"},
+                    "weekStartsOn": {"type": "string", "enum": WEEKDAYS, "description": "the first day of the week in the views; default Mon"},
+                    "fiscalYearStarts": {"type": "integer", "minimum": 1, "maximum": 12, "description": "the fiscal year's first month; default 1, January"},
+                    "fiscalYearByStart": {"type": "boolean", "description": "a fiscal year is named after the year it starts in, not the one it ends in; default false"},
                     "newTasksPhysicalPercent": {"type": "boolean", "description": "whether a new task's earned value is by its physical % complete; default false (its % complete)"},
                     "assignmentUnitsAs": {"type": "string", "enum": model::UnitsFormat::NAMES, "description": "how work assignment units and Max Units show: Percentage (50%, the default) or Decimal (0.5); a bare number typed for units reads the same way, a number with % is always a percentage"},
                 }),
@@ -1108,6 +1111,17 @@ const COMMANDS: &[CommandSpec] = &[
             }
             if v.get("criticalSlack").is_some() {
                 o.critical_slack = u32::try_from(int_param(v, "criticalSlack")?).unwrap_or(u32::MAX);
+            }
+            if v.get("weekStartsOn").is_some() {
+                let day = str_param(v, "weekStartsOn")?;
+                let at = WEEKDAYS.iter().position(|d| *d == day).and_then(|i| u8::try_from(i).ok());
+                o.periods.week_start = at.ok_or_else(|| CmdError::Params("`weekStartsOn` must be Mon to Sun".into()))?;
+            }
+            if v.get("fiscalYearStarts").is_some() {
+                o.periods.fiscal_month = u8::try_from(int_param(v, "fiscalYearStarts")?).unwrap_or(0);
+            }
+            if let Some(b) = v.get("fiscalYearByStart").and_then(Value::as_bool) {
+                o.periods.fiscal_by_start = b;
             }
             if let Some(b) = v.get("newTasksPhysicalPercent").and_then(Value::as_bool) {
                 o.earned_physical = b;
@@ -1652,6 +1666,42 @@ const COMMANDS: &[CommandSpec] = &[
             let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
             let on = v.get("onSummaries").and_then(Value::as_bool).unwrap_or(false);
             Ok(p.set_formula(field, v.get("formula").and_then(Value::as_str).unwrap_or(""), on)?)
+        },
+    },
+    CommandSpec {
+        id: "project.setFieldIndicators",
+        label: "Graphical Indicators",
+        effect: Effect::Edit,
+        schema: || {
+            let rule = object(
+                json!({
+                    "test": {"type": "string", "enum": model::Compare::NAMES},
+                    "value": {"type": "string", "description": "as typed in the field; empty for a task with no value"},
+                    "mark": {"type": "string", "enum": model::Mark::NAMES},
+                    "colour": {"type": "string", "enum": model::MarkColour::NAMES},
+                }),
+                &["test", "mark", "colour"],
+            );
+            object(
+                json!({
+                    "field": field_name(),
+                    "tests": {"type": "array", "items": rule, "maxItems": model::MAX_INDICATORS, "description": "a value gets the mark of the first test it passes; absent or empty for no marks"},
+                }),
+                &["field"],
+            )
+        },
+        run: |p, v| {
+            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let list = v.get("tests").and_then(Value::as_array).into_iter().flatten().take(model::MAX_INDICATORS.saturating_add(1));
+            let rule = |x: &Value| {
+                Ok::<_, CmdError>(model::Indicator {
+                    compare: model::Compare::from_name(str_param(x, "test")?)?,
+                    value: x.get("value").and_then(Value::as_str).unwrap_or("").trim().to_owned(),
+                    mark: model::Mark::from_name(str_param(x, "mark")?)?,
+                    colour: model::MarkColour::from_name(str_param(x, "colour")?)?,
+                })
+            };
+            Ok(p.set_indicators(field, list.map(rule).collect::<Result<_, _>>()?)?)
         },
     },
     CommandSpec {
@@ -3460,6 +3510,9 @@ mod tests {
                 json!({"ids": [2], "field": "Flag1", "value": true}),
             ],
             "resource.setField" => vec![json!({"id": 1, "field": "Cost1", "value": "12.50"})],
+            "project.setFieldIndicators" => {
+                vec![json!({"field": "Number7", "tests": [{"test": "is greater than", "value": "3", "mark": "Flag", "colour": "Red"}]})]
+            }
             "project.setFieldFormula" => vec![
                 json!({"field": "Number7", "formula": "[Duration] / [Minutes Per Day]", "onSummaries": true}),
                 json!({"field": "Text9", "formula": "IIf([Critical], \"!\", \"\")"}),

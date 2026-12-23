@@ -240,6 +240,10 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         let (_, to) = day_bounds(p, finish);
         w.field("FinishDate", date_time(Moment { date: finish, minute: to }));
     }
+    let periods = p.options.periods;
+    if periods.fiscal_month != 1 {
+        w.field("FYStartDate", periods.fiscal_month);
+    }
     if p.options.critical_slack > 0 {
         w.field("CriticalSlackLimit", p.options.critical_slack);
     }
@@ -252,6 +256,9 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     w.field("DaysPerMonth", p.options.days_per_month);
     if let Some(start) = week_start(p) {
         w.field("WeekStartDay", start);
+    }
+    if periods.fiscal_by_start {
+        w.flag("FiscalYearStart", true);
     }
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
     w.flag("NewTasksEffortDriven", p.options.effort_driven);
@@ -297,10 +304,14 @@ fn weekday(w: &mut Writer, i: usize, times: &[WorkingTime]) {
 fn week_start(p: &Project) -> Option<u8> {
     let base = std::iter::once(&p.calendar).chain(p.calendars.iter().map(|c| &c.calendar)).map(|c| c.rules());
     let all = base.chain(p.resources.iter().map(|r| r.calendar.rules()));
-    { all }.flat_map(|r| r.exceptions()).find_map(|e| match e.recurrence {
-        Recurrence::Weekly { every, week_start, .. } if every > 1 => Some((week_start + 1) % 7),
-        _ => None,
-    })
+    { all }
+        .flat_map(|r| r.exceptions())
+        .find_map(|e| match e.recurrence {
+            Recurrence::Weekly { every, week_start, .. } if every > 1 => Some((week_start + 1) % 7),
+            _ => None,
+        })
+        // The file has one day for both: an exception's, as dates depend on it.
+        .or_else(|| Some(p.options.periods.week_start).filter(|d| *d != 0).map(|d| (d + 1) % 7))
 }
 
 /// A calendar's exceptions: the named ones, in order, then the single days set by hand as runs

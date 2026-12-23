@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::csv_export::Cells;
-use crate::model::{BarText, Column, Date, Moment, Project, Schedule, ShownRow, TaskDates, TaskId};
+use crate::model::{BarText, Column, Date, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
 use crate::page::{Page, Rgb, link_path, text_width};
 use crate::table::{SheetColumn, TrackingColumn};
 
@@ -228,14 +228,18 @@ impl<'a> Bars<'a> {
         // Years narrower than their label are labelled every so many.
         let step = if unit == Unit::Year { (unit.room() / (unit.days() * self.day_w)).ceil().clamp(1.0, 1_000.0) as i32 } else { 1 };
         let last = self.origin.add_days(self.days);
-        let mut at = Some(unit.start(self.origin));
+        let mut at = Some(unit.start(self.origin, self.p.options.periods));
         while let Some(d) = at.filter(|d| last.is_none_or(|l| *d < l)) {
             at = unit.next(d, step).filter(|n| *n > d);
             let (x0, x1) = (self.day(d), at.map_or(self.right, |n| self.day(n)));
             if d > self.origin {
                 page.line(vec![(x0, top), (x0, end)], 0.4, RULE);
             }
-            let label = if unit == Unit::Week && end > bottom { format!("{} {}", unit.label(d), d.ymd().0) } else { unit.label(d) };
+            let label = if unit == Unit::Week && end > bottom {
+                format!("{} {}", unit.label(d, self.p.options.periods), d.ymd().0)
+            } else {
+                unit.label(d, self.p.options.periods)
+            };
             // A part of a unit at an edge has its label only when it fits.
             if text_width(&label, 7.0, false) + 3.0 <= x1 - x0 {
                 page.text((x0 + 2.0, bottom - 4.0), x1 - x0, 7.0, false, DIM, &label);
@@ -377,16 +381,15 @@ impl Unit {
     }
 
     /// The start of the one `d` is in.
-    fn start(self, d: Date) -> Date {
+    fn start(self, d: Date, periods: Periods) -> Date {
         let (y, m, _) = d.ymd();
-        let start = match self {
-            Unit::Day => Some(d),
-            Unit::Week => d.add_days(-i64::from(d.weekday())),
-            Unit::Month => Date::from_ymd(y, m, 1),
-            Unit::Quarter => Date::from_ymd(y, (m.saturating_sub(1) / 3) * 3 + 1, 1),
-            Unit::Year => Date::from_ymd(y, 1, 1),
-        };
-        start.unwrap_or(d)
+        match self {
+            Unit::Day => d,
+            Unit::Week => periods.week_of(d),
+            Unit::Month => Date::from_ymd(y, m, 1).unwrap_or(d),
+            Unit::Quarter => periods.quarter_of(d).0,
+            Unit::Year => periods.year_of(d),
+        }
     }
 
     fn next(self, d: Date, step: i32) -> Option<Date> {
@@ -397,20 +400,20 @@ impl Unit {
             Unit::Week => d.add_days(7),
             Unit::Month => month(1),
             Unit::Quarter => month(3),
-            Unit::Year => Date::from_ymd(y.saturating_add(step), 1, 1),
+            Unit::Year => Date::from_ymd(y.saturating_add(step), m, 1),
         }
     }
 
-    fn label(self, d: Date) -> String {
+    fn label(self, d: Date, periods: Periods) -> String {
         const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let (y, m, day) = d.ymd();
+        let (_, m, day) = d.ymd();
         let month = usize::try_from(m).ok().and_then(|m| MONTHS.get(m.checked_sub(1)?)).copied().unwrap_or("");
         match self {
             Unit::Day => day.to_string(),
             Unit::Week => format!("{day} {month}"),
             Unit::Month => month.to_owned(),
-            Unit::Quarter => format!("Q{}", m.saturating_sub(1) / 3 + 1),
-            Unit::Year => y.to_string(),
+            Unit::Quarter => format!("Q{}", periods.quarter_of(d).1),
+            Unit::Year => periods.year_name(d),
         }
     }
 }

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use crate::App;
 use crate::field_list::ListForm;
 use crate::formula::FormulaForm;
+use crate::indicator::MarkForm;
 use crate::theme::Tokens;
 
 const NONE: &str = "";
@@ -162,25 +163,39 @@ pub(crate) struct FieldNames {
     pub list: Option<ListForm>,
     /// The field whose formula is.
     formula: Option<FormulaForm>,
+    marks: Option<MarkForm>,
 }
 
 /// What summary tasks show in a field, to pick.
-fn summary_tasks(ui: &mut egui::Ui, f: CustomField, r: &mut Option<Rollup>) {
+fn summary_tasks(ui: &mut egui::Ui, f: CustomField, label: egui::Id, r: &mut Option<Rollup>) {
     let name = |r: Option<Rollup>| match r {
         None => tl!("Own values"),
         Some(Rollup::Maximum) if f.kind() == FieldKind::Flag => tl!("Yes if any is"),
         Some(Rollup::Minimum) if f.kind() == FieldKind::Flag => tl!("Yes if all are"),
         Some(r) => tl!(r.name()),
     };
-    egui::ComboBox::from_id_salt(("rollup", f.name())).width(160.0).height(300.0).selected_text(name(*r)).show_ui(ui, |ui| {
-        for choice in std::iter::once(None).chain(Rollup::of(f.kind()).iter().copied().map(Some)) {
-            ui.selectable_value(r, choice, name(choice));
-        }
-    });
+    egui::ComboBox::from_id_salt(("rollup", f.name()))
+        .width(160.0)
+        .height(300.0)
+        .selected_text(name(*r))
+        .show_ui(ui, |ui| {
+            for choice in std::iter::once(None).chain(Rollup::of(f.kind()).iter().copied().map(Some)) {
+                ui.selectable_value(r, choice, name(choice));
+            }
+        })
+        .response
+        .labelled_by(label);
 }
 
 fn own_name(p: &Project, table: FieldTable, f: CustomField) -> &str {
     p.fields(table).get(&f).map_or(NONE, |s| s.name.as_str())
+}
+
+#[cfg(test)]
+impl FieldNames {
+    pub fn show_kind(&mut self, kind: FieldKind) {
+        self.kind = kind;
+    }
 }
 
 impl App {
@@ -190,7 +205,7 @@ impl App {
         let all = [FieldTable::Task, FieldTable::Resource].into_iter().flat_map(|t| CustomField::all().map(move |f| (t, f)));
         let names = all.map(|(t, f)| (t, f, own_name(p, t, f).to_owned())).collect();
         let rollups = CustomField::all().map(|f| (f, p.rollup(f))).collect();
-        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names, rollups, list: None, formula: None });
+        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names, rollups, list: None, formula: None, marks: None });
         self.status.clear();
     }
 
@@ -211,10 +226,15 @@ impl App {
             self.field_names = Some(form);
             return;
         }
-        let (mut edit, mut formula) = (None, None);
+        if let Some(m) = form.marks.take() {
+            form.marks = self.marks_dialog(ctx, m);
+            self.field_names = Some(form);
+            return;
+        }
+        let (mut edit, mut formula, mut marks) = (None, None, None);
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("custom_fields")).show(ctx, |ui| {
-            ui.set_width(660.0);
+            ui.set_width(740.0);
             ui.heading(tl!("Custom Fields"));
             ui.label(RichText::new(tl!("Name the spare fields every task and resource has")).color(t.text_dim));
             ui.add_space(6.0);
@@ -238,9 +258,9 @@ impl App {
             ui.separator();
             let (table, kind) = (form.table, form.kind);
             egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
-                egui::Grid::new("field_names").num_columns(5).spacing([16.0, 6.0]).show(ui, |ui| {
+                egui::Grid::new("field_names").num_columns(6).spacing([16.0, 6.0]).show(ui, |ui| {
                     let rolls = table == FieldTable::Task && !Rollup::of(kind).is_empty();
-                    for h in ["Field", "Name", "", "", if rolls { "Summary tasks" } else { NONE }] {
+                    for h in ["Field", "Name", "", "", "", if rolls { "Summary tasks" } else { NONE }] {
                         ui.label(RichText::new(tl!(h)).strong());
                     }
                     ui.end_row();
@@ -267,8 +287,17 @@ impl App {
                         } else {
                             ui.label(NONE);
                         }
+                        if table == FieldTable::Task {
+                            let has = self.session.project.task_fields.get(f).map_or(0, |s| s.indicators.len());
+                            let b = if has == 0 { tl!("Indicators…").to_owned() } else { format!("{} ({has})", tl!("Indicators…")) };
+                            if ui.button(b).on_hover_text(tl!("Marks shown beside its values")).clicked() {
+                                marks = Some(*f);
+                            }
+                        } else {
+                            ui.label(NONE);
+                        }
                         if let Some(r) = form.rollups.get_mut(f).filter(|_| rolls) {
-                            summary_tasks(ui, *f, r);
+                            summary_tasks(ui, *f, l.id, r);
                         }
                         ui.end_row();
                     }
@@ -306,6 +335,10 @@ impl App {
         if let Some(f) = edit {
             self.status.clear();
             form.list = Some(ListForm::new(&self.session.project, form.table, f));
+        }
+        if let Some(f) = marks {
+            self.status.clear();
+            form.marks = Some(MarkForm::new(&self.session.project, f));
         }
         if let Some(f) = formula {
             self.status.clear();

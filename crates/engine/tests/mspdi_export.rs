@@ -51,6 +51,8 @@ fn comparable(mut p: Project, like: &Project) -> Project {
             t.details.custom.extend(l.details.custom.iter().filter(|(f, _)| like.rollup(**f).is_some()).map(|(f, v)| (*f, v.clone())));
         }
     }
+    // An exception every few weeks takes the file's one first day of the week.
+    p.options.periods.week_start = like.options.periods.week_start;
     // The schema has no field for when a baseline was saved.
     p.baselines_saved = like.baselines_saved.clone();
     // The view settings ride on the tasks: a plan without tasks has nowhere for them.
