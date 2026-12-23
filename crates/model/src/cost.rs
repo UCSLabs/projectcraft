@@ -182,7 +182,11 @@ impl Currency {
 /// halves don't all go the same way. `d` below 1 counts as 1.
 pub fn div_half_even(n: i128, d: i128) -> i128 {
     let d = d.max(1);
-    let (q, r) = (n.div_euclid(d), n.rem_euclid(d));
+    // Nearly every amount fits 64 bits, where dividing is many times quicker.
+    let (q, r) = match (i64::try_from(n), i64::try_from(d)) {
+        (Ok(n), Ok(d)) => (n.div_euclid(d).into(), n.rem_euclid(d).into()),
+        _ => (n.div_euclid(d), n.rem_euclid(d)),
+    };
     // r < d ≤ i128::MAX / 2 for every caller here, so doubling it can't overflow; saturate anyway.
     match r.saturating_mul(2).cmp(&d) {
         std::cmp::Ordering::Less => q,

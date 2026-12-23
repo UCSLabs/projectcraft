@@ -116,6 +116,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::base_calendar::Worked;
 use crate::resource_calendar::{Counted, OnProject, ResView, Work, count_to, counts_to, moment_at, moment_from, plan_time};
+use crate::row_of::RowOf;
 use crate::{Amounts, Calendar, Constraint, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Project, ResourceId, Task, TaskId, Units, Variance};
 
 /// A point in time on the calendar: a date and a minute of that day (0 is midnight, 1440 the
@@ -293,7 +294,7 @@ pub(crate) fn order(p: &Project) -> Result<Vec<usize>, ModelError> {
 
 fn order_with(p: &Project, tree: &Tree) -> Result<Vec<usize>, ModelError> {
     let n = p.tasks.len();
-    let index: HashMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    let index = RowOf::new(&p.tasks);
     let mut waiting = vec![0usize; 2 * n];
     let mut succs: Vec<Vec<usize>> = vec![Vec::new(); 2 * n];
     let mut edge = |from: usize, to: usize| {
@@ -305,7 +306,7 @@ fn order_with(p: &Project, tree: &Tree) -> Result<Vec<usize>, ModelError> {
     for (i, t) in p.tasks.iter().enumerate() {
         let kids = tree.all.get(i).filter(|k| !k.is_empty());
         for l in &t.preds {
-            if let Some(&j) = index.get(&l.pred) {
+            if let Some(j) = index.get(l.pred) {
                 // A summary's predecessors feed its hold.
                 edge(j, if kids.is_some() { n + i } else { i });
             }
@@ -504,7 +505,7 @@ enum Links {
 
 /// Where a task's links put its start, and which link did it. `back` is where it starts to finish
 /// at an offset: the offset less its duration, or worked back on its resources' calendars.
-fn link_start(t: &Task, o: &Days, index: &HashMap<TaskId, usize>, es: &[i64], ef: &[i64], back: &impl Fn(i64) -> i64, which: Links) -> (i64, Driver) {
+fn link_start(t: &Task, o: &Days, index: &RowOf, es: &[i64], ef: &[i64], back: &impl Fn(i64) -> i64, which: Links) -> (i64, Driver) {
     let mut start = 0i64;
     let mut why = Driver::ProjectStart;
     for l in &t.preds {
@@ -512,7 +513,7 @@ fn link_start(t: &Task, o: &Days, index: &HashMap<TaskId, usize>, es: &[i64], ef
         if (which == Links::Starts && !starts) || (which == Links::Finishes && starts) {
             continue;
         }
-        let Some(&j) = index.get(&l.pred) else { continue };
+        let Some(j) = index.get(l.pred) else { continue };
         let (pes, pef) = (es.get(j).copied().unwrap_or(0), ef.get(j).copied().unwrap_or(0));
         let lag = o.lag(l, j, (pes, pef));
         let s = match l.kind {
@@ -610,7 +611,7 @@ struct Pass<'a> {
     order: &'a [usize],
     /// Where each node sits in `order`.
     at: Vec<usize>,
-    index: HashMap<TaskId, usize>,
+    index: RowOf,
     dur: &'a [i64],
     crews: &'a Crews<'a>,
     /// By row: an As Late As Possible task's late start, in the second forward pass.
@@ -657,7 +658,7 @@ fn forward<'a>(
         driver: vec![Driver::ProjectStart; n],
         held: vec![0; n],
     };
-    let index = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    let index = RowOf::new(&p.tasks);
     let mut pass = Pass { p, o, tree, order, at, index, dur, crews, alap, pins, rests, f, hold: vec![0; n], source: vec![None; n], steps: 0 };
     pass.run(0, order.len(), 0);
     pass.f
@@ -817,7 +818,7 @@ impl Pass<'_> {
         let (mut start, mut why) = (0i64, Driver::ProjectStart);
         let mut finish: Option<(i64, Driver)> = None;
         for l in &t.preds {
-            let Some(&j) = self.index.get(&l.pred) else { continue };
+            let Some(j) = self.index.get(l.pred) else { continue };
             let (pes, pef) = (self.f.es.get(j).copied().unwrap_or(0), self.f.ef.get(j).copied().unwrap_or(0));
             let lag = o.lag(l, j, (pes, pef));
             match l.kind {
@@ -943,7 +944,7 @@ type Point = (i64, bool);
 /// Microsoft Project. The offsets are the forward pass's: only the side is worked out here.
 fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: &[i64], d: &impl Fn(usize) -> i64) -> (Vec<Point>, Vec<Point>) {
     let n = p.tasks.len();
-    let index: HashMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    let index = RowOf::new(&p.tasks);
     let mut start: Vec<Point> = es.iter().map(|&s| (s, true)).collect();
     let mut finish: Vec<Point> = ef.iter().map(|&f| (f, false)).collect();
     let mut hold: Vec<Point> = vec![(0, true); n];
@@ -962,7 +963,7 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
             // minute before is earlier on the clock. A summary's ask reaches its subtasks.
             let mut ask = tree.parent(i).and_then(|up| due.get(up).copied()).unwrap_or((0, false));
             for l in &t.preds {
-                let Some(&j) = index.get(&l.pred) else { continue };
+                let Some(j) = index.get(l.pred) else { continue };
                 let (Some(&ps), Some(&pf)) = (start.get(j), finish.get(j)) else { continue };
                 let lag = o.lag(l, j, (ps.0, pf.0));
                 // Only with no lag: a lag or lead is working time counted from the moment, so the
@@ -1005,7 +1006,7 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
         let dur = d(i);
         let mut m: Point = (0, true);
         for l in &t.preds {
-            let Some(&j) = index.get(&l.pred) else { continue };
+            let Some(j) = index.get(l.pred) else { continue };
             let (Some(&ps), Some(&pf)) = (start.get(j), finish.get(j)) else { continue };
             let lag = o.lag(l, j, (ps.0, pf.0));
             let (pf, ps) = (o.lags.point(pf.0, lag, pf.1), o.lags.point(ps.0, lag, ps.1));
@@ -1128,9 +1129,14 @@ impl<'a> Crews<'a> {
         let mut views = Vec::new();
         if !worked.each().is_empty() {
             views = worked.each().iter().map(|c| ResView::new(base, c)).collect();
-            let index: HashMap<TaskId, (usize, &crate::Task)> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, (i, t))).collect();
+            let index = RowOf::new(&p.tasks);
+            // A task's assignments are mostly together.
+            let mut last: Option<(TaskId, Option<(usize, &crate::Task)>)> = None;
             for a in p.assignments.iter().filter(|a| works(a)) {
-                let Some(&(i, t)) = index.get(&a.task) else { continue };
+                let found =
+                    last.filter(|(id, _)| *id == a.task).map_or_else(|| index.get(a.task).and_then(|i| Some((i, p.tasks.get(i)?))), |(_, x)| x);
+                last = Some((a.task, found));
+                let Some((i, t)) = found else { continue };
                 if tree.summary(i).is_some() {
                     continue;
                 }
@@ -1356,7 +1362,7 @@ enum Once {
 struct Same {
     tree: Tree,
     order: Vec<usize>,
-    index: HashMap<TaskId, usize>,
+    index: RowOf,
     pins: Vec<Option<Pin>>,
 }
 
@@ -1373,7 +1379,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     let p = view.as_ref();
     let (order, index, known) = match known {
         Some((order, index, pins)) => (order, index, Some(pins)),
-        None => (order_with(p, &tree)?, p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect(), None),
+        None => (order_with(p, &tree)?, RowOf::new(&p.tasks), None),
     };
     let base = Counted::new(&p.calendar);
     let worked = Worked::of(p, |i| tree.summary(i).is_none())?;
@@ -1571,7 +1577,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d);
     let free = free_finishes(p, o, &tree, &index, &es, &ef, &d, &done, end, &rests);
     let mut tasks = HashMap::with_capacity(n);
-    let mut assignments = BTreeMap::new();
+    let mut assignments = Vec::new();
     let mut segments = BTreeMap::new();
     // What counts to the project finish: every active task's.
     let counted = (0..n).filter(|&i| !tree.inactive(i)).filter_map(|i| ef.get(i).copied()).max().unwrap_or(0);
@@ -1592,7 +1598,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
             // On its resources' calendars: its earliest assignment's start to its latest's finish.
             Some(Ok(w)) => {
                 for (r, a, b) in w.each {
-                    assignments.insert((t.id, r), (a, b));
+                    assignments.push(((t.id, r), (a, b)));
                 }
                 // A finish a link holds to a moment at the start of a day is that moment, as for
                 // a task on the project calendar (see `moments`): the same working minute, so the
@@ -1723,7 +1729,8 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
         project: None,
         rolled_up,
         segments,
-        assignments,
+        // All at once: a map built of a list in order needs no searching.
+        assignments: assignments.into_iter().collect(),
         assignment_amounts: BTreeMap::new(),
         own_actual_costs: BTreeMap::new(),
         own_remaining_costs: BTreeMap::new(),
@@ -1753,7 +1760,7 @@ fn backward(
     o: &Days,
     tree: &Tree,
     order: &[usize],
-    index: &HashMap<TaskId, usize>,
+    index: &RowOf,
     crews: &Crews,
     dur: &[i64],
     fw: &Forward,
@@ -1794,7 +1801,7 @@ fn backward(
     if p.options.multiple_critical && !caps {
         let mut waited_on = vec![false; n];
         for l in p.tasks.iter().enumerate().filter(|(i, _)| !tree.inactive(*i)).flat_map(|(_, t)| &t.preds) {
-            if let Some(w) = index.get(&l.pred).and_then(|&i| waited_on.get_mut(i)) {
+            if let Some(w) = index.get(l.pred).and_then(|i| waited_on.get_mut(i)) {
                 *w = true;
             }
         }
@@ -1892,18 +1899,9 @@ fn backward(
 
 /// The latest start each summary predecessor of a task may have by its start-to-start and
 /// start-to-finish links, given the task's late start and finish: the start cap (see `backward`).
-fn cap_summary_preds(
-    t: &Task,
-    o: &Days,
-    index: &HashMap<TaskId, usize>,
-    tree: &Tree,
-    cap: &mut [i64],
-    my_ls: i64,
-    my_lf: i64,
-    span: &impl Fn(usize) -> (i64, i64),
-) {
+fn cap_summary_preds(t: &Task, o: &Days, index: &RowOf, tree: &Tree, cap: &mut [i64], my_ls: i64, my_lf: i64, span: &impl Fn(usize) -> (i64, i64)) {
     for l in &t.preds {
-        let Some(&j) = index.get(&l.pred) else { continue };
+        let Some(j) = index.get(l.pred) else { continue };
         if tree.summary(j).is_none() {
             continue;
         }
@@ -1972,7 +1970,7 @@ fn free_finishes(
     p: &Project,
     o: &Days,
     tree: &Tree,
-    index: &HashMap<TaskId, usize>,
+    index: &RowOf,
     es: &[i64],
     ef: &[i64],
     d: &impl Fn(usize) -> i64,
@@ -2006,7 +2004,7 @@ fn free_finishes(
 fn bound_preds(
     t: &Task,
     o: &Days,
-    index: &HashMap<TaskId, usize>,
+    index: &RowOf,
     lf: &mut [i64],
     my_ls: i64,
     my_lf: i64,
@@ -2014,7 +2012,7 @@ fn bound_preds(
     span: &impl Fn(usize) -> (i64, i64),
 ) {
     for l in &t.preds {
-        let Some(&j) = index.get(&l.pred) else { continue };
+        let Some(j) = index.get(l.pred) else { continue };
         let lag = o.lag(l, j, span(j));
         let bound = match l.kind {
             LinkKind::FS => o.lags.before(my_ls, lag, false),

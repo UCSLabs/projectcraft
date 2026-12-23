@@ -251,7 +251,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         }
     }
     let resources: BTreeMap<ResourceId, &Resource> = p.resources.iter().map(|r| (r.id, r)).collect();
-    let rows: BTreeMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    let rows = crate::row_of::RowOf::new(&p.tasks);
     // Each task's own amounts: its assignments' and its fixed cost, not its subtasks'.
     let mut own: Vec<Amounts> = p
         .tasks
@@ -270,10 +270,14 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         .collect();
     s.own_actual_costs = p.tasks.iter().zip(&own).map(|(t, o)| (t.id, o.actual_cost)).collect();
     s.own_remaining_costs = p.tasks.iter().zip(&own).map(|(t, o)| (t.id, o.remaining_cost)).collect();
-    let mut by_assignment = BTreeMap::new();
+    let mut by_assignment = Vec::with_capacity(p.assignments.len());
+    // A task's assignments are mostly together.
+    let mut last: Option<(TaskId, Option<usize>)> = None;
     let mut spreader = crate::usage::Spreader::new(p, s);
     for a in &p.assignments {
-        let (Some(&row), Some(r)) = (rows.get(&a.task), resources.get(&a.resource)) else { continue };
+        let row = last.filter(|(id, _)| *id == a.task).map_or_else(|| rows.get(a.task), |(_, row)| row);
+        last = Some((a.task, row));
+        let (Some(row), Some(r)) = (row, resources.get(&a.resource)) else { continue };
         let (Some(t), Some(sh)) = (p.tasks.get(row), shares.get(row).copied()) else { continue };
         // lean: past the days usage walks, an assignment keeps the rates of its start.
         let when = if r.rates.iter().any(|x| x.table == a.rate_table) {
@@ -293,7 +297,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             let counted = if matches!(a.units, Units::Work(_)) { am } else { Amounts { work: 0, actual_work: 0, remaining_work: 0, ..am } };
             o.add(&counted);
         }
-        by_assignment.insert((a.task, a.resource), am);
+        by_assignment.push(((a.task, a.resource), am));
     }
     let mut totals = Amounts::default();
     own.iter().enumerate().filter(|(row, _)| !off(*row)).for_each(|(_, o)| totals.add(o));
@@ -310,7 +314,10 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
     // Working minutes from the baseline moment to the current one (negative when earlier), counted
     // over the gap alone: counting both from the project start walks the calendar's exceptions
     // over the whole plan, for every task.
-    let slip = |base: crate::Moment, now: crate::Moment| count_to(&p.calendar, base.date, now).saturating_sub(count_to(&p.calendar, base.date, base));
+    let slip = |base: crate::Moment, now: crate::Moment| {
+        // Most tasks are where they were.
+        if base == now { 0 } else { count_to(&p.calendar, base.date, now).saturating_sub(count_to(&p.calendar, base.date, base)) }
+    };
     for (row, t) in p.tasks.iter().enumerate() {
         let dur = duration(row, t.id, t.duration);
         let (Some(d), Some(sh), Some(am)) = (s.tasks.get_mut(&t.id), shares.get(row), rolled.get(row)) else { continue };
@@ -332,7 +339,8 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
     let all: Vec<usize> = (0..n).filter(|&r| !off(r)).collect();
     let leaves = all.iter().filter(|&&r| !summary(r) && here(r)).filter_map(|&r| shares.get(r).copied());
     let share = leaves.fold(Share { done: 0, all: 0, started: false, complete: true }, Share::with);
-    let dates = || all.iter().filter_map(|&r| s.tasks.get(&p.tasks.get(r)?.id));
+    let found: Vec<&crate::TaskDates> = all.iter().filter_map(|&r| s.tasks.get(&p.tasks.get(r)?.id)).collect();
+    let dates = || found.iter().copied();
     s.project = dates().min_by_key(|d| d.start_at).copied().zip(dates().max_by_key(|d| d.finish_at).copied()).map(|(first, last)| {
         let dur = slip(first.start_at, last.finish_at).max(0);
         let done = share.of(dur).clamp(0, dur);
@@ -359,6 +367,6 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             ..first
         }
     });
-    s.assignment_amounts = by_assignment;
+    s.assignment_amounts = by_assignment.into_iter().collect();
     s.totals = totals;
 }

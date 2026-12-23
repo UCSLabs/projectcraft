@@ -389,25 +389,31 @@ type Key = (Option<ResourceId>, Option<CalendarId>, bool);
 /// each once, as differences from it.
 pub(crate) struct Worked<'a> {
     each: Vec<Cow<'a, ResourceCalendar>>,
-    by: HashMap<Key, Option<usize>>,
-    resources: HashMap<ResourceId, &'a Resource>,
+    // Asked for every assignment, and few: quicker in order than hashed.
+    by: BTreeMap<Key, Option<usize>>,
+    resources: BTreeMap<ResourceId, &'a Resource>,
 }
 
 impl<'a> Worked<'a> {
     /// `leaf` says whether a row is scheduled itself (not a summary).
     pub fn of(p: &'a Project, leaf: impl Fn(usize) -> bool) -> Result<Worked<'a>, ModelError> {
         let work = p.resources.iter().filter(|r| r.kind == ResourceType::Work);
-        let mut w = Worked { each: Vec::new(), by: HashMap::new(), resources: work.map(|r| (r.id, r)).collect() };
+        let mut w = Worked { each: Vec::new(), by: BTreeMap::new(), resources: work.map(|r| (r.id, r)).collect() };
         if p.tasks.iter().all(|t| t.calendar.is_none() && !t.duration_unit.is_elapsed()) && !w.resources.values().any(|r| differs(r)) {
             return Ok(w);
         }
-        let tasks: HashMap<TaskId, &Task> = p.tasks.iter().enumerate().filter(|(i, _)| leaf(*i)).map(|(_, t)| (t.id, t)).collect();
+        let rows = crate::row_of::RowOf::new(&p.tasks);
         let mut days = 0usize;
-        for t in tasks.values().filter(|t| t.calendar.is_some() || t.duration_unit.is_elapsed()) {
+        for (_, t) in p.tasks.iter().enumerate().filter(|(i, t)| (t.calendar.is_some() || t.duration_unit.is_elapsed()) && leaf(*i)) {
             w.add(p, t, None, &mut days)?;
         }
+        // A task's assignments are mostly together.
+        let mut last: Option<(TaskId, Option<&Task>)> = None;
         for a in p.assignments.iter().filter(|a| crate::schedule::works(a)) {
-            if let Some(t) = tasks.get(&a.task) {
+            let t =
+                last.filter(|(id, _)| *id == a.task).map_or_else(|| rows.get(a.task).filter(|i| leaf(*i)).and_then(|i| p.tasks.get(i)), |(_, t)| t);
+            last = Some((a.task, t));
+            if let Some(t) = t {
                 w.add(p, t, Some(a.resource), &mut days)?;
             }
         }

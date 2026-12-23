@@ -167,7 +167,7 @@ pub(crate) struct Spreader<'a> {
     /// The tasks with a calendar of their own: their work falls in the time both work.
     own: HashMap<TaskId, &'a crate::Task>,
     splits: HashMap<TaskId, &'a crate::Task>,
-    calendars: HashMap<(ResourceId, Option<Own>), Cow<'a, Calendar>>,
+    calendars: BTreeMap<(ResourceId, Option<Own>), Cow<'a, Calendar>>,
     steps: usize,
 }
 
@@ -175,7 +175,7 @@ impl<'a> Spreader<'a> {
     pub(crate) fn new(p: &'a Project, s: &'a Schedule) -> Self {
         let of = |f: fn(&crate::Task) -> bool| p.tasks.iter().filter(|t| f(t)).map(|t| (t.id, t)).collect();
         let own = of(|t| t.calendar.is_some() || t.duration_unit.is_elapsed());
-        Spreader { p, s, own, splits: of(|t| !t.splits.is_empty()), calendars: HashMap::new(), steps: MAX_USAGE_DAYS }
+        Spreader { p, s, own, splits: of(|t| !t.splits.is_empty()), calendars: BTreeMap::new(), steps: MAX_USAGE_DAYS }
     }
 
     /// The calendar a resource works on by itself.
@@ -209,7 +209,7 @@ impl<'a> Spreader<'a> {
         r: &'a crate::Resource,
         through: Option<Date>,
     ) -> Result<Option<Vec<(Date, i64)>>, ModelError> {
-        let (Units::Work(_), Some(dates)) = (a.units, self.s.tasks.get(&a.task)) else { return Ok(None) };
+        let Units::Work(_) = a.units else { return Ok(None) };
         let through = through.map(|date| Moment { date, minute: 1_440 });
         let (p, own) = (self.p, self.own.get(&a.task).copied());
         let key = own.map(|t| (t.calendar, t.ignore_resource_calendar, t.duration_unit.is_elapsed()));
@@ -218,9 +218,13 @@ impl<'a> Spreader<'a> {
         let length = split.map_or(a.span(), |t| t.with_splits(a.span()));
         let wait = a.offset();
         // One that waits is counted from the task's start, so a split before it does is seen.
-        let minutes = match self.s.assignments.get(&(a.task, r.id)).filter(|_| wait == 0) {
+        let own = if wait == 0 { self.s.assignments.get(&(a.task, r.id)) } else { None };
+        let minutes = match own {
             Some((from, to)) => walk(cal, *from, Some(through.unwrap_or(*to)), MAX_MINUTES, &mut self.steps),
-            None => walk(cal, dates.start_at, through, if through.is_some() { MAX_MINUTES } else { length }, &mut self.steps),
+            None => {
+                let Some(dates) = self.s.tasks.get(&a.task) else { return Ok(None) };
+                walk(cal, dates.start_at, through, if through.is_some() { MAX_MINUTES } else { length }, &mut self.steps)
+            }
         }
         .ok_or_else(too_long)?;
         let worked = split.map(|t| worked_days(t, &minutes)).unwrap_or(minutes);

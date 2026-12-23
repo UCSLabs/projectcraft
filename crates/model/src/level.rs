@@ -51,10 +51,11 @@
 
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 use crate::resource_calendar::{count_to, moment_at};
+use crate::row_of::RowOf;
 use crate::schedule::{schedule_dates, works};
 use crate::split::MAX_SPLITS;
 use crate::{Calendar, Constraint, Date, FULL_TIME, MAX_MINUTES, ModelError, Moment, Project, ResourceId, ResourceType, Split, Task, TaskId, usage};
@@ -308,8 +309,10 @@ struct Track {
 
 /// Where each task and its working assignments are in the plan: levelling moves neither.
 struct Rows {
-    row: BTreeMap<TaskId, usize>,
-    crew: BTreeMap<TaskId, Vec<usize>>,
+    // Asked for every task of every clash, and never gone through in order.
+    row: RowOf,
+    /// By row: the task's work assignments, as places in the project's.
+    crew: Vec<Vec<usize>>,
     /// The working times worked out so far: a long calendar isn't built again for each assignment.
     times: RefCell<BTreeMap<TimeOf, Rc<Time>>>,
 }
@@ -326,15 +329,18 @@ struct Time {
 
 impl Rows {
     fn of(p: &Project) -> Rows {
-        let mut crew: BTreeMap<TaskId, Vec<usize>> = BTreeMap::new();
+        let row = RowOf::new(&p.tasks);
+        let mut crew = vec![Vec::new(); p.tasks.len()];
         for (i, a) in p.assignments.iter().enumerate().filter(|(_, a)| works(a)) {
-            crew.entry(a.task).or_default().push(i);
+            if let Some(c) = row.get(a.task).and_then(|k| crew.get_mut(k)) {
+                c.push(i);
+            }
         }
-        Rows { row: p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect(), crew, times: RefCell::default() }
+        Rows { row, crew, times: RefCell::default() }
     }
 
     fn task<'a>(&self, p: &'a Project, id: TaskId) -> Option<&'a Task> {
-        self.row.get(&id).and_then(|&i| p.tasks.get(i))
+        self.row.get(id).and_then(|i| p.tasks.get(i))
     }
 
     /// The time `r` (none: nobody) works on `t` in: `Project::working_time_for`.
@@ -347,8 +353,12 @@ impl Rows {
         self.times.borrow_mut().entry(key).or_insert_with(make).clone()
     }
 
+    fn places(&self, id: TaskId) -> &[usize] {
+        self.row.get(id).and_then(|i| self.crew.get(i)).map_or(&[], Vec::as_slice)
+    }
+
     fn crew<'a>(&'a self, p: &'a Project, id: TaskId) -> impl Iterator<Item = &'a crate::Assignment> {
-        self.crew.get(&id).into_iter().flatten().filter_map(|&i| p.assignments.get(i))
+        self.places(id).iter().filter_map(|&i| p.assignments.get(i))
     }
 }
 
@@ -384,7 +394,7 @@ impl Held {
 /// and lengths stay exactly as they are, so taking the delays away gives the plan back.
 fn put_delays(p: &mut Project, rows: &Rows, id: TaskId, crew: &[(ResourceId, i64)]) -> Result<(), ModelError> {
     let mut longest = 0;
-    for i in rows.crew.get(&id).into_iter().flatten() {
+    for i in rows.places(id) {
         let Some(a) = p.assignments.get_mut(*i) else { continue };
         if let Some((_, delay)) = crew.iter().find(|(r, _)| *r == a.resource) {
             let room = MAX_MINUTES.saturating_sub(a.span().saturating_sub(a.leveling_delay)).max(0);
@@ -760,8 +770,9 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
         let load = load(&held, &s, &rows, &room, basis)?;
         let periods = over_in(&load);
         // Whether task `id` can leave where it is too much.
-        let movable = |id: TaskId, when: When, track: &BTreeMap<TaskId, Track>| -> bool {
-            let Some(t) = rows.task(&held, id) else { return false };
+        let movable = |i: usize, when: When, track: &BTreeMap<TaskId, Track>| -> bool {
+            let Some(t) = held.tasks.get(i) else { return false };
+            let id = t.id;
             let fixed = matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_))
                 || (t.constraint == Constraint::AsLateAsPossible && p.finish.is_none());
             if t.priority >= MAX_PRIORITY
@@ -780,11 +791,11 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
             t.actual_start.is_none() || (t.manual.is_none() && !options.no_splits && !t.details.no_level_split && split().is_some())
         };
         // How it does, when it can and `r` first works on it at `first`.
-        let push = |id: TaskId, r: ResourceId, first: Moment, when: When| -> Option<Push> {
-            let t = rows.task(&held, id)?;
+        let push = |i: usize, r: ResourceId, first: Moment, when: When| -> Option<Push> {
+            let t = held.tasks.get(i)?;
             let started = t.actual_start.is_some();
             if (started || first < when.from) && t.manual.is_none() && !options.no_splits && !t.details.no_level_split {
-                let split = split_at(p, &rows, t, s.tasks.get(&id)?.start_at, basis, when);
+                let split = split_at(p, &rows, t, s.tasks.get(&t.id)?.start_at, basis, when);
                 if split.is_some() {
                     return split;
                 }
@@ -793,10 +804,12 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                 return None;
             }
             let alone = options.whole_tasks || t.manual.is_some() || t.details.no_level_assignments || t.task_type == crate::TaskType::FixedDuration;
-            Some(if first >= when.from && !alone && rows.crew.get(&id).is_some_and(|c| c.len() > 1) { Push::Assignment(r) } else { Push::Delay })
+            Some(if first >= when.from && !alone && rows.crew.get(i).is_some_and(|c| c.len() > 1) { Push::Assignment(r) } else { Push::Delay })
         };
         // The earliest day with something to delay, and what.
-        let mut delay: BTreeMap<(TaskId, Option<ResourceId>), (When, Push)> = BTreeMap::new();
+        let mut delay: Vec<((TaskId, Option<ResourceId>), (When, Push))> = Vec::new();
+        // Those of whole tasks.
+        let mut whole: HashSet<TaskId> = HashSet::new();
         while delay.is_empty() {
             let first = periods.iter().filter_map(|(r, over)| over.iter().find(|d| !skip.contains(&(**d, *r))).copied()).min();
             let Some(at) = first else {
@@ -813,27 +826,29 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                 let soon = When { until: ends.values().copied().chain(there_until).min(), ..when };
                 let mut order: Vec<(Key, TaskId, i64)> = Vec::with_capacity(work.len());
                 for (id, w) in work {
-                    let (Some(t), Some(d)) = (row.get(&id).and_then(|&i| p.tasks.get(i)), unlevelled.tasks.get(&id)) else { continue };
+                    let Some(i) = row.get(id) else { continue };
+                    let (Some(t), Some(d)) = (p.tasks.get(i), unlevelled.tasks.get(&id)) else { continue };
                     let key = (
-                        movable(id, soon, &track),
+                        movable(i, soon, &track),
                         Reverse(if options.order == LevelOrder::PriorityStandard { t.priority } else { 0 }),
-                        if options.order == LevelOrder::IdOnly { row.get(&id).copied().unwrap_or(usize::MAX) } else { 0 },
+                        if options.order == LevelOrder::IdOnly { i } else { 0 },
                         !has_succs.contains(&id),
                         d.slack,
                         d.start_at,
                         Reverse(t.priority),
                         t.constraint.is_asap(),
-                        row.get(&id).copied().unwrap_or(usize::MAX),
+                        i,
                     );
                     order.push((key, id, w));
                 }
                 // The row, last in the key, is each one's own.
                 order.sort_unstable_by_key(|x| x.0);
-                let others: BTreeSet<usize> = order.iter().map(|(key, ..)| key.8).collect();
+                let mut others: Vec<usize> = order.iter().map(|(key, ..)| key.8).collect();
+                others.sort_unstable();
                 let (mut kept, mut any) = (there, false);
                 let mut moved = false;
                 for (key, id, w) in order {
-                    if delay.contains_key(&(id, None)) {
+                    if whole.contains(&id) {
                         // Already being delayed for another resource: its work goes from this day.
                         moved = true;
                         continue;
@@ -844,7 +859,7 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                     let alone = !any && (there == 0 || i128::from(w) * i128::from(FULL_TIME) > room);
                     // One resource's work on it later takes along only what follows the task's finish.
                     let stays = fits || alone || !key.0 || moves.reaches(key.8, &others);
-                    match if stays { None } else { push(id, r, began.get(&id).copied().unwrap_or(at), when) } {
+                    match if stays { None } else { push(key.8, r, began.get(&id).copied().unwrap_or(at), when) } {
                         None => {
                             when.until = ends.get(&id).copied().into_iter().chain(when.until).min();
                             kept += i128::from(w);
@@ -852,7 +867,10 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                         }
                         Some(how) => {
                             let who = if let Push::Assignment(r) = how { Some(r) } else { None };
-                            delay.insert((id, who), (when, how));
+                            if who.is_none() {
+                                whole.insert(id);
+                            }
+                            delay.push(((id, who), (when, how)));
                             moved = true;
                         }
                     }
@@ -866,11 +884,12 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
             break;
         }
         // When all who work on a task are to wait, the task does.
+        let mut delay: BTreeMap<(TaskId, Option<ResourceId>), (When, Push)> = delay.into_iter().collect();
         let mut waiting: BTreeMap<TaskId, (usize, When)> = BTreeMap::new();
         for ((id, _), (when, _)) in delay.iter().filter(|(_, (_, how))| matches!(how, Push::Assignment(_))) {
             waiting.entry(*id).or_insert((0, *when)).0 += 1;
         }
-        waiting.retain(|id, (n, _)| rows.crew.get(id).is_some_and(|c| c.len() == *n));
+        waiting.retain(|id, (n, _)| rows.places(*id).len() == *n);
         delay.retain(|(id, _), _| !waiting.contains_key(id));
         delay.extend(waiting.into_iter().map(|(id, (_, when))| ((id, None), (when, Push::Delay))));
         for ((id, _), (when, how)) in delay {
@@ -940,7 +959,7 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
 
 /// A task by its row, found through `rows` rather than a search of every task.
 fn task_mut<'a>(p: &'a mut Project, rows: &Rows, id: TaskId) -> Result<&'a mut crate::Task, ModelError> {
-    rows.row.get(&id).and_then(|&i| p.tasks.get_mut(i)).ok_or(ModelError::NoTask(id))
+    rows.row.get(id).and_then(|i| p.tasks.get_mut(i)).ok_or(ModelError::NoTask(id))
 }
 
 /// Most tasks looked through to see whether delaying one moves another; past it, it is taken to.
@@ -983,9 +1002,14 @@ impl Moves {
         Moves { succ, parent, end }
     }
 
-    /// Whether delaying row `from` moves any of `rows` (other than itself). Taken to when the
+    /// Whether delaying row `from` moves any of `rows`, in order (other than itself). Taken to when the
     /// search runs past [`MAX_REACH`] tasks.
-    fn reaches(&self, from: usize, rows: &BTreeSet<usize>) -> bool {
+    fn reaches(&self, from: usize, rows: &[usize]) -> bool {
+        // Most often nothing follows it, nor is under or over it.
+        let alone = self.succ.get(from).is_none_or(Vec::is_empty) && self.parent.get(from).is_none_or(Option::is_none);
+        if alone && self.end.get(from).is_none_or(|end| *end <= from + 1) {
+            return false;
+        }
         let mut seen = BTreeSet::from([from]);
         let mut stack = vec![from];
         while let Some(i) = stack.pop() {
@@ -999,7 +1023,7 @@ impl Moves {
             }
             next.extend(i + 1..self.end.get(i).copied().unwrap_or(i + 1));
             for j in next {
-                if j != from && rows.contains(&j) {
+                if j != from && rows.binary_search(&j).is_ok() {
                     return true;
                 }
                 if seen.insert(j) {

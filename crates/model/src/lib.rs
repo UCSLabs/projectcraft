@@ -65,6 +65,7 @@ mod progress;
 mod rates;
 mod resource;
 mod resource_calendar;
+mod row_of;
 pub use rates::{MAX_TABLE_RATES, RATE_TABLES, RateRow, rate_table_from_name};
 mod resource_details;
 pub use resource_details::{BudgetBaseline, ResourceDetails, max_budget};
