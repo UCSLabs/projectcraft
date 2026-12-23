@@ -51,12 +51,17 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
     lines
 }
 
-/// Whether an `.mpp` has this assignment's work as it is spread: a contour, breaks or neither, of work
-/// not begun, from the task's start.
-/// lean: what is left of work under way starts from where it resumes, which isn't written yet.
+/// Whether an `.mpp` has this assignment's work as it is spread: a contour, breaks or neither. Of
+/// work under way the file has what is left, from where it resumes.
+/// lean: where it keeps the breaks already past, and work done typed by day, isn't known.
 fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
     let whole = a.shape.is_none() && a.offset() == 0 && a.overtime == 0 && a.work > 0 && a.duration > 0;
-    whole && matches!(a.units, Units::Work(u) if u > 0) && p.task(a.task).is_ok_and(|t| t.actual_start.is_none())
+    let ahead = |t: &Task| {
+        let done = t.actual_duration;
+        let to_come = t.splits.iter().all(|s| s.after > done) || matches!(t.splits.as_slice(), [s] if s.after == done);
+        t.actual_start.is_none() || (a.actual_work.is_none() && a.duration == t.duration && done > 0 && done < t.duration && to_come)
+    };
+    whole && matches!(a.units, Units::Work(u) if u > 0) && p.task(a.task).is_ok_and(ahead)
 }
 
 /// Whether an `.mpp` has a task's breaks: they are kept with the work of the resources on it.
@@ -67,11 +72,12 @@ fn splits_kept(p: &Project, t: &Task) -> bool {
 
 /// What an `.mpp` needs told of the assignments whose work isn't an even stretch, in tenths of a
 /// minute.
-pub(crate) fn uneven(p: &Project) -> crate::mpp::Uneven {
-    let split: std::collections::HashMap<_, _> = p.tasks.iter().filter(|t| !t.splits.is_empty()).map(|t| (t.id, &t.splits)).collect();
+pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::mpp::Uneven {
+    let tasks: std::collections::HashMap<_, _> = p.tasks.iter().map(|t| (t.id, t)).collect();
     let mut out = crate::mpp::Uneven::new();
     for a in p.assignments.iter().filter(|a| spread_kept(p, a)) {
-        let splits = split.get(&a.task).map(|s| s.as_slice()).unwrap_or_default();
+        let Some(t) = tasks.get(&a.task) else { continue };
+        let splits = &t.splits;
         if a.is_even() && splits.is_empty() {
             continue;
         }
@@ -94,7 +100,32 @@ pub(crate) fn uneven(p: &Project) -> crate::mpp::Uneven {
             add(end - done, share);
             done = end;
         }
-        out.insert((a.task.0, a.resource.0), (a.contour.code(), pieces));
+        let mut under_way = None;
+        if t.actual_start.is_some() {
+            let Some(stop) = s.and_then(|s| s.tasks.get(&a.task)).and_then(|d| d.complete_through) else { continue };
+            // What is left: without what is done, and the break it stops for now.
+            let mut done = t.actual_duration.saturating_mul(10);
+            pieces.retain_mut(|(length, share)| {
+                if *share == 0 {
+                    return done < 0;
+                }
+                let gone = done.clamp(0, *length);
+                *length -= gone;
+                done -= gone;
+                if *length > 0 {
+                    done = -1;
+                }
+                *length > 0
+            });
+            // Stopped at its break, which is its only one: from the end of the first stretch to the
+            // next, on the calendar its breaks are counted in.
+            let parts = s.and_then(|s| s.segments.get(&a.task)).map(Vec::as_slice);
+            under_way = Some(match parts {
+                Some([(_, stop), (resume, _), ..]) if splits.iter().any(|s| s.after == t.actual_duration) => (*stop, *resume),
+                _ => (stop, stop),
+            });
+        }
+        out.insert((a.task.0, a.resource.0), (a.contour.code(), pieces, under_way));
     }
     out
 }
@@ -272,7 +303,7 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             Outcome::Dropped,
             "Split tasks",
             &rows_named(&p.tasks, &rows),
-            "begun, with no resource, or with work contoured by hand, delayed or in overtime: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
+            "with a break already past, with no resource, or with work contoured by hand, delayed or in overtime: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
         ));
         let all = &mut p.to_mut().tasks;
         rows.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.splits.clear()));

@@ -12,8 +12,9 @@ use super::lists::{DEFINITION, guid_bytes};
 use super::xml_out::FLAGS;
 use super::{container, layout};
 use crate::custom::field_of;
-use crate::model::FieldKind;
+use crate::model::{FieldKind, Moment};
 use crate::mspdi::duration_ms;
+use crate::mspdi_export::date_time;
 use crate::xml::{self, Visitor};
 use crate::{ExportError, ImportError};
 
@@ -955,8 +956,8 @@ fn rate_rows(rows: &[&Node]) -> Vec<u8> {
 
 /// How the work of an assignment goes that isn't an even stretch, by its task's and its resource's
 /// Unique ID: its contour's code, and one after the other the tenths of a working minute and the percentage of
-/// its units, 0 in a break.
-pub(crate) type Uneven = HashMap<(u32, u32), (u8, Vec<(i64, i64)>)>;
+/// its units, 0 in a break. Of one under way, what is left, with when it stopped and resumes.
+pub(crate) type Uneven = HashMap<(u32, u32), (u8, Vec<(i64, i64)>, Option<(Moment, Moment)>)>;
 
 /// The remaining work of an assignment (layout §9.4): a row a stretch, from its start in 1/80 of a
 /// working minute, with the work done by its end and its rate.
@@ -975,11 +976,13 @@ pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, i64
         at += piece.0;
     }
     let total = u32::try_from(at * 8).unwrap_or(u32::MAX);
+    // The most it is worked at in what is left.
+    let most = pieces.iter().map(|p| p.1).max().unwrap_or(100);
     let mut b = Record::new(0x28);
     b.u16(0, u16::try_from(pieces.len()).unwrap_or(0));
     b.u16(2, 32);
     b.u32(4, 0x2C);
-    b.f64(8, peak);
+    b.f64(8, peak * (most as f64 / 100.0));
     b.f64(0x10, work);
     b.u32(0x18, total);
     b.put(0x1C, &[contour]);
@@ -995,6 +998,7 @@ fn assignments(root: &Node, uneven: &Uneven, dates: &mut Dates) -> Table {
     let mut assigned: HashSet<&str> = HashSet::new();
     let mut add = |table: &mut Table, task: &Node, resource: i32, a: &Node, is_material: bool| {
         uid += 1;
+        let mut blob = None;
         let mut r = table.row(110);
         r.fixed.put(0, &u32s(&[uid, task.num("UID").unwrap_or(0)]));
         r.fixed.put(0x08, &resource.to_le_bytes());
@@ -1016,6 +1020,20 @@ fn assignments(root: &Node, uneven: &Uneven, dates: &mut Dates) -> Table {
         r.fixed.u16(0x5E, a.num("CostRateTable").unwrap_or(0));
         r.fixed.put(0x3C, &NA);
         r.fixed.put(0x68, &NA);
+        let key = task.num("UID").zip(u32::try_from(resource).ok());
+        if let Some((contour, pieces, under_way)) = key.and_then(|k| uneven.get(&k)) {
+            let (mut units, mut left) = (units, work);
+            if let Some((stop, resume)) = under_way {
+                r.fixed.put(0x68, &dates.stamp(Some(&date_time(*stop))));
+                r.fixed.put(0x3C, &dates.stamp(Some(&date_time(*resume))));
+                // The work left over the time left: the done part is the task's share, not the
+                // contour's.
+                left = work - done;
+                let area: i64 = pieces.iter().map(|(length, share)| length * share).sum();
+                units = left / (area.max(1) as f64);
+            }
+            blob = Some(timephased(units, left, *contour, pieces));
+        }
         r.second.put(0, &guid(ASSIGNMENT, uid));
         r.second.put(0x10, &guid(TASK, task.num("UID").unwrap_or(0)));
         // Nobody's, for one without a resource.
@@ -1028,9 +1046,8 @@ fn assignments(root: &Node, uneven: &Uneven, dates: &mut Dates) -> Table {
             table.var.push((uid, ASSIGNMENT | 0x10, b.work("Work").to_le_bytes().to_vec()));
             table.var.push((uid, ASSIGNMENT | 0x20, b.float("Cost").to_le_bytes().to_vec()));
         }
-        let key = task.num("UID").zip(u32::try_from(resource).ok());
-        if let Some((contour, pieces)) = key.and_then(|k| uneven.get(&k)) {
-            table.var.push((uid, ASSIGNMENT | 0x31, timephased(units, work, *contour, pieces)));
+        if let Some(blob) = blob {
+            table.var.push((uid, ASSIGNMENT | 0x31, blob));
         }
         if let Some(notes) = a.text("Notes") {
             table.var.push((uid, ASSIGNMENT | 0x47, rtf(notes)));

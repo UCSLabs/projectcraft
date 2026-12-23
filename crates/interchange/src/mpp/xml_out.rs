@@ -1130,6 +1130,7 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         Version::Mpp14 => &ASSIGNMENT14,
         Version::Mpp12 => &ASSIGNMENT12,
     };
+    let durations = durations(s, if s.version == Version::Mpp14 { &TASK14 } else { &TASK12 });
     o.open("Assignments");
     for r in s.assignments.records(l.size) {
         let f = &r.fixed;
@@ -1178,7 +1179,12 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         // file has it is said (the import report lists it as dropped).
         // Of one not begun, whose work goes as its contour does without a break, that says it all.
         let begun = f64_at(f, l.actual_work).is_some_and(|w| w > 0.0) && f64_at(f, l.remaining_work).is_some_and(|w| w > 0.0);
-        let told = timephased.is_some_and(|b| u8_at(b, 0x1C).is_some_and(|c| (1..8).contains(&c)) && stops(b).is_none()) && !begun;
+        // Of one under way too, when what is left is the rest of its contour and nothing waits.
+        let rest = |b: &[u8]| {
+            let waits = stamp_at(f, l.stop) < stamp_at(f, l.resume);
+            !waits && durations.get(&task).is_some_and(|&(all, left)| is_rest_of_contour(b, all, left))
+        };
+        let told = timephased.is_some_and(|b| u8_at(b, 0x1C).is_some_and(|c| (1..8).contains(&c)) && stops(b).is_none() && (!begun || rest(b)));
         if !told && timephased.and_then(|b| u16_at(b, 0)).is_some_and(|rows| rows > 0) {
             // For one under way, the periods it was and will be worked in: between them it stops.
             let at = |at: usize| stamp_at(f, at);
@@ -1229,6 +1235,30 @@ fn stops(b: &[u8]) -> Option<(Vec<(i64, i64)>, i64)> {
     (!out.is_empty()).then_some((out, (worked + 40) / 80))
 }
 
+/// Each task's duration and what is left of it, in minutes, by its Unique ID.
+fn durations(s: &Storage, l: &TaskLayout) -> HashMap<u32, (i64, i64)> {
+    let minutes = |r: &Row, at: usize| u32_at(&r.fixed, at).filter(|&d| d != u32::MAX).map(|d| i64::from(d) / 10);
+    let of = |r: &Row| Some((u32_at(&r.fixed, l.uid)?, (minutes(r, l.duration)?, minutes(r, l.remaining_duration)?)));
+    s.tasks.records(l.size).filter_map(of).collect()
+}
+
+/// Whether the stretches of a remaining-work blob are what its contour leaves of a task of
+/// `duration` minutes with `left` to do, each to the minute: then the contour says it all.
+fn is_rest_of_contour(b: &[u8], duration: i64, left: i64) -> bool {
+    let Some(contour) = u8_at(b, 0x1C).and_then(|c| crate::model::Contour::from_code(c.into())) else { return false };
+    let done = duration.saturating_sub(left).saturating_mul(10);
+    let (mut starts, mut last) = (Vec::new(), None);
+    // In tenths of a minute.
+    for (i, share) in (0..).zip(contour.shares()) {
+        if duration.saturating_mul(i + 1) > done && last.replace(share) != Some(share) {
+            starts.push((duration.saturating_mul(i) - done).max(0));
+        }
+    }
+    let rows = b.get(0x28..).unwrap_or_default().as_chunks::<28>().0.iter().take(u16_at(b, 0).map_or(0, usize::from));
+    let rows: Vec<i64> = rows.filter_map(|r| u32_at(r, 0)).map(|t| i64::from(t) / 8).collect();
+    rows.len() == starts.len() && rows.iter().zip(&starts).all(|(a, b)| (a - b).abs() <= 10)
+}
+
 /// Each split task's breaks, by the task's Unique ID. A stop is taken for a split only when the
 /// minutes worked are the task's remaining duration, so nothing is moved on a misreading; the report
 /// says the day-by-day work of the others is dropped.
@@ -1238,12 +1268,7 @@ pub(super) fn splits(s: &Storage) -> BTreeMap<i64, Vec<Split>> {
         Version::Mpp14 => (&TASK14, &ASSIGNMENT14),
         Version::Mpp12 => (&TASK12, &ASSIGNMENT12),
     };
-    let minutes = |r: &Row, at: usize| u32_at(&r.fixed, at).filter(|&d| d != u32::MAX).map(|d| i64::from(d) / 10);
-    let durations: HashMap<u32, (i64, i64)> = s
-        .tasks
-        .records(l.size)
-        .filter_map(|r| Some((u32_at(&r.fixed, l.uid)?, (minutes(r, l.duration)?, minutes(r, l.remaining_duration)?))))
-        .collect();
+    let durations = durations(s, l);
     let mut out = BTreeMap::new();
     for r in s.assignments.records(a.size) {
         let found = || {

@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M47: outline codes in a `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M48: contours and splits of work under way in a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -216,7 +216,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [ ] Splits still to come checked against a file from Microsoft Project
 - [x] Contours and splits of work not begun go out (M46)
 - [x] Outline codes go out with their values (M47)
-- [ ] Contours and splits of work under way go out
+- [x] Contours and splits of work under way go out (M48)
 
 ## M27 — A plan's and a task's details
 - [x] Project Properties: subject, author, manager, company and category, for headers and footers too
@@ -321,6 +321,13 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A code's list comes in even when nothing uses it
 - [x] The names of custom fields are written the way Microsoft Project keeps them
 - [ ] The rest of a list's rules, and the lists of other fields (the export report names them)
+
+## M48 — Work under way in a `.mpp`
+
+- [x] What is left of a contoured or split task goes out from where it resumes, with when it stopped
+- [x] A task waiting for a late predecessor keeps its wait
+- [x] The rest of a contour is recognised when a file comes in, so nothing is said to be dropped
+- [ ] A break already past, and work done typed by day (the export report names them)
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -484,6 +491,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M45: leveling by the minute and hour counts contours and work typed by day as they are spread |
 | 2026-12-23 | M46: contours and splits of work not begun go out in a `.mpp` |
 | 2026-12-23 | M47: outline codes go out in a `.mpp` with their values, descriptions and separators; a list no task uses comes in; custom field names are kept as Project keeps them |
+| 2026-12-23 | M48: contours, splits and waits of work under way go out in a `.mpp`, from where the work resumes |
 
 ## Revision history
 | Date | Change | Summary |
@@ -624,3 +632,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M45: leveling by the minute as work is spread |
 | 2026-12-23 | minor | M46: contours and splits in a `.mpp` |
 | 2026-12-23 | minor | M47: outline codes in a `.mpp` |
+| 2026-12-23 | minor | M48: contours and splits of work under way in a `.mpp` |
