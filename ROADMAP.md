@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M29: budgets) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M30: work around the status date) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -95,7 +95,7 @@ Moving a plan between ProjectCraft and Microsoft Project never loses anything si
 
 Gaps, each a line in the import report:
 - [ ] A task's own leveling options; a link on an assignment
-- [ ] Options for entering progress: moving work and spreading costs to the status date
+- [ ] Spreading actual costs and % complete to the status date; typed actual costs
 - [ ] Tasks of other plans
 
 ## M6 — Open Microsoft Project files (.mpp) (in progress)
@@ -230,6 +230,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Budget resources, each with an amount of work, material or money for the whole project
 - [x] Budget Work and Budget Cost beside the plan's own, on the project summary row and in the Resource Sheet
 - [ ] Budgets in a `.mpp`; a budget spread over time
+
+## M30 — Work around the status date
+- [x] Entering progress can move the done part back, or the rest forward, to the status date, splitting the task between them
+- [x] Update Project: 0% or 100% only, and rescheduling unfinished work to start after the status date
+- [ ] Move a task's completed or incomplete parts to the status date by hand; the rest of a task in progress waiting for a late predecessor
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -375,6 +380,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M27: Project Properties (`project.setProperties`), a task's contact, hidden bar and fixed cost accrual (`task.setDetails`), and Can be leveled |
 | 2026-12-23 | M28: where the currency symbol goes, default rates and the default fixed cost accrual (`project.setOptions`), in XML and `.mpp` too |
 | 2026-12-23 | M29: budget resources have an amount (`resource.set` with `budgetAmount`), shown on the project summary row and in the Resource Sheet, and kept in Microsoft Project XML; one can no longer be put on a task |
+| 2026-12-23 | M30: options for what entering progress moves to the status date (`project.setOptions`), and Update Project sets whole tasks only or reschedules unfinished work (`project.update` with `wholeOnly` or `rescheduleAfter`) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -497,3 +503,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M27: a plan's and a task's details |
 | 2026-12-23 | minor | M28: money defaults |
 | 2026-12-23 | minor | M29: budgets |
+| 2026-12-23 | minor | M30: work around the status date |

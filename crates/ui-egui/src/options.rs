@@ -7,7 +7,7 @@
 
 use egui::RichText;
 use projectcraft_engine::WEEKDAYS;
-use projectcraft_engine::model::{AccrueAt, Periods, Project, SymbolPosition, TaskType, UnitsFormat};
+use projectcraft_engine::model::{AccrueAt, Periods, Project, StatusMoves, SymbolPosition, TaskType, UnitsFormat};
 use serde_json::{Map, Value, json};
 
 use crate::App;
@@ -124,6 +124,8 @@ pub(crate) struct OptionsForm {
     /// New people's standard and overtime rates, as typed.
     rates: [String; 2],
     fixed_cost_accrual: AccrueAt,
+    status_moves: StatusMoves,
+    whole_in_progress: bool,
 }
 
 /// The default rates: their labels and `project.setOptions` parameters.
@@ -150,6 +152,8 @@ impl OptionsForm {
             position: project.currency.position,
             rates: Self::rates(project),
             fixed_cost_accrual: project.options.fixed_cost_accrual,
+            status_moves: project.options.status_moves,
+            whole_in_progress: project.options.whole_in_progress,
         }
     }
 
@@ -195,6 +199,11 @@ impl OptionsForm {
         for (key, on, was) in [
             ("honourConstraints", !self.soft_constraints, !o.soft_constraints),
             ("autolink", self.autolink, o.autolink),
+            ("moveCompletedBack", self.status_moves.completed_back, o.status_moves.completed_back),
+            ("moveRemainingBack", self.status_moves.remaining_back, o.status_moves.remaining_back),
+            ("moveRemainingForward", self.status_moves.remaining_forward, o.status_moves.remaining_forward),
+            ("moveCompletedForward", self.status_moves.completed_forward, o.status_moves.completed_forward),
+            ("splitInProgress", !self.whole_in_progress, !o.whole_in_progress),
             ("newTasksStartToday", self.new_on_today, o.new_on_today),
         ] {
             if on != was {
@@ -403,6 +412,20 @@ impl App {
                     form.periods.fiscal_month != 1,
                     egui::Checkbox::new(&mut form.periods.fiscal_by_start, tl!("Name a fiscal year after the year it starts in")),
                 );
+                ui.add_space(10.0);
+                ui.label(RichText::new(tl!("Entering progress")).strong());
+                ui.add_space(4.0);
+                let m = &mut form.status_moves;
+                ui.checkbox(&mut m.completed_back, tl!("Move completed work back to the status date"))
+                    .on_hover_text(tl!("Where it was planned for after it"));
+                ui.add_enabled(m.completed_back, egui::Checkbox::new(&mut m.remaining_back, tl!("And the rest of the task with it")));
+                ui.checkbox(&mut m.remaining_forward, tl!("Move remaining work forward to the status date"))
+                    .on_hover_text(tl!("Where it was planned for before it"));
+                ui.add_enabled(m.remaining_forward, egui::Checkbox::new(&mut m.completed_forward, tl!("And the completed part with it")));
+                let mut split = !form.whole_in_progress;
+                if ui.checkbox(&mut split, tl!("Split tasks in progress")).on_hover_text(tl!("To move the rest of one")).changed() {
+                    form.whole_in_progress = !split;
+                }
             });
             if !error.is_empty() {
                 ui.add_space(6.0);

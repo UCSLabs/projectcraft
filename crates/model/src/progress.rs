@@ -162,7 +162,7 @@ impl Project {
             self.start_if_needed(id)?;
             self.finish_at(id, f)?;
         }
-        Ok(())
+        self.settle_at_status(id, g.actual_start.is_some() || g.actual_finish.is_some())
     }
 
     /// Sets the Milestone mark (Microsoft's Milestone field:
@@ -183,36 +183,24 @@ impl Project {
     /// the status date. A task finishing by then is complete at its scheduled dates; one
     /// starting before then has the working time up to it done; one starting after it, a
     /// complete one and a summary are left alone, and progress already entered is never lowered.
+    /// With `whole`, only complete tasks are set, none part done.
     /// Refused without a status date. Moves no task: actual dates are the scheduled ones.
-    pub fn update_progress(&mut self, s: &crate::Schedule, tasks: Option<&[TaskId]>) -> Result<(), ModelError> {
+    pub fn update_progress(&mut self, s: &crate::Schedule, tasks: Option<&[TaskId]>, whole: bool) -> Result<(), ModelError> {
         let status =
             self.status_date.ok_or_else(|| ModelError::Invalid("Update Project needs a status date: set the project's status date first".into()))?;
         let through = Moment { date: status, minute: crate::MINUTES_IN_DAY };
-        let outline = crate::Outline::of(self);
-        let chosen: Vec<bool> = match tasks {
-            None => vec![true; self.tasks.len()],
-            Some([]) => return Err(ModelError::Invalid("no tasks given to update".into())),
-            Some(ids) => {
-                let mut chosen = vec![false; self.tasks.len()];
-                for id in ids {
-                    let row = self.tasks.iter().position(|t| t.id == *id).ok_or(ModelError::NoTask(*id))?;
-                    chosen.iter_mut().take(outline.subtree_end(row)).skip(row).for_each(|c| *c = true);
-                }
-                chosen
-            }
-        };
+        let chosen = self.chosen_rows(tasks)?;
         let since = |m: Moment| count_to(&self.calendar, self.start, m);
-        let inactive = self.inactive_rows();
         let mut updates = Vec::new();
         for (row, t) in self.tasks.iter().enumerate() {
-            if !chosen.get(row).copied().unwrap_or(false) || outline.is_summary(row) || t.is_complete() || inactive.get(row) == Some(&true) {
+            if !chosen.get(row).copied().unwrap_or(false) || t.is_complete() {
                 continue;
             }
             let d = s.tasks.get(&t.id).ok_or(ModelError::NoTask(t.id))?;
             let dur = t.duration.max(0);
             if d.finish_at <= through {
                 updates.push((row, d.start_at, dur, Some(d.finish_at.max(d.start_at))));
-            } else if d.start_at < through && dur > 0 {
+            } else if d.start_at < through && dur > 0 && !whole {
                 // lean: counted on the project calendar, also for a task on its resources' calendars.
                 let done = since(through).saturating_sub(since(d.start_at)).clamp(0, dur);
                 if done == dur {
@@ -229,6 +217,24 @@ impl Project {
             }
         }
         Ok(())
+    }
+
+    /// The rows Update Project is for: `tasks` and their subtasks, or all, less summaries and
+    /// inactive tasks.
+    pub(crate) fn chosen_rows(&self, tasks: Option<&[TaskId]>) -> Result<Vec<bool>, ModelError> {
+        let outline = crate::Outline::of(self);
+        let mut chosen = vec![tasks.is_none(); self.tasks.len()];
+        if tasks.is_some_and(<[TaskId]>::is_empty) {
+            return Err(ModelError::Invalid("no tasks given to update".into()));
+        }
+        for id in tasks.unwrap_or_default() {
+            let row = self.tasks.iter().position(|t| t.id == *id).ok_or(ModelError::NoTask(*id))?;
+            chosen.iter_mut().take(outline.subtree_end(row)).skip(row).for_each(|c| *c = true);
+        }
+        for (row, (c, inactive)) in chosen.iter_mut().zip(self.inactive_rows()).enumerate() {
+            *c &= !inactive && !outline.is_summary(row);
+        }
+        Ok(chosen)
     }
 
     /// An actual date in range: a minute of the day, within [`MAX_ACTUAL_DAYS`] of the start.

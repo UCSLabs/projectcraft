@@ -453,6 +453,16 @@ pub(crate) struct BaselineForm {
 /// Update Project's own state: whether only the selected tasks.
 pub(crate) struct UpdateForm {
     pub selected: bool,
+    pub how: UpdateHow,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum UpdateHow {
+    Progress,
+    /// Only tasks finished by then.
+    Whole,
+    /// Unfinished work starts after the status date.
+    Reschedule,
 }
 
 /// A hyperlink's three fields, and the link itself when it is safe to open.
@@ -549,7 +559,7 @@ impl App {
     /// Opens Update Project, for the whole project.
     pub fn open_update_project(&mut self) {
         self.commit_editing();
-        self.update = Some(UpdateForm { selected: false });
+        self.update = Some(UpdateForm { selected: false, how: UpdateHow::Progress });
         self.status.clear();
     }
 
@@ -657,6 +667,10 @@ impl App {
                     ui.label(i18n::fmt(tl!("Update work as complete through {date}, the status date."), &[("date", &d.to_string())]));
                     ui.label(RichText::new(tl!("Progress already entered is never lowered.")).color(t.text_dim));
                     ui.add_space(4.0);
+                    ui.radio_value(&mut form.how, UpdateHow::Progress, tl!("Set 0% to 100% complete"));
+                    ui.radio_value(&mut form.how, UpdateHow::Whole, tl!("Set 0% or 100% complete only"));
+                    ui.radio_value(&mut form.how, UpdateHow::Reschedule, tl!("Reschedule uncompleted work to start after it"));
+                    ui.add_space(4.0);
                     scope_radios(ui, &mut form.selected, any);
                 }
                 None => {
@@ -687,6 +701,11 @@ impl App {
             let mut params = json!({});
             if let Some(ids) = self.scope(form.selected) {
                 params["tasks"] = json!(ids.iter().map(|t| t.0).collect::<Vec<_>>());
+            }
+            match (form.how, status) {
+                (UpdateHow::Whole, _) => params["wholeOnly"] = json!(true),
+                (UpdateHow::Reschedule, Some(d)) => params["rescheduleAfter"] = json!(d.to_string()),
+                _ => {}
             }
             if self.run("project.update", params) {
                 return;

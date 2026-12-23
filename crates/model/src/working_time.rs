@@ -172,6 +172,13 @@ pub struct Options {
     /// When a new task's fixed cost is spent.
     #[serde(skip_serializing_if = "crate::AccrueAt::is_prorated")]
     pub fixed_cost_accrual: crate::AccrueAt,
+    /// What entering progress moves to the status date.
+    #[serde(skip_serializing_if = "crate::StatusMoves::is_none")]
+    pub status_moves: crate::StatusMoves,
+    /// A task in progress is never split to move the rest of it: Project's "Split in-progress
+    /// tasks" turned off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub whole_in_progress: bool,
     /// Where weeks and fiscal years start, for the views and the timescale: no date depends on it.
     #[serde(skip_serializing_if = "Periods::is_default")]
     pub periods: Periods,
@@ -310,6 +317,8 @@ impl Default for Options {
             standard_rate: 0,
             overtime_rate: 0,
             fixed_cost_accrual: crate::AccrueAt::Prorated,
+            status_moves: crate::StatusMoves::default(),
+            whole_in_progress: false,
             periods: Periods::default(),
         }
     }

@@ -22,6 +22,11 @@ const MAPS: [Map; 4] = [
     Map {
         at: "project",
         kept: &[
+            "MoveRemainingStartsForward=1",
+            "MoveRemainingStartsBack=1",
+            "MoveCompletedEndsForward=1",
+            "MoveCompletedEndsBack=1",
+            "SplitsInProgressTasks=0",
             "DefaultStandardRate=12",
             "DefaultOvertimeRate=15",
             "DefaultFixedCostAccrual=1",
@@ -56,18 +61,7 @@ const MAPS: [Map; 4] = [
             "DefaultTaskEVMethod=1",
             "NewTasksAreManual=1",
         ],
-        reported: &[
-            "AdminProject=1",
-            "EditableActualCosts=1",
-            "MoveCompletedEndsBack=1",
-            "MoveCompletedEndsForward=1",
-            "MoveRemainingStartsBack=1",
-            "MoveRemainingStartsForward=1",
-            "SplitsInProgressTasks=0",
-            "SpreadActualCost=1",
-            "SpreadPercentComplete=1",
-            "TaskUpdatesResource=0",
-        ],
+        reported: &["AdminProject=1", "EditableActualCosts=1", "SpreadActualCost=1", "SpreadPercentComplete=1", "TaskUpdatesResource=0"],
         silent: &[
             (
                 "About the file, not the plan",

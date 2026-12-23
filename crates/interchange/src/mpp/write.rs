@@ -330,6 +330,10 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
         (root.text("DefaultTaskEVMethod") == Some("1"), short(0x0240_13A9, 1)),
         (root.float("DefaultStandardRate") > 0.0, rate(0x0240_001F, "DefaultStandardRate")),
         (root.float("DefaultOvertimeRate") > 0.0, rate(0x0240_0020, "DefaultOvertimeRate")),
+        (root.yes("MoveCompletedEndsBack"), short(0x0240_13A0, 1)),
+        (root.yes("MoveRemainingStartsBack"), short(0x0240_13A1, 1)),
+        (root.yes("MoveRemainingStartsForward"), short(0x0240_13A2, 1)),
+        (root.yes("MoveCompletedEndsForward"), short(0x0240_13A3, 1)),
         (earned > 11, short(0x0240_13AE, earned)),
     ];
     let mut out = vec![
@@ -346,7 +350,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
         short(0x0240_0015, 7),
         short(0x0240_0016, 5),
         named(0x0240_0017, "NewTaskStartDate", 0),
-        short(0x0240_001A, 1),
+        named(0x0240_001A, "SplitsInProgressTasks", 1),
         short(0x0240_001C, 4800),
         long(0x0240_001D, "MinutesPerDay", 480),
         long(0x0240_001E, "MinutesPerWeek", 2400),

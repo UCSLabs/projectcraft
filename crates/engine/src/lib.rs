@@ -1102,15 +1102,21 @@ const COMMANDS: &[CommandSpec] = &[
         effect: Effect::Edit,
         schema: || {
             object(
-                json!({"tasks": ids_for("the selected tasks (a summary stands for its subtasks); absent, the whole project. Each gets the % complete scheduled through the end of the status date: complete if it finishes by then, the working time up to it done if it starts before; progress already entered is never lowered")}),
+                json!({
+                    "wholeOnly": {"type": "boolean", "description": "set only the tasks that finish by the status date, to 100%, and none part done; default false"},
+                    "rescheduleAfter": {"type": "string", "format": "date", "description": "YYYY-MM-DD: instead, starts the work not done yet after this day: a task in progress is split there, and one not started gets a Start No Earlier Than of the day after unless it has another kind of constraint. Needs no status date"},
+                    "tasks": ids_for("the selected tasks (a summary stands for its subtasks); absent, the whole project. Each gets the % complete scheduled through the end of the status date: complete if it finishes by then, the working time up to it done if it starts before; progress already entered is never lowered")}),
                 &[],
             )
         },
         run: |p, v| {
             let tasks = scope_param(v)?;
             let schedule = model::schedule(p)?;
-            p.update_progress(&schedule, tasks.as_deref())?;
-            Ok(())
+            if v.get("rescheduleAfter").is_some() {
+                return Ok(p.reschedule_after(&schedule, tasks.as_deref(), date_param(v, "rescheduleAfter")?)?);
+            }
+            let whole = v.get("wholeOnly").and_then(Value::as_bool).unwrap_or(false);
+            Ok(p.update_progress(&schedule, tasks.as_deref(), whole)?)
         },
     },
     CommandSpec {
@@ -1130,6 +1136,11 @@ const COMMANDS: &[CommandSpec] = &[
                     "defaultStandardRate": {"type": "integer", "minimum": 0, "description": "what a new work resource costs an hour, in minor units of the currency the plan has before any change made here; default 0"},
                     "defaultOvertimeRate": {"type": "integer", "minimum": 0, "description": "what a new work resource's hour of overtime costs, in the same units; default 0"},
                     "defaultFixedCostAccrual": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when a new task's fixed cost is spent; default Prorated"},
+                    "moveCompletedBack": {"type": "boolean", "description": "entering progress on work planned after the status date moves the done part back to end there; default false"},
+                    "moveRemainingBack": {"type": "boolean", "description": "with moveCompletedBack: the rest then starts there too; default false"},
+                    "moveRemainingForward": {"type": "boolean", "description": "entering progress on work planned before the status date moves the rest forward to start there; default false"},
+                    "moveCompletedForward": {"type": "boolean", "description": "with moveRemainingForward: the done part then ends there too; default false"},
+                    "splitInProgress": {"type": "boolean", "description": "a task in progress may be split to move the rest of it; default true"},
                     "defaultTaskType": {"type": "string", "enum": model::TaskType::NAMES, "description": "the type new tasks get; default Fixed Units"},
                     "newTasksEffortDriven": {"type": "boolean", "description": "whether new tasks are effort-driven; default false (new Fixed Work tasks always are)"},
                     "newTasksManual": {"type": "boolean", "description": "whether new tasks are manually scheduled; default false"},
@@ -1188,6 +1199,12 @@ const COMMANDS: &[CommandSpec] = &[
             o.soft_constraints = !on("honourConstraints", !o.soft_constraints);
             o.autolink = on("autolink", o.autolink);
             o.new_on_today = on("newTasksStartToday", o.new_on_today);
+            let m = &mut o.status_moves;
+            m.completed_back = on("moveCompletedBack", m.completed_back);
+            m.remaining_back = on("moveRemainingBack", m.remaining_back);
+            m.remaining_forward = on("moveRemainingForward", m.remaining_forward);
+            m.completed_forward = on("moveCompletedForward", m.completed_forward);
+            o.whole_in_progress = !on("splitInProgress", !o.whole_in_progress);
             if v.get("defaultStandardRate").is_some() {
                 o.standard_rate = int_param(v, "defaultStandardRate")?;
             }
@@ -3736,6 +3753,7 @@ mod tests {
                 json!({"hoursPerDay": 7.5, "hoursPerWeek": 37.5, "daysPerMonth": 20, "currency": "USD", "currencySymbol": "US$", "currencyDigits": 2,
                 "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal"}),
                 json!({"currencySymbolPosition": "After with space", "defaultStandardRate": 1250, "defaultOvertimeRate": 1875, "defaultFixedCostAccrual": "End"}),
+                json!({"moveCompletedBack": true, "moveRemainingBack": true, "moveRemainingForward": true, "moveCompletedForward": true, "splitInProgress": false}),
             ],
             "project.setStart" => vec![json!({"date": "2026-11-09"})],
             "project.setFinish" => vec![json!({"date": "2026-12-18"})],
@@ -3781,7 +3799,7 @@ mod tests {
             "view.setGroup" => vec![json!({"by": [{"field": "Resource Names"}]})],
             "view.setOutline" => vec![json!({"collapse": [2]}), json!({"level": 1})],
             "view.setProjectSummary" => vec![json!({"show": true})],
-            "project.update" => vec![json!({}), json!({"tasks": [2, 4]})],
+            "project.update" => vec![json!({}), json!({"tasks": [2, 4]}), json!({"wholeOnly": true}), json!({"rescheduleAfter": "2026-11-05"})],
             "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
             "baseline.clear" => vec![json!({"slot": 0}), json!({"slot": 0, "tasks": [2, 3]})],
             "task.setProgress" => vec![

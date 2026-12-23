@@ -474,6 +474,8 @@ fn a_plan_s_and_a_task_s_details_survive_an_mpp() {
         };
     p.currency.position = model::SymbolPosition::AfterWithSpace;
     (p.options.standard_rate, p.options.overtime_rate, p.options.fixed_cost_accrual) = (1250, 1875, model::AccrueAt::End);
+    p.options.status_moves = model::StatusMoves { completed_back: true, remaining_back: true, remaining_forward: true, completed_forward: true };
+    p.options.whole_in_progress = true;
     let d = &mut p.tasks[0].details;
     (d.contact, d.hide_bar, d.fixed_cost_accrual) = ("Cy".into(), true, model::AccrueAt::End);
     assert_eq!(losses(&p), Vec::<String>::new());

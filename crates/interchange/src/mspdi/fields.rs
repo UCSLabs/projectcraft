@@ -298,6 +298,8 @@ pub(super) struct ProjectDefaults {
     standard_rate: Option<String>,
     overtime_rate: Option<String>,
     fixed_cost_accrual: Option<i64>,
+    status_moves: crate::model::StatusMoves,
+    whole_in_progress: bool,
     periods: crate::model::Periods,
     /// Places in [`UNHELD`] of those the file has.
     unheld: BTreeSet<usize>,
@@ -305,19 +307,14 @@ pub(super) struct ProjectDefaults {
 
 /// Settings ProjectCraft doesn't hold: the element, the text Project writes when nothing was
 /// chosen, and the line's feature and why.
-const UNHELD: [(&str, &str, &str, &str); 10] = {
+const UNHELD: [(&str, &str, &str, &str); 5] = {
     const STATUS: (&str, &str) =
-        ("Options for entering progress", "ProjectCraft moves no work and spreads no costs to the status date, and works out actual costs itself");
+        ("Options for entering progress", "ProjectCraft works out actual costs itself, and spreads neither them nor % complete to the status date");
     [
         ("EditableActualCosts", "0", STATUS.0, STATUS.1),
         ("SpreadActualCost", "0", STATUS.0, STATUS.1),
         ("SpreadPercentComplete", "0", STATUS.0, STATUS.1),
         ("TaskUpdatesResource", "1", STATUS.0, STATUS.1),
-        ("SplitsInProgressTasks", "1", STATUS.0, STATUS.1),
-        ("MoveCompletedEndsBack", "0", STATUS.0, STATUS.1),
-        ("MoveCompletedEndsForward", "0", STATUS.0, STATUS.1),
-        ("MoveRemainingStartsBack", "0", STATUS.0, STATUS.1),
-        ("MoveRemainingStartsForward", "0", STATUS.0, STATUS.1),
         ("AdminProject", "0", "Administrative project", "ProjectCraft has no such kind of plan"),
     ]
 };
@@ -345,6 +342,11 @@ impl ProjectDefaults {
             "DefaultStandardRate" => self.standard_rate = kept(text),
             "DefaultOvertimeRate" => self.overtime_rate = kept(text),
             "DefaultFixedCostAccrual" => self.fixed_cost_accrual = int(text),
+            "MoveCompletedEndsBack" => self.status_moves.completed_back = truthy(text),
+            "MoveRemainingStartsBack" => self.status_moves.remaining_back = truthy(text),
+            "MoveRemainingStartsForward" => self.status_moves.remaining_forward = truthy(text),
+            "MoveCompletedEndsForward" => self.status_moves.completed_forward = truthy(text),
+            "SplitsInProgressTasks" => self.whole_in_progress = matches!(text.trim(), "0" | "false"),
             "NewTaskStartDate" => self.new_on_today = int(text) == Some(1),
             "FYStartDate" => {
                 let month = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=12).contains(n));
@@ -409,6 +411,7 @@ impl ProjectDefaults {
         o.multiple_critical = self.multiple_critical;
         (o.soft_constraints, o.autolink, o.new_on_today) = (self.soft_constraints, self.autolink, self.new_on_today);
         o.periods = self.periods;
+        (o.status_moves, o.whole_in_progress) = (self.status_moves, self.whole_in_progress);
         o.fixed_cost_accrual = accrual(self.fixed_cost_accrual);
         let mut changed = false;
         let mut rate = |text: &Option<String>| {

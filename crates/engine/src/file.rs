@@ -452,6 +452,8 @@ mod tests {
             standard_rate: 1250,
             overtime_rate: 1875,
             fixed_cost_accrual: AccrueAt::End,
+            status_moves: model::StatusMoves { completed_back: true, remaining_back: true, remaining_forward: true, completed_forward: true },
+            whole_in_progress: true,
             periods: model::Periods { week_start: 6, fiscal_month: 4, fiscal_by_start: true },
         };
         p.tasks = vec![
@@ -964,7 +966,7 @@ mod tests {
         assert_eq!(v["calendar"]["times"][4], json!([{"from": 450, "to": 930}]));
         assert_eq!(
             v["options"],
-            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "earned_baseline": 2, "earned_physical": true, "critical_slack": 3, "multiple_critical": true, "soft_constraints": true, "autolink": true, "new_on_today": true, "standard_rate": 1250, "overtime_rate": 1875, "fixed_cost_accrual": "End",
+            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "earned_baseline": 2, "earned_physical": true, "critical_slack": 3, "multiple_critical": true, "soft_constraints": true, "autolink": true, "new_on_today": true, "standard_rate": 1250, "overtime_rate": 1875, "fixed_cost_accrual": "End", "status_moves": {"completed_back": true, "remaining_back": true, "remaining_forward": true, "completed_forward": true}, "whole_in_progress": true,
                 "periods": {"week_start": 6, "fiscal_month": 4, "fiscal_by_start": true}})
         );
         // The task-type options are written only when they differ from Project's defaults.

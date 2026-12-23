@@ -67,6 +67,7 @@ mod schedule;
 mod sheet;
 mod split;
 pub use split::{MAX_SPLITS, Split};
+mod status_moves;
 mod task_type;
 mod tracking;
 mod usage;
@@ -102,6 +103,7 @@ pub use resource::{
 pub use resource_calendar::ResourceCalendar;
 pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule};
 pub use sheet::SheetText;
+pub use status_moves::StatusMoves;
 pub use task_type::{MAX_WORK, TaskType};
 pub use tracking::{Amounts, Variance};
 pub use usage::{MAX_USAGE_DAYS, ResourceUsage, Usage, usage};
@@ -1020,6 +1022,8 @@ mod tests {
         standard_rate: 0,
         overtime_rate: 0,
         fixed_cost_accrual: crate::AccrueAt::Prorated,
+        status_moves: crate::StatusMoves { completed_back: false, remaining_back: false, remaining_forward: false, completed_forward: false },
+        whole_in_progress: false,
         periods: Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
 

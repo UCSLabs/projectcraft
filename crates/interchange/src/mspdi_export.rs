@@ -280,6 +280,20 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field(name, decimal(rate, p.currency.digits, true));
         }
     }
+    let m = p.options.status_moves;
+    for (name, on) in [
+        ("MoveCompletedEndsBack", m.completed_back),
+        ("MoveRemainingStartsBack", m.remaining_back),
+        ("MoveRemainingStartsForward", m.remaining_forward),
+        ("MoveCompletedEndsForward", m.completed_forward),
+    ] {
+        if on {
+            w.flag(name, true);
+        }
+    }
+    if p.options.whole_in_progress {
+        w.flag("SplitsInProgressTasks", false);
+    }
     w.flag("HonorConstraints", !p.options.soft_constraints);
     if p.options.autolink {
         w.flag("Autolink", true);

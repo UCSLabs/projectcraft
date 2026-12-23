@@ -3830,6 +3830,19 @@ mod tests {
         assert!(h.query_by_label("Budget Cost").is_some());
     }
 
+    /// Update Project can start unfinished work after the status date instead.
+    #[test]
+    fn update_project_reschedules_unfinished_work() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("project.setStatusDate", json!({"date": "2026-11-06"})));
+        for label in ["Project", "Update Project…", "Reschedule uncompleted work to start after it", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.state().update.is_none(), "{}", h.state().status());
+        let s = h.state().session.schedule.as_ref().unwrap();
+        assert_eq!(s.tasks[&TaskId(1)].start_at.date, Date::from_ymd(2026, 11, 9).unwrap());
+    }
+
     /// Project ▸ Project Properties… keeps who made the plan; Task Information hides a bar.
     #[test]
     fn a_plan_says_who_made_it_and_a_task_hides_its_bar() {
