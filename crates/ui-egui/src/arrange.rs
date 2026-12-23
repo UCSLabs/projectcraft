@@ -141,7 +141,7 @@ impl App {
     /// What the status bar says while a filter hides tasks, so none seems lost.
     pub(crate) fn filter_note(&self) -> Option<String> {
         let a = &self.session.project.arrangement;
-        let f = a.filter.as_ref().filter(|_| !a.highlight && self.view.is_gantt())?;
+        let f = a.filter.as_ref().filter(|_| !a.highlight && (self.view.is_gantt() || self.view == crate::View::TaskUsage))?;
         Some(if f.name.is_empty() { tl!("Filter on").to_owned() } else { format!("{}: {}", tl!("Filter on"), tl!(f.name.as_str())) })
     }
 

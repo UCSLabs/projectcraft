@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M11: tables) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M11: Task Usage and Resource Graph) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -136,7 +136,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Earned value: planned and earned value, actual cost, variances, indices and the forecast at completion
 - [x] Sort, filter, group and highlight, and hiding a summary's subtasks
 - [x] Tables for tasks and resources, and custom fields on the Resource Sheet
-- [ ] Task Usage and Resource Graph
+- [x] Task Usage and Resource Graph
 - [ ] Calendar and Network Diagram
 - [ ] Timeline and Team Planner
 - [ ] Details split, Gantt formatting and project statistics
@@ -253,6 +253,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M11: earned value to the status date, in an Earned Value table and its CSV, by % complete or physical % complete (`task.setEarnedValue`), against any baseline; the settings are kept in Microsoft Project XML |
 | 2026-12-23 | M11: filter or highlight, sort and group the task sheet's rows by up to three fields, from View, a column's heading or Arrange Rows, and hide subtasks (`view.setFilter`, `view.setSort`, `view.setGroup`, `view.setOutline`); saved with the project, not in Microsoft Project XML |
 | 2026-12-23 | M11: Cost, Schedule, Summary, Usage, Work and Baseline tables for tasks, with late dates and free slack, also in CSV export; Cost, Summary, Usage and Work for resources; custom fields as Resource Sheet columns (`view.setResourceColumns`) |
+| 2026-12-23 | M11: the Task Usage view, following the sheet's filter, sort and group, and the Resource Graph view of a resource's peak units against its Max Units |
 
 ## Revision history
 | Date | Change | Summary |
@@ -343,3 +344,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M11: earned value |
 | 2026-12-23 | minor | M11: sort, filter and group |
 | 2026-12-23 | minor | M11: tables |
+| 2026-12-23 | minor | M11: Task Usage and Resource Graph |

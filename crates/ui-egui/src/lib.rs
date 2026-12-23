@@ -41,6 +41,7 @@ mod wbs_codes;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
 mod level_options;
 mod recovery;
+mod resource_graph;
 mod resource_info;
 mod resource_sheet;
 mod resource_usage;
@@ -293,12 +294,21 @@ pub enum View {
     ResourceSheet,
     /// Resources with their assignments and their work on the timescale.
     ResourceUsage,
+    /// Tasks with their assignments and their work on the timescale.
+    TaskUsage,
+    /// One resource's units on the timescale.
+    ResourceGraph,
 }
 
 impl View {
     /// The Gantt Chart or the Tracking Gantt: the task sheet with its bars.
     pub fn is_gantt(self) -> bool {
         matches!(self, View::GanttChart | View::TrackingGantt)
+    }
+
+    /// Work over time: it has a timescale of its own, and nothing to type in.
+    fn is_usage(self) -> bool {
+        matches!(self, View::ResourceUsage | View::TaskUsage | View::ResourceGraph)
     }
 }
 
@@ -407,6 +417,8 @@ pub struct App {
     field_names: Option<custom_fields::FieldNames>,
     wbs_codes: Option<wbs_codes::WbsForm>,
     arrange: Option<arrange::ArrangeForm>,
+    /// The resource the Resource Graph shows; none for the first.
+    graph_of: Option<projectcraft_engine::model::ResourceId>,
     /// Move Project, while open.
     move_project: Option<tracking::MoveForm>,
     /// Split Task, while open.
@@ -478,6 +490,7 @@ impl App {
             field_names: None,
             wbs_codes: None,
             arrange: None,
+            graph_of: None,
             today: None,
         }
     }
@@ -504,7 +517,7 @@ impl App {
     /// The timescale preset (from the View menu) of the view showing: the Gantt Chart's or
     /// Resource Usage's.
     pub fn set_timescale(&mut self, preset: timescale::Preset) {
-        if self.view == View::ResourceUsage {
+        if self.view.is_usage() {
             self.usage_day_w = resource_usage::day_w(preset);
         } else {
             self.day_w = preset.day_w();
@@ -515,7 +528,7 @@ impl App {
     pub fn zoom(&mut self, zoom_in: bool) {
         let w = self.timescale_w();
         let w = if zoom_in { timescale::zoom_in(w) } else { timescale::zoom_out(w) };
-        if self.view == View::ResourceUsage {
+        if self.view.is_usage() {
             self.usage_day_w = w;
         } else {
             self.day_w = w;
@@ -524,7 +537,7 @@ impl App {
 
     /// The day width of the view showing.
     fn timescale_w(&self) -> f32 {
-        if self.view == View::ResourceUsage { self.usage_day_w } else { self.day_w }
+        if self.view.is_usage() { self.usage_day_w } else { self.day_w }
     }
 
     /// Each frame before [`App::ui`], and also while the window is minimized or hidden, when `ui`
@@ -761,7 +774,9 @@ impl App {
             egui::ScrollArea::both().show(ui, |ui| match self.view {
                 View::GanttChart | View::TrackingGantt => self.sheet(ui),
                 View::ResourceSheet => self.resource_sheet(ui),
-                View::ResourceUsage => self.resource_usage(ui),
+                View::ResourceUsage => self.usage_view(ui, false),
+                View::TaskUsage => self.usage_view(ui, true),
+                View::ResourceGraph => self.resource_graph(ui),
             });
         });
         self.change_working_time(&ctx);
@@ -823,7 +838,7 @@ impl App {
             self.resource_keys(k);
             return;
         }
-        if self.view == View::ResourceUsage {
+        if self.view.is_usage() {
             return;
         }
         let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
@@ -1078,8 +1093,10 @@ impl App {
             for (view, label) in [
                 (View::GanttChart, "Gantt Chart"),
                 (View::TrackingGantt, "Tracking Gantt"),
+                (View::TaskUsage, "Task Usage"),
                 (View::ResourceSheet, "Resource Sheet"),
                 (View::ResourceUsage, "Resource Usage"),
+                (View::ResourceGraph, "Resource Graph"),
             ] {
                 if ui.radio(self.view == view, tl!(label)).clicked() {
                     self.set_view(view);
@@ -1101,7 +1118,7 @@ impl App {
                 self.run("view.setProjectSummary", json!({"show": show}));
                 ui.close();
             }
-            if self.view.is_gantt() {
+            if self.view.is_gantt() || self.view == View::TaskUsage {
                 ui.separator();
                 self.arrange_menus(ui);
             }
@@ -2221,6 +2238,31 @@ mod tests {
         let s = &h.state().session;
         let work: i64 = s.usage().unwrap().resource(projectcraft_engine::model::ResourceId(1)).unwrap().work();
         h.get_all_by_label(&format!("{}h", work / 60)).next().unwrap();
+    }
+
+    #[test]
+    fn task_usage_and_the_resource_graph_show_the_work_and_change_nothing() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let before = h.state().session.project.clone();
+        h.state_mut().set_view(View::TaskUsage);
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label("Priya Shah").count(), 4, "under each of her tasks");
+        h.state_mut().set_view(View::ResourceGraph);
+        h.run_steps(3);
+        h.get_by_label("Priya Shah: peak 150%");
+        click(&mut h, "Removals crew", Modifiers::NONE);
+        h.get_by_label("Removals crew: peak 300%");
+        for preset in timescale::Preset::ALL {
+            h.state_mut().set_timescale(preset);
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().session.project, before);
+        // Task Usage follows the filter.
+        assert!(h.state_mut().run("view.setFilter", json!({"any": [[{"field": "ID", "test": "equals", "value": "5"}]]})));
+        h.state_mut().set_view(View::TaskUsage);
+        h.run_steps(3);
+        assert!(h.query_by_label("Agree the brief").is_none() && h.query_by_label("Network cabling").is_some());
+        h.get_by_label("Filter on");
     }
 
     #[test]

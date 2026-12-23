@@ -36,12 +36,19 @@ pub struct ResourceUsage {
     pub overtime: BTreeMap<(Date, TaskId), i64>,
     /// The days it is overallocated.
     pub over: BTreeSet<Date>,
+    /// The units it works each day, overtime aside, in hundredths of a percent.
+    pub units: BTreeMap<Date, i64>,
 }
 
 impl ResourceUsage {
     /// Whether it is overallocated on any day.
     pub fn is_overallocated(&self) -> bool {
         !self.over.is_empty()
+    }
+
+    /// The most units it works on any day, in hundredths of a percent.
+    pub fn peak(&self) -> i64 {
+        self.units.values().copied().max().unwrap_or(0)
     }
 
     /// Its total work, in working minutes.
@@ -194,7 +201,14 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
         by_resource.entry(a.resource).or_default().push(a);
     }
     for r in p.resources.iter().filter(|r| r.kind == ResourceType::Work) {
-        let mut u = ResourceUsage { id: r.id, days: BTreeMap::new(), assignments: Vec::new(), overtime: BTreeMap::new(), over: BTreeSet::new() };
+        let mut u = ResourceUsage {
+            id: r.id,
+            days: BTreeMap::new(),
+            assignments: Vec::new(),
+            overtime: BTreeMap::new(),
+            over: BTreeSet::new(),
+            units: BTreeMap::new(),
+        };
         for a in by_resource.get(&r.id).into_iter().flatten() {
             let Some(days) = spreader.days(a, r)? else { continue };
             for (d, w) in &days {
@@ -220,8 +234,12 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
         // Over when regular work × 100% > Max Units × the day's working time.
         let cal = spreader.calendar(r);
         for (d, w) in &u.days {
-            let room = i128::from(r.units_on(*d)) * i128::from(cal.minutes_on(*d));
+            let minutes = i128::from(cal.minutes_on(*d));
+            let room = i128::from(r.units_on(*d)) * minutes;
             let regular = w.saturating_sub(extra.get(d).copied().unwrap_or(0));
+            // On a day off by its calendar (a task's own works it), of a day as the options count one.
+            let whole = if minutes > 0 { minutes } else { i128::from(p.minutes_per_day()).max(1) };
+            u.units.insert(*d, i64::try_from(i128::from(regular) * i128::from(FULL_TIME) / whole).unwrap_or(i64::MAX));
             if i128::from(regular) * i128::from(FULL_TIME) > room {
                 u.over.insert(*d);
             }

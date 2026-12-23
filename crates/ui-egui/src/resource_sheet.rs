@@ -31,6 +31,8 @@ pub(crate) enum RField {
     AccrueAt,
     BaseCalendar,
     Custom(CustomField),
+    /// The most units it works on any day.
+    Peak,
     /// Worked out from its assignments, never typed.
     Figure(ResourceFigure),
 }
@@ -160,7 +162,7 @@ pub(crate) fn typed(id: ResourceId, field: RField, text: &str, p: &Project) -> R
             Ok(("resource.setBaseCalendar", json!({"id": id.0, "calendar": calendar.0})))
         }
         RField::Custom(f) => Ok(("resource.setField", json!({"id": id.0, "field": f.name(), "value": text}))),
-        RField::Figure(_) => Err(tl!("Worked out from its assignments").to_owned()),
+        RField::Figure(_) | RField::Peak => Err(tl!("Worked out from its assignments").to_owned()),
         RField::AccrueAt => set("accrueAt", json!(AccrueAt::from_name(text).map_err(|e| e.to_string())?.name())),
     }
 }
@@ -197,12 +199,15 @@ impl App {
                 .into_iter()
                 .flatten()
                 .collect(),
-            ResourceTable::Summary => {
-                [pick(&[RField::Name, RField::Group, RField::MaxUnits, RField::StandardRate, RField::OvertimeRate]), figures(&[F::Cost, F::Work])]
-                    .into_iter()
-                    .flatten()
-                    .collect()
-            }
+            ResourceTable::Summary => [
+                pick(&[RField::Name, RField::Group, RField::MaxUnits]),
+                vec![Shown { field: RField::Peak, heading: tl!("Peak").to_owned(), width: 76.0, right: true }],
+                pick(&[RField::StandardRate, RField::OvertimeRate]),
+                figures(&[F::Cost, F::Work]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             ResourceTable::Usage => [pick(&[RField::Name]), figures(&[F::Work])].into_iter().flatten().collect(),
             ResourceTable::Work => [
                 pick(&[RField::Name]),
@@ -471,6 +476,10 @@ impl App {
                 self.take_resource_click(ui, &resp, id, None);
                 for c in &columns {
                     let value = match c.field {
+                        RField::Peak => {
+                            let u = self.session.usage().ok().and_then(|u| u.resource(id));
+                            u.map(|u| crate::resource_graph::units_text(&self.session.project, u.peak()))
+                        }
                         RField::Figure(f) => totals.get(&id).map(|t| t.text(&self.session.project, id, f)),
                         f => cell_text(&r, f, &self.session.project),
                     };
@@ -551,7 +560,7 @@ impl App {
         let resp = if value.is_none() {
             let kind = tl!(r.kind.name()).to_lowercase();
             resp.on_hover_text(crate::i18n::fmt(tl!("Doesn't apply to a {type} resource"), &[("type", &kind)]))
-        } else if matches!(field, RField::Figure(_)) {
+        } else if matches!(field, RField::Figure(_) | RField::Peak) {
             resp.on_hover_text(tl!("Worked out from its assignments"))
         } else if over && field == RField::Name {
             resp.on_hover_text(tl!("Overallocated: more work on some days than Max Units allow on this resource's calendar (see Resource Usage)"))
