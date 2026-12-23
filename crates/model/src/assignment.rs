@@ -124,6 +124,10 @@ pub struct Assignment {
     /// Its actual cost, typed in place of the one worked out ([`crate::ActualCosts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_cost: Option<i64>,
+    /// The days that actual cost was typed on, when it was typed by day
+    /// ([`Project::set_day_actual_cost`]); they add up to it, or don't count.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actual_cost_days: BTreeMap<crate::Date, i64>,
     /// A work resource's work done, in minutes, where it isn't the task's share of its work
     /// ([`Project::set_day_actual_work`]): only on a task in progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -408,6 +412,7 @@ impl Project {
                 notes: String::new(),
                 actual_cost: None,
                 actual_work: None,
+                actual_cost_days: Default::default(),
             },
             share,
         )
@@ -604,6 +609,7 @@ impl Project {
             }
             let kind = kinds.get(&a.resource).ok_or_else(|| ModelError::Invalid(format!("an assignment names missing resource {}", a.resource)))?;
             crate::check_money(a.actual_cost.unwrap_or(0))?;
+            crate::actual_cost::check_days(&a.actual_cost_days)?;
             if a.units.kind() != *kind {
                 return Err(ModelError::Invalid(format!("resource {}'s assignment has units of another resource type", a.resource)));
             }
@@ -707,6 +713,7 @@ mod tests {
             notes: String::new(),
             actual_cost: None,
             actual_work: None,
+            actual_cost_days: Default::default(),
         }
     }
 
@@ -953,6 +960,7 @@ mod tests {
             notes: String::new(),
             actual_cost: None,
             actual_work: None,
+            actual_cost_days: Default::default(),
         };
         for broken in [
             a(9, 1, Units::Work(1)),

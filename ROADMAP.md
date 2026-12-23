@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M48: contours and splits of work under way in a `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M49: actual costs typed by day) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -329,6 +329,13 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The rest of a contour is recognised when a file comes in, so nothing is said to be dropped
 - [ ] A break already past, and work done typed by day (the export report names them)
 
+## M49 — Actual costs by day
+
+- [x] What a resource's part in a task cost is typed on its day in Task Usage and Resource Usage, where actual costs can be typed
+- [x] The days go to Microsoft Project XML and come back; a `.mpp` keeps their total, and the export report says so
+- [x] An amount too wide for its day shows as … instead of nothing
+- [ ] A task's own line, and its fixed cost, by day
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -492,6 +499,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M46: contours and splits of work not begun go out in a `.mpp` |
 | 2026-12-23 | M47: outline codes go out in a `.mpp` with their values, descriptions and separators; a list no task uses comes in; custom field names are kept as Project keeps them |
 | 2026-12-23 | M48: contours, splits and waits of work under way go out in a `.mpp`, from where the work resumes |
+| 2026-12-23 | M49: actual costs typed day by day in the usage views (`assignment.setDayActualCost`), and kept in Microsoft Project XML; an amount too wide for its day shows as … |
 
 ## Revision history
 | Date | Change | Summary |
@@ -633,3 +641,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M46: contours and splits in a `.mpp` |
 | 2026-12-23 | minor | M47: outline codes in a `.mpp` |
 | 2026-12-23 | minor | M48: contours and splits of work under way in a `.mpp` |
+| 2026-12-23 | minor | M49: actual costs typed by day |

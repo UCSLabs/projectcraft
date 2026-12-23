@@ -44,6 +44,8 @@ pub(crate) fn day_w(preset: timescale::Preset) -> f32 {
 struct Row<'a> {
     /// The assignment it is, whose work can be typed by day.
     of: Option<(TaskId, ResourceId)>,
+    /// It is a work resource's: its work is typed by day, as well as its actual cost.
+    works: bool,
     /// The row number, for a resource or a task.
     id: Option<usize>,
     name: Cow<'a, str>,
@@ -89,7 +91,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
             let mine: Vec<&Assignment> = p.assignments.iter().filter(|a| a.resource == r.id).collect();
             let row = |id, name, strong, indent, days: Vec<&'a BTreeMap<Date, i64>>| {
                 let work = total(p, other.figure, &days);
-                Row { of: None, id, name: Cow::Borrowed(name), strong, indent, work, over_anywhere: false, days, over: None }
+                Row { of: None, works: false, id, name: Cow::Borrowed(name), strong, indent, work, over_anywhere: false, days, over: None }
             };
             let days = mine.iter().filter_map(|a| other.assignment(a.task, r.id)).collect();
             out.push(row(Some(i.saturating_add(1)), r.name.as_str(), true, 0, days));
@@ -105,6 +107,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
         }
         out.push(Row {
             of: None,
+            works: false,
             id: Some(i.saturating_add(1)),
             name: Cow::Borrowed(&r.name),
             strong: true,
@@ -117,6 +120,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
         if let Some(u) = u.filter(|u| !u.elsewhere.is_empty()) {
             out.push(Row {
                 of: None,
+                works: false,
                 id: None,
                 name: Cow::Borrowed(tl!("Other plans")),
                 strong: false,
@@ -138,7 +142,8 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
 
 fn assignment<'a>(p: &Project, a: &Assignment, name: &'a str, indent: usize, days: Option<&'a BTreeMap<Date, i64>>) -> Row<'a> {
     Row {
-        of: matches!(a.units, projectcraft_engine::model::Units::Work(_)).then_some((a.task, a.resource)),
+        of: Some((a.task, a.resource)),
+        works: matches!(a.units, projectcraft_engine::model::Units::Work(_)),
         id: None,
         name: Cow::Borrowed(name),
         strong: false,
@@ -174,6 +179,7 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
                 let name = Cow::Borrowed(title.as_str());
                 out.push(Row {
                     of: None,
+                    works: false,
                     id: None,
                     name,
                     strong: true,
@@ -195,6 +201,7 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
         };
         out.push(Row {
             of: None,
+            works: false,
             id: Some(i.saturating_add(1)),
             name: Cow::Borrowed(&t.name),
             strong: sheet.is_summary(i),
@@ -224,8 +231,8 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
 pub(crate) struct DayEdit {
     of: (TaskId, ResourceId),
     day: Date,
-    /// Work done, rather than all of it.
-    done: bool,
+    /// The work, the work done or the actual cost.
+    figure: DayFigure,
     text: String,
     /// It has yet to be given the keyboard.
     new: bool,
@@ -234,7 +241,7 @@ pub(crate) struct DayEdit {
 #[cfg(test)]
 impl DayEdit {
     pub(crate) fn is_done(&self) -> bool {
-        self.done
+        self.figure == DayFigure::ActualWork
     }
 }
 
@@ -289,7 +296,8 @@ impl App {
         // Amounts of money take more room than hours.
         let money = figures.iter().any(|f| !matches!(f, DayFigure::Work | DayFigure::ActualWork));
         let heading = if several { "Total" } else { figures.first().map_or("", |f| f.name()) };
-        let scale = timescale::Scale::for_project(p.start, self.usage_day_w * if money { 1.8 } else { 1.0 }, p.options.periods);
+        let mut scale = timescale::Scale::for_project(p.start, self.usage_day_w, p.options.periods);
+        scale.day_w *= if money { 1.8 } else { 1.0 };
         let finish = self.session.schedule.as_ref().map_or(p.start, |s| s.finish);
         let chart_w = timescale::chart_width(scale, finish, ui.clip_rect().width());
         egui::Grid::new(("usage", tasks, several)).striped(true).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {
@@ -334,17 +342,33 @@ impl App {
                     colour,
                 );
                 let rect = cells(ui, p, scale, chart_w, row, figure, &t);
-                if let Some(of) = row.of.filter(|_| matches!(figure, DayFigure::Work | DayFigure::ActualWork)) {
-                    typed = typed.take().or(day_cell(ui, p, scale, rect, (of, figure == DayFigure::ActualWork), row, &mut edit));
+                let can_type = |of: &(TaskId, ResourceId)| match figure {
+                    DayFigure::Work | DayFigure::ActualWork => row.works,
+                    DayFigure::ActualCost => p.options.actual_costs.by_hand || p.task(of.0).is_ok_and(|t| t.is_complete()),
+                    DayFigure::Cost | DayFigure::CumulativeCost => false,
+                };
+                if let Some(of) = row.of.filter(can_type) {
+                    typed = typed.take().or(day_cell(ui, p, scale, rect, (of, figure), row, &mut edit));
                 }
                 ui.end_row();
             }
         });
         self.day_edit = edit;
-        if let Some(DayEdit { of: (task, resource), day, done, text, .. }) = typed {
+        if let Some(DayEdit { of: (task, resource), day, figure, text, .. }) = typed {
             // Emptied is none.
             let work = if text.trim().is_empty() { "0" } else { text.trim() };
-            let command = if done { "assignment.setDayActualWork" } else { "assignment.setDayWork" };
+            if figure == DayFigure::ActualCost {
+                let currency = &self.session.project.currency;
+                match projectcraft_engine::model::parse_money(work, &currency.symbol, currency.digits) {
+                    Ok(cost) => {
+                        let params = serde_json::json!({"task": task.0, "resource": resource.0, "date": day.to_string(), "cost": cost});
+                        self.run("assignment.setDayActualCost", params);
+                    }
+                    Err(e) => self.status = e.to_string(),
+                }
+                return;
+            }
+            let command = if figure == DayFigure::ActualWork { "assignment.setDayActualWork" } else { "assignment.setDayWork" };
             self.run(command, serde_json::json!({"task": task.0, "resource": resource.0, "date": day.to_string(), "work": work}));
         }
     }
@@ -363,14 +387,14 @@ fn name_cell(ui: &mut egui::Ui, rect: egui::Rect, r: egui::Response, row: &Row<'
     }
 }
 
-/// Typing an assignment's work on a day, or (`of`'s second) the work done: a click opens its cell, Enter or leaving it takes what
+/// Typing an assignment's work on a day, or (`of`'s second) the work done or its actual cost: a click opens its cell, Enter or leaving it takes what
 /// is typed and Escape doesn't. Only where the timescale shows days. What was typed, once done.
 fn day_cell(
     ui: &mut egui::Ui,
     p: &Project,
     scale: timescale::Scale,
     rect: egui::Rect,
-    (of, actual): ((TaskId, ResourceId), bool),
+    (of, figure): ((TaskId, ResourceId), DayFigure),
     row: &Row<'_>,
     edit: &mut Option<DayEdit>,
 ) -> Option<DayEdit> {
@@ -381,29 +405,39 @@ fn day_cell(
     let days = timescale::spans(scale, timescale::Unit::Day, clip.left() - rect.left(), clip.right() - rect.left());
     let cell = |x0: f32, x1: f32| egui::Rect::from_min_max(egui::pos2(rect.left() + x0, rect.top()), egui::pos2(rect.left() + x1, rect.bottom()));
     let mut done = None;
-    let r = ui.interact(clip, ui.scope_id().with(("day_work", of.0.0, of.1.0, actual)), Sense::click());
-    let name = if actual { tl!("Actual work by day: {name}") } else { tl!("Work by day: {name}") };
+    let r = ui.interact(clip, ui.scope_id().with(("day_work", of.0.0, of.1.0, figure.name())), Sense::click());
+    let name = match figure {
+        DayFigure::ActualCost => tl!("Actual cost by day: {name}"),
+        DayFigure::ActualWork => tl!("Actual work by day: {name}"),
+        _ => tl!("Work by day: {name}"),
+    };
     let name = crate::i18n::fmt(name, &[("name", &row.name)]);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-    let r = r.on_hover_text(match actual {
-        true => tl!("Click a day to type the work done; what is left of the day comes after the rest"),
-        false => tl!("Click a day to type its work; none splits this work there"),
+    let r = r.on_hover_text(match figure {
+        DayFigure::ActualCost => tl!("Click a day to type what it cost; the other days keep theirs"),
+        DayFigure::ActualWork => tl!("Click a day to type the work done; what is left of the day comes after the rest"),
+        _ => tl!("Click a day to type its work; none splits this work there"),
     });
     if r.clicked()
         && let Some(at) = r.interact_pointer_pos()
         && let Some((day, ..)) = days.iter().find(|(_, x0, x1)| cell(*x0, *x1).x_range().contains(at.x))
     {
         let work: i64 = row.days.iter().filter_map(|d| d.get(day)).fold(0, |a, w| a.saturating_add(*w));
-        let text = if work > 0 { assign::work_text(work, p) } else { String::new() };
+        let text = match figure {
+            _ if work <= 0 => String::new(),
+            DayFigure::ActualCost => p.currency.format(work),
+            _ => assign::work_text(work, p),
+        };
         // One being typed elsewhere is taken as it is.
-        done = done.or(edit.replace(DayEdit { of, day: *day, done: actual, text, new: true }));
+        done = done.or(edit.replace(DayEdit { of, day: *day, figure, text, new: true }));
     }
-    if let Some(e) = edit.as_mut().filter(|e| e.of == of && e.done == actual)
+    if let Some(e) = edit.as_mut().filter(|e| e.of == of && e.figure == figure)
         && let Some((_, x0, x1)) = days.iter().find(|(d, ..)| *d == e.day)
     {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell(*x0, x1.max(x0 + 40.0))));
         let r = child.add_sized(child.max_rect().size(), egui::TextEdit::singleline(&mut e.text).margin(egui::Margin::symmetric(2, 0)));
-        let name = crate::i18n::fmt(tl!("Work on {date}"), &[("date", &e.day.to_string())]);
+        let name = if figure == DayFigure::ActualCost { tl!("Actual cost on {date}") } else { tl!("Work on {date}") };
+        let name = crate::i18n::fmt(name, &[("date", &e.day.to_string())]);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &name));
         if std::mem::take(&mut e.new) {
             r.request_focus();
@@ -467,8 +501,10 @@ fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, 
         };
         let colour = if over { t.overallocated } else { t.text };
         let galley = painter.layout_no_wrap(text, font.clone(), colour);
-        // A number too wide for its unit is left out rather than overlapping the next.
-        if galley.size().x <= cell.width() - 4.0 {
+        // A number too wide for its unit is dots rather than overlapping the next: there is one there.
+        let fits = |g: &egui::Galley| g.size().x <= cell.width() - 4.0;
+        let galley = if fits(&galley) { galley } else { painter.layout_no_wrap("…".to_owned(), font.clone(), colour) };
+        if fits(&galley) {
             painter.galley(egui::pos2(cell.right() - 3.0 - galley.size().x, cell.center().y - galley.size().y / 2.0), galley, colour);
         }
     }

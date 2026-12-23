@@ -321,6 +321,32 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             "written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
         ));
     }
+    // lean: where the file keeps actual costs by day isn't known; their total is written.
+    let by_day = rows_of(&p, &|a| !a.actual_cost_days.is_empty());
+    if !by_day.is_empty() {
+        let why = "only their total is written, which is spread evenly; Microsoft Project XML keeps the days";
+        lines.push(line(Outcome::Dropped, "Actual costs by day", &rows_named(&p.tasks, &by_day), why));
+        // A total the same as is worked out isn't typed, once it is all there is.
+        let all = p.to_mut();
+        let by_hand = all.options.actual_costs.by_hand;
+        let mut totals = Vec::new();
+        for a in all.assignments.iter_mut().filter(|a| !a.actual_cost_days.is_empty()) {
+            a.actual_cost_days.clear();
+            if !by_hand {
+                totals.push((a.task, a.resource, a.actual_cost.take()));
+            }
+        }
+        let plain = if totals.is_empty() { None } else { crate::model::schedule(all).ok() };
+        for (task, resource, typed) in totals {
+            let ours = plain.as_ref().and_then(|s| s.assignment_amounts.get(&(task, resource))).map(|x| x.actual_cost);
+            if ours != typed
+                && let Some(a) = all.assignments.iter_mut().find(|a| a.task == task && a.resource == resource)
+            {
+                a.actual_cost = typed;
+            }
+        }
+        all.normalize_actual_costs();
+    }
     // One of a contour whose work has begun, too.
     let kept: std::collections::BTreeSet<_> = p.assignments.iter().filter(|a| spread_kept(&p, a)).map(|a| (a.task, a.resource)).collect();
     let bent = |a: &crate::model::Assignment| (!a.is_even() || a.offset() > 0) && !kept.contains(&(a.task, a.resource));

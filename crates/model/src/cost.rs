@@ -465,6 +465,7 @@ mod tests {
                 notes: String::new(),
                 actual_cost: None,
                 actual_work: None,
+                actual_cost_days: Default::default(),
             },
             180,
             &p.options,

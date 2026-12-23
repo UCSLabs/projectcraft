@@ -433,6 +433,16 @@ fn spend(p: &mut Project, rng: &mut Lcg) {
             let _ = p.set_assignment_actual_cost(id, r, Some(rng.below(10_000_000) as i64));
         }
     }
+    // Some of them by day.
+    let all: Vec<_> = p.assignments.iter().map(|a| (a.task, a.resource)).collect();
+    for (id, r) in all {
+        if rng.chance(15)
+            && let Ok(s) = model::schedule(p)
+        {
+            let day = s.tasks.get(&id).map_or(p.start, |t| t.start).add_days(rng.below(9) as i64).unwrap();
+            let _ = p.set_day_actual_cost(&s, id, r, day, rng.below(1_000_000) as i64);
+        }
+    }
 }
 
 /// Tracking through the model's own edits, from its own generator so the rest of a seed's plan

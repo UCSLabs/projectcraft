@@ -144,6 +144,9 @@ struct FileAssignment {
     /// The same, with their work.
     worked: Vec<(Moment, Moment, i64)>,
     period: Period,
+    /// Actual cost by day, as far as [`MAX_PERIODS`]: the day, none for a period of several, and
+    /// the amount.
+    cost_days: Vec<(Option<crate::model::Date>, String)>,
     /// `ActualWork` and `ActualCost`, compared with ProjectCraft's ([`super::tracking`]).
     actual_work: Option<String>,
     actual_cost: Option<String>,
@@ -158,6 +161,8 @@ struct Period {
     finish: Option<Moment>,
     /// Working minutes.
     work: i64,
+    /// As the file has it.
+    value: String,
 }
 
 /// Reads the `Resources` and `Assignments` collections as the file is walked.
@@ -186,6 +191,9 @@ pub(super) struct Reader {
 
 /// The most timephased periods kept for one assignment: over ten years of days.
 const MAX_PERIODS: usize = 4_000;
+/// The kind of a period of actual cost, and the most characters of its amount kept.
+const ACTUAL_COST: i64 = 6;
+const MAX_AMOUNT: usize = 64;
 
 /// Whether `path` is inside `Resources` or `Assignments`.
 fn ours(path: &[String]) -> bool {
@@ -225,7 +233,6 @@ impl Reader {
         } else if child(path, ASSIGNMENT) == Some("TimephasedData")
             && let Some(a) = self.assignment.as_mut()
         {
-            a.timephased = true;
             a.period = Period::default();
         } else if let Some(a) = self.assignment.as_mut() {
             if is(path, ASSIGNMENT_BASELINE) {
@@ -292,14 +299,25 @@ impl Reader {
                     "Type" => a.period.kind = int(text),
                     "Start" => a.period.start = super::tracking::moment(text),
                     "Finish" => a.period.finish = super::tracking::moment(text),
-                    "Value" => a.period.work = super::duration_minutes(text).unwrap_or(0),
+                    "Value" => {
+                        a.period.work = super::duration_minutes(text).unwrap_or(0);
+                        a.period.value = text.trim().chars().take(MAX_AMOUNT).collect();
+                    }
                     _ => {}
                 }
             }
         } else if child(path, ASSIGNMENT) == Some("TimephasedData") {
+            if let Some(a) = self.assignment.as_mut() {
+                if a.period.kind != Some(ACTUAL_COST) {
+                    a.timephased = true;
+                } else if a.cost_days.len() < MAX_PERIODS && !a.period.value.trim_matches(['0', '.']).is_empty() {
+                    let day = a.period.start.zip(a.period.finish).filter(|(s, f)| s.date == f.date).map(|(s, _)| s.date);
+                    a.cost_days.push((day, std::mem::take(&mut a.period.value)));
+                }
+            }
             if let Some(a) = self.assignment.as_mut()
                 // Remaining and actual work; the rest are overtime, costs and baselines.
-                && let Period { kind: Some(1 | 2), start: Some(s), finish: Some(f), work } = a.period
+                && let Period { kind: Some(1 | 2), start: Some(s), finish: Some(f), work, .. } = a.period
                 && work > 0
                 && s < f
                 && a.periods.len() < MAX_PERIODS
@@ -1157,7 +1175,14 @@ fn assign(
             }
         }
         if a.actual_work.is_some() || a.actual_cost.is_some() {
-            actuals.push(AssignmentActuals { task: task.id, resource: rid, kind: res.kind, work: a.actual_work, cost: a.actual_cost });
+            actuals.push(AssignmentActuals {
+                task: task.id,
+                resource: rid,
+                kind: res.kind,
+                work: a.actual_work,
+                cost: a.actual_cost,
+                cost_days: a.cost_days,
+            });
         }
         made.push(Assignment {
             task: task.id,
@@ -1175,6 +1200,7 @@ fn assign(
             notes: crate::model::clean_notes(&a.notes).chars().take(crate::model::MAX_NOTES).collect(),
             actual_cost: None,
             actual_work: None,
+            actual_cost_days: Default::default(),
         });
         notes.push(n);
         labels.push((res_index, row));

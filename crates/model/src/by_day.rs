@@ -8,7 +8,8 @@
 //!   accrues at the start or the end is all on that day. An actual cost lies on the days work is
 //!   done, the remaining cost on the others.
 //! - A **typed** actual cost is spread evenly over the days work is done, or with
-//!   [`crate::ActualCosts::spread_cost`] over the planned days up to the status date.
+//!   [`crate::ActualCosts::spread_cost`] over the planned days up to the status date; one typed by day
+//!   lies on those days.
 //!
 //! Each adds up exactly to the schedule's own amount ([`Schedule::assignment_amounts`]). Worked
 //! out, never stored.
@@ -122,6 +123,8 @@ struct Costs<'a> {
     per_use: i64,
     /// Whether its actual cost is typed, and up to when it is spread if not just where work is done.
     typed: bool,
+    /// The days it was typed on, if it was by day.
+    by_day: Option<&'a BTreeMap<Date, i64>>,
     until: Option<Date>,
     /// What a day's share of the work costs.
     rate: &'a dyn Fn(Date) -> i128,
@@ -135,7 +138,9 @@ impl Costs<'_> {
         let start = plan.keys().next().copied().unwrap_or(first);
         let end = plan.keys().next_back().copied().unwrap_or(last);
         let priced = |days: &Shares| -> Shares { days.iter().map(|(d, w)| (*d, w.saturating_mul((self.rate)(*d)))).collect() };
-        if self.typed {
+        if let Some(days) = self.by_day.filter(|days| self.typed && !days.is_empty()) {
+            out.actual_cost.clone_from(days);
+        } else if self.typed {
             let to_date = self.until.map(|u| plan.range(..=u).map(|(d, w)| (*d, i128::from(*w))).collect::<Shares>());
             put(&mut out.actual_cost, actual_cost, to_date.as_ref().filter(|x| !x.is_empty()).unwrap_or(before), start);
         } else {
@@ -224,6 +229,7 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
                 accrue: r.accrue_at,
                 per_use: if matches!(a.units, Units::Cost(_)) { 0 } else { r.rates_on(a.rate_table, Some(first)).cost_per_use },
                 typed: how.typed(a.actual_cost, t.is_complete()).is_some(),
+                by_day: Some(&a.actual_cost_days),
                 until: until(how.spread_cost),
                 rate: &rate,
             };
@@ -244,7 +250,8 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
         let plain = s.own_remaining_costs.get(&t.id).copied().unwrap_or(0);
         if actual != 0 || plain != 0 {
             let amounts = Amounts { actual_cost: actual, remaining_cost: plain, ..Amounts::default() };
-            let costs = Costs { amounts, accrue: t.details.fixed_cost_accrual, per_use: 0, typed, until: until(how.spread_cost), rate: &|_| 1 };
+            let costs =
+                Costs { amounts, accrue: t.details.fixed_cost_accrual, per_use: 0, typed, by_day: None, until: until(how.spread_cost), rate: &|_| 1 };
             out.fixed.insert(t.id, costs.spread(&days, &before, &rest, d.start, d.finish));
         }
     }

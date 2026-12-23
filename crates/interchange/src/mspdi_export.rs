@@ -1108,6 +1108,18 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                 None => stretches(w, s, a.task, n.saturating_add(1), a.work),
             }
         }
+        // Actual cost typed by day: type 6 (Assignment Actual Cost) of the published schema.
+        for (day, spent) in &a.actual_cost_days {
+            let at = |minute| date_time(Moment { date: *day, minute });
+            w.open("TimephasedData");
+            w.field("Type", 6);
+            w.field("UID", n.saturating_add(1));
+            w.field("Start", at(8 * 60));
+            w.field("Finish", at(17 * 60));
+            w.field("Unit", 2);
+            w.field("Value", cost(*spent, digits));
+            w.close("TimephasedData");
+        }
         for b in &a.baselines {
             w.open("Baseline");
             w.field("Number", b.slot);

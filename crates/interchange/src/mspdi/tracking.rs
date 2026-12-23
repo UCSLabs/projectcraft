@@ -11,7 +11,7 @@
 //! quantity in hundredths is 36 seconds each. Interim plans, timephased baselines and actuals,
 //! Actual overtime is dropped, with a report line.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::model::{
     AssignmentBaseline, BASELINE_SLOTS, Baseline, Date, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_WORK, Moment, Outline, Project, ResourceId,
@@ -385,6 +385,8 @@ pub(super) struct AssignmentActuals {
     pub(super) kind: ResourceType,
     pub(super) work: Option<String>,
     pub(super) cost: Option<String>,
+    /// The actual cost by day; no day for a period of several.
+    pub(super) cost_days: Vec<(Option<Date>, String)>,
 }
 
 /// Whether the file's actual work `text` (a work resource's minutes, a material's hundredths)
@@ -440,12 +442,35 @@ pub(super) fn typed_costs(p: &mut Project, s: &Schedule, file: &[TaskTracking], 
         *e = (e.0.saturating_add(file), e.1.saturating_add(ours));
     };
     let costs: HashMap<(TaskId, ResourceId), i64> = assignments.iter().filter_map(|a| Some(((a.task, a.resource), read(&a.cost)?))).collect();
+    let by_day: HashMap<(TaskId, ResourceId), BTreeMap<Date, i64>> = assignments
+        .iter()
+        .filter(|a| !a.cost_days.is_empty())
+        .filter_map(|a| {
+            let mut days = BTreeMap::new();
+            for (day, text) in &a.cost_days {
+                let e = days.entry((*day)?).or_insert(0i64);
+                *e = e.saturating_add(read(&Some(text.clone()))?);
+            }
+            Some(((a.task, a.resource), days))
+        })
+        .collect();
+    // On other days than ours, though the total is the same.
+    let spread = if by_day.is_empty() { None } else { crate::model::day_amounts(p, s).ok() };
+    let days_differ = |key: &(TaskId, ResourceId)| {
+        let ours = spread.as_ref().and_then(|d| d.assignments.get(key)).map(|d| &d.actual_cost);
+        by_day.get(key).is_some_and(|days| ours.is_some_and(|ours| ours != days))
+    };
     for (key, x) in &s.assignment_amounts {
         let theirs = costs.get(key).copied();
         add(key.0, theirs.unwrap_or(x.actual_cost), x.actual_cost);
-        let typed = theirs.filter(|c| done.contains(&key.0) && far(*c, x.actual_cost));
+        let typed = theirs.filter(|c| done.contains(&key.0) && (far(*c, x.actual_cost) || days_differ(key)));
         if let (Some(c), Some(a)) = (typed, at.get(key).and_then(|i| p.assignments.get_mut(*i))) {
-            a.spend(Some(c), complete.contains(&key.0));
+            let complete = complete.contains(&key.0);
+            // By day, when the days read add up to it.
+            match by_day.get(key).filter(|days| days.values().fold(0i64, |sum, c| sum.saturating_add(*c)) == c) {
+                Some(days) => a.spend_by_day(days.clone(), complete),
+                None => a.spend(Some(c), complete),
+            }
             any = true;
         }
     }
@@ -487,6 +512,12 @@ pub(super) fn compare(p: &Project, s: &Schedule, file: &[TaskTracking], assignme
         }
     }
     let mut out = lines(p, &notes);
+    let kept: BTreeSet<_> = p.assignments.iter().filter(|a| !a.actual_cost_days.is_empty()).map(|a| (a.task, a.resource)).collect();
+    let lost = assignments.iter().filter(|a| !a.cost_days.is_empty() && !kept.contains(&(a.task, a.resource))).count();
+    if lost > 0 {
+        let why = "only actual costs that are typed, each on a day of its own, are kept by day; the others are spread as ProjectCraft works them out";
+        out.push(line(Outcome::Dropped, "Actual costs by day", &plural(lost, "assignment"), why));
+    }
     let (mut work, mut cost) = (0usize, 0usize);
     for a in assignments {
         let Some(ours) = s.assignment_amounts.get(&(a.task, a.resource)) else { continue };

@@ -2749,6 +2749,27 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "assignment.setDayActualCost",
+        label: "Actual Cost on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "task": {"type": "integer", "description": "the task's Unique ID: complete, or in a plan whose actual costs are typed (`project.setOptions`)"},
+                    "resource": {"type": "integer", "description": "the resource's Unique ID"},
+                    "date": {"type": "string", "format": "date", "description": "any day, YYYY-MM-DD"},
+                    "cost": money("what the resource's part in the task cost that day; the other days keep theirs, and the assignment's actual cost is all of them"),
+                }),
+                &["task", "resource", "date", "cost"],
+            )
+        },
+        run: |p, v| {
+            let s = model::schedule(p)?;
+            let (task, resource) = day_of(v)?;
+            Ok(p.set_day_actual_cost(&s, task, resource, date_param(v, "date")?, int_param(v, "cost")?)?)
+        },
+    },
+    CommandSpec {
         id: "assignment.setDayWork",
         label: "Work on a Day",
         effect: Effect::Edit,
@@ -4079,6 +4100,7 @@ mod tests {
             "assignment.setRateTable" => vec![json!({"task": 1, "resource": 1, "table": "B"}), json!({"tasks": [2, 5], "resource": 2, "table": "E"})],
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
             "assignment.setWork" => vec![json!({"task": 1, "resource": 1, "work": 20}), json!({"tasks": [2, 5], "resource": 2, "work": "3d"})],
+            "assignment.setDayActualCost" => vec![json!({"task": 8, "resource": 1, "date": "2026-11-20", "cost": 2500})],
             "assignment.setDayActualWork" => vec![json!({"task": 5, "resource": 2, "date": "2026-11-09", "work": 3})],
             "assignment.setDayWork" => vec![
                 json!({"task": 5, "resource": 2, "date": "2026-11-12", "work": 0}),
@@ -4152,6 +4174,7 @@ mod tests {
             ("task.split", json!({"id": 4, "stop": "2026-11-12", "resume": "2026-11-13"})),
             ("baseline.set", json!({"slot": 0})),
             ("project.setStatusDate", json!({"date": "2026-11-06"})),
+            ("assignment.add", json!({"task": 8, "resource": 1})),
             ("task.setProgress", json!({"id": 8, "percent": 100})),
         ] {
             assert!(s.run(id, &params).is_ok(), "{id} {params}");

@@ -2916,6 +2916,28 @@ mod tests {
         assert_eq!(h.state().session.project.tasks[0].percent_complete(), 38);
     }
 
+    /// Actual cost is typed by day only where it can be: here, once the plan's are typed.
+    #[test]
+    fn actual_cost_is_typed_by_day_in_task_usage() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().set_view(View::TaskUsage);
+        h.state_mut().usage_figures = vec![projectcraft_engine::model::DayFigure::ActualCost];
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label_contains("Actual cost by day").count(), 0);
+        assert!(h.state_mut().run("project.setOptions", json!({"calculateActualCosts": false})), "{}", h.state().status);
+        h.run_steps(3);
+        for (typed, held) in [("12.x", false), ("£12.50", true)] {
+            h.query_all_by_label("Actual cost by day: Priya Shah").next().unwrap().click();
+            h.run_steps(3);
+            h.get_by_label_contains("Actual cost on 2026-").type_text(typed);
+            h.run_steps(1);
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+            let a = &h.state().session.project.assignments[0];
+            assert_eq!(a.actual_cost == Some(1_250) && a.actual_cost_days.len() == 1, held, "{}", h.state().status);
+        }
+    }
+
     #[test]
     fn recurring_tasks_and_interim_plans_are_made_from_their_dialogs() {
         let mut h = sheet(projectcraft_engine::sample());

@@ -598,6 +598,7 @@ fn hostile_staffed() -> Project {
                 notes: String::new(),
                 actual_cost: None,
                 actual_work: None,
+                actual_cost_days: Default::default(),
             });
         }
     }
@@ -639,6 +640,7 @@ fn staffed_to_the_cap() -> Project {
                 notes: String::new(),
                 actual_cost: None,
                 actual_work: None,
+                actual_cost_days: Default::default(),
             });
         }
     }
@@ -769,6 +771,7 @@ fn crowded() -> Project {
                 notes: String::new(),
                 actual_cost: None,
                 actual_work: None,
+                actual_cost_days: Default::default(),
             });
         }
     }

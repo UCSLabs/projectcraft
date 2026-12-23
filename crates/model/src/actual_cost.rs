@@ -8,15 +8,18 @@
 //! A cost resource's part is an amount, whatever the work: its cost stays that amount, of which the
 //! typed is spent; more than it, or any typed once the task is complete, is the new amount.
 //!
+//! One can be typed day by day too, as in Project's usage views: the total is then what the days add
+//! up to. Typing the total again spreads it as ProjectCraft does.
+//!
 //! A task's is held as its assignments' ([`crate::Assignment::actual_cost`]) and what is no
 //! resource's ([`crate::Details::actual_fixed_cost`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::resource::check_money;
-use crate::{ModelError, Project, ResourceId, TaskId, Units, div_half_even, schedule};
+use crate::{Date, ModelError, Project, ResourceId, TaskId, Units, div_half_even, schedule};
 
 /// Who enters actual costs, and the days what is typed falls on ([`crate::day_amounts`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -44,10 +47,32 @@ impl ActualCosts {
     }
 }
 
+/// The most days with an actual cost typed on one assignment: over ten years of them.
+const MAX_COST_DAYS: usize = 4_000;
+
+/// Refuses days no command could have made.
+pub(crate) fn check_days(days: &BTreeMap<Date, i64>) -> Result<(), ModelError> {
+    if days.len() > MAX_COST_DAYS {
+        return Err(ModelError::Invalid(format!("more than {MAX_COST_DAYS} days of actual cost on one assignment")));
+    }
+    days.values().try_for_each(|c| check_money(*c).map(|_| ()))
+}
+
+fn sum(days: &BTreeMap<Date, i64>) -> i64 {
+    days.values().fold(0, |a, c| a.saturating_add(*c))
+}
+
 impl crate::Assignment {
+    /// Takes these days' costs, and so their total, as its actual cost.
+    pub fn spend_by_day(&mut self, days: BTreeMap<Date, i64>, complete: bool) {
+        self.spend(Some(sum(&days)), complete);
+        self.actual_cost_days = days;
+    }
+
     /// Takes `cost` as its actual cost, on a task `complete` or not.
     pub fn spend(&mut self, cost: Option<i64>, complete: bool) {
         self.actual_cost = cost;
+        self.actual_cost_days.clear();
         if let (Units::Cost(amount), Some(c)) = (self.units, cost)
             && (complete || c > amount)
         {
@@ -153,10 +178,45 @@ impl Project {
         Ok(())
     }
 
+    /// Types what a resource's part in a task cost on `day`; the other days stay as they are.
+    pub fn set_day_actual_cost(&mut self, s: &crate::Schedule, task: TaskId, resource: ResourceId, day: Date, minor: i64) -> Result<(), ModelError> {
+        self.can_type_actual_cost(task)?;
+        let held = |a: &crate::Assignment| a.task == task && a.resource == resource;
+        if !self.assignments.iter().any(held) {
+            return Err(ModelError::Invalid(format!("resource {resource} is not assigned to task {task}")));
+        }
+        let by_day = |p: &Project, s: &crate::Schedule| {
+            Ok::<_, ModelError>(crate::day_amounts(p, s)?.assignments.remove(&(task, resource)).map(|d| d.actual_cost))
+        };
+        let Some(mut days) = by_day(self, s)? else { return Err(ModelError::Invalid("the task is inactive: it costs nothing".into())) };
+        if days.get(&day).copied().unwrap_or(0) == minor {
+            return Ok(());
+        }
+        days.insert(day, minor);
+        days.retain(|_, c| *c != 0);
+        check_days(&days)?;
+        check_money(minor)?;
+        check_money(sum(&days))?;
+        let complete = self.task(task)?.is_complete();
+        self.assignments.iter_mut().filter(|a| held(a)).for_each(|a| a.spend_by_day(days.clone(), complete));
+        if !self.options.actual_costs.by_hand {
+            // Typed as it is worked out anyway isn't typed.
+            let mut plain = self.clone();
+            plain.assignments.iter_mut().filter(|a| held(a)).for_each(|a| a.spend(None, complete));
+            if by_day(&plain, &schedule(&plain)?)?.as_ref() == Some(&days) {
+                *self = plain;
+            }
+        }
+        self.normalize_actual_costs();
+        Ok(())
+    }
+
     /// Drops typed actual costs that no longer count: of a task complete no more, unless they are
     /// always typed, when nothing typed is 0.
     pub fn normalize_actual_costs(&mut self) {
-        if self.tasks.iter().all(|t| t.details.actual_fixed_cost.is_none()) && self.assignments.iter().all(|a| a.actual_cost.is_none()) {
+        if self.tasks.iter().all(|t| t.details.actual_fixed_cost.is_none())
+            && self.assignments.iter().all(|a| a.actual_cost.is_none() && a.actual_cost_days.is_empty())
+        {
             return;
         }
         let by_hand = self.options.actual_costs.by_hand;
@@ -167,7 +227,11 @@ impl Project {
         }
         for a in &mut self.assignments {
             // A cost resource's on a complete task is its amount.
-            a.actual_cost = kept(a.task, a.actual_cost).filter(|_| by_hand || !matches!(a.units, Units::Cost(_)));
+            let by_day = !a.actual_cost_days.is_empty() && a.actual_cost == Some(sum(&a.actual_cost_days));
+            a.actual_cost = kept(a.task, a.actual_cost).filter(|c| by_hand || !matches!(a.units, Units::Cost(all) if !by_day || all != *c));
+            if a.actual_cost.is_none() || !by_day {
+                a.actual_cost_days.clear();
+            }
         }
     }
 }
@@ -176,6 +240,41 @@ impl Project {
 mod tests {
     use super::*;
     use crate::{Progress, ResourceField, ResourceType};
+
+    /// Half done: 80.00 on Monday. 5.00 more on Tuesday and 60.00 on Monday make 65.00.
+    #[test]
+    fn an_actual_cost_is_typed_by_day() {
+        let (mut p, id, ann) = plan();
+        let day = |n: u32| format!("2026-01-{n:02}").parse::<Date>().unwrap();
+        let put = |p: &mut Project, n, minor| p.set_day_actual_cost(&schedule(p).unwrap(), id, ann, day(n), minor);
+        let days = |p: &Project| crate::day_amounts(p, &schedule(p).unwrap()).unwrap().assignments[&(id, ann)].clone();
+        assert!(put(&mut p, 5, 1).is_err(), "worked out, and not complete");
+        p.set_actual_costs_by_hand(true).unwrap();
+        put(&mut p, 6, 500).unwrap();
+        put(&mut p, 5, 6_000).unwrap();
+        assert_eq!(p.assignments[0].actual_cost, Some(6_500));
+        assert_eq!(days(&p).actual_cost.into_iter().collect::<Vec<_>>(), [(day(5), 6_000), (day(6), 500)]);
+        // What is left to do costs what it did, on its own day.
+        assert_eq!(days(&p).cost.into_iter().collect::<Vec<_>>(), [(day(5), 6_000), (day(6), 8_500)]);
+        assert!(put(&mut p, 5, -1).is_err() && put(&mut p, 5, crate::MAX_MONEY).is_err());
+        // A total typed is spread again, and days that don't add up to it don't count.
+        let before = p.clone();
+        p.set_assignment_actual_cost(id, ann, Some(6_500)).unwrap();
+        assert!(p.assignments[0].actual_cost_days.is_empty());
+        p = before;
+        p.assignments[0].actual_cost = Some(1);
+        p.normalize_actual_costs();
+        assert!(p.assignments[0].actual_cost_days.is_empty());
+        // Of a complete task, where they are worked out: the same total on other days is typed.
+        p.set_actual_costs_by_hand(false).unwrap();
+        p.set_progress(id, &Progress { percent: Some(100), ..Progress::default() }).unwrap();
+        put(&mut p, 6, 0).unwrap();
+        put(&mut p, 9, 8_000).unwrap();
+        assert_eq!(days(&p).actual_cost.into_iter().collect::<Vec<_>>(), [(day(5), 8_000), (day(9), 8_000)]);
+        p.set_progress(id, &Progress { percent: Some(50), ..Progress::default() }).unwrap();
+        p.normalize_actual_costs();
+        assert!(p.assignments[0].actual_cost_days.is_empty());
+    }
 
     /// Two days of Ann at 10.00 an hour (160.00) and 40.00 of fixed cost, half done.
     fn plan() -> (Project, TaskId, ResourceId) {
