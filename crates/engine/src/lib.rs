@@ -1123,6 +1123,10 @@ const COMMANDS: &[CommandSpec] = &[
                     "currency": {"type": "string", "description": "the project's one currency, as its ISO 4217 code (GBP, the default; EUR, USD, JPY, BHD…). No exchange rates: amounts keep their value, rounded half to even when the new currency has fewer decimal places. A known code brings its symbol and decimal places"},
                     "currencySymbol": {"type": "string", "description": "the symbol amounts show with (£, €, $, CHF); at most 8 characters, no digits, signs, commas or full stops. Absent: the currency's own"},
                     "currencyDigits": {"type": "integer", "minimum": 0, "maximum": model::MAX_CURRENCY_DIGITS, "description": "decimal places of the currency's minor unit (2 for pence, 0 for yen, 3 for fils). Absent: the currency's own"},
+                    "currencySymbolPosition": {"type": "string", "enum": model::SymbolPosition::NAMES, "description": "where the symbol goes: £5, 5£, £ 5 or 5 £; default Before"},
+                    "defaultStandardRate": {"type": "integer", "minimum": 0, "description": "what a new work resource costs an hour, in minor units of the currency the plan has before any change made here; default 0"},
+                    "defaultOvertimeRate": {"type": "integer", "minimum": 0, "description": "what a new work resource's hour of overtime costs, in the same units; default 0"},
+                    "defaultFixedCostAccrual": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when a new task's fixed cost is spent; default Prorated"},
                     "defaultTaskType": {"type": "string", "enum": model::TaskType::NAMES, "description": "the type new tasks get; default Fixed Units"},
                     "newTasksEffortDriven": {"type": "boolean", "description": "whether new tasks are effort-driven; default false (new Fixed Work tasks always are)"},
                     "newTasksManual": {"type": "boolean", "description": "whether new tasks are manually scheduled; default false"},
@@ -1181,6 +1185,15 @@ const COMMANDS: &[CommandSpec] = &[
             o.soft_constraints = !on("honourConstraints", !o.soft_constraints);
             o.autolink = on("autolink", o.autolink);
             o.new_on_today = on("newTasksStartToday", o.new_on_today);
+            if v.get("defaultStandardRate").is_some() {
+                o.standard_rate = int_param(v, "defaultStandardRate")?;
+            }
+            if v.get("defaultOvertimeRate").is_some() {
+                o.overtime_rate = int_param(v, "defaultOvertimeRate")?;
+            }
+            if let Some(a) = v.get("defaultFixedCostAccrual").and_then(Value::as_str) {
+                o.fixed_cost_accrual = model::AccrueAt::from_name(a)?;
+            }
             if v.get("weekStartsOn").is_some() {
                 let day = str_param(v, "weekStartsOn")?;
                 let at = WEEKDAYS.iter().position(|d| *d == day).and_then(|i| u8::try_from(i).ok());
@@ -1205,13 +1218,15 @@ const COMMANDS: &[CommandSpec] = &[
                 ),
                 None => None,
             };
-            if v.get("currency").is_some() || symbol.is_some() || digits.is_some() {
+            let position = v.get("currencySymbolPosition").and_then(Value::as_str).map(model::SymbolPosition::from_name).transpose()?;
+            if v.get("currency").is_some() || symbol.is_some() || digits.is_some() || position.is_some() {
                 // A symbol or places alone keep the code; a new code alone brings its own.
                 let code = v.get("currency").and_then(Value::as_str);
                 let same = code.is_none_or(|c| c.trim().eq_ignore_ascii_case(&p.currency.code));
                 let (symbol, digits) =
                     if same { (symbol.or(Some(p.currency.symbol.as_str())), digits.or(Some(p.currency.digits))) } else { (symbol, digits) };
-                let c = model::Currency::new(code.unwrap_or(&p.currency.code), symbol, digits)?;
+                let mut c = model::Currency::new(code.unwrap_or(&p.currency.code), symbol, digits)?;
+                c.position = position.unwrap_or(p.currency.position);
                 p.set_currency(c)?;
             }
             Ok(())
@@ -3716,6 +3731,7 @@ mod tests {
             "project.setOptions" => vec![
                 json!({"hoursPerDay": 7.5, "hoursPerWeek": 37.5, "daysPerMonth": 20, "currency": "USD", "currencySymbol": "US$", "currencyDigits": 2,
                 "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal"}),
+                json!({"currencySymbolPosition": "After with space", "defaultStandardRate": 1250, "defaultOvertimeRate": 1875, "defaultFixedCostAccrual": "End"}),
             ],
             "project.setStart" => vec![json!({"date": "2026-11-09"})],
             "project.setFinish" => vec![json!({"date": "2026-12-18"})],

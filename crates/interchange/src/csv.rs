@@ -660,13 +660,26 @@ fn yes_no(text: &str) -> Option<bool> {
 /// line; `None` (the project's default) when the symbol is the default's, unknown or missing.
 fn currency(rows: &[Row], lines: &mut Vec<ReportLine>) -> Option<model::Currency> {
     let amount = rows.iter().find_map(|r| r.get(Field::FixedCost).or_else(|| r.get(Field::Cost)))?;
-    let symbol: String = amount.chars().take_while(|c| !c.is_ascii_digit() && !matches!(c, '.' | ',' | '-' | '+' | ' ')).collect();
+    let of_amount = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | ' ');
+    let bare = amount.trim_start_matches(['-', '+', ' ']);
+    let (before, after) = (bare.trim_start_matches(|c| !of_amount(c)), amount.trim_end_matches(|c| !of_amount(c)));
+    // The symbol, and what is between it and the digits.
+    let (symbol, spaced, first) = match bare.strip_suffix(before).filter(|s| !s.is_empty()) {
+        Some(s) => (s, before.starts_with(' '), true),
+        None => (amount.strip_prefix(after)?, after.ends_with(' '), false),
+    };
+    let position = match (first, spaced) {
+        (true, false) => model::SymbolPosition::Before,
+        (true, true) => model::SymbolPosition::BeforeWithSpace,
+        (false, false) => model::SymbolPosition::After,
+        (false, true) => model::SymbolPosition::AfterWithSpace,
+    };
     let default = model::Currency::default();
-    if symbol.is_empty() || symbol == default.symbol {
-        return None;
+    if symbol == default.symbol {
+        return (position != default.position).then_some(model::Currency { position, ..default });
     }
     let (code, _, _) = model::KNOWN_CURRENCIES.iter().find(|(_, s, _)| *s == symbol)?;
-    let c = model::Currency::new(code, None, None).ok()?;
+    let c = model::Currency { position, ..model::Currency::new(code, None, None).ok()? };
     lines.push(line(
         Outcome::Converted,
         "Currency",
@@ -1082,7 +1095,9 @@ fn kind_of(units: Option<&str>, currency: &model::Currency) -> (model::ResourceT
     if u.ends_with('%') {
         return (Work, String::new());
     }
-    if !currency.symbol.is_empty() && u.starts_with(currency.symbol.as_str()) && currency.parse(u).is_ok() {
+    let after = matches!(currency.position, model::SymbolPosition::After | model::SymbolPosition::AfterWithSpace);
+    let marked = if after { u.ends_with(currency.symbol.as_str()) } else { u.starts_with(currency.symbol.as_str()) };
+    if !currency.symbol.is_empty() && marked && currency.parse(u).is_ok() {
         return (Cost, String::new());
     }
     if model::parse_assignment_units(Material, u, currency, model::UnitsFormat::Percentage).is_ok() {
@@ -1148,6 +1163,26 @@ mod tests {
             out.push(cells);
         }
         out
+    }
+
+    #[test]
+    fn a_currency_s_symbol_is_found_on_either_side() {
+        use model::SymbolPosition::{After, AfterWithSpace, Before, BeforeWithSpace};
+        for (text, want) in [
+            ("€1,234.50", Some(("EUR", Before))),
+            ("-1,234.50€", Some(("EUR", After))),
+            ("€ 5.00", Some(("EUR", BeforeWithSpace))),
+            ("-5.00 €", Some(("EUR", AfterWithSpace))),
+            ("5.00£", Some(("GBP", After))),
+            ("£5.00", None),
+            ("5.00", None),
+            ("", None),
+            ("nonsense", None),
+        ] {
+            let rows = [Row { row: 1, cells: HashMap::from([(Field::Cost, text.to_owned())]), extra: false }];
+            let got = currency(&rows, &mut Vec::new());
+            assert_eq!(got.as_ref().map(|c| (c.code.as_str(), c.position)), want, "{text}");
+        }
     }
 
     #[test]

@@ -256,6 +256,10 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     }
     w.field("CurrencyDigits", p.currency.digits);
     w.field("CurrencySymbol", &p.currency.symbol);
+    let position = crate::model::SymbolPosition::ALL.iter().position(|x| *x == p.currency.position).unwrap_or(0);
+    if position > 0 {
+        w.field("CurrencySymbolPosition", position);
+    }
     w.field("CurrencyCode", &p.currency.code);
     w.field("CalendarUID", p.calendar_id);
     w.field("MinutesPerDay", p.options.minutes_per_day);
@@ -268,6 +272,14 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.flag("FiscalYearStart", true);
     }
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
+    if p.options.fixed_cost_accrual != AccrueAt::Prorated {
+        w.field("DefaultFixedCostAccrual", accrue_code(p.options.fixed_cost_accrual));
+    }
+    for (name, rate) in [("DefaultStandardRate", p.options.standard_rate), ("DefaultOvertimeRate", p.options.overtime_rate)] {
+        if rate > 0 {
+            w.field(name, decimal(rate, p.currency.digits, true));
+        }
+    }
     w.flag("HonorConstraints", !p.options.soft_constraints);
     if p.options.autolink {
         w.flag("Autolink", true);

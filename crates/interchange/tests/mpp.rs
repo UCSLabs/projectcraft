@@ -472,11 +472,14 @@ fn a_plan_s_and_a_task_s_details_survive_an_mpp() {
         model::Properties {
             subject: "Sheds".into(), author: "Zoë".into(), manager: "Ann".into(), company: "Acme".into(), category: "Garden".into()
         };
+    p.currency.position = model::SymbolPosition::AfterWithSpace;
+    (p.options.standard_rate, p.options.overtime_rate, p.options.fixed_cost_accrual) = (1250, 1875, model::AccrueAt::End);
     let d = &mut p.tasks[0].details;
     (d.contact, d.hide_bar, d.fixed_cost_accrual) = ("Cy".into(), true, model::AccrueAt::End);
     assert_eq!(losses(&p), Vec::<String>::new());
     let back = import(Format::Mpp, &export(Format::Mpp, &p, model::schedule(&p).ok().as_ref()).unwrap().bytes).unwrap().project;
     assert_eq!((&back.properties, &back.tasks[0].details), (&p.properties, &p.tasks[0].details));
+    assert_eq!((&back.currency, back.options), (&p.currency, p.options));
     // Where it keeps this isn't known, so it is said.
     p.resources[0].details.no_leveling = true;
     assert_eq!(losses(&p), ["Dropped Can't be leveled"]);

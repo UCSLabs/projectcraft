@@ -90,7 +90,15 @@ impl Styles {
         // The currency's symbol is text of the owner's: quoted, with nothing that ends the quote.
         let symbol: String = currency.symbol.chars().filter(|c| !matches!(c, '"' | '\\')).collect();
         let places = if currency.digits == 0 { String::new() } else { format!(".{}", "0".repeat(currency.digits.min(10) as usize)) };
-        let mut formats = vec!["yyyy\\-mm\\-dd".to_owned(), format!("\"{symbol}\"#,##0{places};-\"{symbol}\"#,##0{places}")];
+        let quoted = |s: &str| if s.is_empty() { String::new() } else { format!("\"{s}\"") };
+        // The space is quoted with the symbol, so nothing reads it as a scale.
+        let amount = match currency.position {
+            crate::model::SymbolPosition::Before => format!("\"{symbol}\"#,##0{places}"),
+            crate::model::SymbolPosition::After => format!("#,##0{places}{}", quoted(&symbol)),
+            crate::model::SymbolPosition::BeforeWithSpace => format!("{}#,##0{places}", quoted(&format!("{symbol} "))),
+            crate::model::SymbolPosition::AfterWithSpace => format!("#,##0{places}{}", quoted(&format!(" {symbol}"))),
+        };
+        let mut formats = vec!["yyyy\\-mm\\-dd".to_owned(), format!("{amount};-{amount}")];
         formats.extend(UNITS.iter().map(|u| format!("General\"{u}\"")));
         let mut out = String::from("<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
         let _ = write!(out, "<numFmts count=\"{}\">", formats.len());
@@ -310,6 +318,16 @@ mod tests {
                 };
                 format!("{kind} {n}")
             }
+        }
+    }
+
+    #[test]
+    fn a_currency_s_symbol_goes_where_the_plan_has_it() {
+        use crate::model::SymbolPosition;
+        for (position, want) in SymbolPosition::ALL.into_iter().zip(["\"£\"#,##0.00", "#,##0.00\"£\"", "\"£ \"#,##0.00", "#,##0.00\" £\""]) {
+            let xml = Styles::default().xml(&Currency { position, ..Currency::default() });
+            let want = format!("formatCode=\"{}\"", escaped(&format!("{want};-{want}")));
+            assert!(xml.contains(&want), "{want} in {xml}");
         }
     }
 

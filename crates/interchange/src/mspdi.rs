@@ -285,6 +285,7 @@ struct Fields {
     currency: Option<String>,
     currency_symbol: Option<String>,
     currency_digits: Option<i64>,
+    currency_position: model::SymbolPosition,
     /// The type and effort-driven setting new tasks get ([`fields`]).
     defaults: fields::ProjectDefaults,
     /// `WeekStartDay`: 0 Sunday … 6 Saturday.
@@ -670,6 +671,10 @@ impl FileProject {
             "CurrencyCode" => f.currency = text_field(text).map(|c| c.chars().take(20).collect()),
             "CurrencySymbol" => f.currency_symbol = text_field(text).map(|c| c.chars().take(20).collect()),
             "CurrencyDigits" => f.currency_digits = int(text),
+            "CurrencySymbolPosition" => {
+                let at = int(text).and_then(|n| usize::try_from(n).ok());
+                f.currency_position = at.and_then(|i| model::SymbolPosition::ALL.get(i)).copied().unwrap_or_default();
+            }
             "WeekStartDay" => {
                 f.week_start = int(text);
                 f.defaults.read(name, text);
@@ -771,11 +776,7 @@ impl FileProject {
                 None
             }
             "FixedCostAccrual" => {
-                t.details.fixed_cost_accrual = match int(text) {
-                    Some(1) => model::AccrueAt::Start,
-                    Some(2) => model::AccrueAt::End,
-                    _ => model::AccrueAt::Prorated,
-                };
+                t.details.fixed_cost_accrual = fields::accrual(int(text));
                 None
             }
             "PhysicalPercentComplete" => {
@@ -825,7 +826,6 @@ impl FileProject {
             lines.push(line(Outcome::Converted, "Project properties", "Project", "longer than ProjectCraft holds; cut to fit"));
         }
         p.options = options(f, &mut lines);
-        f.defaults.apply(&mut p.options, &mut lines);
         p.finish = f.finish.as_deref().filter(|_| f.from_finish).and_then(date_of);
         if f.from_finish && p.finish.is_none() {
             lines.push(line(
@@ -836,6 +836,8 @@ impl FileProject {
             ));
         }
         p.currency = currency(f, &mut lines);
+        p.currency.position = f.currency_position;
+        f.defaults.apply(&mut p.options, p.currency.digits, &mut lines);
         let mut steps = 0;
         let bases = self.base_calendars(&mut p, &mut steps, &mut lines);
         let mut listed = self.field_names(&mut p, &mut lines);

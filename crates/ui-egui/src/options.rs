@@ -7,7 +7,7 @@
 
 use egui::RichText;
 use projectcraft_engine::WEEKDAYS;
-use projectcraft_engine::model::{Periods, Project, TaskType, UnitsFormat};
+use projectcraft_engine::model::{AccrueAt, Periods, Project, SymbolPosition, TaskType, UnitsFormat};
 use serde_json::{Map, Value, json};
 
 use crate::App;
@@ -120,7 +120,14 @@ pub(crate) struct OptionsForm {
     autolink: bool,
     new_on_today: bool,
     periods: Periods,
+    position: SymbolPosition,
+    /// New people's standard and overtime rates, as typed.
+    rates: [String; 2],
+    fixed_cost_accrual: AccrueAt,
 }
+
+/// The default rates: their labels and `project.setOptions` parameters.
+const RATES: [(&str, &str); 2] = [("Default standard rate", "defaultStandardRate"), ("Default overtime rate", "defaultOvertimeRate")];
 
 const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
@@ -140,7 +147,14 @@ impl OptionsForm {
             autolink: project.options.autolink,
             new_on_today: project.options.new_on_today,
             periods: project.options.periods,
+            position: project.currency.position,
+            rates: Self::rates(project),
+            fixed_cost_accrual: project.options.fixed_cost_accrual,
         }
+    }
+
+    fn rates(p: &Project) -> [String; 2] {
+        [p.options.standard_rate, p.options.overtime_rate].map(|n| p.currency.format(n))
     }
 
     /// The changed rows as `project.setOptions` parameters; empty when nothing changed. Every row
@@ -186,6 +200,18 @@ impl OptionsForm {
             if on != was {
                 params.insert(key.to_owned(), json!(on));
             }
+        }
+        for (((_, param), text), had) in RATES.iter().zip(&self.rates).zip(Self::rates(project)) {
+            if *text != had {
+                let minor = project.currency.parse(text).map_err(|_| tl!("A default rate must be an amount an hour, such as 12.50."))?;
+                params.insert((*param).to_owned(), json!(minor));
+            }
+        }
+        if self.fixed_cost_accrual != o.fixed_cost_accrual {
+            params.insert("defaultFixedCostAccrual".to_owned(), json!(self.fixed_cost_accrual.name()));
+        }
+        if self.position != project.currency.position {
+            params.insert("currencySymbolPosition".to_owned(), json!(self.position.name()));
         }
         let had = project.options.periods;
         if self.periods.week_start != had.week_start {
@@ -233,6 +259,18 @@ impl App {
                         ui.label(RichText::new(tl!(row.unit)).color(t.text_dim));
                         ui.end_row();
                     }
+                    let label = ui.label(tl!("Symbol goes"));
+                    egui::ComboBox::from_id_salt("symbol_position")
+                        .selected_text(tl!(form.position.name()))
+                        .show_ui(ui, |ui| {
+                            for x in SymbolPosition::ALL {
+                                ui.selectable_value(&mut form.position, x, tl!(x.name()));
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    ui.label(RichText::new(form.position.place(&self.session.project.currency.symbol, "5")).color(t.text_dim));
+                    ui.end_row();
                 });
                 ui.checkbox(&mut form.multiple_critical, tl!("A critical path for each chain of tasks"));
                 ui.add_space(10.0);
@@ -290,6 +328,28 @@ impl App {
                     UnitsFormat::Decimal => tl!("Half time shows as 0.5, full time as 1. Typing 50% still works."),
                 };
                 ui.label(RichText::new(example).color(t.text_dim));
+                ui.add_space(10.0);
+                ui.label(RichText::new(tl!("New resources and costs")).strong());
+                ui.add_space(4.0);
+                egui::Grid::new("project_options_rates").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for ((label, _), text) in RATES.iter().zip(&mut form.rates) {
+                        let label = ui.label(tl!(*label));
+                        ui.add(egui::TextEdit::singleline(text).desired_width(72.0)).labelled_by(label.id);
+                        ui.label(RichText::new(tl!("an hour")).color(t.text_dim));
+                        ui.end_row();
+                    }
+                    let label = ui.label(tl!("Fixed costs accrue"));
+                    egui::ComboBox::from_id_salt("default_accrual")
+                        .selected_text(tl!(form.fixed_cost_accrual.name()))
+                        .show_ui(ui, |ui| {
+                            for a in AccrueAt::ALL {
+                                ui.selectable_value(&mut form.fixed_cost_accrual, a, tl!(a.name()));
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id);
+                    ui.end_row();
+                });
                 ui.add_space(10.0);
                 ui.label(RichText::new(tl!("Earned value")).strong());
                 ui.add_space(4.0);
@@ -464,6 +524,21 @@ mod tests {
         h.run_steps(3);
         assert!(h.state().status.contains("currency symbol"), "{}", h.state().status);
         assert!(!h.state().session.can_undo());
+    }
+
+    /// Default rates are typed as amounts; a bad one says why and sends nothing.
+    #[test]
+    fn default_rates_are_options() {
+        let mut h = opened();
+        h.state_mut().options.as_mut().unwrap().rates = ["12.50".into(), "x".into()];
+        h.get_by_label("Apply").click();
+        h.run_steps(3);
+        assert!(h.state().status.starts_with("A default rate"), "{}", h.state().status);
+        h.state_mut().options.as_mut().unwrap().rates[1] = "£18.75".into();
+        h.get_by_label("Apply").click();
+        h.run_steps(3);
+        let o = h.state().session.project.options;
+        assert_eq!((o.standard_rate, o.overtime_rate), (1250, 1875));
     }
 
     /// The schedule options: the default task type picked from its list and the effort-driven

@@ -85,7 +85,9 @@ pub use assignment::{
 pub use base_calendar::{BaseCalendar, CalendarId, CalendarOf, MAX_CALENDARS, NewCalendar};
 pub use baseline::{AssignmentBaseline, BASELINE_SLOTS, Baseline, check_baselines};
 pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
-pub use cost::{Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, assignment_cost, div_half_even};
+pub use cost::{
+    Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, SymbolPosition, assignment_cost, div_half_even,
+};
 pub use details::{Details, Hyperlink, MAX_DETAIL, MAX_NOTES, MAX_PROPERTY, MAX_WBS, Properties, clean_notes};
 pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work, parse_working_duration, split_estimate};
 pub use level::{DEFAULT_PRIORITY, LevelBasis, LevelOptions, LevelOrder, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority};
@@ -1015,6 +1017,9 @@ mod tests {
         soft_constraints: false,
         autolink: false,
         new_on_today: false,
+        standard_rate: 0,
+        overtime_rate: 0,
+        fixed_cost_accrual: crate::AccrueAt::Prorated,
         periods: Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
 

@@ -164,6 +164,14 @@ pub struct Options {
     /// New tasks start no earlier than the day they are made on, not the project's start.
     #[serde(skip_serializing_if = "is_false")]
     pub new_on_today: bool,
+    /// What a new work resource costs an hour, and an hour of overtime, in minor units.
+    #[serde(skip_serializing_if = "is_no_money")]
+    pub standard_rate: i64,
+    #[serde(skip_serializing_if = "is_no_money")]
+    pub overtime_rate: i64,
+    /// When a new task's fixed cost is spent.
+    #[serde(skip_serializing_if = "crate::AccrueAt::is_prorated")]
+    pub fixed_cost_accrual: crate::AccrueAt,
     /// Where weeks and fiscal years start, for the views and the timescale: no date depends on it.
     #[serde(skip_serializing_if = "Periods::is_default")]
     pub periods: Periods,
@@ -299,9 +307,17 @@ impl Default for Options {
             soft_constraints: false,
             autolink: false,
             new_on_today: false,
+            standard_rate: 0,
+            overtime_rate: 0,
+            fixed_cost_accrual: crate::AccrueAt::Prorated,
             periods: Periods::default(),
         }
     }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_no_money(n: &i64) -> bool {
+    *n == 0
 }
 
 impl Options {
@@ -320,6 +336,8 @@ impl Options {
             return Err(ModelError::Invalid("the earned value baseline is 0 to 10".into()));
         }
         self.periods.check()?;
+        crate::check_money(self.standard_rate)?;
+        crate::check_money(self.overtime_rate)?;
         if self.critical_slack > MAX_CRITICAL_SLACK {
             return Err(ModelError::Invalid(format!("the critical slack limit is 0 to {MAX_CRITICAL_SLACK} days")));
         }

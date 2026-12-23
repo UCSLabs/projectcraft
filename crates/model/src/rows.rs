@@ -228,6 +228,7 @@ impl Project {
             manual: self.options.manual.then(crate::Manual::default),
             splits: Vec::new(),
             details: crate::Details {
+                fixed_cost_accrual: self.options.fixed_cost_accrual,
                 earned_by: crate::EarnedBy { physical: self.options.earned_physical, percent: 0 },
                 ..crate::Details::default()
             },

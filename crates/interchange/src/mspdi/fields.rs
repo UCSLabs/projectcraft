@@ -295,6 +295,9 @@ pub(super) struct ProjectDefaults {
     soft_constraints: bool,
     autolink: bool,
     new_on_today: bool,
+    standard_rate: Option<String>,
+    overtime_rate: Option<String>,
+    fixed_cost_accrual: Option<i64>,
     periods: crate::model::Periods,
     /// Places in [`UNHELD`] of those the file has.
     unheld: BTreeSet<usize>,
@@ -302,15 +305,10 @@ pub(super) struct ProjectDefaults {
 
 /// Settings ProjectCraft doesn't hold: the element, the text Project writes when nothing was
 /// chosen, and the line's feature and why.
-const UNHELD: [(&str, &str, &str, &str); 14] = {
-    const RATES: (&str, &str) = ("Rates and accrual of new resources and costs", "new ones start at 0 and prorated");
+const UNHELD: [(&str, &str, &str, &str); 10] = {
     const STATUS: (&str, &str) =
         ("Options for entering progress", "ProjectCraft moves no work and spreads no costs to the status date, and works out actual costs itself");
     [
-        ("CurrencySymbolPosition", "0", "Currency symbol position", "ProjectCraft writes the symbol before the amount"),
-        ("DefaultStandardRate", "0", RATES.0, RATES.1),
-        ("DefaultOvertimeRate", "0", RATES.0, RATES.1),
-        ("DefaultFixedCostAccrual", "3", RATES.0, RATES.1),
         ("EditableActualCosts", "0", STATUS.0, STATUS.1),
         ("SpreadActualCost", "0", STATUS.0, STATUS.1),
         ("SpreadPercentComplete", "0", STATUS.0, STATUS.1),
@@ -324,6 +322,15 @@ const UNHELD: [(&str, &str, &str, &str); 14] = {
     ]
 };
 
+/// Project's code for when a cost is spent: 1 start, 2 end, else prorated.
+pub(super) fn accrual(code: Option<i64>) -> crate::model::AccrueAt {
+    match code {
+        Some(1) => crate::model::AccrueAt::Start,
+        Some(2) => crate::model::AccrueAt::End,
+        _ => crate::model::AccrueAt::Prorated,
+    }
+}
+
 impl ProjectDefaults {
     /// Takes `name`'s text when it is one of these fields; whether it was.
     pub(super) fn read(&mut self, name: &str, text: &str) -> bool {
@@ -335,6 +342,9 @@ impl ProjectDefaults {
             "MultipleCriticalPaths" => self.multiple_critical = matches!(text.trim(), "1" | "true"),
             "HonorConstraints" => self.soft_constraints = matches!(text.trim(), "0" | "false"),
             "Autolink" => self.autolink = matches!(text.trim(), "1" | "true"),
+            "DefaultStandardRate" => self.standard_rate = kept(text),
+            "DefaultOvertimeRate" => self.overtime_rate = kept(text),
+            "DefaultFixedCostAccrual" => self.fixed_cost_accrual = int(text),
             "NewTaskStartDate" => self.new_on_today = int(text) == Some(1),
             "FYStartDate" => {
                 let month = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=12).contains(n));
@@ -371,7 +381,7 @@ impl ProjectDefaults {
     }
 
     /// Sets the type new tasks get and whether they are effort-driven.
-    pub(super) fn apply(&self, o: &mut Options, lines: &mut Vec<ReportLine>) {
+    pub(super) fn apply(&self, o: &mut Options, digits: u32, lines: &mut Vec<ReportLine>) {
         o.task_type = match self.task_type.as_deref().map(int) {
             None | Some(Some(0)) => TaskType::FixedUnits,
             Some(Some(1)) => TaskType::FixedDuration,
@@ -399,6 +409,23 @@ impl ProjectDefaults {
         o.multiple_critical = self.multiple_critical;
         (o.soft_constraints, o.autolink, o.new_on_today) = (self.soft_constraints, self.autolink, self.new_on_today);
         o.periods = self.periods;
+        o.fixed_cost_accrual = accrual(self.fixed_cost_accrual);
+        let mut changed = false;
+        let mut rate = |text: &Option<String>| {
+            let Some(text) = text else { return 0 };
+            let (minor, read) = number::within(text, digits, MAX_MONEY, 0);
+            changed |= read != Read::Exact;
+            minor
+        };
+        (o.standard_rate, o.overtime_rate) = (rate(&self.standard_rate), rate(&self.overtime_rate));
+        if changed {
+            lines.push(line(
+                Outcome::Converted,
+                "Default rates",
+                "Project",
+                "rounded to the currency's decimal places, or put in ProjectCraft's range",
+            ));
+        }
         o.effort_driven = self.effort_driven.unwrap_or(false);
     }
 }

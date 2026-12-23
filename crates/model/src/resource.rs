@@ -107,7 +107,7 @@ impl AccrueAt {
         pick(text, &AccrueAt::ALL, AccrueAt::name, "Accrue At value")
     }
 
-    fn is_prorated(&self) -> bool {
+    pub(crate) fn is_prorated(&self) -> bool {
         *self == AccrueAt::Prorated
     }
 }
@@ -422,7 +422,8 @@ pub fn parse_money(text: &str, symbol: &str, digits: u32) -> Result<i64, ModelEr
         }
     }
     if !symbol.is_empty() {
-        t = t.strip_prefix(symbol).unwrap_or(t).trim_start();
+        // Either side, wherever the currency shows it.
+        t = t.strip_prefix(symbol).or_else(|| t.strip_suffix(symbol)).unwrap_or(t).trim();
     }
     let t: String = t.chars().filter(|c| *c != ',').collect();
     let n = parse_fixed(&t, digits, i64::MAX).ok_or_else(bad)?;
@@ -531,7 +532,11 @@ impl Project {
             }
             None => self.free_name(id),
         };
-        self.resources.insert(row, Resource::new(id, name, kind));
+        let mut new = Resource::new(id, name, kind);
+        if kind == ResourceType::Work {
+            (new.standard_rate, new.overtime_rate) = (self.options.standard_rate, self.options.overtime_rate);
+        }
+        self.resources.insert(row, new);
         self.next_resource_id = next;
         Ok(id)
     }

@@ -60,11 +60,64 @@ pub struct Currency {
     pub code: String,
     pub symbol: String,
     pub digits: u32,
+    /// Which side of an amount the symbol is on.
+    #[serde(default, skip_serializing_if = "SymbolPosition::is_before")]
+    pub position: SymbolPosition,
+}
+
+/// Where a currency's symbol shows, as Project's `CurrencySymbolPosition`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SymbolPosition {
+    /// £5.00
+    #[default]
+    Before,
+    /// 5.00€
+    After,
+    /// £ 5.00
+    BeforeWithSpace,
+    /// 5.00 €
+    AfterWithSpace,
+}
+
+impl SymbolPosition {
+    /// In the order of Project's codes, from 0.
+    pub const ALL: [SymbolPosition; 4] =
+        [SymbolPosition::Before, SymbolPosition::After, SymbolPosition::BeforeWithSpace, SymbolPosition::AfterWithSpace];
+    pub const NAMES: [&'static str; 4] = ["Before", "After", "Before with space", "After with space"];
+
+    fn is_before(&self) -> bool {
+        *self == SymbolPosition::Before
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().zip(Self::NAMES).find(|(p, _)| **p == self).map_or("", |(_, n)| n)
+    }
+
+    pub fn from_name(name: &str) -> Result<SymbolPosition, ModelError> {
+        let found = Self::ALL.iter().zip(Self::NAMES).find(|(_, n)| *n == name).map(|(p, _)| *p);
+        found.ok_or_else(|| ModelError::Invalid(format!("a currency symbol goes: {}", Self::NAMES.join(", "))))
+    }
+
+    /// `amount` with `symbol` on its side.
+    pub fn place(self, symbol: &str, amount: &str) -> String {
+        match self {
+            _ if symbol.is_empty() => amount.to_owned(),
+            SymbolPosition::Before => format!("{symbol}{amount}"),
+            SymbolPosition::After => format!("{amount}{symbol}"),
+            SymbolPosition::BeforeWithSpace => format!("{symbol} {amount}"),
+            SymbolPosition::AfterWithSpace => format!("{amount} {symbol}"),
+        }
+    }
 }
 
 impl Default for Currency {
     fn default() -> Self {
-        Currency { code: DEFAULT_CURRENCY_CODE.into(), symbol: DEFAULT_CURRENCY_SYMBOL.into(), digits: DEFAULT_MINOR_DIGITS }
+        Currency {
+            code: DEFAULT_CURRENCY_CODE.into(),
+            symbol: DEFAULT_CURRENCY_SYMBOL.into(),
+            digits: DEFAULT_MINOR_DIGITS,
+            position: SymbolPosition::Before,
+        }
     }
 }
 
@@ -80,6 +133,7 @@ impl Currency {
             symbol: symbol.map(|s| s.trim().to_owned()).or_else(|| known.map(|k| k.1.to_owned())).unwrap_or_else(|| code.clone()),
             digits: digits.or(known.map(|k| k.2)).unwrap_or(DEFAULT_MINOR_DIGITS),
             code,
+            position: SymbolPosition::Before,
         };
         c.check()?;
         Ok(c)
@@ -109,7 +163,12 @@ impl Currency {
 
     /// An amount as the sheet shows it: `£1,234.50`, `¥1,235`, `BD1.250`.
     pub fn format(&self, minor: i64) -> String {
-        format_money(minor, &self.symbol, self.digits)
+        if self.position == SymbolPosition::Before {
+            return format_money(minor, &self.symbol, self.digits);
+        }
+        let bare = format_money(minor, "", self.digits);
+        let (sign, amount) = bare.strip_prefix('-').map_or(("", bare.as_str()), |a| ("-", a));
+        format!("{sign}{}", self.position.place(&self.symbol, amount))
     }
 
     /// An amount as typed: an optional symbol, digits with optional thousands commas, up to the
@@ -278,6 +337,8 @@ impl Project {
             for t in &mut p.tasks {
                 t.fixed_cost = scale(t.fixed_cost)?;
             }
+            p.options.standard_rate = scale(p.options.standard_rate)?;
+            p.options.overtime_rate = scale(p.options.overtime_rate)?;
         }
         p.currency = currency;
         *self = p;
@@ -530,5 +591,36 @@ mod tests {
             let diff = (q * i128::from(d) - i128::from(n)).abs() * 2;
             proptest::prop_assert!(diff <= i128::from(d));
         }
+    }
+
+    #[test]
+    fn a_symbol_shows_and_reads_on_its_side() {
+        for (position, want) in SymbolPosition::ALL.into_iter().zip(["-€1,234.50", "-1,234.50€", "-€ 1,234.50", "-1,234.50 €"]) {
+            let c = Currency { position, ..Currency::new("EUR", None, None).unwrap() };
+            assert_eq!(c.format(-123_450), want);
+            assert_eq!(c.parse(&want[1..]).unwrap(), 123_450, "{want}");
+            assert_eq!(c.parse(&format!("{}/hr", &want[1..])).unwrap(), 123_450, "{want}");
+            assert_eq!(SymbolPosition::from_name(position.name()).unwrap(), position);
+        }
+        assert!(Currency::default().parse("£5£").is_err());
+    }
+
+    /// New people get the default rates and new tasks the accrual; a currency with fewer places
+    /// rounds the rates as every other amount.
+    #[test]
+    fn new_resources_and_tasks_take_the_default_rates_and_accrual() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        (p.options.standard_rate, p.options.overtime_rate, p.options.fixed_cost_accrual) = (1250, 1875, crate::AccrueAt::End);
+        for (kind, want) in [(crate::ResourceType::Work, (1250, 1875)), (crate::ResourceType::Material, (0, 0))] {
+            let id = p.add_resource(None, kind, None).unwrap();
+            let r = p.resource(id).unwrap();
+            assert_eq!((r.standard_rate, r.overtime_rate), want);
+        }
+        let t = p.add_task("Dig", 480).unwrap();
+        assert_eq!(p.task(t).unwrap().details.fixed_cost_accrual, crate::AccrueAt::End);
+        p.set_currency(Currency::new("JPY", None, None).unwrap()).unwrap();
+        assert_eq!((p.options.standard_rate, p.options.overtime_rate), (12, 19));
+        p.options.standard_rate = -1;
+        assert!(p.options.check().is_err());
     }
 }

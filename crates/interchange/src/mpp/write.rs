@@ -319,6 +319,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
     let mut date = |key: u32, name: &str| (key, true, dates.on_day(root.text(name)).to_vec());
     let text = |key: u32, v: &str| (key, false, utf16(v));
     let flag = |key: u32, name: &str| short(key, u16::from(root.yes(name)));
+    let rate = |key: u32, name: &str| (key, true, root.float(name).to_le_bytes().to_vec());
     let slack = root.num::<i32>("CriticalSlackLimit").unwrap_or(0);
     // Baseline is 1, and Baseline 1 to 10 are 12 to 21.
     let earned = root.num::<u16>("BaselineForEarnedValue").unwrap_or(0).saturating_add(11);
@@ -327,6 +328,8 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
         (root.yes("Autolink"), flag(0x0240_001B, "Autolink")),
         (root.yes("MultipleCriticalPaths"), flag(0x0240_0039, "MultipleCriticalPaths")),
         (root.text("DefaultTaskEVMethod") == Some("1"), short(0x0240_13A9, 1)),
+        (root.float("DefaultStandardRate") > 0.0, rate(0x0240_001F, "DefaultStandardRate")),
+        (root.float("DefaultOvertimeRate") > 0.0, rate(0x0240_0020, "DefaultOvertimeRate")),
         (earned > 11, short(0x0240_13AE, earned)),
     ];
     let mut out = vec![
@@ -336,7 +339,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
         text(0x0240_0008, root.text("Title").unwrap_or("")),
         text(0x0240_000E, calendar),
         text(0x0240_0010, root.text("CurrencySymbol").unwrap_or("")),
-        short(0x0240_0011, 0),
+        named(0x0240_0011, "CurrencySymbolPosition", 0),
         named(0x0240_0012, "CurrencyDigits", 2),
         (0x0240_0014, true, slack.to_le_bytes().to_vec()),
         // Durations show in days, work in hours.
@@ -354,7 +357,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
         named(0x0240_0032, "NewTasksEffortDriven", 0),
         named(0x0240_003A, "HonorConstraints", 1),
         date(0x0240_0045, "StatusDate"),
-        short(0x0240_0047, 3),
+        named(0x0240_0047, "DefaultFixedCostAccrual", 3),
         flag(0x0240_138A, "NewTasksEstimated"),
         named(0x0240_138F, "DaysPerMonth", 20),
         text(0x0240_13BB, root.text("CurrencyCode").unwrap_or("")),

@@ -22,6 +22,10 @@ const MAPS: [Map; 4] = [
     Map {
         at: "project",
         kept: &[
+            "DefaultStandardRate=12",
+            "DefaultOvertimeRate=15",
+            "DefaultFixedCostAccrual=1",
+            "CurrencySymbolPosition=1",
             "Category=Garden",
             "Company=Acme",
             "Manager=Ann",
@@ -54,10 +58,6 @@ const MAPS: [Map; 4] = [
         ],
         reported: &[
             "AdminProject=1",
-            "CurrencySymbolPosition=1",
-            "DefaultFixedCostAccrual=1",
-            "DefaultOvertimeRate=15",
-            "DefaultStandardRate=12",
             "EditableActualCosts=1",
             "MoveCompletedEndsBack=1",
             "MoveCompletedEndsForward=1",

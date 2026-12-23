@@ -36,7 +36,7 @@ pub struct Details {
     #[serde(skip_serializing_if = "crate::is_false")]
     pub hide_bar: bool,
     /// When its fixed cost is spent; it moves the actual cost, never the cost.
-    #[serde(skip_serializing_if = "is_prorated")]
+    #[serde(skip_serializing_if = "crate::AccrueAt::is_prorated")]
     pub fixed_cost_accrual: crate::AccrueAt,
     /// Shown on the Timeline.
     #[serde(skip_serializing_if = "crate::is_false")]
@@ -47,10 +47,6 @@ pub struct Details {
     /// The colour of its bar, whatever else would colour it; none: the usual one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bar_colour: Option<crate::MarkColour>,
-}
-
-fn is_prorated(a: &crate::AccrueAt) -> bool {
-    *a == crate::AccrueAt::Prorated
 }
 
 /// What the plan says about itself, as Microsoft Project's file properties; its title is

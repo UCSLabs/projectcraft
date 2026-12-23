@@ -273,6 +273,9 @@ mod tests {
         soft_constraints: false,
         autolink: false,
         new_on_today: false,
+        standard_rate: 0,
+        overtime_rate: 0,
+        fixed_cost_accrual: crate::AccrueAt::Prorated,
         periods: crate::Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
     use DurationUnit::*;
