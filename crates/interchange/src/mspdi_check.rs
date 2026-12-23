@@ -467,6 +467,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Dropped, "Project summary task", "Project", "whether the sheet shows it isn't in the file"));
         b.show_summary = true;
     }
+    if p.arrangement != b.arrangement {
+        lines.push(line(Outcome::Dropped, "Filter, sort and group", "Project", "how the sheet arranges its rows isn't in the file; every task is"));
+        b.arrangement.clone_from(&p.arrangement);
+    }
     let mut held = p.baselines_saved.clone();
     held.retain(|slot, _| p.tasks.iter().any(|t| t.baselines.iter().any(|x| x.slot == *slot)));
     if b.baselines_saved != p.baselines_saved && b.baselines_saved == held {

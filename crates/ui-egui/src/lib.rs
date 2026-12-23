@@ -10,7 +10,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
-use projectcraft_engine::model::{Column, Columns, EarnedColumn, Moment, Outline, Project, Schedule, SheetText, TaskId, TaskType};
+use projectcraft_engine::model::{Column, Columns, EarnedColumn, Moment, Outline, Project, Schedule, SheetText, ShownRow, TaskId, TaskType};
 use projectcraft_engine::model::{CustomField, FieldKind, FieldTable};
 use projectcraft_engine::{Session, time::Date};
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ pub mod theme;
 pub mod timescale;
 
 use theme::Tokens;
+mod arrange;
 mod assign;
 mod browser;
 mod custom_fields;
@@ -378,6 +379,7 @@ pub struct App {
     resource_info: Option<resource_info::ResourceInfo>,
     field_names: Option<custom_fields::FieldNames>,
     wbs_codes: Option<wbs_codes::WbsForm>,
+    arrange: Option<arrange::ArrangeForm>,
     /// Move Project, while open.
     move_project: Option<tracking::MoveForm>,
     /// Split Task, while open.
@@ -448,6 +450,7 @@ impl App {
             resource_info: None,
             field_names: None,
             wbs_codes: None,
+            arrange: None,
             today: None,
         }
     }
@@ -468,7 +471,7 @@ impl App {
 
     /// Every row's Unique ID, top to bottom.
     fn order(&self) -> Vec<TaskId> {
-        self.session.project.tasks.iter().map(|t| t.id).collect()
+        self.shown_tasks()
     }
 
     /// The timescale preset (from the View menu) of the view showing: the Gantt Chart's or
@@ -716,6 +719,10 @@ impl App {
             };
             ui.horizontal(|ui| {
                 ui.label(text);
+                if let Some(note) = self.filter_note() {
+                    ui.separator();
+                    ui.label(note);
+                }
                 if self.last_export.as_ref().is_some_and(|(status, _)| *status == self.status)
                     && ui.small_button(tl!("Export Report…")).on_hover_text(tl!("What the exported file holds differently")).clicked()
                 {
@@ -748,6 +755,7 @@ impl App {
         self.resource_information(&ctx);
         self.custom_fields_dialog(&ctx);
         self.wbs_codes_dialog(&ctx);
+        self.arrange_dialog(&ctx);
         self.leveling_options(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
@@ -778,6 +786,7 @@ impl App {
             || self.resource_info.is_some()
             || self.field_names.is_some()
             || self.wbs_codes.is_some()
+            || self.arrange.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -1070,6 +1079,10 @@ impl App {
                 self.run("view.setProjectSummary", json!({"show": show}));
                 ui.close();
             }
+            if self.view.is_gantt() {
+                ui.separator();
+                self.arrange_menus(ui);
+            }
             ui.separator();
             ui.label(RichText::new(tl!("Timescale")).color(Tokens::get(ui.ctx()).text_dim));
             let current = timescale::Preset::of(self.timescale_w());
@@ -1210,16 +1223,27 @@ impl App {
         };
         let baselines: Vec<Option<(Moment, Moment)>> =
             self.session.project.tasks.iter().map(|t| t.baselines.iter().find(|b| b.slot == 0).map(|b| (b.start, b.finish))).collect();
-        let order = self.order();
+        let shown = self.session.rows().clone();
+        let ids: Vec<TaskId> = self.session.project.tasks.iter().map(|t| t.id).collect();
+        // Each line's task; none for a group's heading.
+        let line_ids: Vec<Option<TaskId>> =
+            shown.rows.iter().map(|r| if let ShownRow::Task(row) = r { ids.get(*row).copied() } else { None }).collect();
+        let mut arrange: Option<(&'static str, Value)> = None;
         let mut edits: Vec<(TaskId, Field, String)> = Vec::new();
         let t = Tokens::get(ui.ctx());
         // The whole project as a row of its own, ID 0, above the tasks.
         let project_row = self.session.schedule.as_ref().ok().and_then(|s| s.project).filter(|_| self.session.project.show_summary);
         // Grid row 0 is the header.
         let above = 1 + usize::from(project_row.is_some());
-        let picked: Vec<bool> = order.iter().map(|id| self.sel.is_selected(*id)).collect();
-        let row_colour = move |row: usize, _: &egui::Style| match row.checked_sub(above).and_then(|r| picked.get(r)) {
-            Some(true) => Some(t.row_selected),
+        let colour = |(r, id): (&ShownRow, &Option<TaskId>)| match r {
+            _ if id.is_some_and(|id| self.sel.is_selected(id)) => Some(t.row_selected),
+            ShownRow::Task(row) if shown.highlighted.contains(row) => Some(t.highlight),
+            ShownRow::Group { .. } => Some(t.hover),
+            ShownRow::Task(_) => None,
+        };
+        let colours: Vec<_> = shown.rows.iter().zip(&line_ids).map(colour).collect();
+        let row_colour = move |row: usize, _: &egui::Style| match row.checked_sub(above).and_then(|r| colours.get(r).copied().flatten()) {
+            Some(c) => Some(c),
             _ if row % 2 == 1 => Some(t.stripe),
             _ => None,
         };
@@ -1239,13 +1263,15 @@ impl App {
                 let text = named.as_deref().unwrap_or(tl!(h));
                 if field.amount() {
                     // Over the amounts, on the right as they are.
-                    let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+                    let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+                    arrange = arrange.take().or(self.heading_menu(&r, field));
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let colour = ui.visuals().strong_text_color();
                     ui.painter().with_clip_rect(rect).text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, text, font, colour);
                 } else {
-                    let r = ui.add(egui::Label::new(RichText::new(text).strong()).truncate());
+                    let r = ui.add(egui::Label::new(RichText::new(text).strong()).truncate().sense(Sense::click()));
+                    arrange = arrange.take().or(self.heading_menu(&r, field));
                     if named.is_some() {
                         r.on_hover_text(h);
                     }
@@ -1259,7 +1285,7 @@ impl App {
                 let (p, s) = (&self.session.project, self.session.schedule.as_ref().ok());
                 let sheet = SheetText::new(p, s).as_of(self.today);
                 let whole = fields.iter().map(|f| if let Field::Earned(c) = f { sheet.earned_cell(None, *c) } else { String::new() }).collect();
-                ((0..order.len()).map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect(), whole)
+                (shown.tasks().map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect(), whole)
             };
             if let Some(d) = project_row {
                 project_summary(ui, &self.session.project, &d, &fields, &earned, &chart);
@@ -1268,7 +1294,20 @@ impl App {
             let outline = Outline::of(&self.session.project);
             let overallocated = self.session.usage().map(|u| u.overallocated_tasks()).unwrap_or_default();
             // The ID column is the row number; commands get Unique IDs.
-            for (i, id) in order.iter().copied().enumerate() {
+            let gutter = if (0..ids.len()).any(|i| outline.is_summary(i)) { FOLD_W } else { 0.0 };
+            let collapsed = self.session.project.arrangement.collapsed.clone();
+            let grouped = !self.session.project.arrangement.group.is_empty();
+            let mut cells = cells.into_iter();
+            for r in &shown.rows {
+                let i = match r {
+                    ShownRow::Task(i) => *i,
+                    ShownRow::Group { level, title, .. } => {
+                        group_heading(ui, title, *level, fields.len());
+                        continue;
+                    }
+                };
+                let row_cells = cells.next().unwrap_or_default();
+                let Some(id) = ids.get(i).copied() else { continue };
                 let dates = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id).copied());
                 let summary = outline.is_summary(i);
                 let deadline = self.session.project.task(id).ok().and_then(|t| t.deadline);
@@ -1284,14 +1323,21 @@ impl App {
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row_id));
                 self.take_click(ui, &r, id, None);
                 indicator(ui, dates, overallocated.contains(&id));
-                let indent = (outline.level(i).saturating_sub(1).min(20) as f32) * INDENT_W;
+                let indent = if grouped { 0.0 } else { (outline.level(i).saturating_sub(1).min(20) as f32) * INDENT_W };
                 for (k, &field) in fields.iter().enumerate() {
                     let width = field.column().1;
-                    let lead = if field == Field::Name { indent } else { 0.0 };
-                    let (shown, editable) = cells.get(i).and_then(|r| r.get(k)).cloned().unwrap_or_default();
+                    let name = field == Field::Name;
+                    let lead = if name { indent + gutter } else { 0.0 };
+                    let (shown, editable) = row_cells.get(k).cloned().unwrap_or_default();
                     let inner = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(lead);
+                        if name && gutter > 0.0 {
+                            ui.add_space(indent);
+                            if fold_button(ui, summary && !grouped, collapsed.contains(&id), &shown) {
+                                let key = if collapsed.contains(&id) { "expand" } else { "collapse" };
+                                arrange = Some(("view.setOutline", json!({key: [id.0]})));
+                            }
+                        }
                         self.cell(ui, id, field, &shown, width - lead, editable)
                     });
                     if let Some(text) = inner.inner {
@@ -1321,6 +1367,9 @@ impl App {
         });
         for (id, field, text) in edits {
             self.commit(id, field, text);
+        }
+        if let Some((cmd, v)) = arrange {
+            self.run(cmd, v);
         }
         if std::mem::take(&mut self.down_after_edit) {
             self.sel.step(&self.order(), 1, false);
@@ -1415,6 +1464,42 @@ impl App {
         self.take_click(ui, &r, id, Some(field));
         None
     }
+}
+
+/// The width of a summary's fold button, before every task's name when the plan has summaries.
+const FOLD_W: f32 = 14.0;
+
+/// A summary's button to hide or show its subtasks, or its room beside another task; whether it
+/// was clicked.
+fn fold_button(ui: &mut egui::Ui, summary: bool, folded: bool, name: &str) -> bool {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(FOLD_W, ROW_H), if summary { Sense::click() } else { Sense::hover() });
+    if !summary {
+        return false;
+    }
+    let label = format!("{} {name}", if folded { tl!("Show subtasks of") } else { tl!("Hide subtasks of") });
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let t = Tokens::get(ui.ctx());
+    let c = rect.center();
+    let at = |x: f32, y: f32| c + Vec2::new(x, y);
+    let shape = if folded { vec![at(-2.5, -4.0), at(3.0, 0.0), at(-2.5, 4.0)] } else { vec![at(-4.0, -2.5), at(4.0, -2.5), at(0.0, 3.0)] };
+    ui.painter().add(egui::Shape::convex_polygon(shape, if r.hovered() { t.accent } else { t.text_dim }, Stroke::NONE));
+    r.clicked()
+}
+
+/// A group's heading: its title over the name column, the rest of the line empty.
+fn group_heading(ui: &mut egui::Ui, title: &str, level: usize, columns: usize) {
+    ui.label("");
+    ui.label("");
+    // Painted, so it runs on over the empty cells beside it.
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(0.0, ROW_H), Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+    let at = rect.left_center() + Vec2::new((level as f32) * INDENT_W, 0.0);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, title, egui::TextStyle::Body.resolve(ui.style()), ui.visuals().strong_text_color());
+    // The rest of the columns, and the chart.
+    (0..columns).for_each(|_| {
+        ui.label("");
+    });
+    ui.end_row();
 }
 
 /// The project summary task's row: the project's name, dates and totals, none of them typed here.
@@ -2084,6 +2169,35 @@ mod tests {
     fn picked(h: &Harness<'static, App>) -> Vec<u32> {
         let app = h.state();
         app.sel.ids(&app.order()).iter().map(|t| t.0).collect()
+    }
+
+    #[test]
+    fn a_sorted_filtered_or_folded_sheet_edits_the_task_shown() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let run = |h: &mut Harness<'static, App>, cmd: &str, v: Value| {
+            assert!(h.state_mut().run(cmd, v), "{cmd}: {}", h.state().status);
+            h.run_steps(3);
+        };
+        run(&mut h, "view.setSort", json!({"by": [{"field": "ID", "descending": true}]}));
+        assert_eq!(order(&h), [8, 7, 6, 5, 4, 3, 2, 1]);
+        click(&mut h, "Move day", Modifiers::NONE);
+        click(&mut h, "Network cabling", Modifiers::SHIFT);
+        assert_eq!(picked(&h), [7, 6, 5], "a range follows the rows as shown");
+        run(&mut h, "view.setFilter", json!({"any": [[{"field": "Task Name", "test": "contains", "value": "move day"}]]}));
+        assert_eq!((order(&h), picked(&h)), (vec![7], vec![]), "hiding the focused row clears the selection");
+        click(&mut h, "Move day", Modifiers::NONE);
+        h.get_by_label("Filter on");
+        key(&mut h, Modifiers::NONE, Key::Delete);
+        assert_eq!(h.state().session.project.tasks.len(), 7, "only the row that shows went");
+        run(&mut h, "view.setFilter", json!({}));
+        run(&mut h, "view.setSort", json!({"by": []}));
+        run(&mut h, "task.add", json!({"name": "Handover"}));
+        run(&mut h, "task.add", json!({"name": "Snag list"}));
+        run(&mut h, "task.indent", json!({"ids": [10]}));
+        click(&mut h, "Hide subtasks of Handover", Modifiers::NONE);
+        assert_eq!(order(&h).last(), Some(&9));
+        click(&mut h, "Show subtasks of Handover", Modifiers::NONE);
+        assert_eq!(order(&h).last(), Some(&10));
     }
 
     #[test]

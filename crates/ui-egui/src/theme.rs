@@ -44,6 +44,8 @@ pub struct Tokens {
     pub nonworking: Color32,
     /// A selected row of the sheet.
     pub row_selected: Color32,
+    /// A row a highlight filter picks out.
+    pub highlight: Color32,
     /// An overallocated resource: its name, its indicator on a task, its work over Max Units.
     pub overallocated: Color32,
     /// Behind a Resource Usage cell whose work is over Max Units.
@@ -83,6 +85,7 @@ impl Tokens {
             deadline_missed: Color32::from_rgb(0xA3, 0x15, 0x7A),
             nonworking: Color32::from_rgb(0xEB, 0xEB, 0xEE),
             row_selected: Color32::from_rgb(0xD4, 0xE6, 0xF8),
+            highlight: Color32::from_rgb(0xFB, 0xF0, 0xC4),
             overallocated: Color32::from_rgb(0xC6, 0x28, 0x28),
             overallocated_fill: Color32::from_rgb(0xFB, 0xE3, 0xE3),
             bar_progress: Color32::from_rgb(0x14, 0x2F, 0x55),
@@ -117,6 +120,7 @@ impl Tokens {
             deadline_missed: Color32::from_rgb(0xF0, 0x6A, 0xC8),
             nonworking: Color32::from_rgb(0x31, 0x31, 0x36),
             row_selected: Color32::from_rgb(0x23, 0x3F, 0x5C),
+            highlight: Color32::from_rgb(0x4A, 0x40, 0x14),
             overallocated: Color32::from_rgb(0xFF, 0x7A, 0x7A),
             overallocated_fill: Color32::from_rgb(0x4A, 0x24, 0x26),
             bar_progress: Color32::from_rgb(0x0E, 0x22, 0x40),

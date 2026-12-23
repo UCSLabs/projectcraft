@@ -614,6 +614,15 @@ mod tests {
         }];
         p.baselines_saved = [(0, Date::from_ymd(2026, 3, 1).unwrap()), (10, Date::from_ymd(2026, 3, 2).unwrap())].into();
         p.status_date = Some(Date::from_ymd(2026, 3, 20).unwrap());
+        p.arrangement = model::Arrangement {
+            filter: model::Filter::built_in().into_iter().nth(3),
+            highlight: true,
+            without_summaries: true,
+            sort: vec![model::RowKey { field: model::RowField::Column(model::Column::Start), descending: true }],
+            flat: true,
+            group: vec![model::RowKey { field: model::RowField::Critical, descending: false }],
+            collapsed: [TaskId(2)].into(),
+        };
         p.wbs = model::WbsCodes { prefix: "P-".into(), mask: vec![model::MaskLevel::default()], unique: true };
         p.task_fields = [
             (model::CustomField::from_name("Text1").unwrap(), model::FieldSetup { name: "Site".into(), lookup: lookup(), ..Default::default() }),

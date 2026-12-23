@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M11: earned value) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M11: sort, filter and group) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -134,7 +134,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 ## M11 — Views, tables, filters and earned value (in progress)
 - [x] Earned value: planned and earned value, actual cost, variances, indices and the forecast at completion
-- [ ] Sort, filter, group and highlight
+- [x] Sort, filter, group and highlight, and hiding a summary's subtasks
 - [ ] Tables for tasks and resources
 - [ ] Task Usage and Resource Graph
 - [ ] Calendar and Network Diagram
@@ -251,6 +251,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M10: WBS codes from a prefix and a code mask (`project.setWbsCodes`), Renumber (`task.renumberWbs`), Project ▸ WBS Codes… and a WBS column, kept in Microsoft Project XML. A code follows its task's place, where Microsoft Project keeps a masked code until it is renumbered |
 | 2026-12-23 | M10: roll-ups of custom fields on summary tasks (`project.setFieldRollup`): maximum, minimum, sum, averages and counts, set in Project ▸ Custom Fields… and kept in Microsoft Project XML; an `.mpp` keeps the values shown |
 | 2026-12-23 | M11: earned value to the status date, in an Earned Value table and its CSV, by % complete or physical % complete (`task.setEarnedValue`), against any baseline; the settings are kept in Microsoft Project XML |
+| 2026-12-23 | M11: filter or highlight, sort and group the task sheet's rows by up to three fields, from View, a column's heading or Arrange Rows, and hide subtasks (`view.setFilter`, `view.setSort`, `view.setGroup`, `view.setOutline`); saved with the project, not in Microsoft Project XML |
 
 ## Revision history
 | Date | Change | Summary |
@@ -339,3 +340,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M10: WBS code definition |
 | 2026-12-23 | minor | M10: roll-ups; M10 complete |
 | 2026-12-23 | minor | M11: earned value |
+| 2026-12-23 | minor | M11: sort, filter and group |

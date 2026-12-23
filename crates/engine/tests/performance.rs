@@ -797,6 +797,35 @@ fn resource_names_on_a_large_plan_stay_fast() {
     }
 }
 
+/// The most working out the rows to show may take on a large plan, in release: once per change.
+const ROWS_GATE: Duration = Duration::from_millis(250);
+
+/// A 5,000-task plan with 20,000 assignments, filtered, then sorted and grouped by three fields:
+/// its rows under [`ROWS_GATE`] in release (median of 5).
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn arranging_a_large_plan_stays_fast() {
+    let mut s = Session::new(crowded());
+    s.run("view.setFilter", &json!({"any": [[{"field": "Duration", "test": "is greater than", "value": "0d"}, {"field": "Resource Names", "test": "contains", "value": "r"}]]}))
+        .unwrap();
+    s.run("view.setSort", &json!({"by": [{"field": "Finish"}, {"field": "Resource Names", "descending": true}, {"field": "Cost"}]})).unwrap();
+    s.run("view.setGroup", &json!({"by": [{"field": "Critical"}, {"field": "Duration"}, {"field": "Resource Names"}]})).unwrap();
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let t0 = Instant::now();
+        let rows = model::SheetText::new(&s.project, s.schedule.as_ref().ok()).rows();
+        times.push(t0.elapsed());
+        assert!(rows.tasks().count() > 1_000);
+    }
+    times.sort();
+    let t = times[times.len() / 2];
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    println!("perf ({build}, median of 5): the rows of 5,000 tasks filtered, sorted and grouped {t:.2?} (gate: under {ROWS_GATE:?})");
+    if !cfg!(debug_assertions) {
+        assert!(t < ROWS_GATE, "arranging took {t:.2?}, over the {ROWS_GATE:?} gate");
+    }
+}
+
 /// The most Level All on the staffed 200-task plan may take, in release, rounds and all.
 const LEVEL_GATE: Duration = Duration::from_secs(2);
 /// The most Level All on a large staffed plan may take, in release: its rounds are capped by the

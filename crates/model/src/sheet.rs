@@ -25,6 +25,7 @@ pub struct SheetText<'a> {
     rolled: std::cell::OnceCell<BTreeMap<usize, crate::FieldValues>>,
     /// The date earned value is worked out to when the project has no status date.
     today: Option<Date>,
+    inactive: std::cell::OnceCell<Vec<bool>>,
     earned: std::cell::OnceCell<(BTreeMap<TaskId, crate::EarnedValue>, crate::EarnedValue)>,
 }
 
@@ -46,6 +47,7 @@ impl<'a> SheetText<'a> {
             costs: project.cost_by_task(schedule),
             wbs: std::cell::OnceCell::new(),
             rolled: std::cell::OnceCell::new(),
+            inactive: std::cell::OnceCell::new(),
             today: None,
             earned: std::cell::OnceCell::new(),
         }
@@ -71,6 +73,34 @@ impl<'a> SheetText<'a> {
             None => Some(total),
         });
         value.map_or_else(String::new, |v| column.text(v, &self.project.currency))
+    }
+
+    pub(crate) fn project(&self) -> &Project {
+        self.project
+    }
+
+    pub(crate) fn dates(&self, id: TaskId) -> Option<&crate::TaskDates> {
+        self.schedule.and_then(|s| s.tasks.get(&id))
+    }
+
+    pub(crate) fn is_inactive(&self, row: usize) -> bool {
+        self.inactive.get_or_init(|| self.project.inactive_rows()).get(row).copied().unwrap_or(false)
+    }
+
+    /// A row's work, a summary's with its subtasks'.
+    pub(crate) fn work_minutes(&self, row: usize) -> i64 {
+        let Some(t) = self.project.tasks.get(row) else { return 0 };
+        if self.is_summary(row) { self.work.get(&t.id).copied().unwrap_or(0) } else { self.own_work(t) }
+    }
+
+    pub(crate) fn cost_minor(&self, row: usize) -> i64 {
+        self.project.tasks.get(row).and_then(|t| self.costs.get(&t.id)).copied().unwrap_or(0)
+    }
+
+    /// A row's custom field as shown: a summary's may be rolled up.
+    pub(crate) fn custom(&self, row: usize, f: crate::CustomField) -> Option<&crate::FieldValue> {
+        let own = &self.project.tasks.get(row)?.details.custom;
+        self.rolled.get_or_init(|| self.project.rolled_values()).get(&row).unwrap_or(own).get(&f)
     }
 
     /// Rows in the sheet.
@@ -119,8 +149,7 @@ impl<'a> SheetText<'a> {
             // A summary's duration is rolled up, and shown in days.
             Column::Duration if summary => duration_text(t.duration, DurationUnit::Days, &p.options),
             Column::Duration => duration_text(t.duration, t.duration_unit, &p.options) + if t.estimated { "?" } else { "" },
-            Column::Work if summary => work_text(self.work.get(&t.id).copied().unwrap_or(0), p),
-            Column::Work => work_text(self.own_work(t), p),
+            Column::Work => work_text(self.work_minutes(row), p),
             Column::Start => date(dates.map(|d| d.start)),
             Column::Finish => date(dates.map(|d| d.finish)),
             Column::Predecessors => p.preds_text_by(&t.preds, |id| self.rows.get(&id).copied()),
@@ -136,7 +165,7 @@ impl<'a> SheetText<'a> {
             Column::LevelingDelay if summary => String::new(),
             Column::LevelingDelay => duration_text(t.leveling_delay, DurationUnit::Days, &p.options),
             Column::Wbs => self.wbs.get_or_init(|| p.wbs_codes()).get(row).cloned().unwrap_or_default(),
-            Column::Custom(f) => match self.rolled.get_or_init(|| p.rolled_values()).get(&row).unwrap_or(&t.details.custom).get(&f) {
+            Column::Custom(f) => match self.custom(row, f) {
                 Some(v) => p.field_text(v),
                 None if f.kind() == crate::FieldKind::Flag => yes_no(false).to_owned(),
                 None => String::new(),

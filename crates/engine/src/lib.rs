@@ -83,6 +83,8 @@ pub struct Session {
     /// Each work resource's usage over the schedule, worked out when first asked for after a
     /// change ([`Session::usage`]).
     usage: OnceCell<Result<Usage, ModelError>>,
+    /// The rows the task sheet shows, worked out as `usage` is ([`Session::rows`]).
+    rows: OnceCell<model::ShownRows>,
     /// What the import that made this project converted or dropped ([`Session::import_report`]).
     import_report: Option<interchange::Report>,
     /// What the last Level All did ([`Session::level_report`]).
@@ -103,6 +105,7 @@ impl Session {
             project,
             schedule,
             usage: OnceCell::new(),
+            rows: OnceCell::new(),
             import_report: None,
             level_report: None,
             export_report: None,
@@ -131,6 +134,7 @@ impl Session {
     fn rescheduled(&mut self) {
         self.schedule = model::schedule(&self.project);
         self.usage = OnceCell::new();
+        self.rows = OnceCell::new();
     }
 
     /// Each work resource's work day by day and the days it is overallocated, over the current
@@ -138,6 +142,12 @@ impl Session {
     pub fn usage(&self) -> Result<&Usage, ModelError> {
         let schedule = self.schedule.as_ref().map_err(Clone::clone);
         self.usage.get_or_init(|| model::usage(&self.project, schedule?)).as_ref().map_err(Clone::clone)
+    }
+
+    /// The rows the task sheet shows: filtered, sorted, grouped and folded; worked out once per
+    /// change.
+    pub fn rows(&self) -> &model::ShownRows {
+        self.rows.get_or_init(|| model::SheetText::new(&self.project, self.schedule.as_ref().ok()).rows())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -632,6 +642,30 @@ fn field_value() -> Value {
 fn field_param(p: &Project, field: model::CustomField, v: &Value) -> Result<Option<model::FieldValue>, CmdError> {
     let text = v.get("value").map_or_else(String::new, |x| x.as_str().map_or_else(|| x.to_string(), str::to_owned));
     Ok(p.parse_field(field, &text)?)
+}
+
+/// Up to three fields to sort or group by, for a schema.
+fn row_keys(what: &str) -> Value {
+    let key = object(
+        json!({
+            "field": {"type": "string", "description": "as in view.setFilter"},
+            "descending": {"type": "boolean", "description": "default false"},
+        }),
+        &["field"],
+    );
+    json!({"type": "array", "items": key, "maxItems": model::MAX_KEYS, "description": what})
+}
+
+/// Param `by`: the fields to sort or group by.
+fn keys_param(p: &Project, v: &Value) -> Result<Vec<model::RowKey>, CmdError> {
+    let list = v.get("by").and_then(Value::as_array).into_iter().flatten().take(model::MAX_KEYS.saturating_add(1));
+    let key = |k: &Value| {
+        Ok(model::RowKey {
+            field: p.row_field_named(str_param(k, "field")?)?,
+            descending: k.get("descending").and_then(Value::as_bool).unwrap_or(false),
+        })
+    };
+    list.map(key).collect()
 }
 
 /// One level of a code mask, for a schema.
@@ -2205,6 +2239,119 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.setFilter",
+        label: "Filter",
+        effect: Effect::Edit,
+        schema: || {
+            let test = object(
+                json!({
+                    "field": {"type": "string", "description": "a task sheet heading, a custom field, ID, Task Name, % Complete, Total Slack, Actual Start, Actual Finish, Critical, Milestone, Summary, Active or Estimated"},
+                    "test": {"type": "string", "enum": model::Compare::NAMES},
+                    "value": {"type": "string", "maxLength": model::MAX_FIELD_TEXT, "description": "as typed in the sheet; empty, or absent, for a task with none"},
+                }),
+                &["field", "test"],
+            );
+            let names: Vec<String> = model::Filter::built_in().into_iter().map(|f| f.name).collect();
+            object(
+                json!({
+                    "name": {"type": "string", "maxLength": model::MAX_FIELD_NAME, "description": format!("without `any`, a ready-made filter: {}. With it, what to call this one", names.join(", "))},
+                    "any": {"type": "array", "maxItems": model::MAX_TESTS, "items": {"type": "array", "items": test, "maxItems": model::MAX_TESTS}, "description": "lists of tests: a task shows when it passes every test of any one list. Absent, with no name: every task"},
+                    "highlight": {"type": "boolean", "description": "colour the tasks that pass, and hide none; default false"},
+                    "summaries": {"type": "boolean", "description": "show the summaries above a task that passes; default true"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let name = v.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            let filter = match v.get("any").and_then(Value::as_array) {
+                Some(lists) => {
+                    let test = |t: &Value| -> Result<model::RowTest, CmdError> {
+                        let value = t.get("value").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+                        Ok(model::RowTest {
+                            field: p.row_field_named(str_param(t, "field")?)?,
+                            compare: model::Compare::from_name(str_param(t, "test")?)?,
+                            value,
+                        })
+                    };
+                    let most = model::MAX_TESTS.saturating_add(1);
+                    let list = |l: &Value| l.as_array().into_iter().flatten().take(most).map(test).collect::<Result<Vec<_>, _>>();
+                    Some(model::Filter { name: name.to_owned(), any: lists.iter().take(most).map(list).collect::<Result<_, _>>()? })
+                }
+                None if name.is_empty() => None,
+                None => {
+                    let found = model::Filter::built_in().into_iter().find(|f| f.name.eq_ignore_ascii_case(name));
+                    Some(found.ok_or_else(|| CmdError::Params(format!("no ready-made filter {:?}", name.chars().take(40).collect::<String>())))?)
+                }
+            };
+            let highlight = v.get("highlight").and_then(Value::as_bool).unwrap_or(false);
+            let without_summaries = !v.get("summaries").and_then(Value::as_bool).unwrap_or(true);
+            Ok(p.set_arrangement(model::Arrangement { filter, highlight, without_summaries, ..p.arrangement.clone() })?)
+        },
+    },
+    CommandSpec {
+        id: "view.setSort",
+        label: "Sort",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "by": row_keys("the fields to sort by, the first first; none for ID order"),
+                    "keepOutline": {"type": "boolean", "description": "sort each summary's subtasks among themselves; default true"},
+                }),
+                &["by"],
+            )
+        },
+        run: |p, v| {
+            let (sort, flat) = (keys_param(p, v)?, !v.get("keepOutline").and_then(Value::as_bool).unwrap_or(true));
+            Ok(p.set_arrangement(model::Arrangement { sort, flat, ..p.arrangement.clone() })?)
+        },
+    },
+    CommandSpec {
+        id: "view.setGroup",
+        label: "Group",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"by": row_keys("the fields to group by, the outermost first; none for no groups. Summaries don't show while grouped")}),
+                &["by"],
+            )
+        },
+        run: |p, v| Ok(p.set_arrangement(model::Arrangement { group: keys_param(p, v)?, ..p.arrangement.clone() })?),
+    },
+    CommandSpec {
+        id: "view.setOutline",
+        label: "Outline",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "level": {"type": "integer", "minimum": 1, "maximum": model::MAX_OUTLINE_LEVEL, "description": "show the outline down to this level and hide the rest"},
+                    "collapse": ids_for("summaries to hide the subtasks of"),
+                    "expand": ids_for("summaries to show the subtasks of"),
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut collapsed = p.arrangement.collapsed.clone();
+            if let Some(level) = v.get("level").and_then(Value::as_u64) {
+                let outline = model::Outline::of(p);
+                let deep = |row: usize| outline.is_summary(row) && u64::from(outline.level(row)) >= level;
+                collapsed = p.tasks.iter().enumerate().filter(|(row, _)| deep(*row)).map(|(_, t)| t.id).collect();
+            }
+            if v.get("collapse").is_some() {
+                collapsed.extend(ids_at(v, "collapse")?);
+            }
+            if v.get("expand").is_some() {
+                ids_at(v, "expand")?.iter().for_each(|id| {
+                    collapsed.remove(id);
+                });
+            }
+            Ok(p.set_arrangement(model::Arrangement { collapsed, ..p.arrangement.clone() })?)
+        },
+    },
+    CommandSpec {
         id: "view.setProjectSummary",
         label: "Project Summary Task",
         effect: Effect::Edit,
@@ -2788,6 +2935,13 @@ mod tests {
             "project.setFinish" => vec![json!({"date": "2026-12-18"})],
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
+            "view.setFilter" => vec![
+                json!({"name": "Critical", "highlight": true}),
+                json!({"any": [[{"field": "Task Name", "test": "contains", "value": "move"}, {"field": "Duration", "test": "is less than", "value": "2d"}]], "summaries": false}),
+            ],
+            "view.setSort" => vec![json!({"by": [{"field": "Finish", "descending": true}], "keepOutline": false})],
+            "view.setGroup" => vec![json!({"by": [{"field": "Resource Names"}]})],
+            "view.setOutline" => vec![json!({"collapse": [2]}), json!({"level": 1})],
             "view.setProjectSummary" => vec![json!({"show": true})],
             "project.update" => vec![json!({}), json!({"tasks": [2, 4]})],
             "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
@@ -2992,6 +3146,7 @@ mod tests {
                 }
                 // Whatever the command left, the usage is worked out or refused, never a panic.
                 let _ = s.usage();
+                let _ = s.rows();
             }
         }
         assert!(Session::load_json("{").is_err());
