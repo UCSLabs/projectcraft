@@ -595,6 +595,7 @@ fn hostile_staffed() -> Project {
                 leveling_delay: 0,
                 overtime: 0,
                 notes: String::new(),
+                actual_cost: None,
             });
         }
     }
@@ -633,6 +634,7 @@ fn staffed_to_the_cap() -> Project {
                 leveling_delay: 0,
                 overtime: 0,
                 notes: String::new(),
+                actual_cost: None,
             });
         }
     }
@@ -760,6 +762,7 @@ fn crowded() -> Project {
                 leveling_delay: 0,
                 overtime: 0,
                 notes: String::new(),
+                actual_cost: None,
             });
         }
     }

@@ -1173,6 +1173,16 @@ impl App {
                 }
                 Err(e) => self.status = e.to_string(),
             },
+            // Blank: worked out again, or nothing spent.
+            Field::ActualCost => {
+                let amount = if text.trim().is_empty() { Ok(None) } else { self.session.project.currency.parse(&text).map(Some) };
+                match amount {
+                    Ok(amount) => {
+                        self.run("task.setActualCost", json!({"id": id.0, "amount": amount}));
+                    }
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
             Field::Cost => {}
             Field::Custom(f) => {
                 self.run("task.setField", json!({"ids": [id.0], "field": f.name(), "value": text}));

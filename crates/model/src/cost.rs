@@ -260,12 +260,12 @@ impl Project {
         assignment_cost(a.units, assignment_work(a, t.duration, &self.options), a.overtime, &r.rates_on(a.rate_table, None))
     }
 
-    /// Each task's own cost: its assignments' plus its fixed cost, not its subtasks'.
-    fn own_costs(&self, s: Option<&Schedule>) -> BTreeMap<TaskId, i64> {
+    /// Each task's own cost without a schedule: its assignments' plus its fixed cost, not its subtasks'.
+    fn own_costs(&self) -> BTreeMap<TaskId, i64> {
         let mut own: BTreeMap<TaskId, i64> = self.tasks.iter().map(|t| (t.id, t.fixed_cost)).collect();
         for a in &self.assignments {
             if let Some(c) = own.get_mut(&a.task) {
-                *c = c.saturating_add(self.assignment_cost(a, s));
+                *c = c.saturating_add(self.assignment_cost(a, None));
             }
         }
         own
@@ -274,13 +274,19 @@ impl Project {
     /// The Cost column: each task's cost, its assignments' plus its fixed cost, and for a summary
     /// its subtasks' as well. Every task is in it. `s` as [`Project::assignment_cost`] takes it.
     pub fn cost_by_task(&self, s: Option<&Schedule>) -> BTreeMap<TaskId, i64> {
-        roll_up(self, &self.own_costs(s))
+        match s {
+            Some(s) => self.tasks.iter().map(|t| (t.id, s.tasks.get(&t.id).map_or(0, |d| d.amounts.cost))).collect(),
+            None => roll_up(self, &self.own_costs()),
+        }
     }
 
     /// The project's total cost: every active task's own cost, once.
     pub fn total_cost(&self, s: Option<&Schedule>) -> i64 {
+        if let Some(s) = s {
+            return s.totals.cost;
+        }
         let off = self.inactive_tasks();
-        self.own_costs(s).iter().filter(|(id, _)| !off.contains(id)).fold(0i64, |sum, (_, c)| sum.saturating_add(*c))
+        self.own_costs().iter().filter(|(id, _)| !off.contains(id)).fold(0i64, |sum, (_, c)| sum.saturating_add(*c))
     }
 
     /// Sets a task's fixed cost, in minor units; summaries take one too, as in Project.
@@ -336,9 +342,11 @@ impl Project {
                 if let Units::Cost(m) = a.units {
                     a.units = Units::Cost(scale(m)?);
                 }
+                a.actual_cost = a.actual_cost.map(scale).transpose()?;
             }
             for t in &mut p.tasks {
                 t.fixed_cost = scale(t.fixed_cost)?;
+                t.details.actual_fixed_cost = t.details.actual_fixed_cost.map(scale).transpose()?;
             }
             p.options.standard_rate = scale(p.options.standard_rate)?;
             p.options.overtime_rate = scale(p.options.overtime_rate)?;
@@ -454,6 +462,7 @@ mod tests {
                 leveling_delay: 0,
                 overtime: 0,
                 notes: String::new(),
+                actual_cost: None,
             },
             180,
             &p.options,

@@ -179,6 +179,9 @@ pub struct Options {
     /// tasks" turned off.
     #[serde(skip_serializing_if = "is_false")]
     pub whole_in_progress: bool,
+    /// Whether actual costs are typed or worked out.
+    #[serde(skip_serializing_if = "crate::ActualCosts::is_default")]
+    pub actual_costs: crate::ActualCosts,
     /// Where weeks and fiscal years start, for the views and the timescale: no date depends on it.
     #[serde(skip_serializing_if = "Periods::is_default")]
     pub periods: Periods,
@@ -319,6 +322,7 @@ impl Default for Options {
             fixed_cost_accrual: crate::AccrueAt::Prorated,
             status_moves: crate::StatusMoves::default(),
             whole_in_progress: false,
+            actual_costs: crate::ActualCosts::default(),
             periods: Periods::default(),
         }
     }

@@ -13,7 +13,8 @@
 //!   cost resource: its amount × the share done); Start, all of it once the task has started;
 //!   End, none until it is complete. A cost per use accrues when the task starts; a task's fixed
 //!   cost accrues with its share done (Project's default Fixed Cost Accrual, Prorated).
-//!   Remaining cost is the cost less the actual cost.
+//!   Remaining cost is the cost less the actual cost. One typed takes the place of that
+//!   ([`crate::ActualCosts`]): the remaining cost stays, and the cost is the two together.
 //! - **Variance** is the current value less Baseline's (slot 0): start and finish in working
 //!   minutes of the project calendar, duration, work and cost. None without a baseline, so a
 //!   task never added to one never shows a misleading zero.
@@ -42,6 +43,16 @@ pub struct Amounts {
 }
 
 impl Amounts {
+    /// With `typed`, if any, as the actual cost; a cost resource's comes out of its `amount`.
+    fn spent(self, typed: Option<i64>, units: Units) -> Amounts {
+        if let (Units::Cost(amount), Some(c)) = (units, typed) {
+            let cost = amount.max(c);
+            return Amounts { actual_cost: c, remaining_cost: cost.saturating_sub(c), cost, ..self };
+        }
+        let actual_cost = typed.unwrap_or(self.actual_cost);
+        Amounts { actual_cost, cost: actual_cost.saturating_add(self.remaining_cost), ..self }
+    }
+
     pub(crate) fn add(&mut self, o: &Amounts) {
         self.work = self.work.saturating_add(o.work);
         self.actual_work = self.actual_work.saturating_add(o.actual_work);
@@ -217,9 +228,12 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
                 AccrueAt::Start | AccrueAt::End if !sh.complete => 0,
                 _ => sh.of(t.fixed_cost),
             };
+            let typed = p.options.actual_costs.typed(t.details.actual_fixed_cost, sh.complete);
             Amounts { cost: t.fixed_cost, actual_cost: actual, remaining_cost: t.fixed_cost.saturating_sub(actual), ..Amounts::default() }
+                .spent(typed, Units::Work(0))
         })
         .collect();
+    s.own_actual_costs = p.tasks.iter().zip(&own).map(|(t, o)| (t.id, o.actual_cost)).collect();
     let mut by_assignment = BTreeMap::new();
     let mut spreader = crate::usage::Spreader::new(p, s);
     for a in &p.assignments {
@@ -233,7 +247,8 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         } else {
             None
         };
-        let am = assignment_amounts(p, a, r, duration(row, t.id, t.duration), sh, when.as_ref());
+        let am = assignment_amounts(p, a, r, duration(row, t.id, t.duration), sh, when.as_ref())
+            .spent(p.options.actual_costs.typed(a.actual_cost, sh.complete), a.units);
         if let Some(o) = own.get_mut(row) {
             // A task's work is its work resources' only (a material's is a quantity).
             let counted = if matches!(a.units, Units::Work(_)) { am } else { Amounts { work: 0, actual_work: 0, remaining_work: 0, ..am } };

@@ -139,6 +139,7 @@ impl Session {
     fn reschedule(&mut self) {
         self.project.normalize_outline();
         self.project.normalize_progress();
+        self.project.normalize_actual_costs();
         self.project.normalize_splits();
         self.rescheduled();
         if let Ok(s) = &self.schedule {
@@ -1144,6 +1145,9 @@ const COMMANDS: &[CommandSpec] = &[
                     "moveRemainingForward": {"type": "boolean", "description": "entering progress on work planned before the status date moves the rest forward to start there; default false"},
                     "moveCompletedForward": {"type": "boolean", "description": "with moveRemainingForward: the done part then ends there too; default false"},
                     "splitInProgress": {"type": "boolean", "description": "a task in progress may be split to move the rest of it; default true"},
+                    "calculateActualCosts": {"type": "boolean", "description": "actual costs are worked out from the work done, and typed only on complete tasks; false: they are always typed. True clears those typed. Default true"},
+                    "spreadActualCosts": {"type": "boolean", "description": "kept for Microsoft Project, which spreads typed actual costs up to the status date; default false"},
+                    "spreadPercentComplete": {"type": "boolean", "description": "kept for Microsoft Project, which spreads % complete up to the status date; default false"},
                     "defaultTaskType": {"type": "string", "enum": model::TaskType::NAMES, "description": "the type new tasks get; default Fixed Units"},
                     "newTasksEffortDriven": {"type": "boolean", "description": "whether new tasks are effort-driven; default false (new Fixed Work tasks always are)"},
                     "newTasksManual": {"type": "boolean", "description": "whether new tasks are manually scheduled; default false"},
@@ -1208,6 +1212,8 @@ const COMMANDS: &[CommandSpec] = &[
             m.remaining_forward = on("moveRemainingForward", m.remaining_forward);
             m.completed_forward = on("moveCompletedForward", m.completed_forward);
             o.whole_in_progress = !on("splitInProgress", !o.whole_in_progress);
+            o.actual_costs.spread_cost = on("spreadActualCosts", o.actual_costs.spread_cost);
+            o.actual_costs.spread_percent = on("spreadPercentComplete", o.actual_costs.spread_percent);
             if v.get("defaultStandardRate").is_some() {
                 o.standard_rate = int_param(v, "defaultStandardRate")?;
             }
@@ -1233,6 +1239,9 @@ const COMMANDS: &[CommandSpec] = &[
             }
             o.check()?;
             p.options = o;
+            if let Some(on) = v.get("calculateActualCosts").and_then(Value::as_bool) {
+                p.set_actual_costs_by_hand(!on)?;
+            }
             let symbol = v.get("currencySymbol").and_then(Value::as_str);
             let digits = match v.get("currencyDigits").and_then(Value::as_i64) {
                 Some(d) => Some(
@@ -2094,6 +2103,21 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.setActualCost",
+        label: "Actual Cost",
+        effect: Effect::Edit,
+        schema: || {
+            let mut amount = money("what was really spent on the task; null works it out again (or is nothing, where actual costs are always typed)");
+            amount["type"] = json!(["integer", "null"]);
+            object(json!({"id": task_id(), "amount": amount}), &["id", "amount"])
+        },
+        run: |p, v| {
+            let amount = if v.get("amount").is_some_and(Value::is_null) { None } else { Some(int_param(v, "amount")?) };
+            p.set_actual_cost(id_param(v)?, amount)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "task.indent",
         label: "Indent Task",
         effect: Effect::Edit,
@@ -2530,6 +2554,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "levelingDelay": {"type": "string", "description": "the same, added by levelling: Clear Leveling removes it"},
                     "overtime": {"type": ["number", "string"], "minimum": 0, "description": "how much of its work is overtime, less than all of it: hours as a number, or text with a unit (`8h`). The work stays, and the task gets shorter or a Fixed Duration task's units come down"},
                     "notes": {"type": "string", "maxLength": model::MAX_NOTES},
+                    "actualCost": {"type": ["integer", "null"], "minimum": 0, "maximum": model::MAX_MONEY, "description": "what was really spent on it, in whole minor units of the project currency; null takes it away. For a complete task, or where actual costs are always typed"},
                 }),
                 &["resource"],
             )
@@ -2544,8 +2569,13 @@ const COMMANDS: &[CommandSpec] = &[
             let notes = v.get("notes").map(|_| str_param(v, "notes")).transpose()?;
             let overtime = v.get("overtime").map(|n| n.as_str().map_or_else(|| n.to_string(), str::to_owned));
             let overtime = overtime.map(|t| model::parse_work(&t, &p.options)).transpose()?;
-            if delay.is_none() && leveling.is_none() && overtime.is_none() && notes.is_none() {
-                return Err(CmdError::Params("give `delay`, `levelingDelay`, `overtime` or `notes`".into()));
+            let spent = match v.get("actualCost") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(_) => Some(Some(int_param(v, "actualCost")?)),
+            };
+            if delay.is_none() && leveling.is_none() && overtime.is_none() && notes.is_none() && spent.is_none() {
+                return Err(CmdError::Params("give `delay`, `levelingDelay`, `overtime`, `actualCost` or `notes`".into()));
             }
             // Refused (as not assigned) only when no task has it.
             let todo = holding(p, &tasks, resource, true);
@@ -2558,6 +2588,9 @@ const COMMANDS: &[CommandSpec] = &[
                 }
                 if let Some(n) = notes {
                     p.set_assignment_notes(task, resource, n)?;
+                }
+                if let Some(c) = spent {
+                    p.set_assignment_actual_cost(task, resource, c)?;
                 }
             }
             Ok(())
@@ -3779,6 +3812,7 @@ mod tests {
                 "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal"}),
                 json!({"currencySymbolPosition": "After with space", "defaultStandardRate": 1250, "defaultOvertimeRate": 1875, "defaultFixedCostAccrual": "End"}),
                 json!({"moveCompletedBack": true, "moveRemainingBack": true, "moveRemainingForward": true, "moveCompletedForward": true, "splitInProgress": false}),
+                json!({"calculateActualCosts": false, "spreadActualCosts": true, "spreadPercentComplete": true}),
             ],
             "project.setStart" => vec![json!({"date": "2026-11-09"})],
             "project.setFinish" => vec![json!({"date": "2026-12-18"})],
@@ -3837,6 +3871,7 @@ mod tests {
             "task.indent" => vec![json!({"ids": [5]})],
             "task.outdent" => vec![json!({"ids": [3]})],
             "task.setFixedCost" => vec![json!({"id": 1, "amount": 2500})],
+            "task.setActualCost" => vec![json!({"id": 8, "amount": 2500})],
             "task.setConstraint" => vec![json!({"id": 4, "type": "ALAP"}), json!({"id": 5, "type": "SNET", "date": "2026-11-09"})],
             "calendar.setWorking" => vec![json!({"weekdays": ["Mon"], "resource": 1}), json!({"weekdays": ["Mon", "Sat"], "calendar": 2})],
             "calendar.setWorkingTimes" => vec![
@@ -3987,6 +4022,7 @@ mod tests {
             ("task.split", json!({"id": 4, "stop": "2026-11-12", "resume": "2026-11-13"})),
             ("baseline.set", json!({"slot": 0})),
             ("project.setStatusDate", json!({"date": "2026-11-06"})),
+            ("task.setProgress", json!({"id": 8, "percent": 100})),
         ] {
             assert!(s.run(id, &params).is_ok(), "{id} {params}");
         }

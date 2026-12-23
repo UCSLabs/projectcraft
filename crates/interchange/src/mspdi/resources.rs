@@ -1157,6 +1157,7 @@ fn assign(
             leveling_delay,
             overtime,
             notes: crate::model::clean_notes(&a.notes).chars().take(crate::model::MAX_NOTES).collect(),
+            actual_cost: None,
         });
         notes.push(n);
         labels.push((res_index, row));

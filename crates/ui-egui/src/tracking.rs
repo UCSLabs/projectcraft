@@ -54,7 +54,8 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
         Field::Figure(f) => sheet.figure(Some(row), f),
         _ => return (String::new(), false),
     };
-    (text, !summary && typed_in(field))
+    let costed = field == Field::ActualCost && (t.is_complete() || p.options.actual_costs.by_hand);
+    (text, !summary && (typed_in(field) || costed))
 }
 
 /// The project summary task's text in `field`; empty where the project has none.
@@ -91,7 +92,8 @@ fn typed_in(field: Field) -> bool {
 /// Why a tracking cell can't be typed in, for its tooltip.
 pub(crate) fn read_only_reason(field: Field) -> Option<&'static str> {
     match field {
-        Field::ActualCost | Field::ActualWork => Some(tl!("Worked out from % complete and the resources' rates")),
+        Field::ActualWork => Some(tl!("Worked out from % complete")),
+        Field::ActualCost => Some(tl!("Worked out until the task is complete, unless Project Options say you type actual costs")),
         Field::Milestone => Some(tl!("A summary task is never a milestone")),
         Field::BaselineStart
         | Field::BaselineFinish

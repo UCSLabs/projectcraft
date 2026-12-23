@@ -1,0 +1,265 @@
+//! Actual costs typed in, in place of those worked out from the work done, as Microsoft Project's
+//! "Actual costs are always calculated by Project" turned off
+//! (<https://support.microsoft.com/en-us/project/actual-cost-fields>):
+//! - Turned off, an actual cost is what was typed, 0 until then; the remaining cost still comes
+//!   from the remaining work, and the cost is the two together. What was worked out so far stays.
+//! - Left on, one can be typed once the task is complete. Turning it on clears those typed.
+//!
+//! A cost resource's part is an amount, whatever the work: its cost stays that amount, of which the
+//! typed is spent; more than it, or any typed once the task is complete, is the new amount.
+//!
+//! A task's is held as its assignments' ([`crate::Assignment::actual_cost`]) and what is no
+//! resource's ([`crate::Details::actual_fixed_cost`]).
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::resource::check_money;
+use crate::{ModelError, Project, ResourceId, TaskId, Units, div_half_even, schedule};
+
+/// Who enters actual costs. The two about spreading are kept for Microsoft Project.
+/// lean: costs aren't shown day by day here, so what is typed isn't spread; use them when they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActualCosts {
+    /// They are typed, never worked out.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub by_hand: bool,
+    /// Project spreads those typed up to the status date.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub spread_cost: bool,
+    /// And progress typed as % complete.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub spread_percent: bool,
+}
+
+impl ActualCosts {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == ActualCosts::default()
+    }
+
+    /// The actual cost in force, when it isn't the one worked out.
+    pub(crate) fn typed(self, cost: Option<i64>, complete: bool) -> Option<i64> {
+        if self.by_hand { Some(cost.unwrap_or(0)) } else { cost.filter(|_| complete) }
+    }
+}
+
+impl crate::Assignment {
+    /// Takes `cost` as its actual cost, on a task `complete` or not.
+    pub fn spend(&mut self, cost: Option<i64>, complete: bool) {
+        self.actual_cost = cost;
+        if let (Units::Cost(amount), Some(c)) = (self.units, cost)
+            && (complete || c > amount)
+        {
+            self.units = Units::Cost(c);
+        }
+    }
+}
+
+impl Project {
+    /// Whether actual costs are typed. Those worked out so far are kept as typed; the other way
+    /// round, those typed go.
+    pub fn set_actual_costs_by_hand(&mut self, by_hand: bool) -> Result<(), ModelError> {
+        if by_hand == self.options.actual_costs.by_hand {
+            return Ok(());
+        }
+        let now = if by_hand { Some(schedule(self)?) } else { None };
+        self.options.actual_costs.by_hand = by_hand;
+        for a in &mut self.assignments {
+            a.actual_cost = now.as_ref().and_then(|s| s.assignment_amounts.get(&(a.task, a.resource))).map(|x| x.actual_cost);
+        }
+        for t in &mut self.tasks {
+            t.details.actual_fixed_cost = now.as_ref().and_then(|s| s.own_actual_costs.get(&t.id)).copied();
+        }
+        self.normalize_actual_costs();
+        Ok(())
+    }
+
+    fn can_type_actual_cost(&self, id: TaskId) -> Result<(), ModelError> {
+        let t = self.task(id)?;
+        if self.is_summary(id) {
+            return Err(ModelError::Invalid("a summary task's actual cost is its subtasks'".into()));
+        }
+        if !self.options.actual_costs.by_hand && !t.is_complete() {
+            return Err(ModelError::Invalid(
+                "an actual cost can be entered once the task is complete, or when Project Options don't have actual costs calculated".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Sets a task's actual cost, or with none takes away what was typed. It is shared among its
+    /// assignments and its fixed cost as their costs are; all of it is the task's own when they
+    /// cost nothing.
+    pub fn set_actual_cost(&mut self, id: TaskId, minor: Option<i64>) -> Result<(), ModelError> {
+        self.can_type_actual_cost(id)?;
+        let total = minor.map(check_money).transpose()?;
+        self.task_mut(id)?.details.actual_fixed_cost = None;
+        self.assignments.iter_mut().filter(|a| a.task == id).for_each(|a| a.actual_cost = None);
+        let Some(total) = total else { return Ok(()) };
+        let s = self.worked_out(id)?;
+        let complete = self.task(id)?.is_complete();
+        let costs = s.assignment_amounts.range((id, ResourceId(0))..=(id, ResourceId(u32::MAX))).map(|((_, r), x)| (*r, x.cost));
+        let costs: Vec<(ResourceId, i64)> = costs.collect();
+        let all: i128 = costs.iter().map(|(_, c)| i128::from(*c)).sum::<i128>() + i128::from(self.task(id)?.fixed_cost);
+        let (mut upto, mut given) = (0i128, 0i64);
+        for (r, cost) in costs {
+            // Each up to the running total, so the rounding never adds up.
+            upto += i128::from(cost);
+            let next = if all > 0 { i64::try_from(div_half_even(i128::from(total) * upto, all)).unwrap_or(total) } else { 0 };
+            if let Some(a) = self.assignments.iter_mut().find(|a| a.task == id && a.resource == r) {
+                a.spend(Some(next.saturating_sub(given)), complete);
+            }
+            given = next;
+        }
+        self.task_mut(id)?.details.actual_fixed_cost = Some(total.saturating_sub(given));
+        self.drop_worked_out(id, &s);
+        Ok(())
+    }
+
+    /// The schedule with nothing typed on `id`, and actual costs worked out.
+    fn worked_out(&self, id: TaskId) -> Result<crate::Schedule, ModelError> {
+        let mut plain = self.clone();
+        plain.options.actual_costs.by_hand = false;
+        plain.task_mut(id)?.details.actual_fixed_cost = None;
+        plain.assignments.iter_mut().filter(|a| a.task == id).for_each(|a| a.actual_cost = None);
+        schedule(&plain)
+    }
+
+    /// Where they are worked out, one typed the same as that isn't typed.
+    fn drop_worked_out(&mut self, id: TaskId, s: &crate::Schedule) {
+        if !self.options.actual_costs.by_hand {
+            let own = s.own_actual_costs.get(&id).copied();
+            if let Ok(t) = self.task_mut(id) {
+                t.details.actual_fixed_cost = t.details.actual_fixed_cost.filter(|c| Some(*c) != own);
+            }
+            for a in self.assignments.iter_mut().filter(|a| a.task == id) {
+                let ours = s.assignment_amounts.get(&(id, a.resource)).map(|x| x.actual_cost);
+                a.actual_cost = a.actual_cost.filter(|c| Some(*c) != ours);
+            }
+        }
+        self.normalize_actual_costs();
+    }
+
+    /// The same for one assignment.
+    pub fn set_assignment_actual_cost(&mut self, task: TaskId, resource: ResourceId, minor: Option<i64>) -> Result<(), ModelError> {
+        self.can_type_actual_cost(task)?;
+        let minor = minor.map(check_money).transpose()?;
+        let s = self.worked_out(task)?;
+        let complete = self.task(task)?.is_complete();
+        let a = self.assignments.iter_mut().find(|a| a.task == task && a.resource == resource);
+        a.ok_or_else(|| ModelError::Invalid(format!("resource {resource} is not assigned to task {task}")))?.spend(minor, complete);
+        self.drop_worked_out(task, &s);
+        Ok(())
+    }
+
+    /// Drops typed actual costs that no longer count: of a task complete no more, unless they are
+    /// always typed, when nothing typed is 0.
+    pub fn normalize_actual_costs(&mut self) {
+        if self.tasks.iter().all(|t| t.details.actual_fixed_cost.is_none()) && self.assignments.iter().all(|a| a.actual_cost.is_none()) {
+            return;
+        }
+        let by_hand = self.options.actual_costs.by_hand;
+        let done: BTreeSet<TaskId> = self.tasks.iter().filter(|t| t.is_complete()).map(|t| t.id).collect();
+        let kept = |id: TaskId, c: Option<i64>| c.filter(|c| if by_hand { *c != 0 } else { done.contains(&id) });
+        for t in &mut self.tasks {
+            t.details.actual_fixed_cost = kept(t.id, t.details.actual_fixed_cost);
+        }
+        for a in &mut self.assignments {
+            // A cost resource's on a complete task is its amount.
+            a.actual_cost = kept(a.task, a.actual_cost).filter(|_| by_hand || !matches!(a.units, Units::Cost(_)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Progress, ResourceField, ResourceType};
+
+    /// Two days of Ann at 10.00 an hour (160.00) and 40.00 of fixed cost, half done.
+    fn plan() -> (Project, TaskId, ResourceId) {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let id = p.add_task("Dig", 960).unwrap();
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        p.set_resource(ann, &[ResourceField::StandardRate(1_000)]).unwrap();
+        p.assign(id, ann, None).unwrap();
+        p.set_fixed_cost(id, 4_000).unwrap();
+        p.set_progress(id, &Progress { percent: Some(50), ..Progress::default() }).unwrap();
+        (p, id, ann)
+    }
+
+    fn amounts(p: &Project, id: TaskId) -> (i64, i64, i64) {
+        let a = schedule(p).unwrap().tasks[&id].amounts;
+        assert_eq!(p.cost_by_task(schedule(p).ok().as_ref())[&id], a.cost);
+        assert_eq!(p.total_cost(schedule(p).ok().as_ref()), schedule(p).unwrap().totals.cost);
+        (a.actual_cost, a.remaining_cost, a.cost)
+    }
+
+    #[test]
+    fn typed_actual_costs_keep_the_remaining_cost_and_change_the_cost() {
+        let (mut p, id, ann) = plan();
+        assert_eq!(amounts(&p, id), (10_000, 10_000, 20_000));
+        assert!(p.set_actual_cost(id, Some(1)).is_err(), "worked out, and not complete");
+        // Turned off, what there is stays; then 130.00 is typed, shared 4 to 1.
+        p.set_actual_costs_by_hand(true).unwrap();
+        assert_eq!(amounts(&p, id), (10_000, 10_000, 20_000));
+        p.set_actual_cost(id, Some(13_000)).unwrap();
+        assert_eq!((p.assignments[0].actual_cost, p.task(id).unwrap().details.actual_fixed_cost), (Some(10_400), Some(2_600)));
+        assert_eq!(amounts(&p, id), (13_000, 10_000, 23_000));
+        p.set_assignment_actual_cost(id, ann, Some(9_000)).unwrap();
+        // More done: only what is left to pay for changes.
+        p.set_progress(id, &Progress { percent: Some(75), ..Progress::default() }).unwrap();
+        assert_eq!(amounts(&p, id), (11_600, 5_000, 16_600));
+        // None typed is none spent.
+        p.set_actual_cost(id, None).unwrap();
+        assert_eq!(amounts(&p, id), (0, 5_000, 5_000));
+        // Worked out again: what was typed is gone.
+        p.set_actual_cost(id, Some(500)).unwrap();
+        p.set_actual_costs_by_hand(false).unwrap();
+        assert_eq!(amounts(&p, id), (15_000, 5_000, 20_000));
+        assert!(p.set_actual_cost(id, Some(-1)).is_err() && p.set_actual_cost(TaskId(99), None).is_err());
+    }
+
+    /// 50.00 of travel: 20.00 spent leaves 30.00; 60.00 spent is what it costs.
+    #[test]
+    fn a_cost_resource_keeps_its_amount_until_more_is_spent() {
+        let (mut p, id, _) = plan();
+        let travel = p.add_resource(Some("Travel"), ResourceType::Cost, None).unwrap();
+        p.assign(id, travel, Some(Units::Cost(5_000))).unwrap();
+        p.set_actual_costs_by_hand(true).unwrap();
+        let of = |p: &Project| {
+            let a = schedule(p).unwrap().assignment_amounts[&(id, travel)];
+            (a.actual_cost, a.remaining_cost, a.cost)
+        };
+        assert_eq!(of(&p), (2_500, 2_500, 5_000));
+        p.set_assignment_actual_cost(id, travel, Some(2_000)).unwrap();
+        assert_eq!(of(&p), (2_000, 3_000, 5_000));
+        p.set_assignment_actual_cost(id, travel, Some(6_000)).unwrap();
+        assert_eq!(of(&p), (6_000, 0, 6_000));
+        p.set_progress(id, &Progress { percent: Some(100), ..Progress::default() }).unwrap();
+        p.set_assignment_actual_cost(id, travel, Some(1_000)).unwrap();
+        assert_eq!(of(&p), (1_000, 0, 1_000));
+    }
+
+    #[test]
+    fn a_complete_task_takes_one_until_it_is_open_again() {
+        let (mut p, id, _) = plan();
+        p.set_progress(id, &Progress { percent: Some(100), ..Progress::default() }).unwrap();
+        p.set_actual_cost(id, Some(21_001)).unwrap();
+        assert_eq!(amounts(&p, id), (21_001, 0, 21_001));
+        p.set_progress(id, &Progress { percent: Some(50), ..Progress::default() }).unwrap();
+        assert_eq!(amounts(&p, id), (10_000, 10_000, 20_000));
+        p.normalize_actual_costs();
+        p.set_progress(id, &Progress { percent: Some(100), ..Progress::default() }).unwrap();
+        assert_eq!(amounts(&p, id), (20_000, 0, 20_000));
+        // No rate and no fixed cost: all the task's own.
+        let trip = p.add_task("Trip", 480).unwrap();
+        p.set_actual_costs_by_hand(true).unwrap();
+        p.set_actual_cost(trip, Some(700)).unwrap();
+        assert_eq!(amounts(&p, trip), (700, 0, 700));
+        p.indent(&[trip]).unwrap();
+        assert!(p.set_actual_cost(id, Some(1)).is_err(), "a summary's is its subtasks'");
+    }
+}

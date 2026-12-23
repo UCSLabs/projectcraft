@@ -458,7 +458,7 @@ fn an_exported_mpp_imports_as_the_same_project() {
 fn settings_not_held_are_reported() {
     let mut s = plan();
     let i = s.iter().position(|(n, _)| n == "Props").unwrap();
-    s[i].1.extend([u32s(&[2, 0x0240_0043, 0]), vec![1, 0]].concat());
+    s[i].1.extend([u32s(&[2, 0x0240_0019, 0]), vec![0, 0]].concat());
     let n = u32::from_le_bytes(s[i].1[12..16].try_into().unwrap());
     put(&mut s[i].1, 12, &(n + 1).to_le_bytes());
     let said: Vec<String> = import(Format::Mpp, &container("   114", &s)).unwrap().report.lines.into_iter().map(|l| l.feature).collect();
@@ -476,6 +476,7 @@ fn a_plan_s_and_a_task_s_details_survive_an_mpp() {
     (p.options.standard_rate, p.options.overtime_rate, p.options.fixed_cost_accrual) = (1250, 1875, model::AccrueAt::End);
     p.options.status_moves = model::StatusMoves { completed_back: true, remaining_back: true, remaining_forward: true, completed_forward: true };
     p.options.whole_in_progress = true;
+    p.options.actual_costs = model::ActualCosts { by_hand: true, spread_cost: true, spread_percent: true };
     p.tasks[0].details.no_level_split = true;
     let d = &mut p.tasks[0].details;
     (d.contact, d.hide_bar, d.fixed_cost_accrual) = ("Cy".into(), true, model::AccrueAt::End);

@@ -911,7 +911,13 @@ impl FileProject {
         // Scheduled once, to compare the file's dates and actual amounts with ProjectCraft's.
         let compare_amounts = tracking::has_actual_amounts(&tracked, &actuals);
         if compare_amounts || mspdi_links::has_dates(&rows) {
-            let s = model::schedule(&p);
+            let mut s = model::schedule(&p);
+            if let Ok(plain) = &s
+                && compare_amounts
+                && tracking::typed_costs(&mut p, plain, &tracked, &actuals)
+            {
+                s = model::schedule(&p);
+            }
             if let (true, Ok(s)) = (compare_amounts, &s) {
                 lines.extend(tracking::compare(&p, s, &tracked, &actuals));
             }

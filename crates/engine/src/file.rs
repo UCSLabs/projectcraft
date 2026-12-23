@@ -195,6 +195,7 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
         }
         model::check_minutes(t.duration).map_err(|e| bad(format!("task {}: {e}", t.id)))?;
         model::check_money(t.fixed_cost).map_err(|e| bad(format!("task {}: fixed cost: {e}", t.id)))?;
+        model::check_money(t.details.actual_fixed_cost.unwrap_or(0)).map_err(|e| bad(format!("task {}: actual cost: {e}", t.id)))?;
         model::check_priority(i64::from(t.priority)).map_err(|e| bad(format!("task {}: {e}", t.id)))?;
         model::check_minutes(t.leveling_delay).map_err(|e| bad(format!("task {}: leveling delay: {e}", t.id)))?;
         t.details.check().map_err(|e| bad(format!("task {}: {e}", t.id)))?;
@@ -454,6 +455,7 @@ mod tests {
             fixed_cost_accrual: AccrueAt::End,
             status_moves: model::StatusMoves { completed_back: true, remaining_back: true, remaining_forward: true, completed_forward: true },
             whole_in_progress: true,
+            actual_costs: model::ActualCosts { by_hand: true, spread_cost: true, spread_percent: true },
             periods: model::Periods { week_start: 6, fiscal_month: 4, fiscal_by_start: true },
         };
         p.tasks = vec![
@@ -539,6 +541,7 @@ mod tests {
                     no_level_split: true,
                     no_level_assignments: true,
                     fixed_cost_accrual: AccrueAt::End,
+                    actual_fixed_cost: Some(5),
                     text_colour: Some(model::MarkColour::Blue),
                     bar_colour: Some(model::MarkColour::Amber),
                     ..Default::default()
@@ -628,6 +631,7 @@ mod tests {
             leveling_delay: 1,
             overtime: 1,
             notes: "Two\nlines".into(),
+            actual_cost: Some(77),
             baselines: vec![model::AssignmentBaseline {
                 slot: 3,
                 start: model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 },
@@ -968,7 +972,7 @@ mod tests {
         assert_eq!(v["calendar"]["times"][4], json!([{"from": 450, "to": 930}]));
         assert_eq!(
             v["options"],
-            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "earned_baseline": 2, "earned_physical": true, "critical_slack": 3, "multiple_critical": true, "soft_constraints": true, "autolink": true, "new_on_today": true, "standard_rate": 1250, "overtime_rate": 1875, "fixed_cost_accrual": "End", "status_moves": {"completed_back": true, "remaining_back": true, "remaining_forward": true, "completed_forward": true}, "whole_in_progress": true,
+            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "earned_baseline": 2, "earned_physical": true, "critical_slack": 3, "multiple_critical": true, "soft_constraints": true, "autolink": true, "new_on_today": true, "standard_rate": 1250, "overtime_rate": 1875, "fixed_cost_accrual": "End", "status_moves": {"completed_back": true, "remaining_back": true, "remaining_forward": true, "completed_forward": true}, "whole_in_progress": true, "actual_costs": {"by_hand": true, "spread_cost": true, "spread_percent": true},
                 "periods": {"week_start": 6, "fiscal_month": 4, "fiscal_by_start": true}})
         );
         // The task-type options are written only when they differ from Project's defaults.

@@ -118,6 +118,9 @@ pub struct Assignment {
     pub overtime: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// Its actual cost, typed in place of the one worked out ([`crate::ActualCosts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_cost: Option<i64>,
 }
 
 impl Assignment {
@@ -395,6 +398,7 @@ impl Project {
                 leveling_delay: 0,
                 overtime: 0,
                 notes: String::new(),
+                actual_cost: None,
             },
             share,
         )
@@ -590,6 +594,7 @@ impl Project {
                 return Err(ModelError::Invalid(format!("an assignment names missing task {}", a.task)));
             }
             let kind = kinds.get(&a.resource).ok_or_else(|| ModelError::Invalid(format!("an assignment names missing resource {}", a.resource)))?;
+            crate::check_money(a.actual_cost.unwrap_or(0))?;
             if a.units.kind() != *kind {
                 return Err(ModelError::Invalid(format!("resource {}'s assignment has units of another resource type", a.resource)));
             }
@@ -685,6 +690,7 @@ mod tests {
             leveling_delay: 0,
             overtime: 0,
             notes: String::new(),
+            actual_cost: None,
         }
     }
 
@@ -928,6 +934,7 @@ mod tests {
             leveling_delay: 0,
             overtime: 0,
             notes: String::new(),
+            actual_cost: None,
         };
         for broken in [
             a(9, 1, Units::Work(1)),

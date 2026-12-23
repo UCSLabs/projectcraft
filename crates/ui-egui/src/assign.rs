@@ -111,8 +111,8 @@ pub(crate) struct AssignForm {
     pub task: TaskId,
     pub tasks: Vec<TaskId>,
     pub units: BTreeMap<ResourceId, String>,
-    /// The assignment whose details are open, with its delay, overtime and notes as typed.
-    pub details: Option<(ResourceId, String, String, String)>,
+    /// The assignment whose details are open, with its delay, overtime, notes and actual cost as typed.
+    pub details: Option<(ResourceId, String, String, String, String)>,
 }
 
 impl AssignForm {
@@ -147,6 +147,7 @@ fn default_hint(project: &Project, id: ResourceId) -> String {
         leveling_delay: 0,
         overtime: 0,
         notes: String::new(),
+        actual_cost: None,
     };
     project.units_text_full(&a)
 }
@@ -199,6 +200,13 @@ impl App {
             .chain(others.iter().copied().filter(|id| count_of(*id) > 0))
             .chain(others.iter().copied().filter(|id| count_of(*id) == 0))
             .collect();
+        // What one resource's part really cost, as shown, and whether it can be typed.
+        let focused = form.task;
+        let spent = |r: ResourceId| {
+            let s = self.session.schedule.as_ref().ok();
+            p.currency.format(s.and_then(|s| s.assignment_amounts.get(&(focused, r))).map_or(0, |x| x.actual_cost))
+        };
+        let can_spend = p.options.actual_costs.by_hand || form.tasks.iter().all(|t| p.task(*t).is_ok_and(|t| t.is_complete()));
         let modal = egui::Modal::new(egui::Id::unique("assign_resources")).show(ctx, |ui| {
             ui.set_width(720.0);
             ui.heading(tl!("Assign Resources"));
@@ -308,7 +316,7 @@ impl App {
                                 let open = form.details.as_ref().is_some_and(|(r, ..)| r == id);
                                 if ui.selectable_label(open, tl!("Details")).clicked() {
                                     let delay = projectcraft_engine::model::duration_text(a.delay, DurationUnit::Days, &p.options);
-                                    form.details = (!open).then(|| (*id, delay, work_text(a.overtime, &p), a.notes.clone()));
+                                    form.details = (!open).then(|| (*id, delay, work_text(a.overtime, &p), a.notes.clone(), spent(a.resource)));
                                 }
                             }
                             // On none or some: Assign gives it to the rest, Remove (when some
@@ -333,7 +341,7 @@ impl App {
             let open = form.details.as_ref().and_then(|(r, ..)| assigned.iter().find(|a| a.resource == *r));
             if let (Some(a), Ok(r)) = (open, open.map_or(Err(()), |a| p.resource(a.resource).map_err(|_| ()))) {
                 let target = form.target(a.resource);
-                if let Some((_, delay, overtime, notes)) = &mut form.details {
+                if let Some((_, delay, overtime, notes, cost)) = &mut form.details {
                     ui.separator();
                     ui.label(RichText::new(crate::i18n::fmt(tl!("{name} on this task"), &[("name", &r.name)])).strong());
                     egui::Grid::new("assignment_details").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -347,6 +355,11 @@ impl App {
                             .labelled_by(l.id)
                             .on_hover_text(tl!("How much of the work is overtime, such as 8h"));
                         ui.end_row();
+                        let l = ui.label(tl!("Actual Cost"));
+                        ui.add_enabled(can_spend, egui::TextEdit::singleline(cost).desired_width(90.0))
+                            .labelled_by(l.id)
+                            .on_hover_text(tl!("What was really spent, once the task is complete or where you type actual costs"));
+                        ui.end_row();
                         let l = ui.label(tl!("Notes"));
                         ui.add(egui::TextEdit::multiline(notes).desired_rows(2).desired_width(420.0)).labelled_by(l.id);
                         ui.end_row();
@@ -358,6 +371,11 @@ impl App {
                             params["overtime"] = json!(overtime.trim());
                         }
                         params["notes"] = json!(notes.as_str());
+                        match p.currency.parse(cost.trim()) {
+                            Ok(n) if can_spend && *cost != spent(a.resource) => params["actualCost"] = json!(n),
+                            Err(_) if can_spend && cost.trim().is_empty() => params["actualCost"] = Value::Null,
+                            _ => {}
+                        }
                         command = Some(("assignment.set", params));
                     }
                 }

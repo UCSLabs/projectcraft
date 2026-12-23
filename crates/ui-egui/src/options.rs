@@ -126,6 +126,7 @@ pub(crate) struct OptionsForm {
     fixed_cost_accrual: AccrueAt,
     status_moves: StatusMoves,
     whole_in_progress: bool,
+    costs_by_hand: bool,
 }
 
 /// The default rates: their labels and `project.setOptions` parameters.
@@ -154,6 +155,7 @@ impl OptionsForm {
             fixed_cost_accrual: project.options.fixed_cost_accrual,
             status_moves: project.options.status_moves,
             whole_in_progress: project.options.whole_in_progress,
+            costs_by_hand: project.options.actual_costs.by_hand,
         }
     }
 
@@ -203,6 +205,7 @@ impl OptionsForm {
             ("moveRemainingBack", self.status_moves.remaining_back, o.status_moves.remaining_back),
             ("moveRemainingForward", self.status_moves.remaining_forward, o.status_moves.remaining_forward),
             ("moveCompletedForward", self.status_moves.completed_forward, o.status_moves.completed_forward),
+            ("calculateActualCosts", !self.costs_by_hand, !o.actual_costs.by_hand),
             ("splitInProgress", !self.whole_in_progress, !o.whole_in_progress),
             ("newTasksStartToday", self.new_on_today, o.new_on_today),
         ] {
@@ -425,6 +428,11 @@ impl App {
                 let mut split = !form.whole_in_progress;
                 if ui.checkbox(&mut split, tl!("Split tasks in progress")).on_hover_text(tl!("To move the rest of one")).changed() {
                     form.whole_in_progress = !split;
+                }
+                let mut worked_out = !form.costs_by_hand;
+                let hint = tl!("From the work done. Turned off, you type them; turned on again, those typed are cleared");
+                if ui.checkbox(&mut worked_out, tl!("Actual costs are always calculated")).on_hover_text(hint).changed() {
+                    form.costs_by_hand = !worked_out;
                 }
             });
             if !error.is_empty() {

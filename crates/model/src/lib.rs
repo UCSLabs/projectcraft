@@ -4,6 +4,7 @@
 //! Everything here is plain data with edit primitives; undo and commands live in the engine.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod actual_cost;
 mod assignment;
 mod assignment_delay;
 mod availability;
@@ -79,6 +80,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub use actual_cost::ActualCosts;
 pub use assignment::{
     Assignment, AssignmentWork, MAX_ASSIGNMENTS, MAX_NAMES_TEXT, MAX_QUANTITY, MAX_TASK_ASSIGNMENTS, Units, assignment_work, default_units,
     parse_assignment_units, quantity_text,
@@ -1024,6 +1026,7 @@ mod tests {
         fixed_cost_accrual: crate::AccrueAt::Prorated,
         status_moves: crate::StatusMoves { completed_back: false, remaining_back: false, remaining_forward: false, completed_forward: false },
         whole_in_progress: false,
+        actual_costs: crate::ActualCosts { by_hand: false, spread_cost: false, spread_percent: false },
         periods: Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
 

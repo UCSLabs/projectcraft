@@ -294,6 +294,12 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     if p.options.whole_in_progress {
         w.flag("SplitsInProgressTasks", false);
     }
+    let c = p.options.actual_costs;
+    for (name, on) in [("EditableActualCosts", c.by_hand), ("SpreadActualCost", c.spread_cost), ("SpreadPercentComplete", c.spread_percent)] {
+        if on {
+            w.flag(name, true);
+        }
+    }
     w.flag("HonorConstraints", !p.options.soft_constraints);
     if p.options.autolink {
         w.flag("Autolink", true);

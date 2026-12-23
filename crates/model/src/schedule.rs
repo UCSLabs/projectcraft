@@ -212,6 +212,8 @@ pub struct Schedule {
     pub assignments: BTreeMap<(TaskId, ResourceId), (Moment, Moment)>,
     /// Each assignment's work and cost, done and to do.
     pub assignment_amounts: BTreeMap<(TaskId, ResourceId), Amounts>,
+    /// Each task's actual cost apart from its assignments' and subtasks'.
+    pub own_actual_costs: BTreeMap<TaskId, i64>,
     /// The project's: every task's own, once.
     pub totals: Amounts,
     /// The stretches a split task is worked in, in order; only tasks with a break in them.
@@ -1650,6 +1652,7 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
         segments,
         assignments,
         assignment_amounts: BTreeMap::new(),
+        own_actual_costs: BTreeMap::new(),
         totals: Amounts::default(),
     };
     Ok((out, waits))
@@ -2315,7 +2318,7 @@ mod tests {
                 if let Some(&id) = ids.get(row) {
                     let d = p.task(id).unwrap().duration;
                     if d > 0 && !p.is_summary(id) && !p.assignments.iter().any(|a| a.task == id) {
-                        p.assignments.push(crate::Assignment { task: id, resource: ann, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new(), rate_table: 0, contour: Default::default(), delay: 0, leveling_delay: 0, overtime: 0, notes: String::new() });
+                        p.assignments.push(crate::Assignment { task: id, resource: ann, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new(), rate_table: 0, contour: Default::default(), delay: 0, leveling_delay: 0, overtime: 0, notes: String::new(), actual_cost: None });
                     }
                 }
             }

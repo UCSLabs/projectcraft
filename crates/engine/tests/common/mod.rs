@@ -342,6 +342,7 @@ pub fn generated(seed: u64) -> Session {
         }
     }
     track(&mut p, &mut Lcg(seed ^ 0x7ac4));
+    spend(&mut p, &mut Lcg(seed ^ 0xc057));
     // As an edit leaves it.
     let _ = p.settle_start();
     // A manual finish before the work resumes hides a split; a file can't hold it, and its export
@@ -352,6 +353,25 @@ pub fn generated(seed: u64) -> Session {
     let _ = p.settle_start();
     let s = Session::new(p);
     Session::load_json(&s.save_json().unwrap()).unwrap()
+}
+
+/// Actual costs typed: on some complete tasks, or on any in a plan where they always are.
+fn spend(p: &mut Project, rng: &mut Lcg) {
+    if rng.chance(40) {
+        let _ = p.set_actual_costs_by_hand(true);
+        p.options.actual_costs.spread_cost = rng.chance(50);
+        p.options.actual_costs.spread_percent = rng.chance(50);
+    }
+    let ids: Vec<TaskId> = p.tasks.iter().map(|t| t.id).collect();
+    for id in ids {
+        if rng.chance(30) {
+            let _ = p.set_actual_cost(id, Some(rng.below(10_000_000) as i64));
+        }
+        let r = p.assignments_of(id).next().map(|a| a.resource);
+        if let Some(r) = r.filter(|_| rng.chance(30)) {
+            let _ = p.set_assignment_actual_cost(id, r, Some(rng.below(10_000_000) as i64));
+        }
+    }
 }
 
 /// Tracking through the model's own edits, from its own generator so the rest of a seed's plan

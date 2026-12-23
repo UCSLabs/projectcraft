@@ -43,6 +43,10 @@ pub struct Details {
     /// When its fixed cost is spent; it moves the actual cost, never the cost.
     #[serde(skip_serializing_if = "crate::AccrueAt::is_prorated")]
     pub fixed_cost_accrual: crate::AccrueAt,
+    /// What was really spent on it apart from its resources, typed in place of the share of its
+    /// fixed cost worked out ([`crate::ActualCosts`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_fixed_cost: Option<i64>,
     /// Shown on the Timeline.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub on_timeline: bool,

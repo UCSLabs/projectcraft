@@ -278,6 +278,7 @@ mod tests {
         fixed_cost_accrual: crate::AccrueAt::Prorated,
         status_moves: crate::StatusMoves { completed_back: false, remaining_back: false, remaining_forward: false, completed_forward: false },
         whole_in_progress: false,
+        actual_costs: crate::ActualCosts { by_hand: false, spread_cost: false, spread_percent: false },
         periods: crate::Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
     use DurationUnit::*;
