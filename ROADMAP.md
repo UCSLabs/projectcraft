@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M17: printing the other views) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M18.1: the Resource Form) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -176,6 +176,10 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A legend, and the project summary row
 - [x] The Network Diagram and the Team Planner
 
+## M18 — Resources: the form, formulas and marks (in progress)
+- [x] A Resource Form to edit in, and assignments' units in both forms
+- [ ] Formulas and graphical indicators in resource fields
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -305,6 +309,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M15 complete: `task.setColours`, Edit ▸ Text Colour and Bar Colour, printed too |
 | 2026-12-23 | M16: honour constraints, autolink and new tasks starting today, in Project Options and Microsoft Project XML |
 | 2026-12-23 | M17: a legend and the project summary row in print, and the Network Diagram and Team Planner as pages |
+| 2026-12-23 | M18.1: the details pane edits the selected resource, and an assignment's units can be typed or the assignment removed in either form |
 
 ## Revision history
 | Date | Change | Summary |
@@ -412,3 +417,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M15 complete |
 | 2026-12-23 | minor | M16: scheduling options |
 | 2026-12-23 | minor | M17: printing the other views |
+| 2026-12-23 | minor | M18.1: the Resource Form |

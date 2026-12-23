@@ -456,6 +456,7 @@ pub struct App {
     /// Whether the details pane shows under the view, and the box of it being typed in.
     details_open: bool,
     detail: Option<(TaskId, Field, String)>,
+    typing: Option<details::Typing>,
     statistics_open: bool,
     print_dialog: Option<print::PrintDialog>,
     find: Option<find::FindForm>,
@@ -548,6 +549,7 @@ impl App {
             timeline_open: false,
             details_open: false,
             detail: None,
+            typing: None,
             statistics_open: false,
             print_dialog: None,
             find: None,
@@ -3475,6 +3477,38 @@ mod tests {
             click(&mut h, label, Modifiers::NONE);
         }
         assert_eq!(h.state().session.project.task(TaskId(2)).unwrap().details.bar_colour, None);
+    }
+
+    #[test]
+    fn the_resource_form_edits_the_resource_and_its_assignments() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["View", "Resource Sheet", "View", "Details"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let tom = h.state().session.project.resources.iter().find(|r| r.name == "Tom Okafor").unwrap().id;
+        h.state_mut().resources.sel.select_only(tom);
+        h.run_steps(3);
+        let retype = |h: &mut Harness<App>, label: &str, text: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).focus();
+            h.run_steps(2);
+            h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).type_text(text);
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+        };
+        retype(&mut h, "Group", "Networks");
+        assert_eq!(h.state().session.project.resource(tom).unwrap().group, "Networks");
+        retype(&mut h, "Network cabling", "80%");
+        let units = |h: &Harness<App>| {
+            let p = &h.state().session.project;
+            p.assignments_of(TaskId(5)).map(|a| p.units_text_full(a)).collect::<Vec<_>>()
+        };
+        assert_eq!(units(&h), ["80%"], "{}", h.state().status());
+        h.get_by_label("Remove: Network cabling").click();
+        h.run_steps(3);
+        assert!(units(&h).is_empty());
     }
 
     #[test]

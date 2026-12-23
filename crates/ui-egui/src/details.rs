@@ -1,10 +1,12 @@
 //! The details pane, as Microsoft Project's Details split: under the main view, the selected task
-//! as a form (each box one command, as typing in the sheet is) with its assignments, or, in a
-//! resource view, the selected resource's assignments.
+//! or, in a resource view, the selected resource as a form (each box one command, as typing in the
+//! sheet is) with its assignments, whose units can be typed and which can be removed.
 
 use egui::{RichText, Ui};
 use projectcraft_engine::model::{Assignment, ResourceId, TaskId};
+use serde_json::json;
 
+use crate::resource_sheet::{RField, cell_text};
 use crate::theme::Tokens;
 use crate::{App, Field, View, assign};
 
@@ -19,6 +21,39 @@ const BOXES: [(Field, &str, f32); 7] = [
     (Field::Resources, "Resource Names", 420.0),
 ];
 
+/// The Resource Form's boxes, by line.
+const RESOURCE_BOXES: [&[(RField, &str, f32)]; 2] = [
+    &[
+        (RField::Name, "Name", 260.0),
+        (RField::Initials, "Initials", 50.0),
+        (RField::Group, "Group", 120.0),
+        (RField::BaseCalendar, "Base Calendar", 120.0),
+    ],
+    &[
+        (RField::MaxUnits, "Max. Units", 60.0),
+        (RField::StandardRate, "Std. Rate", 90.0),
+        (RField::OvertimeRate, "Ovt. Rate", 90.0),
+        (RField::CostPerUse, "Cost/Use", 90.0),
+        (RField::AccrueAt, "Accrue At", 80.0),
+    ],
+];
+
+/// A box being typed in, for the next frame.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Typing {
+    Resource(ResourceId, RField, String),
+    Units(TaskId, ResourceId, String),
+}
+
+/// A form's box showing `now`, or what is being typed in it: the text so far, and whether it is
+/// done with (`Some(true)`) or given up (`Some(false)`, by Escape).
+fn text_box(ui: &mut Ui, now: String, typed: Option<String>, width: f32, salt: impl egui::AsIdSalt, label: egui::Id) -> (String, bool, Option<bool>) {
+    let mut text = typed.unwrap_or(now);
+    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).min_size(egui::Vec2::new(width, 0.0)).id_salt(salt)).labelled_by(label);
+    let left = r.lost_focus().then(|| !ui.input(|i| i.key_pressed(egui::Key::Escape)));
+    (text, r.has_focus(), left)
+}
+
 impl App {
     pub(crate) fn details_pane(&mut self, ui: &mut Ui) {
         let resource = match self.view {
@@ -31,6 +66,13 @@ impl App {
         if let Some((id, field, text)) = self.detail.take_if(|(id, _, _)| Some(*id) != task) {
             self.commit(id, field, text);
         }
+        let elsewhere = |typing: &mut Typing| match typing {
+            Typing::Resource(id, ..) => Some(*id) != resource,
+            Typing::Units(t, r, _) => Some(*t) != task && Some(*r) != resource,
+        };
+        if let Some(typing) = self.typing.take_if(elsewhere) {
+            self.commit_typing(typing);
+        }
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| match (task, resource) {
             (Some(id), _) => self.task_form(ui, id),
             (None, Some(id)) => self.resource_form(ui, id),
@@ -39,6 +81,19 @@ impl App {
                 ui.label(RichText::new(tl!("Select a task or a resource to see its details.")).color(t.text_dim));
             }
         });
+    }
+
+    fn commit_typing(&mut self, typing: Typing) {
+        match typing {
+            Typing::Resource(id, field, text) => self.commit_resource(id, field, text),
+            Typing::Units(task, resource, text) => {
+                let p = &self.session.project;
+                let now = p.assignments_of(task).find(|a| a.resource == resource).map(|a| p.units_text_full(a));
+                if now.is_some_and(|now| now != text.trim()) {
+                    self.run("assignment.setUnits", json!({"task": task.0, "resource": resource.0, "units": text.trim()}));
+                }
+            }
+        }
     }
 
     fn task_form(&mut self, ui: &mut Ui, id: TaskId) {
@@ -70,25 +125,55 @@ impl App {
             });
         }
         let p = &self.session.project;
-        let rows: Vec<(String, &Assignment)> =
-            p.assignments_of(id).map(|a| (p.resource(a.resource).map(|r| r.name.clone()).unwrap_or_default(), a)).collect();
+        let rows: Vec<(String, Assignment)> =
+            p.assignments_of(id).map(|a| (p.resource(a.resource).map(|r| r.name.clone()).unwrap_or_default(), a.clone())).collect();
         self.assignments(ui, tl!("Resource Name"), &rows);
         if let Some((field, text)) = done {
             self.commit(id, field, text);
         }
     }
 
-    fn resource_form(&self, ui: &mut Ui, id: ResourceId) {
-        let p = &self.session.project;
-        let Ok(r) = p.resource(id) else { return };
+    fn resource_form(&mut self, ui: &mut Ui, id: ResourceId) {
+        let Ok(r) = self.session.project.resource(id).cloned() else { return };
         ui.label(RichText::new(r.name.as_str()).strong());
+        let mut done = None;
+        for line in RESOURCE_BOXES {
+            ui.horizontal(|ui| {
+                for (field, label, width) in line {
+                    let label = ui.label(tl!(*label));
+                    // A box its type of resource has no use for.
+                    let Some(now) = cell_text(&r, *field, &self.session.project) else {
+                        ui.add_enabled(false, egui::TextEdit::singleline(&mut String::new()).desired_width(*width)).labelled_by(label.id);
+                        continue;
+                    };
+                    let typed = match &self.typing {
+                        Some(Typing::Resource(_, f, t)) if f == field => Some(t.clone()),
+                        _ => None,
+                    };
+                    let (text, focused, left) = text_box(ui, now, typed, *width, ("resource_form", id.0, label.id), label.id);
+                    let typing = Typing::Resource(id, *field, text);
+                    match left {
+                        Some(keep) => {
+                            self.typing = None;
+                            done = keep.then_some(typing);
+                        }
+                        None if focused => self.typing = Some(typing),
+                        None => {}
+                    }
+                }
+            });
+        }
+        let p = &self.session.project;
         let mine = p.assignments.iter().filter(|a| a.resource == id);
-        let rows: Vec<(String, &Assignment)> = mine.map(|a| (p.task(a.task).map(|t| t.name.clone()).unwrap_or_default(), a)).collect();
+        let rows: Vec<(String, Assignment)> = mine.map(|a| (p.task(a.task).map(|t| t.name.clone()).unwrap_or_default(), a.clone())).collect();
         self.assignments(ui, tl!("Task Name"), &rows);
+        if let Some(typing) = done {
+            self.commit_typing(typing);
+        }
     }
 
     /// Assignments with their units, work, dates and cost, each named by `heading`'s side of it.
-    fn assignments(&self, ui: &mut Ui, heading: &str, rows: &[(String, &Assignment)]) {
+    fn assignments(&mut self, ui: &mut Ui, heading: &str, rows: &[(String, Assignment)]) {
         let t = Tokens::get(ui.ctx());
         ui.add_space(4.0);
         if rows.is_empty() {
@@ -97,23 +182,49 @@ impl App {
         }
         let p = &self.session.project;
         let s = self.session.schedule.as_ref().ok();
+        let (mut typing, mut done, mut remove) = (self.typing.clone(), None, None);
         egui::Grid::new("detail_assignments").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-            for h in [heading, tl!("Units"), tl!("Work"), tl!("Start"), tl!("Finish"), tl!("Cost")] {
+            for h in [heading, tl!("Units"), tl!("Work"), tl!("Start"), tl!("Finish"), tl!("Cost"), ""] {
                 ui.label(RichText::new(h).strong());
             }
             ui.end_row();
             for (name, a) in rows {
                 let own = s.and_then(|s| s.assignments.get(&(a.task, a.resource))).map(|(f, l)| (f.date, l.date));
                 let dates = own.or_else(|| s.and_then(|s| s.tasks.get(&a.task)).map(|d| (d.start, d.finish)));
-                ui.label(name);
-                ui.label(p.units_text_full(a));
+                let label = ui.label(name);
+                let typed = match &typing {
+                    Some(Typing::Units(t, r, text)) if (*t, *r) == (a.task, a.resource) => Some(text.clone()),
+                    _ => None,
+                };
+                let (text, focused, left) = text_box(ui, p.units_text_full(a), typed, 110.0, ("units", a.task.0, a.resource.0), label.id);
+                let now = Typing::Units(a.task, a.resource, text);
+                match left {
+                    Some(keep) => {
+                        typing = None;
+                        done = keep.then_some(now);
+                    }
+                    None if focused => typing = Some(now),
+                    None => {}
+                }
                 ui.label(assign::assignment_work_text(p, a));
                 ui.label(dates.map_or_else(String::new, |d| d.0.to_string()));
                 ui.label(dates.map_or_else(String::new, |d| d.1.to_string()));
                 ui.label(p.currency.format(p.assignment_cost(a, s)));
+                let button = ui.small_button(tl!("Remove"));
+                button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", tl!("Remove"))));
+                if button.clicked() {
+                    remove = Some(json!({"task": a.task.0, "resource": a.resource.0}));
+                }
                 ui.end_row();
             }
         });
+        self.typing = typing;
+        if let Some(done) = done {
+            self.commit_typing(done);
+        }
+        if let Some(params) = remove {
+            self.run("assignment.remove", params);
+        }
     }
 
     /// Project ▸ Project Statistics: the whole project's dates, duration, work and cost, now,
