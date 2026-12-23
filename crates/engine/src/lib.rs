@@ -4253,7 +4253,8 @@ mod tests {
         let name = format!("projectcraft-hostile-linked-{}.projectcraft", std::process::id());
         let link = (model::LinkKind::FS, 0, model::DurationUnit::Days);
         s.project.link_external(&name, (&other.project, other.schedule.as_ref().unwrap()), TaskId(1), TaskId(8), link).unwrap();
-        s.project.other_plans = vec![model::OtherPlan { name: "Other.projectcraft".into(), work: [(ResourceId(1), vec![(day, 60)])].into() }];
+        s.project.other_plans =
+            vec![model::OtherPlan { name: "Other.projectcraft".into(), work: [(ResourceId(1), vec![(day, 60)])].into(), times: Default::default() }];
         s
     }
 

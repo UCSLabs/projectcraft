@@ -43,7 +43,7 @@ pub use formula::{FORMULA_ERROR, FUNCTIONS, MAX_FORMULA, ShownFields, formula_fi
 pub use gantt::{BarColours, BarText, GanttFormat, TextColours};
 pub use indicator::{Indicator, MAX_INDICATORS, Mark, MarkColour};
 pub use page_setup::{MAX_PAGE_TEXT, PageSetup, PageText, Paper};
-pub use pool::{MAX_OTHER_DAYS, MAX_OTHER_PLANS, OtherPlan};
+pub use pool::{Busy, MAX_OTHER_DAYS, MAX_OTHER_PLANS, OtherPlan};
 pub use recurring::InterimFrom;
 mod earned;
 mod external;

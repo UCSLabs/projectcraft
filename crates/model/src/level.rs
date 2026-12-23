@@ -238,22 +238,23 @@ struct Room {
 }
 
 impl Room {
-    /// The work other plans give it, `days`, over its working times: days alike are one stretch, so
-    /// that what waits for them does so at once.
-    fn fill(&mut self, days: &BTreeMap<Date, i64>) {
-        for (d, w) in days {
-            let times = self.cal.times_on(*d);
-            let (Some(first), Some(last)) = (times.first(), times.last()) else { continue };
-            let units = w.saturating_mul(i64::from(FULL_TIME)).checked_div(self.cal.minutes_on(*d)).unwrap_or(0);
-            let (from, to) = (Moment { date: *d, minute: first.from }, Moment { date: *d, minute: last.to });
-            if units <= 0 {
+    /// The work `plans` give it: at its times, or a day's spread over its working time there.
+    fn fill(&mut self, plans: &[crate::OtherPlan]) {
+        let mut all = Vec::new();
+        for o in plans {
+            if let Some(times) = o.times.get(&self.resource.id) {
+                all.extend(times.iter().map(|b| Stretch { task: ELSEWHERE, units: i64::from(b.units), from: b.from, to: b.to }));
                 continue;
             }
-            match self.there.last_mut() {
-                Some(x) if x.units == units && count_to(&self.cal, x.to.date, from) == count_to(&self.cal, x.to.date, x.to) => x.to = to,
-                _ => self.there.push(Stretch { task: ELSEWHERE, units, from, to }),
+            for (d, w) in o.work.get(&self.resource.id).into_iter().flatten() {
+                let times = self.cal.times_on(*d);
+                let (Some(first), Some(last)) = (times.first(), times.last()) else { continue };
+                let units = w.saturating_mul(i64::from(FULL_TIME)).checked_div(self.cal.minutes_on(*d)).unwrap_or(0);
+                let (from, to) = (Moment { date: *d, minute: first.from }, Moment { date: *d, minute: last.to });
+                all.push(Stretch { task: ELSEWHERE, units, from, to });
             }
         }
+        self.there = together(&all, &self.cal);
     }
 
     fn on(&self, day: Date) -> i128 {
@@ -436,6 +437,46 @@ struct Stretch {
     units: i64,
     from: Moment,
     to: Moment,
+}
+
+/// `work` as one: in order, none over another, and those alike with no working time of `cal` between
+/// them a single stretch, so that what waits for them does so at once.
+fn together(work: &[Stretch], cal: &Calendar) -> Vec<Stretch> {
+    let mut change: BTreeMap<Moment, i64> = BTreeMap::new();
+    for x in work {
+        for (at, by) in [(x.from, x.units), (x.to, -x.units)] {
+            let e = change.entry(at).or_insert(0);
+            *e = e.saturating_add(by);
+        }
+    }
+    let (mut out, mut units) = (Vec::<Stretch>::new(), 0i64);
+    for ((from, by), to) in change.iter().zip(change.keys().skip(1)) {
+        units = units.saturating_add(*by);
+        if units <= 0 {
+            continue;
+        }
+        match out.last_mut() {
+            Some(x) if x.units == units && count_to(cal, x.to.date, *from) == count_to(cal, x.to.date, x.to) => x.to = *to,
+            _ => out.push(Stretch { task: ELSEWHERE, units, from: *from, to: *to }),
+        }
+    }
+    out
+}
+
+/// When `p` has each of the resources `shared` busy, under the ID it is paired with.
+/// lean: a stretch runs through the time off of its own calendar, as one of this plan's does; cut
+/// it there if a resource's calendars differ from plan to plan.
+pub(crate) fn busy_times(p: &Project, s: &crate::Schedule, shared: &BTreeMap<ResourceId, ResourceId>) -> BTreeMap<ResourceId, Vec<crate::Busy>> {
+    let of = |r: &crate::Resource| (r.id, Room { resource: r.clone(), cal: p.calendar_of(r).into_owned(), there: Vec::new() });
+    let room: BTreeMap<ResourceId, Room> = p.resources.iter().filter(|r| shared.contains_key(&r.id)).map(of).collect();
+    let held = p.with_waits(s);
+    let busy = |x: Stretch| crate::Busy { from: x.from, to: x.to, units: u32::try_from(x.units).unwrap_or(u32::MAX) };
+    let work = stretches(&held, &Rows::of(&held), s, &room);
+    let all = work.iter().filter_map(|(r, work)| {
+        let times: Vec<_> = together(work, &room.get(r)?.cal).into_iter().map(busy).collect();
+        Some((*shared.get(r)?, times)).filter(|(_, times)| !times.is_empty())
+    });
+    all.collect()
 }
 
 /// When each resource to level works on what, in the order of the stretches' starts.
@@ -672,7 +713,7 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
         .map(|r| (r.id, Room { resource: r.clone(), cal: p.calendar_of(r).into_owned(), there: Vec::new() }))
         .collect();
     if basis.least().is_some() && !p.other_plans.is_empty() {
-        room.iter_mut().for_each(|(r, room)| room.fill(&p.work_elsewhere(*r)));
+        room.values_mut().for_each(|room| room.fill(&p.other_plans));
     }
     let there = room.values().map(|r| r.there.len()).fold(0usize, usize::saturating_add);
     let size = u64::try_from(p.tasks.len().saturating_add(p.assignments.len()).saturating_add(there)).unwrap_or(u64::MAX).max(1);
@@ -1509,6 +1550,7 @@ mod tests {
         let there = |ann: ResourceId, days: &[(&str, i64)]| crate::OtherPlan {
             name: "Fair".into(),
             work: [(ann, days.iter().map(|(day, w)| (d(day), *w)).collect())].into(),
+            times: Default::default(),
         };
         let week = [("2026-01-05", 240), ("2026-01-06", 240), ("2026-01-07", 240), ("2026-01-08", 480)];
         for basis in [LevelBasis::Minute, LevelBasis::Hour] {
@@ -1535,6 +1577,37 @@ mod tests {
             // Too much by itself stays where it is, and is said.
             let (start, _, r) = levelled(1, 200, &week);
             assert_eq!((start.date, r.delayed.len(), r.still_over.len()), (d("2026-01-05"), 0, 1));
+        }
+    }
+
+    /// Two other plans have Ann on Monday morning, one of them full-time and one at 50% until noon on
+    /// Tuesday: half a day here goes to Tuesday afternoon, and at 50% to Monday's.
+    #[test]
+    fn by_the_minute_other_plans_work_is_when_it_is_there() {
+        let other = |minutes: i64, units: u32| {
+            let (mut p, ann) = plan();
+            let id = p.add_task("There", minutes).unwrap();
+            p.assign(id, ann, Some(Units::Work(units * FULL_TIME / 100))).unwrap();
+            p
+        };
+        for basis in [LevelBasis::Minute, LevelBasis::Hour] {
+            let start = |units: u32, others: &[(i64, u32)]| {
+                let (mut p, ann) = plan();
+                let a = p.add_task("A", 240).unwrap();
+                p.assign(a, ann, Some(Units::Work(units * FULL_TIME / 100))).unwrap();
+                for (i, (minutes, units)) in others.iter().enumerate() {
+                    let o = other(*minutes, *units);
+                    let s = schedule(&o).unwrap();
+                    p.count_plan(&format!("{i}.projectcraft"), &o, &s, &o.usage(&s).unwrap()).unwrap();
+                }
+                let r = with(&mut p, |o| o.basis = basis);
+                assert!(r.still_over.is_empty());
+                schedule(&p).unwrap().tasks[&a].start_at
+            };
+            let at = |day: &str, minute: u16| Moment { date: d(day), minute };
+            assert_eq!(start(100, &[(240, 100)]), at("2026-01-05", 780));
+            assert_eq!(start(100, &[(240, 100), (720, 50)]), at("2026-01-06", 780));
+            assert_eq!(start(50, &[(240, 100), (720, 50)]), at("2026-01-05", 780));
         }
     }
 
@@ -1654,7 +1727,11 @@ mod tests {
                 elsewhere.entry(ResourceId(r + 1)).or_default().push((d("2026-01-05").add_days(day).unwrap(), w));
             }
             if !elsewhere.is_empty() {
-                p.other_plans = vec![crate::OtherPlan { name: "Fair".into(), work: elsewhere }];
+                // Half of them know when: from ten to one, whatever the calendar says.
+                let at = |date: Date, minute: u16| Moment { date, minute };
+                let busy = |(d, w): &(Date, i64)| crate::Busy { from: at(*d, 600), to: at(*d, 780), units: *w as u32 * 20 };
+                let times = elsewhere.iter().filter(|(r, _)| r.0 != 2).map(|(r, days)| (*r, days.iter().map(busy).collect())).collect();
+                p.other_plans = vec![crate::OtherPlan { name: "Fair".into(), work: elsewhere, times }];
                 p.check_other_plans().unwrap();
             }
             let before = p.clone();

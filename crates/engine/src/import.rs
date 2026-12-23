@@ -79,8 +79,9 @@ impl Session {
         let path = Path::new(crate::str_param(params, "path")?);
         let other = Session::open_any(path)?;
         let usage = other.usage().map_err(|e| CmdError::Params(e.to_string()))?;
+        let s = other.schedule.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.apply("project.countPlan", |p| Ok(p.count_plan(&name, &other.project, usage)?))
+        self.apply("project.countPlan", |p| Ok(p.count_plan(&name, &other.project, s, usage)?))
     }
 
     /// How the tasks here of the plan at `path` are there now ([`Project::external_changes`]).

@@ -650,7 +650,13 @@ mod tests {
         p.baselines_saved = [(0, Date::from_ymd(2026, 3, 1).unwrap()), (10, Date::from_ymd(2026, 3, 2).unwrap())].into();
         p.status_date = Some(Date::from_ymd(2026, 3, 20).unwrap());
         let there = [(Date::from_ymd(2026, 3, 2).unwrap(), 480), (Date::from_ymd(2026, 3, 4).unwrap(), 90)];
-        p.other_plans = vec![model::OtherPlan { name: "Shop fit.projectcraft".into(), work: [(model::ResourceId(1), there.to_vec())].into() }];
+        let busy =
+            model::Busy { from: model::Moment { date: there[0].0, minute: 480 }, to: model::Moment { date: there[1].0, minute: 570 }, units: 10_000 };
+        p.other_plans = vec![model::OtherPlan {
+            name: "Shop fit.projectcraft".into(),
+            work: [(model::ResourceId(1), there.to_vec())].into(),
+            times: [(model::ResourceId(1), vec![busy])].into(),
+        }];
         p.gantt = model::GanttFormat {
             critical: false,
             slack: true,

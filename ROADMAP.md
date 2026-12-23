@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M58: leveling uneven work on split tasks) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M59: when other plans' work is) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -366,7 +366,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M54 — Leveling round other plans
 
 - [x] By the minute or the hour, a shared resource's work in other plans takes its share of each working day; tasks here go after it or beside it
-- [ ] The time of day another plan's work is at (only its hours a day are kept)
+- [x] The time of day another plan's work is at (M59)
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -541,6 +541,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M56: a hyperlink on an assignment, in Assign Resources beside its notes (`assignment.set`), and kept in Microsoft Project XML both ways |
 | 2026-12-23 | M57: a day of a budget as the baseline saved it can be typed over in Resource Usage (`resource.setDayBudget` with `baseline`) |
 | 2026-12-23 | M58: leveling by the minute or the hour counts a contour on a split task as it is spread, not at full units throughout |
+| 2026-12-23 | M59: counting another plan's work keeps the times it is at, and leveling by the minute or the hour goes round those; a plan counted before has its work spread over each day until it is counted again |
 
 ## Revision history
 | Date | Change | Summary |
@@ -692,3 +693,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M56: links on assignments |
 | 2026-12-23 | minor | M57: baseline budgets typed |
 | 2026-12-23 | minor | M58: leveling uneven work on split tasks |
+| 2026-12-23 | minor | M59: when other plans' work is |

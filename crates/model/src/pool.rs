@@ -19,6 +19,18 @@ pub struct OtherPlan {
     pub name: String,
     /// Regular work by day, in minutes, of this plan's resources; the days in order.
     pub work: BTreeMap<ResourceId, Vec<(Date, i64)>>,
+    /// When in those days, for leveling by the minute or the hour: in order, none over another.
+    /// Without it (an older file, or too much to keep) a day's work is spread over the day.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub times: BTreeMap<ResourceId, Vec<Busy>>,
+}
+
+/// From when until when another plan has a resource, at how many units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Busy {
+    pub from: crate::Moment,
+    pub to: crate::Moment,
+    pub units: u32,
 }
 
 /// Whether anything of it is an amount of money.
@@ -75,11 +87,11 @@ impl Project {
 
     /// Keeps the work `other` gives resources of the same names as this plan's, as `name`, in
     /// place of what was kept as that before. Overtime isn't counted, as in this plan.
-    pub fn count_plan(&mut self, name: &str, other: &Project, usage: &Usage) -> Result<(), ModelError> {
+    pub fn count_plan(&mut self, name: &str, other: &Project, s: &crate::Schedule, usage: &Usage) -> Result<(), ModelError> {
         let name = crate::check_name(name)?;
         let own: BTreeMap<String, ResourceId> =
             self.resources.iter().filter(|r| r.kind == ResourceType::Work).map(|r| (r.name.to_lowercase(), r.id)).collect();
-        let mut work = BTreeMap::new();
+        let (mut work, mut shared) = (BTreeMap::new(), BTreeMap::new());
         for u in &usage.resources {
             let Some(id) = other.resource(u.id).ok().and_then(|r| own.get(&r.name.to_lowercase())) else { continue };
             let mut days = u.days.clone();
@@ -89,12 +101,18 @@ impl Project {
             let days: Vec<(Date, i64)> = days.into_iter().filter(|(_, w)| *w > 0).map(|(d, w)| (d, w.min(MAX_MINUTES))).collect();
             if !days.is_empty() {
                 work.insert(*id, days);
+                shared.insert(u.id, *id);
             }
         }
         if work.is_empty() {
             return Err(ModelError::Invalid(format!("{name} gives none of this plan's resources any work")));
         }
-        let new = OtherPlan { name, work };
+        let mut times = crate::level::busy_times(other, s, &shared);
+        let kept = self.other_plans.iter().filter(|o| o.name != name).flat_map(|o| o.times.values()).chain(times.values());
+        if kept.map(Vec::len).fold(0usize, usize::saturating_add) > MAX_OTHER_DAYS {
+            times.clear();
+        }
+        let new = OtherPlan { name, work, times };
         match self.other_plans.iter_mut().find(|o| o.name == new.name) {
             Some(o) => *o = new,
             None => self.other_plans.push(new),
@@ -128,6 +146,9 @@ impl Project {
         if self.other_plans.iter().flat_map(|o| o.work.values()).map(Vec::len).fold(0usize, usize::saturating_add) > MAX_OTHER_DAYS {
             return bad(format!("the other plans' work covers more than {MAX_OTHER_DAYS} days"));
         }
+        if self.other_plans.iter().flat_map(|o| o.times.values()).map(Vec::len).fold(0usize, usize::saturating_add) > MAX_OTHER_DAYS {
+            return bad(format!("the other plans' work has more than {MAX_OTHER_DAYS} stretches"));
+        }
         let mut names = std::collections::BTreeSet::new();
         for o in &self.other_plans {
             if crate::check_name(&o.name)? != o.name || !names.insert(&o.name) {
@@ -137,6 +158,13 @@ impl Project {
                 let ordered = days.iter().zip(days.iter().skip(1)).all(|(a, b)| a.0 < b.0);
                 if !ordered || days.iter().any(|(_, w)| !(1..=MAX_MINUTES).contains(w)) {
                     return bad(format!("the work of {} is out of order or out of range", o.name));
+                }
+            }
+            for (r, times) in &o.times {
+                let ordered = times.iter().zip(times.iter().skip(1)).all(|(a, b)| a.to <= b.from);
+                let sound = |b: &Busy| b.from < b.to && b.units > 0 && b.from.minute <= 1_440 && b.to.minute <= 1_440;
+                if !ordered || !times.iter().all(sound) || !o.work.contains_key(r) {
+                    return bad(format!("the times of {}'s work are out of order or out of range", o.name));
                 }
             }
         }
@@ -188,13 +216,14 @@ mod tests {
             (p, id)
         };
         let ((mut p, ann), (other, _)) = (of("Ann", 960), of("ann", 1_440));
-        let theirs = other.usage(&crate::schedule(&other).unwrap()).unwrap();
+        let when = crate::schedule(&other).unwrap();
+        let theirs = other.usage(&when).unwrap();
         let over = |p: &Project| p.usage(&crate::schedule(p).unwrap()).unwrap().resource(ann).unwrap().over.len();
         assert_eq!(over(&p), 0);
         let before = p.clone();
-        p.count_plan("other.projectcraft", &other, &theirs).unwrap();
+        p.count_plan("other.projectcraft", &other, &when, &theirs).unwrap();
         let once = p.clone();
-        p.count_plan("other.projectcraft", &other, &theirs).unwrap();
+        p.count_plan("other.projectcraft", &other, &when, &theirs).unwrap();
         assert_eq!(p, once, "counted again, not twice");
         assert_eq!(over(&p), 2);
         let s = crate::schedule(&p).unwrap();
@@ -219,8 +248,11 @@ mod tests {
 
         p.forget_plan("other.projectcraft").unwrap();
         assert!(p.forget_plan("other.projectcraft").is_err() && p.other_plans.is_empty());
-        assert!(before.clone().count_plan("x", &plan(), &Usage::default()).is_err(), "nothing shared");
+        assert!(before.clone().count_plan("x", &plan(), &when, &Usage::default()).is_err(), "nothing shared");
         let mut bad = once;
+        let mut late = bad.clone();
+        late.other_plans[0].times.get_mut(&ann).unwrap()[0].to.minute = 1_441;
+        assert!(late.check_other_plans().is_err());
         let day = bad.other_plans[0].work[&ann][0];
         bad.other_plans[0].work.get_mut(&ann).unwrap().push(day);
         assert!(bad.check_other_plans().is_err());
