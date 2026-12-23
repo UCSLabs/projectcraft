@@ -198,6 +198,9 @@ fn guid(table: u32, uid: u32) -> [u8; 16] {
     g
 }
 
+/// The state of an index item whose record is an empty one: a row in use has 0.
+const PLACEHOLDER: u32 = 4;
+
 /// The sizes of a table's flag items and second record.
 struct Shape {
     meta: usize,
@@ -205,6 +208,9 @@ struct Shape {
     second: usize,
     /// The empty 16-byte records a table starts with.
     placeholders: u32,
+    /// The flag byte of each of those, and where a record keeps its Unique ID.
+    mark: u8,
+    uid_at: usize,
 }
 
 struct Row {
@@ -226,6 +232,8 @@ impl Table {
         for n in 0..t.shape.placeholders {
             let mut r = t.row(16);
             r.fixed.put(0, &u32s(&[0xFFFF_0000 | n]));
+            r.meta.u32(0, PLACEHOLDER);
+            r.meta.put(8, &[t.shape.mark]);
             t.rows.push(r);
         }
         t
@@ -244,7 +252,16 @@ impl Table {
         let len = |b: &[u8]| u32::try_from(b.len()).unwrap_or(u32::MAX);
         let (mut meta, mut data, mut meta2, mut data2) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let count = u32::try_from(self.rows.len()).unwrap_or(0);
-        for mut r in self.rows {
+        let mut values_of: HashMap<u32, u16> = HashMap::new();
+        for (uid, ..) in &self.var {
+            values_of.entry(*uid).and_modify(|n| *n = n.saturating_add(1)).or_insert(1);
+        }
+        for (i, mut r) in (0u32..).zip(self.rows) {
+            if i >= self.shape.placeholders {
+                // How many values of varying length the row has: without it, Project looks for none.
+                let uid = r.fixed.0.get(self.shape.uid_at..).and_then(|b| b.first_chunk()).map(|b| u32::from_le_bytes(*b));
+                r.meta.u16(2, uid.and_then(|u| values_of.get(&u)).copied().unwrap_or(0));
+            }
             r.meta.u32(4, len(&data));
             r.meta2.u32(4, len(&data2));
             meta.extend(r.meta.0);
@@ -426,7 +443,7 @@ fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
 }
 
 fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
-    let mut table = Table::new(Shape { meta: 47, meta2: 96, second: 64, placeholders: 3 });
+    let mut table = Table::new(Shape { meta: 47, meta2: 96, second: 64, placeholders: 3, mark: 8, uid_at: 4 });
     let tasks: Vec<&Node> = root.list("Tasks", "Task").collect();
     let work = work_by_task(root, &tasks);
 
@@ -736,7 +753,7 @@ fn definitions(fields: &[&Node]) -> Vec<u8> {
 /// The outline codes' values (layout §12b), after a row for the table itself. Gives back the fields
 /// they are for.
 fn codes(root: &Node, out: &mut Vec<(String, Vec<u8>)>) -> Vec<u32> {
-    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 34, placeholders: 3 });
+    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 34, placeholders: 3, mark: 4, uid_at: 0 });
     let mut add = |id: u32, level: u16, parent: i32, value: [u8; 16], kind: u16, list: [u8; 16], n: Option<&Node>| {
         let mut r = table.row(14);
         r.fixed.put(0, &u32s(&[id, id]));
@@ -791,7 +808,7 @@ fn list_rules(root: &Node) -> Option<Vec<u8>> {
 }
 
 fn links(root: &Node) -> Table {
-    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 48, placeholders: 0 });
+    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 48, placeholders: 0, mark: 0, uid_at: 0 });
     let mut uid = 0;
     for t in root.list("Tasks", "Task") {
         for l in t.all("PredecessorLink") {
@@ -826,7 +843,7 @@ fn calendar_uids(root: &Node) -> BTreeMap<u32, u32> {
 }
 
 fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
-    let mut table = Table::new(Shape { meta: 37, meta2: 51, second: 40, placeholders: 3 });
+    let mut table = Table::new(Shape { meta: 37, meta2: 51, second: 40, placeholders: 3, mark: 8, uid_at: 0 });
     // Cost, work and actual work by resource.
     let mut totals: HashMap<&str, [f64; 3]> = HashMap::new();
     for a in root.list("Assignments", "Assignment") {
@@ -990,7 +1007,7 @@ pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, i64
 }
 
 fn assignments(root: &Node, uneven: &Uneven, dates: &mut Dates) -> Table {
-    let mut table = Table::new(Shape { meta: 34, meta2: 10, second: 48, placeholders: 0 });
+    let mut table = Table::new(Shape { meta: 34, meta2: 10, second: 48, placeholders: 0, mark: 0, uid_at: 0 });
     let by_uid: HashMap<&str, &Node> = root.list("Tasks", "Task").filter_map(|t| Some((t.text("UID")?, t))).collect();
     let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
     let empty = Node::default();
@@ -1102,7 +1119,7 @@ fn put_name(blob: &mut Vec<u8>, mut r: Record, at: usize, name: Option<&str>) {
 }
 
 fn calendar_table(root: &Node, resources: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
-    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 48, placeholders: 4 });
+    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 48, placeholders: 4, mark: 0x10, uid_at: 8 });
     let project: u32 = root.num("CalendarUID").unwrap_or(1);
     let written: HashMap<u32, &Node> = root.list("Calendars", "Calendar").filter_map(|c| Some((c.num("UID")?, c))).collect();
     // The base calendars, the project calendar first, then each resource's.

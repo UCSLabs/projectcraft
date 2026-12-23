@@ -694,6 +694,41 @@ fn tasks_links_and_assignments_name_each_other_in_the_file() {
     assert_eq!((&work[0x10..0x20], &work[0x20..0x30]), (task(2, 0), &people[3 * 40..][..16]));
 }
 
+/// Each index item says what its record is, an empty one a table starts with or a row, and how many
+/// values of varying length the row has: Project goes by it, and shows nameless rows without it.
+#[test]
+fn the_index_says_what_each_row_holds() {
+    let xml = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/garden-studio.xml");
+    let p = import(Format::Mspdi, &std::fs::read(xml).unwrap()).unwrap().project;
+    let bytes = export(Format::Mpp, &p, model::schedule(&p).ok().as_ref()).unwrap().bytes;
+    let mut cf = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+    let mut read = |table: &str, part: &str| {
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut cf.open_stream(format!("/   114/TBknd{table}/{part}")).unwrap(), &mut b).unwrap();
+        b
+    };
+    let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    for (table, empty, uid_at) in [("Task", 3, 4), ("Rsc", 3, 0), ("Assn", 0, 0), ("Cal", 4, 8)] {
+        let (meta, data, var) = (read(table, "FixedMeta"), read(table, "FixedData"), read(table, "VarMeta"));
+        let count = word(&meta, 8) as usize;
+        let size = (meta.len() - 16) / count;
+        let owners: Vec<u32> = var[24..].chunks(12).map(|i| word(i, 0)).collect();
+        let mut counted = 0;
+        for i in 0..count {
+            let item = &meta[16 + i * size..];
+            let state = word(item, 0);
+            if i < empty {
+                assert_eq!(state, 4, "{table} {i}");
+                continue;
+            }
+            let uid = word(&data, word(item, 4) as usize + uid_at);
+            assert_eq!((state & 0xFFFF, (state >> 16) as usize), (0, owners.iter().filter(|u| **u == uid).count()), "{table} {uid}");
+            counted += (state >> 16) as usize;
+        }
+        assert_eq!(counted, owners.len(), "{table}: every value is some row's");
+    }
+}
+
 /// A date of zero is one in 1983: Microsoft Project showed a project whose tasks had it as their
 /// actual finish as finishing on the day it starts.
 #[test]
