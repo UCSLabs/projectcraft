@@ -148,6 +148,9 @@ pub struct Options {
     /// The unit work is shown in, and of work typed as a bare number: "Work is entered in".
     #[serde(skip_serializing_if = "is_hours")]
     pub work_unit: crate::DurationUnit,
+    /// How the units of durations and work are written.
+    #[serde(skip_serializing_if = "crate::UnitLabels::is_short")]
+    pub labels: crate::UnitLabels,
     /// The baseline earned value is measured against, 0 to 10.
     #[serde(skip_serializing_if = "crate::earned::is_zero")]
     pub earned_baseline: u8,
@@ -319,6 +322,7 @@ impl Default for Options {
             units_format: UnitsFormat::Percentage,
             duration_unit: crate::DurationUnit::Days,
             work_unit: crate::DurationUnit::Hours,
+            labels: crate::UnitLabels::default(),
             earned_baseline: 0,
             earned_physical: false,
             critical_slack: 0,
@@ -365,6 +369,7 @@ impl Options {
         if [self.duration_unit, self.work_unit].iter().any(|u| !crate::DurationUnit::ENTRY.iter().any(|(x, _)| x == u)) {
             return Err(ModelError::Invalid("durations and work are entered in minutes, hours, days, weeks or months".into()));
         }
+        self.labels.check()?;
         self.periods.check()?;
         crate::check_money(self.standard_rate)?;
         crate::check_money(self.overtime_rate)?;

@@ -448,6 +448,7 @@ mod tests {
             units_format: model::UnitsFormat::Decimal,
             duration_unit: model::DurationUnit::Hours,
             work_unit: model::DurationUnit::Weeks,
+            labels: model::UnitLabels { hours: 1, days: 2, space: true, ..Default::default() },
             earned_baseline: 2,
             earned_physical: true,
             critical_slack: 3,
@@ -987,7 +988,7 @@ mod tests {
         assert_eq!(v["calendar"]["times"][4], json!([{"from": 450, "to": 930}]));
         assert_eq!(
             v["options"],
-            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "duration_unit": "h", "work_unit": "w", "earned_baseline": 2, "earned_physical": true, "critical_slack": 3, "multiple_critical": true, "soft_constraints": true, "autolink": true, "new_on_today": true, "standard_rate": 1250, "overtime_rate": 1875, "fixed_cost_accrual": "End", "status_moves": {"completed_back": true, "remaining_back": true, "remaining_forward": true, "completed_forward": true}, "whole_in_progress": true, "actual_costs": {"by_hand": true, "spread_cost": true, "spread_percent": true},
+            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "duration_unit": "h", "work_unit": "w", "labels": {"minutes": 0, "hours": 1, "days": 2, "weeks": 0, "months": 0, "space": true}, "earned_baseline": 2, "earned_physical": true, "critical_slack": 3, "multiple_critical": true, "soft_constraints": true, "autolink": true, "new_on_today": true, "standard_rate": 1250, "overtime_rate": 1875, "fixed_cost_accrual": "End", "status_moves": {"completed_back": true, "remaining_back": true, "remaining_forward": true, "completed_forward": true}, "whole_in_progress": true, "actual_costs": {"by_hand": true, "spread_cost": true, "spread_percent": true},
                 "periods": {"week_start": 6, "fiscal_month": 4, "fiscal_by_start": true}})
         );
         // The task-type options are written only when they differ from Project's defaults.

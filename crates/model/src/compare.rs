@@ -70,6 +70,12 @@ fn pairs(old: &Project, new: &Project) -> HashMap<TaskId, TaskId> {
 
 /// How `new` differs from `old`: `new`'s tasks in its order, then the ones it no longer has.
 pub fn compare(old: (&Project, Option<&Schedule>), new: (&Project, Option<&Schedule>)) -> Vec<Difference> {
+    // Units labelled otherwise are no difference.
+    let mut was = std::borrow::Cow::Borrowed(old.0);
+    if was.options.labels != new.0.options.labels {
+        was.to_mut().options.labels = new.0.options.labels;
+    }
+    let old = (was.as_ref(), old.1);
     let same = pairs(old.0, new.0);
     let back: HashMap<TaskId, usize> = old.0.tasks.iter().enumerate().filter_map(|(i, t)| Some((*same.get(&t.id)?, i))).collect();
     let (a, b) = (SheetText::new(old.0, old.1), SheetText::new(new.0, new.1));

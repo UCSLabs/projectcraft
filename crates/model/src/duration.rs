@@ -56,7 +56,6 @@ pub enum DurationUnit {
 }
 
 impl DurationUnit {
-    /// Its short form, as typed and shown: `m`, `h`, `d`, `w`, `mo`.
     /// Those a project's durations and work can be entered in, by name.
     pub const ENTRY: [(DurationUnit, &'static str); 5] = [
         (DurationUnit::Minutes, "Minutes"),
@@ -76,6 +75,7 @@ impl DurationUnit {
         found.ok_or_else(|| ModelError::Invalid(format!("{:?} is not Minutes, Hours, Days, Weeks or Months", short(name))))
     }
 
+    /// Its short form, as typed, and shown until the project has other labels: `m`, `h`, `d`, `w`, `mo`.
     pub fn suffix(self) -> &'static str {
         match self {
             DurationUnit::Minutes => "m",
@@ -138,7 +138,7 @@ impl DurationUnit {
         Some(match w {
             "m" | "min" | "mins" | "minute" | "minutes" => DurationUnit::Minutes,
             "h" | "hr" | "hrs" | "hour" | "hours" => DurationUnit::Hours,
-            "" | "d" | "day" | "days" => DurationUnit::Days,
+            "" | "d" | "dy" | "dys" | "day" | "days" => DurationUnit::Days,
             "w" | "wk" | "wks" | "week" | "weeks" => DurationUnit::Weeks,
             "mo" | "mon" | "mons" | "month" | "months" => DurationUnit::Months,
             "%" => DurationUnit::Percent,
@@ -151,6 +151,57 @@ impl DurationUnit {
                     .map(DurationUnit::elapsed);
             }
         })
+    }
+}
+
+/// How a project labels the units of the durations and work it shows, as Project's "Display options
+/// for this project": which of [`UnitLabels::WORDS`] each has, and whether a space goes before it. The
+/// longer ones take an `s` where there isn't one of them (`40 hrs`). Any can be typed, whatever these are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UnitLabels {
+    pub minutes: u8,
+    pub hours: u8,
+    pub days: u8,
+    pub weeks: u8,
+    pub months: u8,
+    pub space: bool,
+}
+
+impl UnitLabels {
+    /// Each unit's labels, the short form first.
+    pub const WORDS: [(DurationUnit, [&'static str; 3]); 5] = [
+        (DurationUnit::Minutes, ["m", "min", "minute"]),
+        (DurationUnit::Hours, ["h", "hr", "hour"]),
+        (DurationUnit::Days, ["d", "dy", "day"]),
+        (DurationUnit::Weeks, ["w", "wk", "week"]),
+        (DurationUnit::Months, ["mo", "mon", "month"]),
+    ];
+
+    pub fn is_short(&self) -> bool {
+        *self == UnitLabels::default()
+    }
+
+    /// Which label each unit has, in the order of [`UnitLabels::WORDS`].
+    pub fn each(&mut self) -> [&mut u8; 5] {
+        [&mut self.minutes, &mut self.hours, &mut self.days, &mut self.weeks, &mut self.months]
+    }
+
+    pub(crate) fn check(mut self) -> Result<(), ModelError> {
+        if self.each().iter().any(|i| **i > 2) {
+            return Err(ModelError::Invalid("a unit has three labels, 0 to 2".into()));
+        }
+        Ok(())
+    }
+
+    /// `n`, an amount as text, with its unit.
+    fn text(mut self, n: &str, unit: DurationUnit) -> String {
+        let of = self.each().into_iter().zip(UnitLabels::WORDS).find(|(_, (u, _))| *u == unit.working());
+        let (i, word) = of.map_or((0, unit.working().suffix()), |(i, (_, words))| (*i, words.get(usize::from(*i)).copied().unwrap_or(words[0])));
+        let e = if unit.is_elapsed() { "e" } else { "" };
+        let space = if self.space && !unit.is_percent() { " " } else { "" };
+        let s = if i == 0 || matches!(n.trim_start_matches(['+', '-']), "1") { "" } else { "s" };
+        format!("{n}{space}{e}{word}{s}")
     }
 }
 
@@ -255,9 +306,9 @@ fn short(text: &str) -> String {
 }
 
 /// A duration as the Duration column shows it: in the unit it was typed in, to at most two
-/// decimals, with its unit (`4h`, `1.5d`, `2w`).
+/// decimals, with the project's label for it (`4h`, `1.5d`, `2w`, or `2 wks`).
 pub fn duration_text(minutes: i64, unit: DurationUnit, options: &Options) -> String {
-    format!("{}{}", days_text(minutes, options.minutes_in(unit)), unit.suffix())
+    options.labels.text(&days_text(minutes, options.minutes_in(unit)), unit)
 }
 
 /// A lag as the Predecessors column shows it: signed, in its unit, days without a suffix (`+2`,
@@ -269,8 +320,10 @@ pub fn lag_text(minutes: i64, unit: DurationUnit, options: &Options) -> String {
     let n = days_text(minutes, options.minutes_in(unit));
     let sign = if n.starts_with('-') { "" } else { "+" };
     // A bare number is only days where durations are entered in them.
-    let suffix = if unit.is_days() && options.duration_unit.is_days() { "" } else { unit.suffix() };
-    format!("{sign}{n}{suffix}")
+    if unit.is_days() && options.duration_unit.is_days() && options.labels.is_short() {
+        return format!("{sign}{n}");
+    }
+    options.labels.text(&format!("{sign}{n}"), unit)
 }
 
 #[cfg(test)]
@@ -289,6 +342,7 @@ mod tests {
         units_format: crate::UnitsFormat::Percentage,
         duration_unit: DurationUnit::Days,
         work_unit: DurationUnit::Hours,
+        labels: UnitLabels { minutes: 0, hours: 0, days: 0, weeks: 0, months: 0, space: false },
         earned_baseline: 0,
         earned_physical: false,
         critical_slack: 0,
@@ -322,6 +376,31 @@ mod tests {
         assert_eq!(DurationUnit::from_entry_name(" weeks").unwrap().entry_name(), "Weeks");
         assert!(DurationUnit::from_entry_name("elapsed days").is_err());
         assert!(Options { work_unit: DurationUnit::ElapsedDays, ..O }.check().is_err());
+    }
+
+    /// Every label of every unit reads back as the amount it shows, one or many.
+    #[test]
+    fn units_are_labelled_as_the_project_says() {
+        let long = UnitLabels { minutes: 1, hours: 1, days: 2, weeks: 1, months: 1, space: true };
+        let o = Options { labels: long, ..O };
+        let shown = |m, u| duration_text(m, u, &o);
+        assert_eq!([shown(2_400, Hours), shown(480, Days), shown(720, Days), shown(0, Days)], ["40 hrs", "1 day", "1.5 days", "0 days"]);
+        assert_eq!([shown(2_880, ElapsedDays), lag_text(-480, Days, &o), lag_text(500, Percent, &o)], ["2 edays", "-1 day", "+50%"]);
+        for i in 0..3 {
+            for space in [false, true] {
+                let o = Options { labels: UnitLabels { minutes: i, hours: i, days: i, weeks: i, months: i, space }, ..O };
+                for (unit, _) in DurationUnit::ENTRY {
+                    for (n, unit) in [(1, unit), (3, unit), (2, unit.elapsed())] {
+                        let m = n * o.minutes_in(unit);
+                        assert_eq!(parse_duration(&duration_text(m, unit, &o), &o).unwrap(), (m, unit));
+                        assert_eq!(parse_lag(&lag_text(-m, unit, &o), &o).unwrap(), (-m, unit));
+                    }
+                }
+            }
+        }
+        let odd = Options { labels: UnitLabels { hours: 9, ..long }, ..O };
+        assert!(odd.check().is_err());
+        assert_eq!(duration_text(120, Hours, &odd), "2 hs", "a bad file is still shown");
     }
 
     #[test]

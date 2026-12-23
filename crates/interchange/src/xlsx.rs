@@ -236,6 +236,7 @@ const WORKBOOK_RELS: &str = "<Relationships xmlns=\"http://schemas.openxmlformat
 
 /// The plan as a workbook, its tasks with `columns` after ID and Task Name; `None` past 4 GB.
 pub(crate) fn export(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Option<Vec<u8>> {
+    let p = &*p.with_short_labels();
     let mut styles = Styles::default();
     let money = &p.currency;
     let number = |n: usize| Cell::Number(n.to_string(), Shown::Plain);

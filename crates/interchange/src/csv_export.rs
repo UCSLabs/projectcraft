@@ -36,6 +36,7 @@ const FORMULA_START: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
 
 /// The sheet as a CSV of `columns` after ID and Task Name.
 pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn], sep: char) -> String {
+    let p = &*p.with_short_labels();
     let cells_of = Cells::new(p, schedule);
     let sheet = &cells_of.sheet;
     let outline = (0..sheet.len()).any(|row| sheet.level(row) > 1);

@@ -1216,6 +1216,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "newTasksPhysicalPercent": {"type": "boolean", "description": "whether a new task's earned value is by its physical % complete; default false (its % complete)"},
                     "durationsIn": {"type": "string", "enum": model::DurationUnit::ENTRY.map(|(_, n)| n), "description": "the unit of durations and lags typed as text without one, and of new tasks' durations; default Days. A duration given as a number is days whatever this is"},
                     "workIn": {"type": "string", "enum": model::DurationUnit::ENTRY.map(|(_, n)| n), "description": "the unit work shows in, and of work typed as text without one; default Hours. Work given as a number is hours whatever this is"},
+                    "unitLabels": unit_labels_schema(),
                     "assignmentUnitsAs": {"type": "string", "enum": model::UnitsFormat::NAMES, "description": "how work assignment units and Max Units show: Percentage (50%, the default) or Decimal (0.5); a bare number typed for units reads the same way, a number with % is always a percentage"},
                 }),
                 &[],
@@ -1250,6 +1251,16 @@ const COMMANDS: &[CommandSpec] = &[
             for (key, unit) in [("durationsIn", &mut o.duration_unit), ("workIn", &mut o.work_unit)] {
                 if v.get(key).is_some() {
                     *unit = model::DurationUnit::from_entry_name(str_param(v, key)?)?;
+                }
+            }
+            if let Some(labels) = v.get("unitLabels") {
+                for (i, (unit, words)) in o.labels.each().into_iter().zip(model::UnitLabels::WORDS) {
+                    let Some(typed) = labels.get(unit.entry_name()) else { continue };
+                    let at = words.iter().position(|w| typed == w).and_then(|i| u8::try_from(i).ok());
+                    *i = at.ok_or_else(|| CmdError::Params(format!("the label for {} is {}", unit.entry_name(), words.join(", "))))?;
+                }
+                if let Some(space) = labels.get("Space").and_then(Value::as_bool) {
+                    o.labels.space = space;
                 }
             }
             if let Some(b) = v.get("earnedValueBaseline").and_then(Value::as_i64) {
@@ -3506,6 +3517,14 @@ fn day_of(v: &Value) -> Result<(TaskId, ResourceId), CmdError> {
     Ok((TaskId(id("task")?), ResourceId(id("resource")?)))
 }
 
+/// `project.setOptions`'s `unitLabels`: a label for each unit by its name, and `Space`.
+fn unit_labels_schema() -> Value {
+    let each = model::UnitLabels::WORDS.iter().map(|(u, words)| (u.entry_name().to_owned(), json!({"type": "string", "enum": words})));
+    let mut units: serde_json::Map<String, Value> = each.collect();
+    units.insert("Space".to_owned(), json!({"type": "boolean"}));
+    json!({"type": "object", "properties": units, "description": "how units are labelled where durations and work show, such as {\"Hours\": \"hr\", \"Space\": true} for 40 hrs: one of three for each unit, the short form by default, the longer ones with an s after any amount but 1; Space puts a space before it. All of them can be typed. Units left out keep theirs"})
+}
+
 /// `file.export`'s params, and `file.exportCheck`'s: the check works out the export's report
 /// (what the file loses or changes) and writes nothing.
 fn export_schema() -> Value {
@@ -4039,7 +4058,7 @@ mod tests {
         let picked = match c.id {
             "project.setOptions" => vec![
                 json!({"hoursPerDay": 7.5, "hoursPerWeek": 37.5, "daysPerMonth": 20, "currency": "USD", "currencySymbol": "US$", "currencyDigits": 2,
-                "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal", "durationsIn": "Hours", "workIn": "Days"}),
+                "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal", "durationsIn": "Hours", "workIn": "Days", "unitLabels": {"Days": "day", "Space": true}}),
                 json!({"currencySymbolPosition": "After with space", "defaultStandardRate": 1250, "defaultOvertimeRate": 1875, "defaultFixedCostAccrual": "End"}),
                 json!({"moveCompletedBack": true, "moveRemainingBack": true, "moveRemainingForward": true, "moveCompletedForward": true, "splitInProgress": false}),
                 json!({"calculateActualCosts": false, "spreadActualCosts": true, "spreadPercentComplete": true}),

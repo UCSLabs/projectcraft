@@ -1,4 +1,5 @@
-//! How the windows show dates, and read typed ones. Commands always get `YYYY-MM-DD`.
+//! How the windows show dates, and read typed ones. Commands always get `YYYY-MM-DD`. And the room
+//! that what is shown needs.
 
 use std::cell::Cell;
 
@@ -9,6 +10,8 @@ use crate::App;
 thread_local! {
     /// The app's choice, taken each frame, so that anything drawn can ask for it.
     static CURRENT: Cell<DateFormat> = const { Cell::new(DateFormat::Iso) };
+    /// Whether the plan's durations and work have more than the short labels.
+    static LONG_LABELS: Cell<bool> = const { Cell::new(false) };
 }
 
 fn current() -> DateFormat {
@@ -65,6 +68,11 @@ pub(crate) fn column_width(width: f32) -> f32 {
     width.max(widest as f32 * 6.6 + 14.0)
 }
 
+/// What the Duration and Work columns need on top of their room for `1.25mo`.
+pub(crate) fn label_room() -> f32 {
+    if LONG_LABELS.get() { 28.0 } else { 0.0 }
+}
+
 /// The date as the date pickers are told to write it.
 pub(crate) fn pattern() -> &'static str {
     match current() {
@@ -97,6 +105,7 @@ impl App {
 
     pub(crate) fn use_date_format(&self) {
         CURRENT.set(self.dates.0);
+        LONG_LABELS.set(!self.session.project.options.labels.is_short());
     }
 
     /// Each format, as it shows the project's start.

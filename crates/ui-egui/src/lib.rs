@@ -220,7 +220,12 @@ impl Field {
     /// Its heading and width.
     fn column(self) -> (&'static str, f32) {
         let (name, width) = self.usual_column();
-        (name, if self.is_date() { dates::column_width(width) } else { width })
+        let width = match self {
+            _ if self.is_date() => dates::column_width(width),
+            Field::Duration | Field::Work => width + dates::label_room(),
+            _ => width,
+        };
+        (name, width)
     }
 
     fn usual_column(self) -> (&'static str, f32) {

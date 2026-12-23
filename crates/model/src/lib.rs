@@ -98,7 +98,9 @@ pub use cost::{
     Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, SymbolPosition, assignment_cost, div_half_even,
 };
 pub use details::{Details, Hyperlink, MAX_DETAIL, MAX_NOTES, MAX_PROPERTY, MAX_WBS, Properties, clean_notes};
-pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work, parse_working_duration, split_estimate};
+pub use duration::{
+    DurationUnit, UnitLabels, duration_text, lag_text, parse_duration, parse_lag, parse_work, parse_working_duration, split_estimate,
+};
 pub use external::{External, ExternalChange};
 pub use level::{DEFAULT_PRIORITY, LevelBasis, LevelOptions, LevelOrder, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority};
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
@@ -902,6 +904,15 @@ impl Project {
             .collect()
     }
 
+    /// This project with the short labels for units, for files that are read as data.
+    pub fn with_short_labels(&self) -> std::borrow::Cow<'_, Project> {
+        let mut p = std::borrow::Cow::Borrowed(self);
+        if !self.options.labels.is_short() {
+            p.to_mut().options.labels = UnitLabels::default();
+        }
+        p
+    }
+
     /// The Predecessors column's text with each row ID turned into its task's Unique ID and every
     /// lag kept exactly as typed (`2SS+1.33d`), for `task.setPredecessors`. Refuses what
     /// [`Project::parse_preds_rows`] refuses.
@@ -1024,6 +1035,7 @@ mod tests {
         units_format: crate::UnitsFormat::Percentage,
         duration_unit: DurationUnit::Days,
         work_unit: DurationUnit::Hours,
+        labels: UnitLabels { minutes: 0, hours: 0, days: 0, weeks: 0, months: 0, space: false },
         earned_baseline: 0,
         earned_physical: false,
         critical_slack: 0,

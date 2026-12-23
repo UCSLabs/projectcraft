@@ -814,6 +814,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         ));
         b.options.units_format = p.options.units_format;
     }
+    if !p.options.labels.is_short() {
+        lines.push(line(Outcome::Dropped, "Unit labels", "Project", "how the units of durations and work are written isn't in the file"));
+        b.options.labels = p.options.labels;
+    }
     if p.show_summary && !b.show_summary {
         lines.push(line(Outcome::Dropped, "Project summary task", "Project", "whether the sheet shows it isn't in the file"));
         b.show_summary = true;

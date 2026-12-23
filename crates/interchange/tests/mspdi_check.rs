@@ -65,6 +65,16 @@ fn view_settings_ride_on_the_tasks_and_a_plan_without_tasks_drops_them() {
     assert!(report(&empty).has_loss());
 }
 
+/// Another program is told durations as time, so only what a person reads has the labels.
+#[test]
+fn unit_labels_stay_out_of_files() {
+    let mut p = plan();
+    let short = [Format::Csv, Format::Mspdi].map(|f| export(f, &p, None).unwrap().text());
+    p.options.labels = projectcraft_interchange::model::UnitLabels { hours: 1, days: 2, space: true, ..Default::default() };
+    assert_eq!(lines(&p), ["Dropped | Unit labels | Project"]);
+    assert_eq!([Format::Csv, Format::Mspdi].map(|f| export(f, &p, None).unwrap().text()), short);
+}
+
 #[test]
 fn saved_dates_are_kept_while_a_task_holds_the_baseline() {
     let mut p = plan();
