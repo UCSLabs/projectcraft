@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M35: costs day by day) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M36: leveling by the hour) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -249,7 +249,6 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Both on by default, each with a box in Leveling Options and in Task Information
 - [x] Clear Leveling takes away only what leveling added
 - [ ] A split of one assignment rather than the whole task
-- [ ] Leveling manually scheduled tasks, and looking minute by minute or hour by hour
 
 ## M34 — Typed actual costs
 - [x] Actual costs typed for a task or one resource on it: any time where Project Options don't have them calculated, else once the task is complete
@@ -260,6 +259,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Task Usage and Resource Usage show work, work done, cost, actual cost or cumulative cost in each day
 - [x] Typed actual costs and % complete spread to the status date, when asked
 - [ ] Several figures at once, typing into a day, and the other figures on paper
+
+## M36 — Leveling by the hour
+- [x] Leveling minute by minute or hour by hour: two tasks at the same time clash though the day has room for both
+- [x] Manually scheduled tasks leveled when asked
+- [ ] Contours and other plans' work counted by the minute and hour
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -411,6 +415,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M33: Level All splits tasks and delays assignments one by one, as Microsoft Project does by default; turn either off in Leveling Options. A task given priority 1000 keeps the leveling it already has |
 | 2026-12-23 | M34: actual costs can be typed, in the Tracking table and in Assign Resources' Details; plans from Microsoft Project keep theirs |
 | 2026-12-23 | M35: Task Usage and Resource Usage can show costs and work done in each day, not only the work |
+| 2026-12-23 | M36: Leveling Options look minute by minute or hour by hour too, and can move manually scheduled tasks |
 
 ## Revision history
 | Date | Change | Summary |
@@ -539,3 +544,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M33: leveling that splits |
 | 2026-12-23 | minor | M34: typed actual costs |
 | 2026-12-23 | minor | M35: costs day by day |
+| 2026-12-23 | minor | M36: leveling by the hour |

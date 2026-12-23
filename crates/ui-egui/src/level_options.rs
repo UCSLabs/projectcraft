@@ -19,6 +19,7 @@ pub(crate) struct LevelForm {
     to: String,
     within_slack: bool,
     proposed: bool,
+    manual: bool,
     keep: bool,
     whole_tasks: bool,
     no_splits: bool,
@@ -43,7 +44,7 @@ impl LevelForm {
                 }
             }
         }
-        for (key, on) in [("withinSlack", self.within_slack), ("proposed", self.proposed), ("keepDelays", self.keep)] {
+        for (key, on) in [("withinSlack", self.within_slack), ("proposed", self.proposed), ("manualTasks", self.manual), ("keepDelays", self.keep)] {
             if on {
                 v[key] = json!(true);
             }
@@ -131,6 +132,8 @@ impl App {
             ui.add_space(4.0);
             ui.checkbox(&mut form.within_slack, tl!("Level only within available slack")).on_hover_text(tl!("The project's finish stays"));
             ui.checkbox(&mut form.proposed, tl!("Level resources with the Proposed booking type"));
+            ui.checkbox(&mut form.manual, tl!("Level manually scheduled tasks"))
+                .on_hover_text(tl!("Moves the dates typed; Clear Leveling doesn't put them back"));
             for (off, text) in [
                 (&mut form.whole_tasks, tl!("Leveling can adjust individual assignments on a task")),
                 (&mut form.no_splits, tl!("Leveling can create splits in remaining work")),

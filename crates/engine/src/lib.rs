@@ -886,6 +886,7 @@ fn level_options(v: &Value) -> Result<model::LevelOptions, CmdError> {
         keep_delays: on("keepDelays"),
         whole_tasks: off("individualAssignments"),
         no_splits: off("split"),
+        manual: on("manualTasks"),
     })
 }
 
@@ -1291,6 +1292,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "keepDelays": {"type": "boolean", "description": "add to the levelling delays there are instead of clearing them first"},
                     "individualAssignments": {"type": "boolean", "description": "false to move tasks whole, not one resource's work on them"},
                     "split": {"type": "boolean", "description": "false to delay tasks and never split them"},
+                    "manualTasks": {"type": "boolean", "description": "move manually scheduled tasks too: the dates typed on them, which Clear Leveling doesn't put back"},
                 }),
                 &[],
             )

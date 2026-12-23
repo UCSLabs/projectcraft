@@ -913,7 +913,9 @@ fn levelling_a_staffed_plan_stays_bounded() {
         ("5,000 tasks with 20,000 assignments", crowded(), json!({})),
         ("the same by the week", crowded(), json!({"basis": "Week by Week"})),
         ("the same by the month, within slack", crowded(), json!({"basis": "Month by Month", "withinSlack": true})),
+        ("the same by the minute", crowded(), json!({"basis": "Minute by Minute"})),
         ("the assignment cap", staffed_to_the_cap(), json!({})),
+        ("the assignment cap by the minute", staffed_to_the_cap(), json!({"basis": "Minute by Minute"})),
         ("the assignment cap by the month", staffed_to_the_cap(), json!({"basis": "Month by Month"})),
     ] {
         let mut s = Session::new(p);
