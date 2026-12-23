@@ -8,7 +8,7 @@
 //! every date: an actual start holds the task's start over its links and constraints (a conflict
 //! gives negative slack and a warning, as a constraint that wins over a link does); an actual
 //! finish fixes a complete task's dates; the remaining duration follows straight on from the done
-//! part (no split). A complete task is never critical and its finish no longer drives the
+//! part (no split), unless a late predecessor holds it. A complete task is never critical and its finish no longer drives the
 //! critical path; levelling never moves a started or complete task.
 //!
 //! The project calendar works Monday to Friday, 8:00–12:00 and 13:00–17:00. The project starts on
@@ -52,13 +52,17 @@ fn span(s: &Session, id: u32) -> (Moment, Moment) {
 }
 
 /// A (2 days, Monday–Tuesday) → B (2 days, Wednesday–Thursday). B started on Tuesday 6, while A
-/// still ran: the actual start holds, so B runs Tuesday–Wednesday. Its link wanted Wednesday, a
+/// still ran: the actual start holds, and B's work waits for A, so it still finishes on Thursday.
+/// With tasks in progress left whole, B runs Tuesday–Wednesday. Its link wanted Wednesday, a
 /// day later: a warning, and a day of negative slack, which the late dates carry back to A.
 #[test]
 fn an_actual_start_holds_over_a_link_with_negative_slack_and_a_warning() {
     let mut s = plan(&[("A", 2, ""), ("B", 2, "1")]);
     assert_eq!(span(&s, 2), (at("2026-01-07", 8, 0), at("2026-01-08", 17, 0)));
     run(&mut s, "task.setProgress", json!({"id": 2, "actualStart": "2026-01-06"}));
+    assert_eq!(span(&s, 2), (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
+    assert!(!dates(&s, 2).constraint_conflict && dates(&s, 2).slack == 0);
+    run(&mut s, "project.setOptions", json!({"splitInProgress": false}));
     assert_eq!(span(&s, 2), (at("2026-01-06", 8, 0), at("2026-01-07", 17, 0)));
     let (a, b) = (dates(&s, 1), dates(&s, 2));
     assert!(b.constraint_conflict, "the warning");

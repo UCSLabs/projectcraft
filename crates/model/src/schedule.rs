@@ -98,7 +98,7 @@
 //! start for slack, so the slack goes negative and the conflict is flagged, and its late dates are
 //! held too (LS = ES, as Must Start On), carrying the negative slack back to its predecessors. A
 //! started task runs its whole duration straight on from the actual start, but for its splits; and
-//! once some of it is done, the rest waits for a finish-to-start or start-to-start predecessor that
+//! what is left of it (all of it, with nothing done yet) waits for a finish-to-start or start-to-start predecessor that
 //! turns out late (Project's "Split in-progress tasks", on unless [`crate::Options::whole_in_progress`]).
 //! Such a link then holds the rest, not the start: no negative slack, no conflict. A complete task (an actual finish) runs from its actual
 //! start to its actual finish, is never critical, bounds none of its predecessors' late dates,
@@ -218,7 +218,8 @@ pub struct Schedule {
     pub own_remaining_costs: BTreeMap<TaskId, i64>,
     /// The project's: every task's own, once.
     pub totals: Amounts,
-    /// The stretches a split task is worked in, in order; only tasks with a break in them.
+    /// The stretches a split task is worked in, in order; only tasks with a break in them. The first is
+    /// empty, at its start, for one that has started with nothing done and waits.
     pub segments: BTreeMap<TaskId, Vec<(Moment, Moment)>>,
     /// The splits of each task in progress whose remaining work waits for a late predecessor, in
     /// place of its own ([`Project::with_waits`]).
@@ -1588,6 +1589,9 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
                 .stretches()
                 .into_iter()
                 .filter_map(|(a, b)| {
+                    if b == 0 {
+                        return Some((start_at, start_at));
+                    }
                     let at = |k: i64, start: bool| {
                         crews.on(longest, |w: &dyn Work| moment_at(w, day, count_to(w, day, start_at).saturating_add(k), start))
                     };
@@ -2909,6 +2913,39 @@ mod tests {
         let s = schedule(&p).unwrap();
         assert_eq!(day(&s, b), ("2026-01-05".into(), "2026-01-06".into()));
         assert!(s.tasks[&b].constraint_conflict && s.tasks[&b].slack < 0);
+    }
+
+    /// Started with nothing done: the start is what happened, and all the work waits. What follows
+    /// it isn't brought forward.
+    #[test]
+    fn a_started_task_with_nothing_done_waits_for_a_late_predecessor() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        for (name, days) in [("A", 4), ("B", 2), ("C", 1)] {
+            p.add_task(name, days * 480).unwrap();
+        }
+        let [a, b, c] = [p.tasks[0].id, p.tasks[1].id, p.tasks[2].id];
+        p.task_mut(b).unwrap().preds = crate::parse_preds("1", &crate::Options::default()).unwrap();
+        p.task_mut(c).unwrap().preds = crate::parse_preds("2", &crate::Options::default()).unwrap();
+        let start = Moment { date: "2026-01-06".parse().unwrap(), minute: 480 };
+        p.set_progress(b, &crate::Progress { actual_start: Some(start), ..Default::default() }).unwrap();
+        let day = |s: &Schedule, id: TaskId| (s.tasks[&id].start_at.date.to_string(), s.tasks[&id].finish_at.date.to_string());
+        let s = schedule(&p).unwrap();
+        assert_eq!((day(&s, b), day(&s, c)), (("2026-01-06".into(), "2026-01-12".into()), ("2026-01-13".into(), "2026-01-13".into())));
+        assert_eq!([a, b, c].map(|t| (s.tasks[&t].slack, s.tasks[&t].constraint_conflict)), [(0, false); 3]);
+        let resumes = Moment { date: "2026-01-09".parse().unwrap(), minute: 480 };
+        assert_eq!(s.segments[&b], [(start, start), (resumes, s.tasks[&b].finish_at)]);
+        // The same with someone on it, whose work is all after the wait.
+        let ann = p.add_resource(Some("Ann"), crate::ResourceType::Work, None).unwrap();
+        p.assign(b, ann, None).unwrap();
+        let s = schedule(&p).unwrap();
+        assert_eq!(day(&s, b), ("2026-01-06".into(), "2026-01-12".into()));
+        let used = crate::usage(&p, &s).unwrap();
+        let days: Vec<String> = used.resource(ann).unwrap().days.iter().filter(|(_, n)| **n > 0).map(|(d, _)| d.to_string()).collect();
+        assert_eq!(days, ["2026-01-09", "2026-01-12"]);
+        // Half done: that was from its start, and only the rest waits. No break is kept but a real one.
+        p.set_progress(b, &crate::Progress { percent: Some(50), ..Default::default() }).unwrap();
+        p.task(b).unwrap().check_splits().unwrap();
+        assert_eq!(day(&schedule(&p).unwrap(), b), ("2026-01-06".into(), "2026-01-09".into()));
     }
 
     /// Each half done in the morning of the first day, before the one it follows: a half day each,

@@ -1168,8 +1168,10 @@ const UNASSIGNED: i32 = -65535;
 /// splits, the only place the published format has them.
 fn stretches(w: &mut Writer, s: &Schedule, task: crate::model::TaskId, uid: usize, work: i64) {
     let Some(parts) = s.segments.get(&task) else { return };
-    let count = i64::try_from(parts.len()).unwrap_or(1).max(1);
-    for (a, b) in parts {
+    // Nothing is done in an empty one.
+    let parts = || parts.iter().filter(|(a, b)| a < b);
+    let count = i64::try_from(parts().count()).unwrap_or(1).max(1);
+    for (a, b) in parts() {
         // lean: an even share; by each stretch's length once Project is seen to use it.
         timephased(w, uid, *a, *b, (work / count).max(1));
     }

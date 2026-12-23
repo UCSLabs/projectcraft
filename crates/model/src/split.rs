@@ -13,7 +13,8 @@ pub const MAX_SPLITS: usize = 100;
 /// A stop in a task's work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Split {
-    /// Minutes of the task's duration done before it stops.
+    /// Minutes of the task's duration done before it stops. 0 only in a break worked out for a task
+    /// that has started with nothing done ([`crate::Schedule::waits`]), never in one that is kept.
     pub after: i64,
     /// Minutes of working time until it resumes.
     pub gap: i64,
@@ -35,7 +36,7 @@ impl Split {
 impl Task {
     /// The splits inside the first `worked` minutes: one at the end or past it stops nothing.
     fn splits_within(&self, worked: i64) -> impl Iterator<Item = &Split> {
-        self.splits.iter().filter(move |s| s.after > 0 && s.after < worked && s.gap > 0)
+        self.splits.iter().filter(move |s| s.after >= 0 && s.after < worked && s.gap > 0)
     }
 
     /// `worked` minutes from the start with the splits among them.
@@ -45,12 +46,13 @@ impl Task {
 
     /// Where the work goes on after `worked` minutes: past a split that comes just then.
     pub(crate) fn resumes_after(&self, worked: i64) -> i64 {
-        if worked <= 0 { 0 } else { self.with_splits(worked.saturating_add(1)).saturating_sub(1) }
+        if worked < 0 { 0 } else { self.with_splits(worked.saturating_add(1)).saturating_sub(1) }
     }
 
-    /// In progress with some of it done, so that the rest can wait: not typed by hand.
+    /// Started and not finished, so that the rest (all of it, with nothing done yet) can wait: not
+    /// typed by hand.
     pub(crate) fn can_wait(&self) -> bool {
-        self.actual_duration > 0
+        self.actual_start.is_some()
             && self.actual_duration < self.duration
             && self.actual_finish.is_none()
             && self.manual.is_none()
@@ -80,7 +82,7 @@ impl Task {
         let mut before = 0i64;
         for s in &self.splits {
             let at = s.after.saturating_add(before);
-            if s.after <= 0 || at >= span {
+            if s.after < 0 || at >= span {
                 break;
             }
             out = out.saturating_sub(s.gap.min(span - at));
@@ -146,8 +148,10 @@ impl Project {
     /// own from here on, as what happened.
     pub(crate) fn keep_wait(&mut self, id: TaskId) -> Result<(), ModelError> {
         if self.task(id)?.can_wait()
-            && let Some(w) = schedule(self)?.waits.remove(&id)
+            && let Some(mut w) = schedule(self)?.waits.remove(&id)
         {
+            // Before any work there is nothing to keep apart: what is done is from the actual start.
+            w.retain(|s| s.after > 0);
             self.task_mut(id)?.splits = w;
         }
         Ok(())

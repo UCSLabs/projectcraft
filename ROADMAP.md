@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M50: budgets over time) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M51: started tasks wait) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -344,6 +344,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Files for Microsoft Project keep the whole budget in XML, and the export report says the days don't go
 - [ ] A budget's baseline
 
+## M51 — Started tasks wait
+
+- [x] A task with an actual start and nothing done yet waits for a late finish-to-start or start-to-start predecessor, unless tasks in progress are kept whole
+- [ ] The same for a late predecessor of its summary task
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -509,6 +514,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M48: contours, splits and waits of work under way go out in a `.mpp`, from where the work resumes |
 | 2026-12-23 | M49: actual costs typed day by day in the usage views (`assignment.setDayActualCost`), and kept in Microsoft Project XML; an amount too wide for its day shows as … |
 | 2026-12-23 | M50: a budget resource's budget by day in Resource Usage and on paper, and typed there (`resource.setDayBudget`); costs typed by day follow a change of the currency's decimal places |
+| 2026-12-23 | M51: a task that has started with nothing done waits for a late predecessor: its start stays, its work and finish follow the link, and the chart shows dots between |
 
 ## Revision history
 | Date | Change | Summary |
@@ -652,3 +658,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M48: contours and splits of work under way in a `.mpp` |
 | 2026-12-23 | minor | M49: actual costs typed by day |
 | 2026-12-23 | minor | M50: budgets over time |
+| 2026-12-23 | minor | M51: started tasks wait |
