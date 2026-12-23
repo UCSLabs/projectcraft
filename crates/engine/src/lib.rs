@@ -2728,6 +2728,27 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "assignment.setDayActualWork",
+        label: "Actual Work on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "task": {"type": "integer", "description": "the task's Unique ID; one resource works on it"},
+                    "resource": {"type": "integer", "description": "the work resource's Unique ID"},
+                    "date": {"type": "string", "format": "date", "description": "a working day of the assignment, YYYY-MM-DD, with the days before it typed already"},
+                    "work": {"type": ["number", "string"], "minimum": 0, "description": "the work done that day: hours as a number, or text with a unit (`90m`). What it leaves of the day's work is still to do, after the rest"},
+                }),
+                &["task", "resource", "date", "work"],
+            )
+        },
+        run: |p, v| {
+            let s = model::schedule(p)?;
+            let (task, resource) = day_of(v)?;
+            Ok(p.set_day_actual_work(&s, task, resource, date_param(v, "date")?, work_param(p, v)?)?)
+        },
+    },
+    CommandSpec {
         id: "assignment.setDayWork",
         label: "Work on a Day",
         effect: Effect::Edit,
@@ -2743,12 +2764,9 @@ const COMMANDS: &[CommandSpec] = &[
             )
         },
         run: |p, v| {
-            let id = |k: &str| {
-                let id = v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
-                id.ok_or_else(|| CmdError::Params(format!("`{k}` is a Unique ID")))
-            };
             let s = model::schedule(p)?;
-            Ok(p.set_day_work(&s, TaskId(id("task")?), ResourceId(id("resource")?), date_param(v, "date")?, work_param(p, v)?)?)
+            let (task, resource) = day_of(v)?;
+            Ok(p.set_day_work(&s, task, resource, date_param(v, "date")?, work_param(p, v)?)?)
         },
     },
     CommandSpec {
@@ -3361,6 +3379,15 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec { id: "file.export", label: "Export", effect: Effect::File, schema: export_schema, run: |_, _| Ok(()) },
     CommandSpec { id: "file.exportCheck", label: "Export check", effect: Effect::Read, schema: export_schema, run: |_, _| Ok(()) },
 ];
+
+/// The assignment whose day is typed.
+fn day_of(v: &Value) -> Result<(TaskId, ResourceId), CmdError> {
+    let id = |k: &str| {
+        let id = v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+        id.ok_or_else(|| CmdError::Params(format!("`{k}` is a Unique ID")))
+    };
+    Ok((TaskId(id("task")?), ResourceId(id("resource")?)))
+}
 
 /// `file.export`'s params, and `file.exportCheck`'s: the check works out the export's report
 /// (what the file loses or changes) and writes nothing.
@@ -4052,6 +4079,7 @@ mod tests {
             "assignment.setRateTable" => vec![json!({"task": 1, "resource": 1, "table": "B"}), json!({"tasks": [2, 5], "resource": 2, "table": "E"})],
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
             "assignment.setWork" => vec![json!({"task": 1, "resource": 1, "work": 20}), json!({"tasks": [2, 5], "resource": 2, "work": "3d"})],
+            "assignment.setDayActualWork" => vec![json!({"task": 5, "resource": 2, "date": "2026-11-09", "work": 3})],
             "assignment.setDayWork" => vec![
                 json!({"task": 5, "resource": 2, "date": "2026-11-12", "work": 0}),
                 json!({"task": 5, "resource": 2, "date": "2026-11-18", "work": "90m"}),

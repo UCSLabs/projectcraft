@@ -224,9 +224,18 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
 pub(crate) struct DayEdit {
     of: (TaskId, ResourceId),
     day: Date,
+    /// Work done, rather than all of it.
+    done: bool,
     text: String,
     /// It has yet to be given the keyboard.
     new: bool,
+}
+
+#[cfg(test)]
+impl DayEdit {
+    pub(crate) fn is_done(&self) -> bool {
+        self.done
+    }
 }
 
 impl App {
@@ -325,17 +334,18 @@ impl App {
                     colour,
                 );
                 let rect = cells(ui, p, scale, chart_w, row, figure, &t);
-                if let Some(of) = row.of.filter(|_| figure == DayFigure::Work) {
-                    typed = typed.take().or(day_cell(ui, p, scale, rect, of, row, &mut edit));
+                if let Some(of) = row.of.filter(|_| matches!(figure, DayFigure::Work | DayFigure::ActualWork)) {
+                    typed = typed.take().or(day_cell(ui, p, scale, rect, (of, figure == DayFigure::ActualWork), row, &mut edit));
                 }
                 ui.end_row();
             }
         });
         self.day_edit = edit;
-        if let Some(DayEdit { of: (task, resource), day, text, .. }) = typed {
+        if let Some(DayEdit { of: (task, resource), day, done, text, .. }) = typed {
             // Emptied is none.
             let work = if text.trim().is_empty() { "0" } else { text.trim() };
-            self.run("assignment.setDayWork", serde_json::json!({"task": task.0, "resource": resource.0, "date": day.to_string(), "work": work}));
+            let command = if done { "assignment.setDayActualWork" } else { "assignment.setDayWork" };
+            self.run(command, serde_json::json!({"task": task.0, "resource": resource.0, "date": day.to_string(), "work": work}));
         }
     }
 }
@@ -353,14 +363,14 @@ fn name_cell(ui: &mut egui::Ui, rect: egui::Rect, r: egui::Response, row: &Row<'
     }
 }
 
-/// Typing an assignment's work on a day: a click opens its cell, Enter or leaving it takes what
+/// Typing an assignment's work on a day, or (`of`'s second) the work done: a click opens its cell, Enter or leaving it takes what
 /// is typed and Escape doesn't. Only where the timescale shows days. What was typed, once done.
 fn day_cell(
     ui: &mut egui::Ui,
     p: &Project,
     scale: timescale::Scale,
     rect: egui::Rect,
-    of: (TaskId, ResourceId),
+    (of, actual): ((TaskId, ResourceId), bool),
     row: &Row<'_>,
     edit: &mut Option<DayEdit>,
 ) -> Option<DayEdit> {
@@ -371,10 +381,14 @@ fn day_cell(
     let days = timescale::spans(scale, timescale::Unit::Day, clip.left() - rect.left(), clip.right() - rect.left());
     let cell = |x0: f32, x1: f32| egui::Rect::from_min_max(egui::pos2(rect.left() + x0, rect.top()), egui::pos2(rect.left() + x1, rect.bottom()));
     let mut done = None;
-    let r = ui.interact(clip, ui.scope_id().with(("day_work", of.0.0, of.1.0)), Sense::click());
-    let name = crate::i18n::fmt(tl!("Work by day: {name}"), &[("name", &row.name)]);
+    let r = ui.interact(clip, ui.scope_id().with(("day_work", of.0.0, of.1.0, actual)), Sense::click());
+    let name = if actual { tl!("Actual work by day: {name}") } else { tl!("Work by day: {name}") };
+    let name = crate::i18n::fmt(name, &[("name", &row.name)]);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-    let r = r.on_hover_text(tl!("Click a day to type its work; none splits this work there"));
+    let r = r.on_hover_text(match actual {
+        true => tl!("Click a day to type the work done; what is left of the day comes after the rest"),
+        false => tl!("Click a day to type its work; none splits this work there"),
+    });
     if r.clicked()
         && let Some(at) = r.interact_pointer_pos()
         && let Some((day, ..)) = days.iter().find(|(_, x0, x1)| cell(*x0, *x1).x_range().contains(at.x))
@@ -382,9 +396,9 @@ fn day_cell(
         let work: i64 = row.days.iter().filter_map(|d| d.get(day)).fold(0, |a, w| a.saturating_add(*w));
         let text = if work > 0 { assign::work_text(work, p) } else { String::new() };
         // One being typed elsewhere is taken as it is.
-        done = done.or(edit.replace(DayEdit { of, day: *day, text, new: true }));
+        done = done.or(edit.replace(DayEdit { of, day: *day, done: actual, text, new: true }));
     }
-    if let Some(e) = edit.as_mut().filter(|e| e.of == of)
+    if let Some(e) = edit.as_mut().filter(|e| e.of == of && e.done == actual)
         && let Some((_, x0, x1)) = days.iter().find(|(d, ..)| *d == e.day)
     {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell(*x0, x1.max(x0 + 40.0))));

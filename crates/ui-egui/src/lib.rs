@@ -2902,6 +2902,18 @@ mod tests {
             assert_eq!(h.state().session.can_undo(), changed, "{}", h.state().status);
         }
         assert!(h.state().session.project.assignments[0].shape.is_some());
+        // Work done, on the line of its own.
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().set_view(View::TaskUsage);
+        h.state_mut().usage_figures = vec![projectcraft_engine::model::DayFigure::Work, projectcraft_engine::model::DayFigure::ActualWork];
+        assert!(h.state_mut().run("assignment.setDayActualWork", json!({"task": 1, "resource": 1, "date": "2026-11-02", "work": 6})));
+        h.run_steps(3);
+        h.query_all_by_label("Actual work by day: Priya Shah").next().unwrap().click();
+        h.run_steps(3);
+        assert!(h.state().day_edit.as_ref().is_some_and(resource_usage::DayEdit::is_done));
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().session.project.tasks[0].percent_complete(), 38);
     }
 
     #[test]

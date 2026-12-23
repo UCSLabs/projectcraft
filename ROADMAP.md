@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M41: usage figures on paper) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M42: actual work typed by day) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -284,10 +284,15 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M40 — Work typed by day
 - [x] An assignment's work on a day typed in Task Usage or Resource Usage; none splits that resource's work alone
 - [x] Kept in Microsoft Project XML both ways, day by day
-- [ ] Actual work and costs typed by day; kept in `.mpp`; together with a split of the whole task in Microsoft Project XML
+- [x] Actual work typed by day where one resource works on the task (M42)
+- [ ] Actual costs typed by day; typed days kept in `.mpp`, and together with a split of the whole task in Microsoft Project XML
 
 ## M41 — Usage figures on paper
 - [x] Task Usage and Resource Usage print, and save as PDF, the figures the view shows, with materials and costs listed when there is money to show
+
+## M42 — Actual work typed by day
+- [x] The work done on a day typed in the usage views; what is left of the day is still to do, after the rest
+- [ ] The same where several resources work on a task: each assignment with progress of its own
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -445,6 +450,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M39: the usage views show several figures at once |
 | 2026-12-23 | M40: work typed day by day, which can split one resource's work on a task |
 | 2026-12-23 | M41: the usage views print whichever figures they show |
+| 2026-12-23 | M42: actual work typed day by day, on a task one resource works on |
 
 ## Revision history
 | Date | Change | Summary |
@@ -579,3 +585,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M39: several figures in the usage views |
 | 2026-12-23 | minor | M40: work typed by day |
 | 2026-12-23 | minor | M41: usage figures on paper |
+| 2026-12-23 | minor | M42: actual work typed by day |
