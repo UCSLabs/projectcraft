@@ -486,7 +486,7 @@ pub(crate) fn from_picker(d: jiff::civil::Date) -> Option<Date> {
 }
 
 /// A baseline slot's name: Baseline, Baseline 1 … Baseline 10.
-fn slot_name(slot: u8) -> String {
+pub(crate) fn slot_name(slot: u8) -> String {
     if slot == 0 { tl!("Baseline").to_owned() } else { i18n::fmt(tl!("Baseline {n}"), &[("n", &slot.to_string())]) }
 }
 
@@ -501,7 +501,7 @@ fn slot_text(p: &Project, slot: u8) -> String {
 }
 
 /// "Entire project" or "Selected tasks", the second only with a selection.
-fn scope_radios(ui: &mut egui::Ui, selected: &mut bool, any: bool) {
+pub(crate) fn scope_radios(ui: &mut egui::Ui, selected: &mut bool, any: bool) {
     if ui.radio(!*selected, tl!("Entire project")).clicked() {
         *selected = false;
     }
@@ -512,7 +512,7 @@ fn scope_radios(ui: &mut egui::Ui, selected: &mut bool, any: bool) {
 
 impl App {
     /// The selected rows' Unique IDs for a `tasks` param, when the scope is the selected tasks.
-    fn scope(&self, selected: bool) -> Option<Vec<TaskId>> {
+    pub(crate) fn scope(&self, selected: bool) -> Option<Vec<TaskId>> {
         selected.then(|| self.sel.ids(&self.order()))
     }
 
@@ -538,7 +538,7 @@ impl App {
         self.status.clear();
     }
 
-    fn commit_editing(&mut self) {
+    pub(crate) fn commit_editing(&mut self) {
         if let Some((id, field, text)) = self.editing.take() {
             self.commit(id, field, text);
         }

@@ -24,7 +24,7 @@ pub(crate) struct OptionRow {
 }
 
 /// The rows, top to bottom.
-pub(crate) const ROWS: [OptionRow; 6] = [
+pub(crate) const ROWS: [OptionRow; 7] = [
     OptionRow {
         label: "Hours per day",
         unit: "hours",
@@ -74,6 +74,16 @@ pub(crate) const ROWS: [OptionRow; 6] = [
         parse: |s| match s.trim().parse::<u32>() {
             Ok(d) if d <= projectcraft_engine::model::MAX_CURRENCY_DIGITS => Ok(json!(d)),
             _ => Err(tl!("Decimal places must be a whole number from 0 to 4.")),
+        },
+    },
+    OptionRow {
+        label: "Critical if slack is at most",
+        unit: "days",
+        param: "criticalSlack",
+        read: |p| p.options.critical_slack.to_string(),
+        parse: |s| match s.trim().parse::<u32>() {
+            Ok(d) if d <= projectcraft_engine::model::MAX_CRITICAL_SLACK => Ok(json!(d)),
+            _ => Err(tl!("The critical slack limit must be a whole number of days from 0 to 9999.")),
         },
     },
 ];
@@ -328,7 +338,7 @@ mod tests {
     #[test]
     fn apply_sets_the_options_in_one_undo_step() {
         let mut h = opened();
-        assert_eq!(texts(&h), Some(["8", "40", "20", "GBP", "£", "2"].map(String::from).to_vec()));
+        assert_eq!(texts(&h), Some(["8", "40", "20", "GBP", "£", "2", "0"].map(String::from).to_vec()));
         retype(&mut h, "Hours per day", "7.5");
         retype(&mut h, "Days per month", "21");
         h.get_by_label("Apply").click();

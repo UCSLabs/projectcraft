@@ -292,6 +292,7 @@ pub(super) struct ProjectDefaults {
     estimated: bool,
     earned_baseline: u8,
     earned_physical: bool,
+    critical_slack: u32,
 }
 
 impl ProjectDefaults {
@@ -301,6 +302,9 @@ impl ProjectDefaults {
             "DefaultTaskType" => self.task_type = kept(text),
             "BaselineForEarnedValue" => {
                 self.earned_baseline = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| *n < crate::model::BASELINE_SLOTS).unwrap_or(0);
+            }
+            "CriticalSlackLimit" => {
+                self.critical_slack = int(text).and_then(|n| u32::try_from(n).ok()).unwrap_or(0).min(crate::model::MAX_CRITICAL_SLACK);
             }
             "DefaultTaskEVMethod" => self.earned_physical = int(text) == Some(1),
             "NewTasksEstimated" => self.estimated = truthy(text),
@@ -331,6 +335,7 @@ impl ProjectDefaults {
         o.estimated = self.estimated;
         o.earned_baseline = self.earned_baseline;
         o.earned_physical = self.earned_physical;
+        o.critical_slack = self.critical_slack;
         o.effort_driven = self.effort_driven.unwrap_or(false);
     }
 }

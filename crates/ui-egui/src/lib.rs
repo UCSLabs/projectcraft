@@ -45,6 +45,7 @@ mod import_report;
 mod network;
 mod options;
 mod print;
+mod recurring;
 mod team_planner;
 mod timeline;
 mod wbs_codes;
@@ -455,6 +456,8 @@ pub struct App {
     statistics_open: bool,
     print_dialog: Option<print::PrintDialog>,
     find: Option<find::FindForm>,
+    recurring: Option<recurring::RecurringForm>,
+    interim: Option<recurring::InterimForm>,
     go_to: Option<find::GoTo>,
     /// A task, or a day of the chart, to scroll to when the sheet is next drawn.
     reveal: Option<TaskId>,
@@ -542,6 +545,8 @@ impl App {
             statistics_open: false,
             print_dialog: None,
             find: None,
+            recurring: None,
+            interim: None,
             go_to: None,
             reveal: None,
             reveal_date: None,
@@ -718,6 +723,11 @@ impl App {
                         self.open_baseline(false);
                         ui.close();
                     }
+                    if ui.button(tl!("Set Interim Plan…")).on_hover_text(tl!("Keep dates in Start1 and Finish1 to Start10 and Finish10")).clicked()
+                    {
+                        self.open_interim();
+                        ui.close();
+                    }
                     let any = self.session.project.tasks.iter().any(|t| !t.baselines.is_empty());
                     if ui.add_enabled(any, egui::Button::new(tl!("Clear Baseline…"))).clicked() {
                         self.open_baseline(true);
@@ -884,6 +894,8 @@ impl App {
         self.print_dialog(&ctx);
         self.find_window(&ctx);
         self.go_to_dialog(&ctx);
+        self.recurring_dialog(&ctx);
+        self.interim_dialog(&ctx);
         self.leveling_options(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
@@ -918,6 +930,8 @@ impl App {
             || self.statistics_open
             || self.print_dialog.is_some()
             || self.go_to.is_some()
+            || self.recurring.is_some()
+            || self.interim.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -2517,6 +2531,25 @@ mod tests {
         h.run_steps(2);
         click(&mut h, "Tom Okafor", Modifiers::NONE);
         h.get_by_label("Network cabling");
+    }
+
+    #[test]
+    fn recurring_tasks_and_interim_plans_are_made_from_their_dialogs() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["Edit", "Recurring Task…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        h.get_by_label("Name").type_text("Site meeting");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        // Mondays from 2 to 20 November, as the plan starts on one and finishes then.
+        let names: Vec<String> = h.state().session.project.tasks.iter().skip(8).map(|t| t.name.clone()).collect();
+        assert_eq!(names, ["Site meeting", "Site meeting 1", "Site meeting 2", "Site meeting 3"]);
+        for label in ["Project", "Set Interim Plan…", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let start1 = projectcraft_engine::model::CustomField::from_name("Start1").unwrap();
+        assert!(h.state().session.project.tasks.iter().all(|t| t.details.custom.contains_key(&start1)));
     }
 
     #[test]

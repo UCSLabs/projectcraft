@@ -204,6 +204,7 @@ pub fn generated(seed: u64) -> Session {
         let kind = *rng.pick(&model::CodeKind::ALL);
         p.options.earned_baseline = rng.below(11) as u8;
         p.options.earned_physical = rng.chance(50);
+        p.options.critical_slack = rng.below(4) as u32;
         if rng.chance(50) {
             let level = |kind, length: u64| model::MaskLevel { kind, length: length as u8, separator: "-".into() };
             let mask = vec![level(kind, rng.below(4)), level(model::CodeKind::Lowercase, rng.below(3))];

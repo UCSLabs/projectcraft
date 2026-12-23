@@ -1044,6 +1044,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "newTasksManual": {"type": "boolean", "description": "whether new tasks are manually scheduled; default false"},
                     "newTasksEstimated": {"type": "boolean", "description": "whether a new task's duration is marked as an estimate (1d?) until one is typed; default false"},
                     "earnedValueBaseline": {"type": "integer", "minimum": 0, "maximum": 10, "description": "the baseline earned value is measured against; default 0"},
+                    "criticalSlack": {"type": "integer", "minimum": 0, "maximum": model::MAX_CRITICAL_SLACK, "description": "tasks with this many days of total slack or fewer are critical; default 0"},
                     "newTasksPhysicalPercent": {"type": "boolean", "description": "whether a new task's earned value is by its physical % complete; default false (its % complete)"},
                     "assignmentUnitsAs": {"type": "string", "enum": model::UnitsFormat::NAMES, "description": "how work assignment units and Max Units show: Percentage (50%, the default) or Decimal (0.5); a bare number typed for units reads the same way, a number with % is always a percentage"},
                 }),
@@ -1078,6 +1079,9 @@ const COMMANDS: &[CommandSpec] = &[
             }
             if let Some(b) = v.get("earnedValueBaseline").and_then(Value::as_i64) {
                 o.earned_baseline = u8::try_from(b).map_err(|_| CmdError::Params("`earnedValueBaseline` must be between 0 and 10".into()))?;
+            }
+            if v.get("criticalSlack").is_some() {
+                o.critical_slack = u32::try_from(int_param(v, "criticalSlack")?).unwrap_or(u32::MAX);
             }
             if let Some(b) = v.get("newTasksPhysicalPercent").and_then(Value::as_bool) {
                 o.earned_physical = b;
@@ -1161,6 +1165,38 @@ const COMMANDS: &[CommandSpec] = &[
             let (duration, unit) = duration_param(p, v, Some(1))?;
             let id = p.insert_task(opt_id_param(v, "before")?, n, duration)?;
             new_duration(p, id, unit, v)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.insertRecurring",
+        label: "Recurring Task",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "the summary's; its tasks are numbered after it"},
+                    "duration": duration(),
+                    "date": {"type": "string", "format": "date", "description": "YYYY-MM-DD: the first day it can fall on"},
+                    "finish": {"type": "string", "format": "date", "description": "YYYY-MM-DD: the last day it can fall on; absent, as far as `occurrences` go, or the project's finish"},
+                    "occurrences": {"type": "integer", "minimum": 1, "maximum": model::MAX_TASKS, "description": "ends after this many"},
+                    "recurrence": calendars::recurrence(),
+                    "before": above("insert"),
+                }),
+                &["name", "date", "recurrence"],
+            )
+        },
+        run: |p, v| {
+            let mut rule = v.clone();
+            rule["name"] = json!(name(str_param(v, "name")?).trim());
+            if v.get("finish").is_none() && v.get("occurrences").is_none() {
+                rule["finish"] = json!(model::schedule(p)?.finish.to_string());
+            }
+            let rule = calendars::rule_param(&rule, Vec::new())?.ok_or_else(|| CmdError::Params("a recurring task needs a name".into()))?;
+            let (duration, unit) = duration_param(p, v, Some(1))?;
+            for id in p.insert_recurring(&rule, duration, opt_id_param(v, "before")?)? {
+                new_duration(p, id, unit, v)?;
+            }
             Ok(())
         },
     },
@@ -2609,6 +2645,33 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "baseline.setInterim",
+        label: "Set Interim Plan",
+        effect: Effect::Destructive,
+        schema: || {
+            object(
+                json!({
+                    "plan": {"type": "integer", "minimum": 1, "maximum": 10, "description": "1 to 10: the dates go into the custom fields Start1 and Finish1 to Start10 and Finish10, replacing what they held"},
+                    "fromBaseline": {"type": "integer", "minimum": 0, "maximum": model::BASELINE_SLOTS - 1, "description": "copy a baseline's dates; absent, the scheduled ones"},
+                    "fromPlan": {"type": "integer", "minimum": 1, "maximum": 10, "description": "copy another interim plan's dates"},
+                    "tasks": ids_for("the selected tasks; absent, the whole project"),
+                }),
+                &["plan"],
+            )
+        },
+        run: |p, v| {
+            let small = |k: &str| v.get(k).map(|_| int_param(v, k).map(|n| u8::try_from(n).unwrap_or(u8::MAX))).transpose();
+            let from = match (small("fromBaseline")?, small("fromPlan")?) {
+                (Some(_), Some(_)) => return Err(CmdError::Params("give `fromBaseline` or `fromPlan`, not both".into())),
+                (Some(b), None) => model::InterimFrom::Baseline(b),
+                (None, Some(n)) => model::InterimFrom::Interim(n),
+                (None, None) => model::InterimFrom::Scheduled,
+            };
+            let schedule = model::schedule(p)?;
+            Ok(p.set_interim(&schedule, from, small("plan")?.unwrap_or(0), scope_param(v)?.as_deref())?)
+        },
+    },
+    CommandSpec {
         id: "baseline.clear",
         label: "Clear Baseline",
         effect: Effect::Destructive,
@@ -3247,6 +3310,11 @@ mod tests {
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
             "view.setGanttFormat" => vec![json!({"critical": false, "slack": true, "barText": "Task Name"}), json!({"links": false})],
+            "task.insertRecurring" => vec![
+                json!({"name": "Site meeting", "duration": "1h", "date": "2026-11-02", "occurrences": 4, "recurrence": {"type": "weekly", "days": ["Mon"]}}),
+                json!({"name": "Report", "date": "2026-11-02", "finish": "2027-02-28", "recurrence": {"type": "monthly", "nth": "last", "item": "Fri"}, "before": 2}),
+            ],
+            "baseline.setInterim" => vec![json!({"plan": 1}), json!({"plan": 2, "tasks": [2]})],
             "edit.replace" => vec![
                 json!({"field": "Task Name", "find": "E", "with": "xy"}),
                 json!({"ids": [1], "field": "task name", "find": "e", "with": "", "matchCase": true}),

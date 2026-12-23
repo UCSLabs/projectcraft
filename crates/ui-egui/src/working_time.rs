@@ -54,7 +54,7 @@ enum Tab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Repeat {
+pub(crate) enum Repeat {
     #[default]
     Daily,
     Weekly,
@@ -62,22 +62,22 @@ enum Repeat {
     Yearly,
 }
 
-const REPEATS: [(Repeat, &str); 4] =
+pub(crate) const REPEATS: [(Repeat, &str); 4] =
     [(Repeat::Daily, "Every day"), (Repeat::Weekly, "Weekly"), (Repeat::Monthly, "Monthly"), (Repeat::Yearly, "Yearly")];
 
 /// An exception being typed.
-struct ExceptionForm {
+pub(crate) struct ExceptionForm {
     /// The named exception being changed; `None` adds one.
     index: Option<usize>,
-    name: String,
-    date: String,
-    finish: String,
+    pub(crate) name: String,
+    pub(crate) date: String,
+    pub(crate) finish: String,
     working: bool,
     /// Its own hours; blank for the default.
     times: String,
-    repeat: Repeat,
-    every: u32,
-    days: [bool; 7],
+    pub(crate) repeat: Repeat,
+    pub(crate) every: u32,
+    pub(crate) days: [bool; 7],
     /// On a day of the month, not an nth weekday.
     by_day: bool,
     day: u32,
@@ -85,7 +85,7 @@ struct ExceptionForm {
     nth: usize,
     item: usize,
     /// Ends after this many; blank for none.
-    occurrences: String,
+    pub(crate) occurrences: String,
 }
 
 impl Default for ExceptionForm {
@@ -141,7 +141,7 @@ impl ExceptionForm {
     }
 
     /// The command's params, or why they can't be made.
-    fn params(&self) -> Result<Value, &'static str> {
+    pub(crate) fn params(&self) -> Result<Value, &'static str> {
         let mut p = json!({"date": self.date.trim(), "working": self.working});
         let times = if self.working { listed_times(&self.times)? } else { Vec::new() };
         if !times.is_empty() {
@@ -903,7 +903,7 @@ fn exceptions_tab(
 }
 
 /// How often, and on which days.
-fn recurrence_row(ui: &mut egui::Ui, form: &mut ExceptionForm) {
+pub(crate) fn recurrence_row(ui: &mut egui::Ui, form: &mut ExceptionForm) {
     let unit = match form.repeat {
         Repeat::Daily => "days",
         Repeat::Weekly => "weeks on",

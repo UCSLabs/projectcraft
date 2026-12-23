@@ -1392,6 +1392,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     // What counts to the project finish: every active task's.
     let counted = (0..n).filter(|&i| !tree.inactive(i)).filter_map(|i| ef.get(i).copied()).max().unwrap_or(0);
     let mut finish_all = last(0, if tree.inactive.contains(&true) { counted } else { last_off })?;
+    let critical_slack = i64::from(p.options.critical_slack).saturating_mul(p.options.day());
     for (i, t) in p.tasks.iter().enumerate() {
         let (s, f, lfi) = (es.get(i).copied().unwrap_or(0), ef.get(i).copied().unwrap_or(0), lf.get(i).copied().unwrap_or(end));
         let ls = ls.get(i).copied().unwrap_or(lfi - d(i));
@@ -1500,7 +1501,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
                 slack,
                 free_slack: (on_project(free.get(i).copied().unwrap_or(end), false) - on_project(f, false)).min(slack).max(0),
                 // A complete task is never critical: nothing about it can still change.
-                critical: slack <= 0 && !complete && !tree.inactive(i),
+                critical: slack <= critical_slack && !complete && !tree.inactive(i),
                 inactive: tree.inactive(i),
                 constraint_conflict: conflict.get(i).copied().unwrap_or(false),
                 deadline_missed: t.deadline.is_some_and(|dl| finish > dl),

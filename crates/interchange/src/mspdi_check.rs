@@ -94,6 +94,10 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         lines.push(line(Outcome::Dropped, "New tasks have estimated durations", "Project", "the option isn't written; tasks keep their own marks"));
         p.to_mut().options.estimated = false;
     }
+    if p.options.critical_slack != 0 {
+        lines.push(line(Outcome::Dropped, "Critical slack limit", "Project", "isn't written; Microsoft Project XML keeps it"));
+        p.to_mut().options.critical_slack = 0;
+    }
     // lean: the file's places for the method and the options aren't known, nor proven for the %.
     let by = |t: &Task| t.details.earned_by != Default::default();
     if p.options.earned_baseline != 0 || p.options.earned_physical || p.tasks.iter().any(by) {

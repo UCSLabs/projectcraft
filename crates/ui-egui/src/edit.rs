@@ -40,6 +40,11 @@ impl App {
             } else if go_to {
                 self.open_go_to();
             }
+            ui.separator();
+            let why = tl!("A summary with a task for each day it falls on");
+            if ui.add_enabled(sheet, egui::Button::new(tl!("Recurring Task…"))).on_hover_text(why).clicked() {
+                self.open_recurring();
+            }
         });
     }
 

@@ -268,6 +268,7 @@ mod tests {
         units_format: crate::UnitsFormat::Percentage,
         earned_baseline: 0,
         earned_physical: false,
+        critical_slack: 0,
     };
     use DurationUnit::*;
 

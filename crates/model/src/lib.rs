@@ -28,11 +28,13 @@ mod figures;
 mod find;
 mod gantt;
 mod page_setup;
+mod recurring;
 pub use clipboard::Clip;
 pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics};
 pub use find::{find_text, replace_text};
 pub use gantt::{BarText, GanttFormat};
 pub use page_setup::{PageSetup, Paper};
+pub use recurring::InterimFrom;
 mod earned;
 pub use arrange::{Arrangement, Compare, Filter, MAX_KEYS, MAX_TESTS, RowField, RowKey, RowTest, ShownRow, ShownRows};
 mod level;
@@ -95,8 +97,8 @@ pub use tracking::{Amounts, Variance};
 pub use usage::{MAX_USAGE_DAYS, ResourceUsage, Usage, usage};
 pub use view::{Column, Columns};
 pub use working_time::{
-    DEFAULT_WORKING_TIMES, MAX_WORKING_TIMES, MINUTES_IN_DAY, Options, UnitsFormat, WorkingTime, check_working_times, clock, minutes_of, parse_clock,
-    parse_working_time,
+    DEFAULT_WORKING_TIMES, MAX_CRITICAL_SLACK, MAX_WORKING_TIMES, MINUTES_IN_DAY, Options, UnitsFormat, WorkingTime, check_working_times, clock,
+    minutes_of, parse_clock, parse_working_time,
 };
 
 /// Longest duration or lag accepted in days (about 400 years of working days): keeps all
@@ -988,6 +990,7 @@ mod tests {
         units_format: crate::UnitsFormat::Percentage,
         earned_baseline: 0,
         earned_physical: false,
+        critical_slack: 0,
     };
 
     fn link(pred: u32, kind: LinkKind, lag: i64, lag_unit: DurationUnit) -> Link {

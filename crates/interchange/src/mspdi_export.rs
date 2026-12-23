@@ -240,6 +240,9 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         let (_, to) = day_bounds(p, finish);
         w.field("FinishDate", date_time(Moment { date: finish, minute: to }));
     }
+    if p.options.critical_slack > 0 {
+        w.field("CriticalSlackLimit", p.options.critical_slack);
+    }
     w.field("CurrencyDigits", p.currency.digits);
     w.field("CurrencySymbol", &p.currency.symbol);
     w.field("CurrencyCode", &p.currency.code);

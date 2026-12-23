@@ -147,6 +147,17 @@ pub struct Options {
     /// Whether new tasks' earned value is by physical % complete.
     #[serde(skip_serializing_if = "is_false")]
     pub earned_physical: bool,
+    /// Tasks with this many days of total slack or fewer are critical, as Project's "Tasks are
+    /// critical if slack is less than or equal to": 0 unless changed.
+    #[serde(skip_serializing_if = "is_no_slack")]
+    pub critical_slack: u32,
+}
+
+/// The most days of slack a critical task may have.
+pub const MAX_CRITICAL_SLACK: u32 = 9_999;
+
+fn is_no_slack(n: &u32) -> bool {
+    *n == 0
 }
 
 /// How a work resource's units show and how a bare number typed for them reads, as Microsoft
@@ -205,6 +216,7 @@ impl Default for Options {
             units_format: UnitsFormat::Percentage,
             earned_baseline: 0,
             earned_physical: false,
+            critical_slack: 0,
         }
     }
 }
@@ -223,6 +235,9 @@ impl Options {
             && (1..=MAX_DAYS_PER_MONTH).contains(&self.days_per_month);
         if self.earned_baseline >= crate::BASELINE_SLOTS {
             return Err(ModelError::Invalid("the earned value baseline is 0 to 10".into()));
+        }
+        if self.critical_slack > MAX_CRITICAL_SLACK {
+            return Err(ModelError::Invalid(format!("the critical slack limit is 0 to {MAX_CRITICAL_SLACK} days")));
         }
         if ok { Ok(()) } else { Err(ModelError::Invalid("hours per day are 1 to 24, hours per week 1 to 168, and days per month 1 to 31".into())) }
     }
