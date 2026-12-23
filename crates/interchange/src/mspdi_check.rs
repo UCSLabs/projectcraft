@@ -111,22 +111,37 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         (all.options.earned_baseline, all.options.earned_physical) = (0, false);
         all.tasks.iter_mut().for_each(|t| t.details.earned_by = Default::default());
     }
-    // lean: where the file says a field is rolled up isn't known.
-    if p.task_fields.values().any(|s| s.rollup.is_some()) {
+    // lean: where the file says a field is rolled up or has a formula isn't known.
+    let (rollups, formulas) = (p.task_fields.values().any(|s| s.rollup.is_some()), p.task_fields.values().any(|s| !s.formula.is_empty()));
+    if rollups {
         lines.push(line(
             Outcome::Converted,
             "Roll-ups",
             "Project",
             "summary tasks keep the values they show now; Microsoft Project XML keeps the roll-up",
         ));
-        let mut rolled = p.rolled_values();
+    }
+    if formulas {
+        lines.push(line(
+            Outcome::Converted,
+            "Formulas",
+            "Project",
+            "tasks keep the values they show now, but a negative duration; Microsoft Project XML keeps the formula",
+        ));
+    }
+    if rollups || formulas {
+        let schedule = crate::model::schedule(&p).ok();
+        let mut rolled = p.shown_fields(schedule.as_ref()).rows;
         let all = p.to_mut();
         for (row, t) in all.tasks.iter_mut().enumerate() {
-            if let Some(values) = rolled.remove(&row) {
+            if let Some(mut values) = rolled.remove(&row) {
+                values.retain(|f, v| v.check(*f).is_ok());
                 t.details.custom = values;
             }
         }
-        all.task_fields.values_mut().for_each(|s| s.rollup = None);
+        for s in all.task_fields.values_mut() {
+            (s.rollup, s.formula, s.formula_on_summaries) = (None, String::new(), false);
+        }
         all.task_fields.retain(|_, s| *s != Default::default());
     }
     custom_fields(&mut p, &mut lines);

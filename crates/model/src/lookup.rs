@@ -260,7 +260,13 @@ impl Project {
                 self.field_name(table, field)
             )));
         }
-        self.setup(table, field, |s| s.lookup = lookup);
+        self.setup(table, field, |s| {
+            // One or the other.
+            if !lookup.is_empty() {
+                (s.formula, s.formula_on_summaries) = (String::new(), false);
+            }
+            s.lookup = lookup;
+        });
         Ok(())
     }
 
@@ -294,6 +300,9 @@ impl Project {
     /// outline code not yet listed is.
     pub fn admit(&mut self, table: FieldTable, field: CustomField, value: &FieldValue) -> Result<(), ModelError> {
         value.check(field)?;
+        if table == FieldTable::Task && self.formula(field).is_some() {
+            return Err(ModelError::Invalid(format!("{} is worked out by its formula", self.field_name(table, field))));
+        }
         let had = self.lookup(table, field);
         let code = field.kind() == FieldKind::OutlineCode;
         if had.is_none() && !code {

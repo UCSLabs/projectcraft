@@ -523,6 +523,31 @@ fn roll_ups_come_in_as_roll_ups() {
     let n = model::CustomField::from_name("Number1").unwrap();
     assert_eq!(i.project.rollup(n), Some(model::Rollup::Sum));
     assert_eq!(i.project.task_fields.len(), 1);
-    assert_eq!(i.project.field_text(&i.project.rolled_values()[&0][&n]), "5.5");
+    assert_eq!(i.project.field_text(&i.project.shown_fields(None).rows[&0][&n]), "5.5");
     assert_eq!(find(&i, "Roll-ups").outcome, Outcome::Dropped);
+}
+
+/// A formula comes in as one, its file's values left behind; one that can't be read leaves them, and says so.
+#[test]
+fn formulas_come_in_as_formulas() {
+    let field =
+        |id: u32, name: &str, more: &str| format!("<ExtendedAttribute><FieldID>{id}</FieldID><Alias>{name}</Alias>{more}</ExtendedAttribute>");
+    let head = [
+        "<ExtendedAttributes>",
+        &field(188_743_731, "Label", "<CalculationType>2</CalculationType><Formula>&quot;Days: &quot; &amp; [Days Long]</Formula>"),
+        &field(188_743_767, "Days Long", "<Formula>[Duration] / [Minutes Per Day]</Formula>"),
+        &field(188_743_768, "Odd", "<Formula>Rnd() * 2</Formula>"),
+        "</ExtendedAttributes>",
+    ]
+    .concat();
+    let value = |id: u32, v: &str| format!("<ExtendedAttribute><FieldID>{id}</FieldID><Value>{v}</Value></ExtendedAttribute>");
+    let i = mspdi(&plan_with(&head, &[(1, "Build", 16, &[value(188_743_767, "99"), value(188_743_768, "7")].concat())]));
+    let f = |n: &str| model::CustomField::from_name(n).unwrap();
+    assert_eq!(i.project.formula(f("Text1")), Some("\"Days: \" & [Number1]"));
+    assert_eq!(i.project.formula(f("Number2")), None);
+    let shown = &i.project.shown_fields(None).rows[&0];
+    let text = |n: &str| i.project.field_text(&shown[&f(n)]);
+    assert_eq!([text("Text1"), text("Number1"), text("Number2")], ["Days: 2", "2", "7"]);
+    assert!(!i.project.tasks[0].details.custom.contains_key(&f("Number1")));
+    assert_eq!(find(&i, "Formulas").outcome, Outcome::Converted);
 }

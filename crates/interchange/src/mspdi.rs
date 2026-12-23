@@ -330,7 +330,9 @@ fn child<'a>(path: &'a [String], pattern: &[&str]) -> Option<&'a str> {
 struct FileDefinition {
     id: Option<i64>,
     alias: String,
-    formula: bool,
+    formula: String,
+    /// Summaries use the formula.
+    formula_on_summaries: bool,
     /// Its lookup table: one named by GUID, or a list of its own.
     table: String,
     list: FileTable,
@@ -485,10 +487,10 @@ impl Visitor for FileProject {
                 match name {
                     "FieldID" => d.id = int(text),
                     "Alias" => text.trim().clone_into(&mut d.alias),
-                    "Formula" => d.formula = !text.trim().is_empty(),
+                    "Formula" => text.trim().clone_into(&mut d.formula),
                     "Ltuid" => d.table = text.trim().to_lowercase(),
                     "RollupType" => d.rollup = int(text),
-                    "CalculationType" => d.rolls_up = text.trim() == "1",
+                    "CalculationType" => (d.rolls_up, d.formula_on_summaries) = (text.trim() == "1", text.trim() == "2"),
                     "RestrictValues" => d.list.restrict(text),
                     _ => {}
                 }
@@ -909,10 +911,24 @@ impl FileProject {
                 unnamed = unnamed.saturating_add(1);
             }
         }
-        let count = |on: fn(&FileDefinition) -> bool| self.definitions.iter().filter(|d| on(d)).count();
+        // Once every field they read has its name.
+        // lean: tasks' formulas only, for resources' when anyone has them.
+        let mut kept = 0usize;
+        for d in self.definitions.iter().filter(|d| !d.formula.is_empty()) {
+            let set = match d.id.and_then(field_of) {
+                Some((FieldTable::Task, field)) => p.set_formula(field, &d.formula, d.formula_on_summaries).is_ok(),
+                _ => false,
+            };
+            kept += usize::from(!set);
+        }
         for (n, outcome, feature, why) in [
             (unnamed, Outcome::Dropped, "Custom field names", "another field's name, or too long; the field keeps its original name"),
-            (count(|d| d.formula), Outcome::Converted, "Formulas", "the values they last gave are kept, as if typed"),
+            (
+                kept,
+                Outcome::Converted,
+                "Formulas",
+                "of resources, or with something ProjectCraft doesn't have: the values they last gave are kept, as if typed",
+            ),
             (unrolled, Outcome::Dropped, "Roll-ups", "of resources in groups, or of a kind the field can't have"),
             (
                 cut,

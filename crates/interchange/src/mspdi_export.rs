@@ -552,6 +552,12 @@ fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
             w.field("RollupType", r as u8);
             w.field("CalculationType", 1);
         }
+        if let Some(s) = p.fields(table).get(&field).filter(|s| !s.formula.is_empty()) {
+            if s.formula_on_summaries {
+                w.field("CalculationType", 2);
+            }
+            w.field("Formula", text(&s.formula));
+        }
         w.close("ExtendedAttribute");
     }
     w.close("ExtendedAttributes");
@@ -686,7 +692,14 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
     let outline = Outline::of(p);
     let own_field = own_field(p);
     let places = places(p, FieldTable::Task);
-    let rolled = p.rolled_values();
+    let worked;
+    let shown = match schedule.and_then(|s| s.fields.as_ref()) {
+        Some(f) => f,
+        None => {
+            worked = p.shown_fields(schedule);
+            &worked
+        }
+    };
     let costs = p.cost_by_task(schedule);
     let (codes, numbers, inactive) = (p.wbs_codes(), outline.numbers(), p.inactive_rows());
     w.open("Tasks");
@@ -763,7 +776,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("LagFormat", format_code(l.lag_unit));
             w.close("PredecessorLink");
         }
-        custom_values(w, p, FieldTable::Task, rolled.get(&row).unwrap_or(&t.details.custom), &places);
+        custom_values(w, p, FieldTable::Task, shown.rows.get(&row).unwrap_or(&t.details.custom), &places);
         if let Some((v, field)) = own.get(row).cloned().flatten().zip(own_field) {
             w.open("ExtendedAttribute");
             w.field("FieldID", custom::field_id(FieldTable::Task, field));

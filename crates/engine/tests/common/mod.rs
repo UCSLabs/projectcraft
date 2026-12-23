@@ -201,6 +201,11 @@ pub fn generated(seed: u64) -> Session {
             let f = field(name);
             p.set_rollup(f, Some(*rng.pick(model::Rollup::of(f.kind())))).unwrap();
         }
+        if rng.chance(50) {
+            p.set_formula(field("Text7"), "[Predecessors] & \" <\" & [Cost4] & \"&\" & ProjDateDiff([Start], [Finish])", rng.chance(50)).unwrap();
+            p.set_formula(field("Number8"), "[Duration] / [Minutes Per Day]", false).unwrap();
+            p.set_rollup(field("Number8"), Some(model::Rollup::Sum)).unwrap();
+        }
         let kind = *rng.pick(&model::CodeKind::ALL);
         p.options.earned_baseline = rng.below(11) as u8;
         p.options.earned_physical = rng.chance(50);

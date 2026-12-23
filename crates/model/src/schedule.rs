@@ -214,6 +214,11 @@ pub struct Schedule {
     pub totals: Amounts,
     /// The stretches a split task is worked in, in order; only tasks with a break in them.
     pub segments: BTreeMap<TaskId, Vec<(Moment, Moment)>>,
+    /// The day it is, for formulas that ask: given by the program, never read here, and no date
+    /// depends on it.
+    pub today: Option<Date>,
+    /// The custom fields worked out over this schedule, when the session has.
+    pub fields: Option<crate::ShownFields>,
 }
 
 /// The outline as the scheduler uses it: each row's direct subtasks, its summary, and where its
@@ -1527,6 +1532,8 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
         })
         .collect();
     Ok(Schedule {
+        today: None,
+        fields: None,
         tasks,
         finish: finish_all,
         project: None,

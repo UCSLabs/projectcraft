@@ -97,6 +97,7 @@ pub struct Session {
     clipboard: Option<(String, model::Clip)>,
     undo: Vec<Project>,
     redo: Vec<Project>,
+    today: Option<model::Date>,
 }
 
 /// The plan and its undo history as they were when a group of commands started
@@ -125,6 +126,7 @@ impl Session {
             clipboard: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            today: None,
         };
         s.reschedule();
         s
@@ -142,6 +144,25 @@ impl Session {
         if let Ok(s) = &self.schedule {
             self.project.set_rolled_up(&s.rolled_up);
         }
+        self.work_out_fields();
+    }
+
+    /// The day it is, as the program's clock has it: what formulas' `Now()` gives. No date of the
+    /// schedule depends on it.
+    pub fn set_today(&mut self, today: Option<model::Date>) {
+        if self.today != today {
+            self.today = today;
+            self.rows = OnceCell::new();
+            self.work_out_fields();
+        }
+    }
+
+    /// The custom fields' formulas and roll-ups, once per change rather than each time they show.
+    fn work_out_fields(&mut self) {
+        if let Ok(s) = &mut self.schedule {
+            (s.today, s.fields) = (self.today, None);
+            s.fields = Some(self.project.shown_fields(Some(s)));
+        }
     }
 
     /// Schedules the project as it is, and forgets the usage worked out from the last schedule.
@@ -149,6 +170,7 @@ impl Session {
         self.schedule = model::schedule(&self.project);
         self.usage = OnceCell::new();
         self.rows = OnceCell::new();
+        self.work_out_fields();
     }
 
     /// Each work resource's work day by day and the days it is overallocated, over the current
@@ -1610,6 +1632,26 @@ const COMMANDS: &[CommandSpec] = &[
             let name = str_param(v, "rollup")?;
             let rollup = if name.trim().eq_ignore_ascii_case("None") { None } else { Some(model::Rollup::from_name(name)?) };
             Ok(p.set_rollup(field, rollup)?)
+        },
+    },
+    CommandSpec {
+        id: "project.setFieldFormula",
+        label: "Formula",
+        effect: Effect::Destructive,
+        schema: || {
+            object(
+                json!({
+                    "field": field_name(),
+                    "formula": {"type": "string", "maxLength": model::MAX_FORMULA, "description": "works out every task's value, as in Microsoft Project: [Field] names, Visual Basic's operators and functions, ProjDateDiff and the like. Durations and work are minutes. Replaces what was typed in the field and its list; absent or empty takes the formula away"},
+                    "onSummaries": {"type": "boolean", "description": "summary tasks use it too, in place of a roll-up; default false"},
+                }),
+                &["field"],
+            )
+        },
+        run: |p, v| {
+            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let on = v.get("onSummaries").and_then(Value::as_bool).unwrap_or(false);
+            Ok(p.set_formula(field, v.get("formula").and_then(Value::as_str).unwrap_or(""), on)?)
         },
     },
     CommandSpec {
@@ -3418,6 +3460,10 @@ mod tests {
                 json!({"ids": [2], "field": "Flag1", "value": true}),
             ],
             "resource.setField" => vec![json!({"id": 1, "field": "Cost1", "value": "12.50"})],
+            "project.setFieldFormula" => vec![
+                json!({"field": "Number7", "formula": "[Duration] / [Minutes Per Day]", "onSummaries": true}),
+                json!({"field": "Text9", "formula": "IIf([Critical], \"!\", \"\")"}),
+            ],
             "project.setFieldRollup" => vec![json!({"field": "Cost1", "rollup": "Sum"}), json!({"field": "Number3", "rollup": "Count All"})],
             "project.setFieldList" => vec![
                 json!({"field": "Text1", "values": [{"value": "North", "description": "Yard"}, {"value": "South"}], "onlyListed": true}),

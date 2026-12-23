@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-23 · **Change:** minor (custom fields, outline codes and WBS codes)
+> **Status:** current · **Written:** 2026-12-23 · **Change:** minor (formulas in custom fields)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -63,9 +63,10 @@ An assignment's work, units and duration hold each other through its task's type
 A resource's units can change over time (`model::availability`): Max Units is the figure at the project's start, and usage and levelling use each day's own.
 
 ## Custom fields
-Tasks and resources each have the same 130 spare fields (`model::custom`): Text, Number, Flag, Cost, Duration, Date, Start, Finish and Outline Code, by number. A task or resource holds only the ones given a value, each of its field's own type; the project holds what a field is set up with: its name, its list and its roll-up. None of it moves a date.
+Tasks and resources each have the same 130 spare fields (`model::custom`): Text, Number, Flag, Cost, Duration, Date, Start, Finish and Outline Code, by number. A task or resource holds only the ones given a value, each of its field's own type; the project holds what a field is set up with: its name, its list, its formula and its roll-up. None of it moves a date.
 - **Lists** (`model::lookup`): the values a field can take, as suggestions or the only ones. An outline code's list is a tree, and a code is the path to one of its values. Every code in use is in its list, so one typed that isn't is added.
 - **Roll-ups** (`model::rollup`): what a summary shows in a field, worked out from its subtasks each time and never stored.
+- **Formulas** (`model::formula`): what works out a task field from the task's other fields, in Visual Basic's terms. `Project::shown_fields` works them out after the schedule, each after the ones it reads and then its roll-up; the session does it once a change and keeps the result with the schedule. A formula that asks what day it is gets the day the app gives.
 - **WBS codes** (`model::wbs`): the outline number, or a prefix and a part for each level, worked out from the task's place. A code typed over one is kept until it is renumbered.
 
 `interchange::custom` has each field's number in Microsoft Project XML, and `interchange::lookup` its lists.
@@ -121,3 +122,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-23 | minor | Excel workbooks |
 | 2026-12-23 | minor | Printed pages and PDF |
 | 2026-12-23 | minor | Reports |
+| 2026-12-23 | minor | Formulas in custom fields |

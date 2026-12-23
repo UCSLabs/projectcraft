@@ -220,7 +220,8 @@ impl App {
             let mut details = self.session.project.task(task).map(|t| t.details.clone()).unwrap_or_default();
             details.wbs = row.and_then(|r| self.session.project.wbs_codes().into_iter().nth(r)).unwrap_or_default();
             let inactive = self.is_inactive(task);
-            let custom = crate::custom_fields::FieldRows::of_task(&self.session.project, row.unwrap_or(usize::MAX));
+            let custom =
+                crate::custom_fields::FieldRows::of_task(&self.session.project, self.session.schedule.as_ref().ok(), row.unwrap_or(usize::MAX));
             self.info = Some(InfoForm { task, tab: InfoTab::General, general, inactive, calendar, details, custom });
             self.status.clear();
         }

@@ -980,10 +980,35 @@ fn rolling_up_every_field_stays_bounded() {
         p.set_rollup(*f, model::Rollup::of(f.kind()).last().copied()).unwrap();
     }
     let t0 = Instant::now();
-    let rolled = p.rolled_values();
+    let rolled = p.shown_fields(None).rows;
     let t = t0.elapsed();
     println!("perf: rolling up {} fields over 10,000 tasks {t:.2?} (gate: under {ROLLUP_GATE:?})", fields.len());
     assert_eq!(rolled.len(), 8_000);
+    if !cfg!(debug_assertions) {
+        assert!(t < ROLLUP_GATE, "took {t:.2?}, over the {ROLLUP_GATE:?} gate");
+    }
+}
+
+/// Ten formulas over a large plan, worked out after every edit.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn formulas_stay_bounded() {
+    let mut p = Project::new("Worked out", "2026-03-02".parse().unwrap());
+    for i in 0..10_000u32 {
+        let id = p.add_task("T", 480).unwrap();
+        p.task_mut(id).unwrap().outline_level = 1 + i % 5;
+    }
+    let s = model::schedule(&p).unwrap();
+    for n in 1..=10 {
+        let formula =
+            "IIf([Finish Variance] > 0, \"Late by \" & ProjDurConv([Finish Variance], pjDays), ProjDateDiff([Start], [Finish]) / 60 & \"h\")";
+        p.set_formula(model::CustomField::new(model::FieldKind::Text, n).unwrap(), formula, true).unwrap();
+    }
+    let t0 = Instant::now();
+    let shown = p.shown_fields(Some(&s));
+    let t = t0.elapsed();
+    println!("perf: 10 formulas over 10,000 tasks {t:.2?} (gate: under {ROLLUP_GATE:?})");
+    assert!(shown.errors.is_empty() && shown.rows.len() == 10_000);
     if !cfg!(debug_assertions) {
         assert!(t < ROLLUP_GATE, "took {t:.2?}, over the {ROLLUP_GATE:?} gate");
     }

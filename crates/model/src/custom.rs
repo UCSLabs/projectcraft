@@ -186,6 +186,12 @@ pub struct FieldSetup {
     /// What summary tasks show; none for their own values. Tasks' fields only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rollup: Option<crate::Rollup>,
+    /// What works out every task's value ([`Project::set_formula`]); empty for typed values.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub formula: String,
+    /// Summary tasks use the formula too, in place of a roll-up.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub formula_on_summaries: bool,
 }
 
 /// Whose fields: tasks and resources each have the whole set.
@@ -342,6 +348,15 @@ impl Project {
             if table == FieldTable::Resource && self.fields(table).values().any(|s| s.rollup.is_some()) {
                 return Err(ModelError::Invalid("a resource's field can't be rolled up".into()));
             }
+            if table == FieldTable::Resource && self.fields(table).values().any(|s| !s.formula.is_empty()) {
+                return Err(ModelError::Invalid("a resource's field can't have a formula".into()));
+            }
+            if table == FieldTable::Task {
+                let worked: Vec<CustomField> = self.task_fields.iter().filter(|(_, s)| !s.formula.is_empty()).map(|(f, _)| *f).collect();
+                if let Some(f) = worked.iter().find(|f| self.tasks.iter().any(|t| t.details.custom.contains_key(f))) {
+                    return Err(ModelError::Invalid(format!("{f} has a formula and typed values")));
+                }
+            }
             for f in CustomField::all().filter(|f| f.kind == FieldKind::OutlineCode) {
                 let none = crate::Lookup::default();
                 if self.unlisted(table, f, self.lookup(table, f).unwrap_or(&none)).is_some() {
@@ -371,6 +386,11 @@ fn check_fields(fields: &BTreeMap<CustomField, FieldSetup>) -> Result<(), ModelE
     for (f, s) in fields {
         s.lookup.check(*f)?;
         crate::rollup::check_rollup(*f, s.rollup)?;
+        within(&s.formula, crate::MAX_FORMULA, "a formula")?;
+        let on_summaries = s.formula_on_summaries && (s.rollup.is_some() || s.formula.is_empty());
+        if on_summaries || (!s.formula.is_empty() && (!s.lookup.is_empty() || f.kind == FieldKind::OutlineCode)) {
+            return Err(ModelError::Invalid(format!("{f} can't have that and a formula")));
+        }
         check_name(&s.name)?;
         if !s.name.is_empty() && !seen.insert(s.name.to_lowercase()) {
             return Err(ModelError::Invalid(format!("another field is called {:?}", s.name)));

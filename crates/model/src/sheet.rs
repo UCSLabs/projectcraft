@@ -21,8 +21,8 @@ pub struct SheetText<'a> {
     costs: BTreeMap<TaskId, i64>,
     /// The WBS codes, worked out when first shown.
     wbs: std::cell::OnceCell<Vec<String>>,
-    /// The summaries' custom fields ([`Project::rolled_values`]), worked out when first shown.
-    rolled: std::cell::OnceCell<BTreeMap<usize, crate::FieldValues>>,
+    /// The custom fields formulas and roll-ups work out, if the schedule doesn't have them.
+    fields: std::cell::OnceCell<crate::ShownFields>,
     /// The date earned value is worked out to when the project has no status date.
     today: Option<Date>,
     inactive: std::cell::OnceCell<Vec<bool>>,
@@ -46,7 +46,7 @@ impl<'a> SheetText<'a> {
             work: project.work_by_task(),
             costs: project.cost_by_task(schedule),
             wbs: std::cell::OnceCell::new(),
-            rolled: std::cell::OnceCell::new(),
+            fields: std::cell::OnceCell::new(),
             inactive: std::cell::OnceCell::new(),
             today: None,
             earned: std::cell::OnceCell::new(),
@@ -102,10 +102,20 @@ impl<'a> SheetText<'a> {
         self.project.tasks.get(row).and_then(|t| self.costs.get(&t.id)).copied().unwrap_or(0)
     }
 
-    /// A row's custom field as shown: a summary's may be rolled up.
+    fn fields(&self) -> &crate::ShownFields {
+        let ready = self.schedule.and_then(|s| s.fields.as_ref());
+        ready.unwrap_or_else(|| self.fields.get_or_init(|| self.project.shown_fields(self.schedule)))
+    }
+
+    /// The day it is, as the program was told.
+    pub(crate) fn today(&self) -> Option<Date> {
+        self.today.or(self.schedule?.today)
+    }
+
+    /// A row's custom field as shown: a formula or a roll-up may work it out.
     pub(crate) fn custom(&self, row: usize, f: crate::CustomField) -> Option<&crate::FieldValue> {
         let own = &self.project.tasks.get(row)?.details.custom;
-        self.rolled.get_or_init(|| self.project.rolled_values()).get(&row).unwrap_or(own).get(&f)
+        self.fields().rows.get(&row).unwrap_or(own).get(&f)
     }
 
     /// Rows in the sheet.
@@ -138,7 +148,7 @@ impl<'a> SheetText<'a> {
         match column {
             Column::Cost => false,
             Column::Duration | Column::Work | Column::Type | Column::EffortDriven | Column::LevelingDelay => !self.is_summary(row),
-            Column::Custom(f) => !self.is_summary(row) || self.project.rollup(f).is_none(),
+            Column::Custom(f) => self.project.formula(f).is_none() && (!self.is_summary(row) || self.project.rollup(f).is_none()),
             _ => true,
         }
     }
@@ -172,6 +182,7 @@ impl<'a> SheetText<'a> {
             Column::Wbs => self.wbs.get_or_init(|| p.wbs_codes()).get(row).cloned().unwrap_or_default(),
             Column::Custom(f) => match self.custom(row, f) {
                 Some(v) => p.field_text(v),
+                None if self.fields().errors.contains(&(row, f)) => crate::FORMULA_ERROR.to_owned(),
                 None if f.kind() == crate::FieldKind::Flag => yes_no(false).to_owned(),
                 None => String::new(),
             },

@@ -42,6 +42,7 @@ mod edit;
 mod field_list;
 mod files;
 mod find;
+mod formula;
 mod import_report;
 mod network;
 mod options;
@@ -616,6 +617,8 @@ impl App {
             theme::apply(&ctx, self.appearance);
             self.themed = Some(self.appearance);
         }
+        // Formulas may ask what day it is; a project just opened hasn't been told.
+        self.session.set_today(self.today);
         self.file_keys(&ctx);
         let (undo, redo) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::COMMAND, Key::Z), i.consume_key(egui::Modifiers::COMMAND, Key::Y)));
         let (zoom_in, zoom_out) = ctx.input_mut(|i| {
@@ -3409,6 +3412,38 @@ mod tests {
 
     /// Project ▸ Custom Fields… names a field; as a column it shows that name, and a cell sets it;
     /// Task Information's tab shows the value.
+    #[test]
+    fn a_formula_is_typed_shown_and_never_typed_over() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().open_custom_fields();
+        h.run();
+        h.get_all_by_label("Formula…").next().unwrap().click();
+        h.run();
+        h.get_by_label("Text1 =").focus();
+        h.run();
+        h.get_by_label("Text1 =").type_text("ProjDurConv([Duration], pjHours) & Now(");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().status.contains("ends too soon"), "{}", h.state().status);
+        h.get_by_label("Text1 =").focus();
+        h.run();
+        h.get_by_label("Text1 =").type_text(")");
+        h.run();
+        for label in ["OK", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.state().field_names.is_none());
+        let text1 = projectcraft_engine::model::CustomField::from_name("Text1").unwrap();
+        let cell = |h: &Harness<App>, field| {
+            let s = &h.state().session;
+            shown_cell(&SheetText::new(&s.project, s.schedule.as_ref().ok()), &s.project, s.schedule.as_ref().ok(), 0, field)
+        };
+        assert_eq!(cell(&h, Field::Custom(text1)), ("#ERROR".to_owned(), false), "no clock yet");
+        h.state_mut().today = "2026-11-10".parse().ok();
+        h.run();
+        assert_eq!(cell(&h, Field::Custom(text1)).0, "16h2026-11-10");
+    }
+
     #[test]
     fn a_custom_field_is_named_shown_as_a_column_and_typed() {
         let mut h = sheet(projectcraft_engine::sample());

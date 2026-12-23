@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-23 · **Change:** minor (custom fields) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-23 · **Change:** minor (formulas) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -21,8 +21,9 @@ one.
 
 - **No network.** ProjectCraft makes no connections: no update check, no telemetry, no fonts or
   pictures from the web, no cloud storage. There is no HTTP or TLS library in the dependency tree.
-- **No code in a plan runs.** A project file is data (JSON); there are no macros, scripts,
-  formulas that call out, or embedded objects.
+- **No code in a plan runs.** A project file is data (JSON); there are no macros, scripts or
+  embedded objects. A custom field's formula only works out a value from the task's own fields: it
+  has no way to read a file, reach the network or start a program.
 - **No listening socket.** Nothing listens on a port today (see "The control channel and MCP").
 
 ## Adversaries and what ProjectCraft does about them
@@ -57,6 +58,10 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   file, meets a value that is its own ancestor at most once, and stops adding to a field's list
   after 1,000 codes it can't take. Text, outline codes and WBS codes are written to a CSV so that
   a spreadsheet doesn't take them for formulas.
+- **No formula bombs.** A formula holds at most `MAX_FORMULA` characters, goes 100 levels deep and
+  works with texts of up to 10,000 bytes, and all of a plan's formulas share one count of steps;
+  past any of these a cell shows `#ERROR`. Formulas that read each other in a loop are refused, and
+  in a damaged file show the same. What one gives is guarded in a CSV as typed text is.
 - **No calendar bombs.** A calendar holds at most `MAX_RULES` exceptions and as many work weeks,
   working out their days is bounded (`MAX_RULE_STEPS`), a file whose rules cover more than
   `MAX_RULE_DAYS` days in all is refused before any is worked out, and an edit past that is refused
@@ -265,3 +270,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-23 | minor | Custom fields, lists, outline codes, roll-ups and WBS codes capped; outline and WBS codes guarded in a CSV |
 | 2026-12-23 | minor | Excel workbooks and PDFs: free text can't become a formula or a PDF operator |
 | 2026-12-23 | minor | Pasted text read and checked as a file is |
+| 2026-12-23 | minor | Formulas in custom fields: what they can't reach, and their caps |

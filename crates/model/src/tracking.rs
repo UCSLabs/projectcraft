@@ -54,7 +54,7 @@ impl Amounts {
 
 /// Current less Baseline (slot 0): start and finish in working minutes of the project calendar
 /// (later is positive), duration and work in working minutes, cost in minor units.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Variance {
     pub start: i64,
     pub finish: i64,

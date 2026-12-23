@@ -2,8 +2,6 @@
 //! Project's "Calculation for task and group summary rows". Never stored; a value the summary was
 //! given before it was one, or before the field had a roll-up, is kept but not shown.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::custom::MAX_FIELD_NUMBER;
@@ -100,7 +98,10 @@ impl Project {
     /// Has summary tasks show a roll-up in a field, or with none their own values.
     pub fn set_rollup(&mut self, field: CustomField, rollup: Option<Rollup>) -> Result<(), ModelError> {
         check_rollup(field, rollup)?;
-        self.setup(FieldTable::Task, field, |s| s.rollup = rollup);
+        self.setup(FieldTable::Task, field, |s| {
+            s.rollup = rollup;
+            s.formula_on_summaries &= rollup.is_none();
+        });
         Ok(())
     }
 
@@ -119,41 +120,23 @@ impl Project {
         }
     }
 
-    /// Each summary row's custom fields as shown, its roll-ups among them; empty when no field has
-    /// one, as then every row shows its own.
-    pub fn rolled_values(&self) -> BTreeMap<usize, FieldValues> {
-        let rolled: Vec<(CustomField, Rollup)> = self.task_fields.iter().filter_map(|(f, s)| Some((*f, s.rollup?))).collect();
-        let mut out = BTreeMap::new();
-        if rolled.is_empty() {
-            return out;
-        }
-        let children = Outline::of(self).children();
-        for (row, t) in self.tasks.iter().enumerate().filter(|(row, _)| children.get(*row).is_some_and(|c| !c.is_empty())) {
-            let mut own = t.details.custom.clone();
-            own.retain(|f, _| rolled.iter().all(|(r, _)| r != f));
-            out.insert(row, own);
-        }
-        for (field, rollup) in rolled {
-            self.roll_up(field, rollup, &children, &mut out);
-        }
-        out
-    }
-
-    fn roll_up(&self, field: CustomField, rollup: Rollup, children: &[Vec<usize>], out: &mut BTreeMap<usize, FieldValues>) {
+    /// Works out `field` on the summary rows of `values`, every row's fields as shown so far.
+    pub(crate) fn roll_up(&self, field: CustomField, children: &[Vec<usize>], values: &mut [FieldValues]) {
+        let Some(rollup) = self.rollup(field) else { return };
         let dated = matches!(field.kind(), FieldKind::Date | FieldKind::Start | FieldKind::Finish);
         // One unit for all, or days when they differ.
-        let mut units = self.tasks.iter().zip(children).filter(|(_, c)| c.is_empty()).filter_map(|(t, _)| match t.details.custom.get(&field) {
+        let mut units = values.iter().zip(children).filter(|(_, c)| c.is_empty()).filter_map(|(v, _)| match v.get(&field) {
             Some(FieldValue::Duration(_, u)) => Some(*u),
             _ => None,
         });
         let unit = units.next().filter(|first| units.all(|u| u == *first)).unwrap_or(DurationUnit::Days);
-        let mut totals = vec![Totals::default(); self.tasks.len()];
+        let mut totals = vec![Totals::default(); values.len()];
         // Subtasks come after their summary, so from the last row up each is ready before it.
-        for (row, t) in self.tasks.iter().enumerate().rev() {
+        for (row, shown) in values.iter_mut().enumerate().rev() {
             let under = children.get(row).map_or(&[][..], Vec::as_slice);
             let mut all = Totals::default();
             if under.is_empty() {
-                let n = t.details.custom.get(&field).and_then(number);
+                let n = shown.get(&field).and_then(number);
                 // No value is 0, or for a date no date.
                 let counted = if dated { n } else { Some(n.unwrap_or(0)) };
                 let own = n.unwrap_or(0);
@@ -185,9 +168,10 @@ impl Project {
                 all.rows = all.rows.saturating_add(1);
                 let value = value.and_then(|n| value_of(field.kind(), n, unit));
                 all.own = value.as_ref().and_then(number).unwrap_or(0);
-                if let (Some(v), Some(values)) = (value, out.get_mut(&row)) {
-                    values.insert(field, v);
-                }
+                match value {
+                    Some(v) => shown.insert(field, v),
+                    None => shown.remove(&field),
+                };
             }
             if let Some(slot) = totals.get_mut(row) {
                 *slot = all;
@@ -202,7 +186,7 @@ fn value_of(kind: FieldKind, n: i128, unit: DurationUnit) -> Option<FieldValue> 
     Some(match kind {
         FieldKind::Number => FieldValue::Number(kept(-MAX_FIELD_NUMBER, MAX_FIELD_NUMBER)),
         FieldKind::Cost => FieldValue::Cost(kept(-MAX_MONEY, MAX_MONEY)),
-        FieldKind::Duration => FieldValue::Duration(kept(0, MAX_MINUTES), unit),
+        FieldKind::Duration => FieldValue::Duration(kept(-MAX_MINUTES, MAX_MINUTES), unit),
         FieldKind::Flag if n > 0 => FieldValue::Yes,
         FieldKind::Date | FieldKind::Start | FieldKind::Finish => FieldValue::Date(Date::EPOCH.add_days(i64::try_from(n).ok()?)?),
         FieldKind::Flag | FieldKind::Text | FieldKind::OutlineCode => return None,
@@ -240,7 +224,7 @@ mod tests {
         let mut out = Vec::new();
         for r in Rollup::of(field.kind()) {
             p.set_rollup(field, Some(*r)).unwrap();
-            let all = p.rolled_values();
+            let all = p.shown_fields(None).rows;
             let text = |row: usize| all[&row].get(&field).map_or(String::new(), |v| p.field_text(v));
             out.push((r.name(), text(0), text(1)));
         }
@@ -298,9 +282,9 @@ mod tests {
         let mut p = plan();
         let (build, n) = (p.tasks[0].id, f("Number1"));
         p.set_task_field(build, n, Some(FieldValue::Number(990_000))).unwrap();
-        assert!(p.rolled_values().is_empty());
+        assert!(p.shown_fields(None).rows.is_empty());
         p.set_rollup(n, Some(Rollup::Sum)).unwrap();
-        assert!(!p.rolled_values()[&0].contains_key(&n));
+        assert!(!p.shown_fields(None).rows[&0].contains_key(&n));
         assert!(p.check_not_rolled_up(&[build], n).is_err());
         p.check_not_rolled_up(&[p.tasks[2].id], n).unwrap();
         assert!(p.set_rollup(f("Text1"), Some(Rollup::Sum)).is_err());
@@ -312,6 +296,6 @@ mod tests {
             t.details.custom.insert(n, FieldValue::Number(MAX_FIELD_NUMBER));
         }
         p.set_rollup(n, Some(Rollup::Sum)).unwrap();
-        assert_eq!(p.rolled_values()[&0][&n], FieldValue::Number(MAX_FIELD_NUMBER));
+        assert_eq!(p.shown_fields(None).rows[&0][&n], FieldValue::Number(MAX_FIELD_NUMBER));
     }
 }

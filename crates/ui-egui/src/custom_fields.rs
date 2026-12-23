@@ -2,12 +2,13 @@
 //! Fields dialog (Project ▸ Custom Fields…), where each is given a name.
 
 use egui::RichText;
-use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, FieldValues, Project, Rollup};
+use projectcraft_engine::model::{CustomField, FORMULA_ERROR, FieldKind, FieldTable, FieldValues, Project, Rollup, Schedule};
 use serde_json::json;
 use std::collections::BTreeMap;
 
 use crate::App;
 use crate::field_list::ListForm;
+use crate::formula::FormulaForm;
 use crate::theme::Tokens;
 
 const NONE: &str = "";
@@ -40,14 +41,18 @@ impl FieldRows {
     }
 
     /// The fields of the task in a row (0-based), a summary's roll-ups among them.
-    pub fn of_task(p: &Project, row: usize) -> FieldRows {
+    pub fn of_task(p: &Project, schedule: Option<&Schedule>, row: usize) -> FieldRows {
         let none = FieldValues::new();
-        let rolled = p.rolled_values();
+        let ready = schedule.and_then(|s| s.fields.clone());
+        let shown = ready.unwrap_or_else(|| p.shown_fields(schedule));
         let own = p.tasks.get(row).map_or(&none, |t| &t.details.custom);
-        let mut out = FieldRows::new(p, FieldTable::Task, rolled.get(&row).unwrap_or(own));
-        if rolled.contains_key(&row) {
-            out.rolled = p.task_fields.keys().copied().filter(|f| p.rollup(*f).is_some()).collect();
+        let mut out = FieldRows::new(p, FieldTable::Task, shown.rows.get(&row).unwrap_or(own));
+        let summary = projectcraft_engine::model::Outline::of(p).is_summary(row);
+        out.rolled = p.task_fields.keys().copied().filter(|f| p.formula(*f).is_some() || (summary && p.rollup(*f).is_some())).collect();
+        for (_, text) in out.rows.iter_mut().filter(|(f, _)| shown.errors.contains(&(row, *f))) {
+            FORMULA_ERROR.clone_into(text);
         }
+        out.had.clone_from(&out.rows);
         out
     }
 
@@ -61,7 +66,11 @@ impl FieldRows {
                     let l = ui.label(label(p, self.table, *f));
                     if self.rolled.contains(f) {
                         let shown = if value.is_empty() { tl!("None") } else { value.as_str() };
-                        ui.label(RichText::new(shown).color(dim)).on_hover_text(tl!("Rolled up from the subtasks"));
+                        ui.label(RichText::new(shown).color(dim)).on_hover_text(if p.formula(*f).is_some() {
+                            tl!("Worked out by the field's formula")
+                        } else {
+                            tl!("Rolled up from the subtasks")
+                        });
                     } else if f.kind() == FieldKind::Flag {
                         let mut on = value == "Yes";
                         if ui.checkbox(&mut on, NONE).labelled_by(l.id).changed() {
@@ -151,6 +160,8 @@ pub(crate) struct FieldNames {
     rollups: BTreeMap<CustomField, Option<Rollup>>,
     /// The field whose list is being edited.
     pub list: Option<ListForm>,
+    /// The field whose formula is.
+    formula: Option<FormulaForm>,
 }
 
 /// What summary tasks show in a field, to pick.
@@ -179,7 +190,7 @@ impl App {
         let all = [FieldTable::Task, FieldTable::Resource].into_iter().flat_map(|t| CustomField::all().map(move |f| (t, f)));
         let names = all.map(|(t, f)| (t, f, own_name(p, t, f).to_owned())).collect();
         let rollups = CustomField::all().map(|f| (f, p.rollup(f))).collect();
-        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names, rollups, list: None });
+        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names, rollups, list: None, formula: None });
         self.status.clear();
     }
 
@@ -191,10 +202,19 @@ impl App {
             self.field_names = Some(form);
             return;
         }
-        let mut edit = None;
+        if let Some(f) = form.formula.take() {
+            form.formula = self.formula_dialog(ctx, f);
+            if form.formula.is_none() {
+                // Using it on summaries takes a roll-up away.
+                form.rollups = CustomField::all().map(|f| (f, self.session.project.rollup(f))).collect();
+            }
+            self.field_names = Some(form);
+            return;
+        }
+        let (mut edit, mut formula) = (None, None);
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("custom_fields")).show(ctx, |ui| {
-            ui.set_width(580.0);
+            ui.set_width(660.0);
             ui.heading(tl!("Custom Fields"));
             ui.label(RichText::new(tl!("Name the spare fields every task and resource has")).color(t.text_dim));
             ui.add_space(6.0);
@@ -218,9 +238,9 @@ impl App {
             ui.separator();
             let (table, kind) = (form.table, form.kind);
             egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
-                egui::Grid::new("field_names").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+                egui::Grid::new("field_names").num_columns(5).spacing([16.0, 6.0]).show(ui, |ui| {
                     let rolls = table == FieldTable::Task && !Rollup::of(kind).is_empty();
-                    for h in ["Field", "Name", "", if rolls { "Summary tasks" } else { NONE }] {
+                    for h in ["Field", "Name", "", "", if rolls { "Summary tasks" } else { NONE }] {
                         ui.label(RichText::new(tl!(h)).strong());
                     }
                     ui.end_row();
@@ -234,6 +254,15 @@ impl App {
                             let b = if has == 0 { tl!("Lookup…").to_owned() } else { format!("{} ({has})", tl!("Lookup…")) };
                             if ui.button(b).on_hover_text(tl!("The values it can be given")).clicked() {
                                 edit = Some(*f);
+                            }
+                        } else {
+                            ui.label(NONE);
+                        }
+                        if table == FieldTable::Task && kind != FieldKind::OutlineCode {
+                            let has = self.session.project.formula(*f);
+                            let b = if has.is_some() { format!("{} (1)", tl!("Formula…")) } else { tl!("Formula…").to_owned() };
+                            if ui.button(b).on_hover_text(has.unwrap_or(tl!("What works out its values"))).clicked() {
+                                formula = Some(*f);
                             }
                         } else {
                             ui.label(NONE);
@@ -277,6 +306,10 @@ impl App {
         if let Some(f) = edit {
             self.status.clear();
             form.list = Some(ListForm::new(&self.session.project, form.table, f));
+        }
+        if let Some(f) = formula {
+            self.status.clear();
+            form.formula = Some(FormulaForm::new(&self.session.project, f));
         }
         self.field_names = Some(form);
     }
