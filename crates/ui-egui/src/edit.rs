@@ -5,6 +5,7 @@ use serde_json::json;
 use std::collections::BTreeSet;
 
 use crate::App;
+use crate::find::{FIND, GO_TO};
 
 const FILL_DOWN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::D);
 
@@ -25,6 +26,7 @@ impl App {
             let (cut, copy) = (item(some, tl!("Cut"), keys(egui::Key::X)), item(some, tl!("Copy"), keys(egui::Key::C)));
             let paste = item(sheet, tl!("Paste"), keys(egui::Key::V));
             let fill = item(sheet && self.selected().len() > 1, tl!("Fill Down"), FILL_DOWN);
+            let (find, go_to) = (item(sheet, tl!("Find and Replace…"), FIND), item(sheet, tl!("Go To…"), GO_TO));
             let ctx = ui.ctx().clone();
             if cut || copy {
                 self.copy_rows(&ctx, cut);
@@ -33,6 +35,10 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             } else if fill {
                 self.fill_down();
+            } else if find {
+                self.open_find();
+            } else if go_to {
+                self.open_go_to();
             }
         });
     }
@@ -52,6 +58,13 @@ impl App {
             });
             i.consume_shortcut(&FILL_DOWN)
         });
+        let (find, go_to) = ctx.input_mut(|i| (i.consume_shortcut(&FIND), i.consume_shortcut(&GO_TO)));
+        if find {
+            self.open_find();
+        }
+        if go_to {
+            self.open_go_to();
+        }
         if copy || cut {
             self.copy_rows(ctx, cut);
         }

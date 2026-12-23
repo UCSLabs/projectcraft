@@ -40,6 +40,7 @@ mod details;
 mod edit;
 mod field_list;
 mod files;
+mod find;
 mod import_report;
 mod network;
 mod options;
@@ -453,6 +454,11 @@ pub struct App {
     detail: Option<(TaskId, Field, String)>,
     statistics_open: bool,
     print_dialog: Option<print::PrintDialog>,
+    find: Option<find::FindForm>,
+    go_to: Option<find::GoTo>,
+    /// A task, or a day of the chart, to scroll to when the sheet is next drawn.
+    reveal: Option<TaskId>,
+    reveal_date: Option<Date>,
     /// What a PDF holds: chosen in the Print dialog, or the view showing.
     printout: projectcraft_engine::interchange::Printout,
     /// How far the Team Planner's bar being dragged has come.
@@ -535,6 +541,10 @@ impl App {
             detail: None,
             statistics_open: false,
             print_dialog: None,
+            find: None,
+            go_to: None,
+            reveal: None,
+            reveal_date: None,
             printout: Default::default(),
             team_pull: Vec2::ZERO,
             today: None,
@@ -872,6 +882,8 @@ impl App {
         self.arrange_dialog(&ctx);
         self.statistics_dialog(&ctx);
         self.print_dialog(&ctx);
+        self.find_window(&ctx);
+        self.go_to_dialog(&ctx);
         self.leveling_options(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
@@ -905,6 +917,7 @@ impl App {
             || self.arrange.is_some()
             || self.statistics_open
             || self.print_dialog.is_some()
+            || self.go_to.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -934,6 +947,7 @@ impl App {
         let k = read_sheet_keys(ctx, self.sel.cursor.is_some());
         if k.rows != 0 {
             self.sel.step(&order, k.rows, k.extend);
+            self.reveal = self.sel.cursor;
         }
         if k.cols != 0 {
             let fields = self.fields();
@@ -1438,6 +1452,12 @@ impl App {
             }
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
             timescale::header(ui, header, scale);
+            if let Some(d) = self.reveal_date.take() {
+                // The nearest day on the chart, in the middle of the view.
+                let x = header.left() + scale.x(d).clamp(0.0, chart_w);
+                let y = ui.clip_rect().y_range();
+                ui.scroll_to_rect(egui::Rect::from_x_y_ranges(x..=x, y), Some(egui::Align::Center));
+            }
             ui.end_row();
             // Every row's cells, read in one pass over the project: what a CSV export writes too.
             let (cells, earned): (Vec<Vec<(String, bool)>>, Vec<String>) = {
@@ -1489,6 +1509,12 @@ impl App {
                     .inner;
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row_id));
                 self.take_click(ui, &r, id, None);
+                if self.reveal == Some(id) {
+                    self.reveal = None;
+                    // Down or up only, as far as it takes.
+                    let across = ui.clip_rect().x_range();
+                    ui.scroll_to_rect(egui::Rect::from_x_y_ranges(across, r.rect.y_range()).expand2(Vec2::new(0.0, ROW_H)), None);
+                }
                 indicator(ui, dates, overallocated.contains(&id));
                 let indent = if grouped { 0.0 } else { (outline.level(i).saturating_sub(1).min(20) as f32) * INDENT_W };
                 for (k, &field) in fields.iter().enumerate() {
@@ -2491,6 +2517,33 @@ mod tests {
         h.run_steps(2);
         click(&mut h, "Tom Okafor", Modifiers::NONE);
         h.get_by_label("Network cabling");
+    }
+
+    #[test]
+    fn find_replace_and_go_to_move_the_cursor() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let ids: Vec<TaskId> = h.state().session.project.tasks.iter().map(|t| t.id).collect();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run();
+        h.get_by_label("Find").type_text("office");
+        h.run();
+        click(&mut h, "Find Next", Modifiers::NONE);
+        assert_eq!((h.state().sel.cursor, h.state().field), (Some(ids[5]), Field::Name));
+        h.get_by_label("1 of 1");
+        // Any column can't be replaced in.
+        click(&mut h, "Replace All", Modifiers::NONE);
+        assert!(!h.state().session.can_undo());
+        assert!(h.state_mut().run("edit.replace", json!({"field": "Resource Names", "find": "priya shah", "with": "Tom Okafor", "ids": [ids[0].0]})));
+        assert_eq!(h.state().session.project.resource_names(ids[0]), "Tom Okafor[50%]");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::G);
+        h.run();
+        for (text, error) in [("99", "There is no task 99"), ("soon", "Type a task's ID, or a date as YYYY-MM-DD")] {
+            assert_eq!(h.state_mut().go_to(text).unwrap_err(), error);
+        }
+        h.get_by_label("Task ID or date").type_text("3");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert_eq!(h.state().sel.cursor, Some(ids[2]));
     }
 
     #[test]

@@ -2642,6 +2642,61 @@ const COMMANDS: &[CommandSpec] = &[
         },
         run: |_, _| Ok(()),
     },
+    CommandSpec {
+        id: "edit.replace",
+        label: "Replace",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to replace in; every task if absent"),
+                    "field": {"type": "string", "description": "Task Name, Resource Names, Notes, or a custom text field by its name"},
+                    "find": {"type": "string", "description": "the words to find, as they are: no patterns"},
+                    "with": {"type": "string", "description": "what to put in their place"},
+                    "matchCase": {"type": "boolean", "description": "whether capitals must match; absent: no"},
+                }),
+                &["field", "find", "with"],
+            )
+        },
+        run: |p, v| {
+            let ids = if v.get("ids").is_some() { ids_param(v)? } else { p.tasks.iter().map(|t| t.id).collect() };
+            let (field, find, with) = (str_param(v, "field")?.trim(), str_param(v, "find")?, str_param(v, "with")?);
+            let case = v.get("matchCase").and_then(Value::as_bool).unwrap_or(false);
+            let new = |text: &str| model::replace_text(text, find, with, case);
+            let is = |n: &str| field.eq_ignore_ascii_case(n);
+            let custom = if is("Task Name") || is("Resource Names") || is("Notes") { None } else { Some(p.field_named(FieldTable::Task, field)?) };
+            if let Some(f) = custom {
+                if f.kind() != model::FieldKind::Text {
+                    return Err(CmdError::Params(format!("{} isn't text to replace in", f.name())));
+                }
+                p.check_not_rolled_up(&ids, f)?;
+            }
+            for id in ids {
+                let task = p.task_mut(id)?;
+                if let Some(f) = custom {
+                    let text = match task.details.custom.get(&f) {
+                        Some(model::FieldValue::Text(t)) => new(t),
+                        _ => None,
+                    };
+                    if let Some(t) = text {
+                        let value = field_param(p, f, &json!({"value": t}))?;
+                        p.set_task_field(id, f, value)?;
+                    }
+                } else if is("Task Name") {
+                    if let Some(t) = new(&task.name) {
+                        task.name = name(&t);
+                    }
+                } else if is("Notes") {
+                    if let Some(t) = new(&task.details.notes) {
+                        p.set_notes(id, &t)?;
+                    }
+                } else if let Some(t) = new(&p.resource_names(id)) {
+                    p.set_resource_names(id, &t)?;
+                }
+            }
+            Ok(())
+        },
+    },
     CommandSpec { id: "edit.undo", label: "Undo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
     CommandSpec { id: "edit.redo", label: "Redo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
     CommandSpec {
@@ -3192,6 +3247,10 @@ mod tests {
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
             "view.setGanttFormat" => vec![json!({"critical": false, "slack": true, "barText": "Task Name"}), json!({"links": false})],
+            "edit.replace" => vec![
+                json!({"field": "Task Name", "find": "E", "with": "xy"}),
+                json!({"ids": [1], "field": "task name", "find": "e", "with": "", "matchCase": true}),
+            ],
             "edit.copy" => vec![json!({"ids": [2]})],
             "edit.cut" => vec![json!({"ids": [2]}), json!({"ids": [4], "table": "Cost"})],
             "edit.paste" => vec![json!({"rows": "Task Name\tDuration\nPaint\t2d"}), json!({"rows": "Dig\nPour", "before": 2})],
