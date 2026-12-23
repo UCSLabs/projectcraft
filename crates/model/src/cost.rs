@@ -458,6 +458,7 @@ mod tests {
                 baselines: Vec::new(),
                 rate_table: 0,
                 contour: Default::default(),
+                shape: None,
                 delay: 0,
                 leveling_delay: 0,
                 overtime: 0,

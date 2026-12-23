@@ -339,10 +339,41 @@ pub fn generated(seed: u64) -> Session {
             if rng.chance(25) {
                 let _ = p.set_contour(t, r, model::Contour::ALL[rng.below(8) as usize]);
             }
+            if rng.chance(25)
+                && let Ok(s) = model::schedule(&p)
+                && let Some(from) = s.tasks.get(&t).map(|d| d.start)
+            {
+                for _ in 0..3 {
+                    let day = from.add_days(rng.below(12) as i64).unwrap();
+                    let Ok(s) = model::schedule(&p) else { break };
+                    let _ = p.set_day_work(&s, t, r, day, rng.below(3) as i64 * 155);
+                }
+            }
         }
     }
     track(&mut p, &mut Lcg(seed ^ 0x7ac4));
     spend(&mut p, &mut Lcg(seed ^ 0xc057));
+    // Work typed by day on a task that is split too, or waits part way, is evened out by a file,
+    // whose report says so: `typed_days_on_a_split_task_are_said_to_be_evened`.
+    for _ in 0..20 {
+        let Ok(s) = model::schedule(&p) else { break };
+        let split = |id| s.waits.contains_key(&id) || p.task(id).is_ok_and(|t| !t.splits.is_empty());
+        let both: Vec<_> = p.assignments.iter().filter(|a| a.shape.is_some() && split(a.task)).map(|a| (a.task, a.resource)).collect();
+        if both.is_empty() {
+            break;
+        }
+        for (t, r) in both {
+            if p.set_contour(t, r, model::Contour::Flat).is_err() {
+                p.unassign(t, r).unwrap();
+            }
+        }
+        p.normalize_splits();
+        p.normalize_progress();
+        // Shortened to what is done of it: not quite, as it has no finish.
+        for t in p.tasks.iter_mut().filter(|t| t.actual_finish.is_none() && t.duration > 0 && t.actual_duration >= t.duration) {
+            t.actual_duration = t.duration - 1;
+        }
+    }
     // As an edit leaves it.
     let _ = p.settle_start();
     // A manual finish before the work resumes hides a split; a file can't hold it, and its export

@@ -141,6 +141,8 @@ struct FileAssignment {
     /// The periods with work in them, as far as [`MAX_PERIODS`]; and the one being read, with
     /// whether it has any.
     periods: Vec<(Moment, Moment)>,
+    /// The same, with their work.
+    worked: Vec<(Moment, Moment, i64)>,
     period: Period,
     /// `ActualWork` and `ActualCost`, compared with ProjectCraft's ([`super::tracking`]).
     actual_work: Option<String>,
@@ -154,7 +156,8 @@ struct Period {
     kind: Option<i64>,
     start: Option<Moment>,
     finish: Option<Moment>,
-    works: bool,
+    /// Working minutes.
+    work: i64,
 }
 
 /// Reads the `Resources` and `Assignments` collections as the file is walked.
@@ -289,18 +292,20 @@ impl Reader {
                     "Type" => a.period.kind = int(text),
                     "Start" => a.period.start = super::tracking::moment(text),
                     "Finish" => a.period.finish = super::tracking::moment(text),
-                    "Value" => a.period.works = super::duration_minutes(text).is_some_and(|m| m > 0),
+                    "Value" => a.period.work = super::duration_minutes(text).unwrap_or(0),
                     _ => {}
                 }
             }
         } else if child(path, ASSIGNMENT) == Some("TimephasedData") {
             if let Some(a) = self.assignment.as_mut()
                 // Remaining and actual work; the rest are overtime, costs and baselines.
-                && let Period { kind: Some(1 | 2), start: Some(s), finish: Some(f), works: true } = a.period
+                && let Period { kind: Some(1 | 2), start: Some(s), finish: Some(f), work } = a.period
+                && work > 0
                 && s < f
                 && a.periods.len() < MAX_PERIODS
             {
                 a.periods.push((s, f));
+                a.worked.push((s, f, work));
             }
         } else if is(path, ASSIGNMENT_BASELINE) {
             if let Some(a) = self.assignment.as_mut() {
@@ -1110,8 +1115,18 @@ fn assign(
                 (Units::Cost(c), 0, 0)
             }
         };
-        if res.kind == ResourceType::Work && a.contour == Some(8) {
+        // Typed day by day: its gaps are its own, not the task's.
+        let shape = match units {
+            Units::Work(u) if a.contour == Some(8) && u > 0 => p.shape_of(task.id, rid, u, &mut a.worked).filter(|_| task.splits.is_empty()),
+            _ => None,
+        };
+        if res.kind == ResourceType::Work && a.contour == Some(8) && shape.is_none() {
             note(AsgNote::Contour);
+        }
+        let length = shape.as_ref().map_or(length, crate::model::Shape::minutes);
+        if shape.is_some() {
+            a.periods.clear();
+            a.timephased = false;
         }
         let rate_table = a.table.unwrap_or(0);
         if !(0..=4).contains(&rate_table) {
@@ -1153,6 +1168,7 @@ fn assign(
             baselines,
             rate_table,
             contour,
+            shape,
             delay,
             leveling_delay,
             overtime,
@@ -1198,6 +1214,17 @@ fn assign(
             t.splits.sort_by_key(|s| s.after);
             t.splits.dedup_by_key(|s| s.after);
         }
+    }
+    // lean: with a split of the whole task too, its days are spread evenly.
+    let split: HashSet<crate::model::TaskId> = p.tasks.iter().filter(|t| !t.splits.is_empty()).map(|t| t.id).collect();
+    let mut evened = 0usize;
+    for a in p.assignments.iter_mut().filter(|a| a.shape.is_some() && split.contains(&a.task)) {
+        a.even_out();
+        evened += 1;
+    }
+    if evened > 0 {
+        let (_, feature, why) = AsgNote::Contour.line();
+        lines.push(line(Outcome::Converted, &feature, &plural(evened, "assignment"), why));
     }
     p.fill_assignment_work();
     p.normalize_splits();

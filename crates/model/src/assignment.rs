@@ -106,6 +106,9 @@ pub struct Assignment {
     /// How its work is spread over its duration; a work resource's `units` are then the peak.
     #[serde(default, skip_serializing_if = "crate::Contour::is_flat")]
     pub contour: crate::Contour,
+    /// Its work typed day by day, in place of the contour ([`crate::Shape`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<crate::Shape>,
     /// Working minutes a work resource waits after the task starts, and as many again as levelling
     /// added: the task lasts until its last assignment is done.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -394,6 +397,7 @@ impl Project {
                 baselines: Vec::new(),
                 rate_table: 0,
                 contour: Default::default(),
+                shape: None,
                 delay: 0,
                 leveling_delay: 0,
                 overtime: 0,
@@ -606,9 +610,10 @@ impl Project {
                         && a.delay >= 0
                         && a.leveling_delay >= 0
                         && (0..a.work.max(1)).contains(&a.overtime)
-                        && a.offset() <= MAX_MINUTES,
+                        && a.offset() <= MAX_MINUTES
+                        && a.shape.as_ref().is_none_or(crate::Shape::is_sound),
                 ),
-                _ => (a.work == 0, a.duration == 0 && a.delay == 0 && a.leveling_delay == 0 && a.overtime == 0),
+                _ => (a.work == 0, a.duration == 0 && a.delay == 0 && a.leveling_delay == 0 && a.overtime == 0 && a.shape.is_none()),
             };
             if !(work && duration) {
                 return Err(ModelError::Invalid(format!(
@@ -639,7 +644,7 @@ impl Project {
         for a in &mut self.assignments {
             let d = durations.get(&a.task).copied().unwrap_or(0);
             let (work, duration) = match a.units {
-                Units::Work(u) => (crate::task_type::work_of(d, u, a.contour), d),
+                Units::Work(u) => (crate::task_type::work_of(d, u, a.average()), d),
                 _ => (0, 0),
             };
             if a.work == UNSET {
@@ -686,6 +691,7 @@ mod tests {
             baselines: Vec::new(),
             rate_table: 0,
             contour: Default::default(),
+            shape: None,
             delay: 0,
             leveling_delay: 0,
             overtime: 0,
@@ -888,7 +894,7 @@ mod tests {
         p.indent(&[sub]).unwrap();
         p.set_resource_names(t, "Ann, Concrete[2 tons/d]").unwrap();
         p.set_resource_names(sub, "Ann[50%], Bob[25%]").unwrap();
-        assert_eq!(crate::task_type::work_of(5 * D, 5_000, crate::Contour::Flat), 20 * 60);
+        assert_eq!(crate::task_type::work_of(5 * D, 5_000, 100), 20 * 60);
         let work = p.work_by_task();
         // The subtask: 2 days × 75% = 12 hours. The summary: 5 days of its own (the duration it
         // stores) at 100% plus its subtask's; the material adds no hours.
@@ -930,6 +936,7 @@ mod tests {
             baselines: Vec::new(),
             rate_table: 0,
             contour: Default::default(),
+            shape: None,
             delay: 0,
             leveling_delay: 0,
             overtime: 0,

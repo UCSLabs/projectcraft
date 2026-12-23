@@ -1,0 +1,403 @@
+//! Work typed day by day, as in Microsoft Project's Task Usage: an assignment can have so much on
+//! one day and so much on the next, and none on a day in the middle, which splits that resource's
+//! work and no one else's. Microsoft Project calls its contour Contoured.
+//!
+//! What is kept is a **shape**: stretches of working time with their work. It is stretched to
+//! whatever the assignment's duration and work are, so an edit of either keeps it in proportion,
+//! as Microsoft Project keeps an edited contour. The units stay what they were; the shape has an
+//! average of them, as the other contours do.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::resource_calendar::{Counted, count_to, moment_at};
+use crate::usage::Spreader;
+use crate::{Assignment, Contour, Date, FULL_TIME, MAX_MINUTES, MAX_WORK, ModelError, Moment, Project, ResourceId, Schedule, TaskId, Units};
+
+/// The most stretches kept of one assignment: over ten years of days.
+pub const MAX_STRETCHES: usize = 4_000;
+/// The most work a day takes: every hour of it, at the most units.
+const MAX_DAY_WORK: i64 = 1_440 * (crate::MAX_UNITS / FULL_TIME) as i64;
+
+/// How an assignment's work goes over its time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shape {
+    /// Working minutes, and the work in them. The first and last have some.
+    parts: Vec<(i64, i64)>,
+    /// The average percentage of the assignment's units, as [`Contour::average`].
+    average: i64,
+}
+
+fn total(parts: &[(i64, i64)]) -> (i64, i64) {
+    parts.iter().fold((0, 0), |(l, w), (len, work)| (l.saturating_add(*len), w.saturating_add(*work)))
+}
+
+impl Shape {
+    /// `None` for one that isn't sound: see [`Shape::is_sound`].
+    pub fn new(parts: Vec<(i64, i64)>, units: u32) -> Option<Shape> {
+        let (length, work) = total(&parts);
+        let average = i128::from(work) * i128::from(FULL_TIME) * 100 / (i128::from(units) * i128::from(length)).max(1);
+        Some(Shape { parts, average: i64::try_from(average).unwrap_or(i64::MAX).max(1) }).filter(Shape::is_sound)
+    }
+
+    /// Within what the arithmetic holds: for a loaded file.
+    pub(crate) fn is_sound(&self) -> bool {
+        let (length, work) = total(&self.parts);
+        let ends = [self.parts.first(), self.parts.last()];
+        self.parts.len() <= MAX_STRETCHES
+            && ends.iter().all(|p| p.is_some_and(|(_, w)| *w > 0))
+            && self.parts.iter().all(|(l, w)| (1..=MAX_MINUTES).contains(l) && (0..=MAX_WORK).contains(w))
+            && length <= MAX_MINUTES
+            && work <= MAX_WORK
+            && (1..=100_000_000).contains(&self.average)
+    }
+
+    pub(crate) fn average(&self) -> i64 {
+        self.average
+    }
+
+    /// Its working minutes, before it is stretched.
+    pub fn minutes(&self) -> i64 {
+        total(&self.parts).0
+    }
+
+    /// Where each stretch ends.
+    fn ends(&self) -> impl Iterator<Item = i128> {
+        self.parts.iter().scan(0i128, |end, (length, _)| {
+            *end += i128::from(*length);
+            Some(*end)
+        })
+    }
+
+    /// The work done of `work` after each of `ends`, in order, out of `all` minutes. Rounded down.
+    fn work_after(&self, work: i64, ends: impl Iterator<Item = i128>, all: i128) -> Vec<i64> {
+        let (length, whole) = total(&self.parts);
+        let (length, whole, all) = (i128::from(length.max(1)), i128::from(whole.max(1)), all.max(1));
+        let mut parts = self.parts.iter().map(|(l, w)| (i128::from(*l), i128::from(*w)));
+        let (mut now, mut before, mut done) = (parts.next(), 0i128, 0i128);
+        ends.map(|end| {
+            // Where that is in the shape, in `all`ths of a minute.
+            let at = end.clamp(0, all) * length;
+            while let Some((l, w)) = now.filter(|(l, _)| (before + l) * all <= at) {
+                (before, done, now) = (before + l, done + w, parts.next());
+            }
+            // Whole stretches and the part of the next, as one fraction.
+            let (n, d) = now.map_or((done, 1), |(l, w)| (done * l * all + w * (at - before * all), l * all));
+            i64::try_from(i128::from(work.max(0)) * n / (d * whole)).unwrap_or(i64::MAX)
+        })
+        .collect()
+    }
+}
+
+impl Assignment {
+    /// The average percentage of its units its work is done at, by its shape or its contour.
+    pub fn average(&self) -> i64 {
+        self.shape.as_ref().map_or_else(|| self.contour.average(), Shape::average)
+    }
+
+    /// Whether its work goes evenly over its time.
+    pub fn is_even(&self) -> bool {
+        self.shape.is_none() && self.contour.is_flat()
+    }
+
+    /// Its contour's name, as shown.
+    pub fn contour_name(&self) -> &'static str {
+        if self.shape.is_some() { "Contoured" } else { self.contour.name() }
+    }
+
+    /// Spreads its work evenly again, over the time it takes at its units.
+    pub fn even_out(&mut self) {
+        if self.shape.take().is_some()
+            && let Units::Work(u) = self.units
+            && u > 0
+        {
+            let length = crate::div_half_even(i128::from(self.regular_work()) * i128::from(FULL_TIME), i128::from(u));
+            self.duration = i64::try_from(length).unwrap_or(MAX_MINUTES).clamp(0, MAX_MINUTES);
+        }
+    }
+
+    /// Its shape as stretched to its duration and work now: the same days, in whole minutes.
+    pub fn settle_shape(&mut self) {
+        let (Some(shape), Units::Work(units)) = (&self.shape, self.units) else { return };
+        let ends: Vec<i128> = shape.ends().collect();
+        let all = ends.last().copied().unwrap_or(1).max(1);
+        let mut parts: Vec<(i64, i64)> = Vec::with_capacity(ends.len());
+        let (mut begun, mut given) = (0i64, 0i64);
+        for (end, upto) in ends.iter().zip(shape.work_after(self.work, ends.iter().copied(), all)) {
+            let end = i64::try_from(end * i128::from(self.duration) / all).unwrap_or(begun);
+            // One squeezed to nothing leaves its work to the next.
+            if end <= begun {
+                continue;
+            }
+            match parts.last_mut().filter(|p| p.1 == 0 && upto <= given) {
+                Some(gap) => gap.0 += end - begun,
+                None => parts.push((end - begun, (upto - given).max(0))),
+            }
+            (begun, given) = (end, given.max(upto));
+        }
+        self.shape = Shape::new(parts, units);
+    }
+
+    /// Its work on each of these days, which have so many minutes for it.
+    pub(crate) fn spread(&self, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
+        let Some(shape) = &self.shape else { return crate::usage::spread(self.work, self.contour, minutes) };
+        let all: i128 = minutes.iter().map(|(_, m)| i128::from(*m)).sum();
+        let mut end = 0i128;
+        let ends = minutes.iter().map(|(_, m)| {
+            end += i128::from(*m);
+            end
+        });
+        let mut out = BTreeMap::new();
+        let mut given = 0;
+        for ((d, _), upto) in minutes.iter().zip(shape.work_after(self.work, ends, all)) {
+            if upto > given {
+                *out.entry(*d).or_insert(0) += upto - given;
+            }
+            given = given.max(upto);
+        }
+        out
+    }
+}
+
+impl Project {
+    /// Types a work assignment's work on `day`: none splits it there, for that resource alone. A
+    /// day after its end makes it longer. The rest of its work stays as it is, on its days.
+    pub fn set_day_work(&mut self, s: &Schedule, task: TaskId, resource: ResourceId, day: Date, work: i64) -> Result<(), ModelError> {
+        let refuse = |why: &str| Err(ModelError::Invalid(why.into()));
+        if !(0..=MAX_DAY_WORK).contains(&work) {
+            return Err(ModelError::Invalid(format!("a day holds 0 to {} hours", MAX_DAY_WORK / 60)));
+        }
+        let t = self.task(task)?;
+        if self.is_summary(task) {
+            return refuse("a summary task's days are its subtasks'");
+        }
+        if t.is_complete() {
+            return refuse("the task is complete");
+        }
+        let (t_splits, started) = (!t.splits.is_empty(), t.actual_start.is_some());
+        let r = self.resource(resource)?;
+        let at = self.assignments.iter().position(|a| a.task == task && a.resource == resource);
+        let Some(a) = at.and_then(|i| self.assignments.get(i)) else { return refuse("the resource isn't assigned to the task") };
+        let Units::Work(units) = a.units else { return refuse("only a work resource's work is typed by day") };
+        if units == 0 {
+            return refuse("an assignment at 0% can't do work; give it units first");
+        }
+        // As it is now, and the working time from its start to the end of that day or of its work.
+        let held = self.with_waits(s);
+        let mut spreader = Spreader::new(held.as_ref(), s);
+        let Some(now) = spreader.minutes(a, r, None)? else { return refuse("the task has no dates") };
+        let mut worked = a.spread(&now);
+        let (Some((first, _)), Some((last, last_minutes))) = (now.first().copied(), now.last().copied()) else {
+            return refuse("the task has no duration: give it one first");
+        };
+        if day < first {
+            return Err(ModelError::Invalid(format!("the work starts on {first}: start the task earlier, or change the assignment's delay")));
+        }
+        let Some(room) = spreader.minutes(a, r, Some(day.max(last)))? else { return refuse("the task has no dates") };
+        if !room.iter().any(|(d, _)| *d == day) {
+            let why = if t_splits { "it has no working time that day, or the task is split then" } else { "it has no working time that day" };
+            return refuse(why);
+        }
+        let done = s.assignment_amounts.get(&(task, resource)).map_or(0, |a| a.actual_work);
+        if done > 0 && worked.range(..day).map(|(_, w)| *w).sum::<i64>() < done {
+            return refuse("that work is done: change % complete instead");
+        }
+        if worked.get(&day).copied().unwrap_or(0) == work {
+            return Ok(());
+        }
+        worked.insert(day, work);
+        let has = |d: &Date| worked.get(d).is_some_and(|w| *w > 0);
+        let (Some(from), Some(to)) = (room.iter().position(|(d, _)| has(d)), room.iter().rposition(|(d, _)| has(d))) else {
+            return refuse("that leaves no work: remove the resource from the task instead");
+        };
+        // Nothing on its first days: it starts later.
+        let wait = room.iter().take(from).fold(0i64, |sum, (_, m)| sum.saturating_add(*m));
+        if wait > 0 && started {
+            return refuse("the task has started: split it instead");
+        }
+        let parts: Vec<(i64, i64)> = room
+            .iter()
+            .enumerate()
+            .take(to.saturating_add(1))
+            .skip(from)
+            .map(|(i, (d, m))| {
+                let w = worked.get(d).copied().unwrap_or(0);
+                let length = match i == to {
+                    // The last day ends when its work does.
+                    true if *d == last && *d != day => last_minutes,
+                    true => (i128::from(w) * i128::from(FULL_TIME) / i128::from(units)).try_into().unwrap_or(*m).clamp(1, *m),
+                    false => *m,
+                };
+                (length, w)
+            })
+            .collect();
+        let even = parts.iter().all(|(l, w)| i128::from(*w) * i128::from(FULL_TIME) == i128::from(*l) * i128::from(units));
+        let (length, all) = total(&parts);
+        let shape =
+            Shape::new(parts, units).ok_or_else(|| ModelError::Invalid("that is more days, or more work, than an assignment holds".into()))?;
+        let delay = crate::check_minutes(a.delay.saturating_add(wait))?;
+        crate::check_minutes(delay.saturating_add(a.leveling_delay.max(0)).saturating_add(length))?;
+        if let Some(a) = at.and_then(|i| self.assignments.get_mut(i)) {
+            (a.work, a.duration, a.delay, a.contour) = (all, length, delay, Contour::Flat);
+            a.limit_overtime();
+            a.shape = (!even || a.overtime > 0).then_some(shape);
+            a.settle_shape();
+        }
+        // The task lasts as long as its longest, and one at 0% as long as it.
+        let mut crew = self.crew(task)?;
+        crew.settle();
+        self.put_crew(crew);
+        self.normalize_splits();
+        Ok(())
+    }
+
+    /// When a shaped assignment's stretches with work in them are, with their work.
+    pub fn shape_periods(&self, s: &Schedule, a: &Assignment) -> Option<Vec<(Moment, Moment, i64)>> {
+        let mut a = a.clone();
+        a.settle_shape();
+        let shape = a.shape.as_ref()?;
+        let t = self.task(a.task).ok()?;
+        let time = self.working_time_for(t, self.resource(a.resource).ok());
+        let cal = Counted::new(&time);
+        let own = s.assignments.get(&(a.task, a.resource)).map(|x| x.0);
+        let start = own.or_else(|| s.tasks.get(&a.task).map(|d| d.start_at))?;
+        let mut from = count_to(&cal, start.date, start).saturating_add(if own.is_some() { 0 } else { a.offset() });
+        let mut out = Vec::new();
+        for (length, work) in &shape.parts {
+            let to = from.saturating_add(*length);
+            if *work > 0 {
+                out.push((moment_at(&cal, start.date, from, true)?, moment_at(&cal, start.date, to, false)?, *work));
+            }
+            from = to;
+        }
+        Some(out)
+    }
+
+    /// The shape of work done in these periods on a task by a resource at `units`. `None` when
+    /// they aren't in order, or hold too much.
+    pub fn shape_of(&self, task: TaskId, resource: ResourceId, units: u32, periods: &mut [(Moment, Moment, i64)]) -> Option<Shape> {
+        let t = self.task(task).ok()?;
+        let time = self.working_time_for(t, self.resource(resource).ok());
+        let cal = Counted::new(&time);
+        periods.sort_unstable();
+        let first = periods.first()?.0;
+        let mut parts = Vec::new();
+        let mut end = count_to(&cal, first.date, first);
+        for (a, b, work) in periods {
+            let (from, to) = (count_to(&cal, first.date, *a), count_to(&cal, first.date, *b));
+            if from < end || to <= from {
+                return None;
+            }
+            if from > end {
+                parts.push((from - end, 0));
+            }
+            parts.push((to - from, *work));
+            end = to;
+        }
+        Shape::new(parts, units)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DurationUnit, ResourceType, schedule};
+
+    fn day(n: u32) -> Date {
+        format!("2026-01-{n:02}").parse().unwrap()
+    }
+
+    /// Monday 5 January: Dig, 4 days, Ann and Bob full time.
+    fn plan() -> (Project, TaskId, [ResourceId; 2]) {
+        let mut p = Project::new("t", day(5));
+        let id = p.add_task("Dig", 4 * 480).unwrap();
+        let who = ["Ann", "Bob"].map(|n| p.add_resource(Some(n), ResourceType::Work, None).unwrap());
+        who.iter().for_each(|r| p.assign(id, *r, None).unwrap());
+        (p, id, who)
+    }
+
+    fn put(p: &mut Project, id: TaskId, r: ResourceId, n: u32, hours: i64) -> Result<(), ModelError> {
+        let s = schedule(p).unwrap();
+        p.set_day_work(&s, id, r, day(n), hours * 60)
+    }
+
+    fn hours(p: &Project, id: TaskId, r: ResourceId) -> Vec<(u32, i64)> {
+        let s = schedule(p).unwrap();
+        let u = p.usage(&s).unwrap();
+        let days = u.resource(r).unwrap().assignments.iter().find(|(t, _)| *t == id).unwrap().1.clone();
+        days.into_iter().map(|(d, w)| (d.ymd().2, w / 60)).collect()
+    }
+
+    #[test]
+    fn a_day_typed_is_that_day_s_and_the_rest_stay() {
+        let (mut p, id, [ann, bob]) = plan();
+        put(&mut p, id, ann, 6, 3).unwrap();
+        assert_eq!(hours(&p, id, ann), [(5, 8), (6, 3), (7, 8), (8, 8)]);
+        assert_eq!(p.assignments[0].work, 27 * 60);
+        assert_eq!(p.assignments[0].units, Units::Work(FULL_TIME));
+        // None on Tuesday splits Ann's work there; Bob's goes on.
+        put(&mut p, id, ann, 6, 0).unwrap();
+        assert_eq!(hours(&p, id, ann), [(5, 8), (7, 8), (8, 8)]);
+        assert_eq!(hours(&p, id, bob), [(5, 8), (6, 8), (7, 8), (8, 8)]);
+        // Past the end, over a weekend: the task is longer; more than its units is allowed.
+        put(&mut p, id, ann, 12, 10).unwrap();
+        assert_eq!(hours(&p, id, ann), [(5, 8), (7, 8), (8, 8), (12, 10)]);
+        assert_eq!((p.task(id).unwrap().duration, schedule(&p).unwrap().finish), (6 * 480, day(12)));
+        assert_eq!(p.usage(&schedule(&p).unwrap()).unwrap().resource(ann).unwrap().over.iter().copied().collect::<Vec<_>>(), [day(12)]);
+        // None on the last day ends it sooner, and on the first starts it later.
+        put(&mut p, id, ann, 12, 0).unwrap();
+        put(&mut p, id, ann, 5, 0).unwrap();
+        assert_eq!(hours(&p, id, ann), [(7, 8), (8, 8)]);
+        assert_eq!((p.assignments[0].delay, p.assignments[0].shape.is_none()), (960, true), "even again");
+        for (n, h) in [(6, 4), (10, 4), (5, -1), (5, 9_999)] {
+            let before = p.clone();
+            assert!(n == 6 && h == 4 || put(&mut p, id, ann, n, h).is_err() && p == before, "{n} {h}");
+        }
+    }
+
+    /// Twice the work takes twice as long in the same proportions; an even contour drops the shape.
+    #[test]
+    fn a_shape_stretches_with_its_work() {
+        let (mut p, id, [ann, bob]) = plan();
+        p.unassign(id, bob).unwrap();
+        put(&mut p, id, ann, 6, 0).unwrap();
+        p.set_assignment_work(id, ann, 48 * 60).unwrap();
+        assert_eq!(hours(&p, id, ann), [(5, 8), (6, 8), (9, 8), (12, 8), (13, 8), (14, 8)]);
+        assert_eq!(p.assignments[0].duration, 8 * 480);
+        p.set_duration(id, 4 * 480, DurationUnit::Days).unwrap();
+        assert_eq!(hours(&p, id, ann), [(5, 8), (7, 8), (8, 8)]);
+        p.set_contour(id, ann, Contour::Flat).unwrap();
+        assert_eq!(hours(&p, id, ann), [(5, 8), (6, 8), (7, 8)]);
+    }
+
+    #[test]
+    fn done_work_isn_t_typed_over() {
+        let (mut p, id, [ann, _]) = plan();
+        p.set_progress(id, &crate::Progress { percent: Some(50), ..Default::default() }).unwrap();
+        assert!(put(&mut p, id, ann, 6, 2).is_err());
+        put(&mut p, id, ann, 7, 2).unwrap();
+        assert_eq!(hours(&p, id, ann), [(5, 8), (6, 8), (7, 2), (8, 8)]);
+    }
+
+    proptest::proptest! {
+        /// Whatever is typed, in any order, the days hold it and add up to the work.
+        #[test]
+        fn typed_days_hold_what_was_typed(edits in proptest::collection::vec((5u32..31, 0i64..1_440), 1..12), units in 1u32..200) {
+            let (mut p, id, [ann, _]) = plan();
+            p.set_assignment_units(id, ann, Units::Work(units * 100)).unwrap();
+            for (n, w) in edits {
+                let s = schedule(&p).unwrap();
+                let before = p.usage(&s).unwrap().resource(ann).unwrap().days.clone();
+                if p.set_day_work(&s, id, ann, day(n), w).is_ok() {
+                    let now = p.usage(&schedule(&p).unwrap()).unwrap().resource(ann).unwrap().days.clone();
+                    let mut want = before;
+                    want.insert(day(n), w);
+                    want.retain(|_, w| *w > 0);
+                    proptest::prop_assert_eq!(&now, &want);
+                    proptest::prop_assert_eq!(now.values().sum::<i64>(), p.assignments[0].work);
+                }
+            }
+        }
+    }
+}

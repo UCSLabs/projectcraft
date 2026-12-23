@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M39: several figures in the usage views) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M40: work typed by day) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -259,7 +259,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Task Usage and Resource Usage show work, work done, cost, actual cost or cumulative cost in each day
 - [x] Typed actual costs and % complete spread to the status date, when asked
 - [x] Several figures at once (M39)
-- [ ] Typing into a day, and the other figures on paper
+- [x] Typing work into a day (M40)
+- [ ] The other figures on paper
 
 ## M36 — Leveling by the hour
 - [x] Leveling minute by minute or hour by hour: two tasks at the same time clash though the day has room for both
@@ -279,6 +280,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 ## M39 — Several figures in the usage views
 - [x] Work, work done and the costs together, a line of each under every task and resource
+
+## M40 — Work typed by day
+- [x] An assignment's work on a day typed in Task Usage or Resource Usage; none splits that resource's work alone
+- [x] Kept in Microsoft Project XML both ways, day by day
+- [ ] Actual work and costs typed by day; kept in `.mpp`; together with a split of the whole task in Microsoft Project XML
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -434,6 +440,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M37: a task can follow one of another plan, brought up to date when asked |
 | 2026-12-23 | M38: a start screen with five templates and the recent files |
 | 2026-12-23 | M39: the usage views show several figures at once |
+| 2026-12-23 | M40: work typed day by day, which can split one resource's work on a task |
 
 ## Revision history
 | Date | Change | Summary |
@@ -566,3 +573,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M37: links between projects |
 | 2026-12-23 | minor | M38: a start screen |
 | 2026-12-23 | minor | M39: several figures in the usage views |
+| 2026-12-23 | minor | M40: work typed by day |

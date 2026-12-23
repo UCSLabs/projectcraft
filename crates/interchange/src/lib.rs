@@ -177,7 +177,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project))),
         Format::Mpp => {
             let waits = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
-            let (held, changed) = mspdi_check::for_mpp(&waits);
+            let (held, changed) = mspdi_check::for_mpp(&waits, schedule);
             let whole = schedule.and_then(|s| s.project.as_ref());
             let length = whole.map_or(0, |d| d.actual_duration.saturating_add(d.remaining_duration));
             let bytes = mpp::write(&mspdi_export::export(&held, schedule), length)?;

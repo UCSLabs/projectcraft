@@ -95,7 +95,7 @@ fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
     }
 }
 
-pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<ReportLine>) {
+pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedule>) -> (std::borrow::Cow<'a, Project>, Vec<ReportLine>) {
     let skips = |e: &CalendarException| matches!(e.recurrence, Recurrence::Daily { every } if every > 1);
     let bases = || std::iter::once(&p.calendar).chain(p.calendars.iter().map(|c| &c.calendar)).map(|c| c.rules());
     let all = bases().chain(p.resources.iter().map(|r| r.calendar.rules()));
@@ -204,8 +204,8 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
             "written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
         ));
     }
-    let spread = |a: &crate::model::Assignment| !a.contour.is_flat() || a.offset() > 0 || a.overtime > 0;
-    let shaped = rows_of(&p, &|a| !a.contour.is_flat() || a.offset() > 0);
+    let spread = |a: &crate::model::Assignment| !a.is_even() || a.offset() > 0 || a.overtime > 0;
+    let shaped = rows_of(&p, &|a| !a.is_even() || a.offset() > 0);
     if !shaped.is_empty() || !extra.is_empty() {
         if !shaped.is_empty() {
             lines.push(line(
@@ -221,21 +221,36 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         for a in p.to_mut().assignments.iter_mut().filter(|a| spread(a)) {
             let (length, summary) = whole.get(&a.task).copied().unwrap_or((a.span(), false));
             let span = if summary || a.work == 0 { length } else { a.span() };
+            let average = a.average();
             if let crate::model::Units::Work(u) = &mut a.units
                 && *u > 0
                 && span > 0
             {
-                let even = if a.overtime > 0 {
+                let even = if a.overtime > 0 || a.shape.is_some() {
                     crate::model::div_half_even(i128::from(a.work) * i128::from(crate::model::FULL_TIME), i128::from(span))
                 } else {
-                    let peak = i128::from(*u) * i128::from(a.contour.average()) * i128::from(a.duration);
+                    let peak = i128::from(*u) * i128::from(average) * i128::from(a.duration);
                     crate::model::div_half_even(peak, i128::from(span) * 100)
                 };
                 *u = u32::try_from(even).unwrap_or(*u).clamp(1, crate::model::MAX_UNITS);
             }
             a.duration = span;
-            a.contour = Default::default();
+            (a.contour, a.shape) = (Default::default(), None);
             (a.delay, a.leveling_delay, a.overtime) = (0, 0, 0);
+        }
+        // What was spent is written as it was: where an even spread would cost something else, as
+        // at rates that change, it is read as typed.
+        if let (Some(was), false) = (schedule, p.options.actual_costs.by_hand)
+            && let Ok(now) = crate::model::schedule(&p)
+        {
+            let done: std::collections::BTreeSet<crate::model::TaskId> = p.tasks.iter().filter(|t| t.is_complete()).map(|t| t.id).collect();
+            for a in p.to_mut().assignments.iter_mut().filter(|a| done.contains(&a.task) && a.actual_cost.is_none()) {
+                let spent = |s: &crate::model::Schedule| s.assignment_amounts.get(&(a.task, a.resource)).map(|x| x.actual_cost);
+                let before = spent(was);
+                if before != spent(&now) {
+                    a.spend(before, true);
+                }
+            }
         }
     }
     // lean: where the file says it is scheduled from its finish isn't known; the dates are kept.
@@ -425,6 +440,29 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     if p.name != b.name && (p.name.trim() == b.name || (p.name.trim().is_empty() && b.name == "Imported project")) {
         lines.push(line(Outcome::Converted, "Project name", "Project", &format!("written as {:?}", b.name)));
         b.name.clone_from(&p.name);
+    }
+    let mut evened = Vec::new();
+    for (a, l) in b.assignments.iter_mut().zip(&p.assignments).filter(|(_, l)| l.shape.is_some()) {
+        let mut kept = l.clone();
+        kept.settle_shape();
+        let split = p.task(l.task).is_ok_and(|t| !t.splits.is_empty());
+        if split || kept.shape.is_none() {
+            // Even in the file, so perhaps shorter, and the task with it.
+            (a.shape, a.duration) = (l.shape.clone(), l.duration);
+            if let Some(row) = p.tasks.iter().position(|t| t.id == l.task) {
+                if let (Some(u), Some(t)) = (b.tasks.get_mut(row), p.tasks.get(row)) {
+                    (u.duration, u.splits) = (t.duration, t.splits.clone());
+                }
+                evened.push(row);
+            }
+        } else if a.shape == kept.shape {
+            a.shape.clone_from(&l.shape);
+        }
+    }
+    if !evened.is_empty() {
+        evened.dedup();
+        let why = "spread evenly over the time it takes at its units, as the task is split too, or the work too little to shape; its amount is kept";
+        lines.push(line(Outcome::Converted, "Work typed by day", &rows_named(&p.tasks, &evened), why));
     }
     let mut minute = 0;
     for (a, l) in b.assignments.iter_mut().zip(&p.assignments) {
@@ -702,7 +740,7 @@ mod tests {
         let field = crate::model::CustomField::from_name("Text1").unwrap();
         p.task_fields.entry(field).or_default().formula = "[Start] & [Critical]".into();
         let shown = p.shown_fields(crate::model::schedule(&p).ok().as_ref()).rows;
-        let written = for_mpp(&p).0.into_owned();
+        let written = for_mpp(&p, None).0.into_owned();
         assert!(written.options.soft_constraints);
         for (row, t) in written.tasks.iter().enumerate() {
             assert_eq!(t.details.custom.get(&field), shown[&row].get(&field));

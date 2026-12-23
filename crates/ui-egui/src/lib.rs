@@ -429,6 +429,7 @@ pub struct App {
     usage_day_w: f32,
     /// What the usage views show in each day.
     usage_figures: Vec<projectcraft_engine::model::DayFigure>,
+    day_edit: Option<resource_usage::DayEdit>,
     /// The view showing: view state, not saved and not undone.
     pub view: View,
     /// The Resource Sheet's selection and editing.
@@ -543,6 +544,7 @@ impl App {
             day_w: timescale::Preset::Days.day_w(),
             usage_day_w: resource_usage::day_w(timescale::Preset::Days),
             usage_figures: vec![Default::default()],
+            day_edit: None,
             view: View::default(),
             resources: resource_sheet::ResourceSheet::default(),
             assign: None,
@@ -2877,6 +2879,29 @@ mod tests {
             assert_eq!(h.query_all_by_label("Priya Shah").count(), names, "each named once");
             assert!(h.query_all_by_label("Cost").count() >= h.state().session.project.resources.len());
         }
+    }
+
+    /// A click in an assignment's days types that day's work; Escape leaves it.
+    #[test]
+    fn work_is_typed_by_day_in_task_usage() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().set_view(View::TaskUsage);
+        h.run_steps(3);
+        let cells = |h: &egui_kittest::Harness<'_, App>| h.query_all_by_label_contains("Work by day: Priya Shah").count();
+        assert!(cells(&h) > 0);
+        for (key, changed) in [(Key::Escape, false), (Key::Enter, true)] {
+            h.query_all_by_label("Work by day: Priya Shah").next().unwrap().click();
+            h.run_steps(3);
+            let day = h.state().day_edit.is_some();
+            assert!(day, "a cell opens");
+            h.get_by_label_contains("Work on 2026-").type_text("5");
+            h.run_steps(1);
+            h.key_press(key);
+            h.run_steps(3);
+            assert!(h.state().day_edit.is_none());
+            assert_eq!(h.state().session.can_undo(), changed, "{}", h.state().status);
+        }
+        assert!(h.state().session.project.assignments[0].shape.is_some());
     }
 
     #[test]

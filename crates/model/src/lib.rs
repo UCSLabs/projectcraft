@@ -67,6 +67,7 @@ mod resource_details;
 pub use resource_details::{ResourceDetails, max_budget};
 mod rows;
 mod schedule;
+mod shape;
 mod sheet;
 mod split;
 pub use split::{MAX_SPLITS, Split};
@@ -108,6 +109,7 @@ pub use resource::{
 };
 pub use resource_calendar::ResourceCalendar;
 pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule};
+pub use shape::{MAX_STRETCHES, Shape};
 pub use sheet::SheetText;
 pub use status_moves::StatusMoves;
 pub use task_type::{MAX_WORK, TaskType};

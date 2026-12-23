@@ -129,7 +129,7 @@ impl LevelReport {
 /// room on Friday is overallocated by the day and not by the week. By the minute or the hour, two
 /// tasks at the same time are, though the day has room for both one after the other.
 ///
-/// lean: by the minute or the hour a contoured assignment counts at its peak, work in other plans
+/// lean: by the minute or the hour an assignment with a contour, or typed by day, counts at its units throughout, work in other plans
 /// (known by the day) isn't counted, and Max Units are those of the moment the overlap begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LevelBasis {

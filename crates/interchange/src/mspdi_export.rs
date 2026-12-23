@@ -1085,7 +1085,9 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                     w.field("RegularWork", self::duration(a.regular_work()));
                     w.field("OvertimeWork", self::duration(a.overtime));
                 }
-                if !a.contour.is_flat() {
+                if a.shape.is_some() && p.task(a.task).is_ok_and(|t| t.splits.is_empty()) {
+                    w.field("WorkContour", 8);
+                } else if !a.contour.is_flat() {
                     w.field("WorkContour", a.contour.code());
                 }
             }
@@ -1099,7 +1101,12 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             Units::Cost(_) => {}
         }
         if let (Units::Work(_), Some(s)) = (a.units, schedule) {
-            stretches(w, s, a.task, n.saturating_add(1), a.work);
+            // lean: a split task's work typed by day is written as its splits, spread evenly, which
+            // the export report says; both once a plan needs them.
+            match p.shape_periods(s, a).filter(|_| p.task(a.task).is_ok_and(|t| t.splits.is_empty())) {
+                Some(days) => days.iter().for_each(|(from, to, work)| timephased(w, n.saturating_add(1), *from, *to, *work)),
+                None => stretches(w, s, a.task, n.saturating_add(1), a.work),
+            }
         }
         for b in &a.baselines {
             w.open("Baseline");
@@ -1151,16 +1158,21 @@ fn stretches(w: &mut Writer, s: &Schedule, task: crate::model::TaskId, uid: usiz
     let Some(parts) = s.segments.get(&task) else { return };
     let count = i64::try_from(parts.len()).unwrap_or(1).max(1);
     for (a, b) in parts {
-        w.open("TimephasedData");
-        w.field("Type", 1);
-        w.field("UID", uid);
-        w.field("Start", date_time(*a));
-        w.field("Finish", date_time(*b));
-        w.field("Unit", 3);
         // lean: an even share; by each stretch's length once Project is seen to use it.
-        w.field("Value", duration((work / count).max(1)));
-        w.close("TimephasedData");
+        timephased(w, uid, *a, *b, (work / count).max(1));
     }
+}
+
+/// Work of an assignment between two moments.
+fn timephased(w: &mut Writer, uid: usize, from: Moment, to: Moment, work: i64) {
+    w.open("TimephasedData");
+    w.field("Type", 1);
+    w.field("UID", uid);
+    w.field("Start", date_time(from));
+    w.field("Finish", date_time(to));
+    w.field("Unit", 3);
+    w.field("Value", duration(work));
+    w.close("TimephasedData");
 }
 
 #[cfg(test)]

@@ -137,7 +137,7 @@ fn walk(cal: &Calendar, from: Moment, to: Option<Moment>, budget: i64, steps: &m
 }
 
 /// Spreads `work` over the days in proportion to their minutes, as the contour shapes it, rounding so they add up to it.
-fn spread(work: i64, contour: crate::Contour, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
+pub(crate) fn spread(work: i64, contour: crate::Contour, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
     let total: i128 = minutes.iter().map(|(_, m)| i128::from(*m)).sum();
     let mut out = BTreeMap::new();
     if total <= 0 {
@@ -193,7 +193,19 @@ impl<'a> Spreader<'a> {
 
     /// A work assignment's work on each day; `None` for another kind, or a task without dates.
     pub(crate) fn days(&mut self, a: &crate::Assignment, r: &'a crate::Resource) -> Result<Option<BTreeMap<Date, i64>>, ModelError> {
+        Ok(self.minutes(a, r, None)?.map(|minutes| a.spread(&minutes)))
+    }
+
+    /// The working minutes a work assignment has on each day: from its start to its end, or to the
+    /// end of the day `through`.
+    pub(crate) fn minutes(
+        &mut self,
+        a: &crate::Assignment,
+        r: &'a crate::Resource,
+        through: Option<Date>,
+    ) -> Result<Option<Vec<(Date, i64)>>, ModelError> {
         let (Units::Work(_), Some(dates)) = (a.units, self.s.tasks.get(&a.task)) else { return Ok(None) };
+        let through = through.map(|date| Moment { date, minute: 1_440 });
         let (p, own) = (self.p, self.own.get(&a.task).copied());
         let key = own.map(|t| (t.calendar, t.ignore_resource_calendar, t.duration_unit.is_elapsed()));
         let cal = self.calendars.entry((r.id, key)).or_insert_with(|| own.map_or_else(|| p.calendar_of(r), |t| p.working_time_for(t, Some(r))));
@@ -202,12 +214,12 @@ impl<'a> Spreader<'a> {
         let wait = a.offset();
         // One that waits is counted from the task's start, so a split before it does is seen.
         let minutes = match self.s.assignments.get(&(a.task, r.id)).filter(|_| wait == 0) {
-            Some((from, to)) => walk(cal, *from, Some(*to), MAX_MINUTES, &mut self.steps),
-            None => walk(cal, dates.start_at, None, length, &mut self.steps),
+            Some((from, to)) => walk(cal, *from, Some(through.unwrap_or(*to)), MAX_MINUTES, &mut self.steps),
+            None => walk(cal, dates.start_at, through, if through.is_some() { MAX_MINUTES } else { length }, &mut self.steps),
         }
         .ok_or_else(too_long)?;
         let worked = split.map(|t| worked_days(t, &minutes)).unwrap_or(minutes);
-        Ok(Some(spread(a.work, a.contour, &if wait > 0 { after(wait, worked) } else { worked })))
+        Ok(Some(if wait > 0 { after(wait, worked) } else { worked }))
     }
 }
 

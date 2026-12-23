@@ -2728,6 +2728,30 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "assignment.setDayWork",
+        label: "Work on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "task": {"type": "integer", "description": "the task's Unique ID"},
+                    "resource": {"type": "integer", "description": "the work resource's Unique ID"},
+                    "date": {"type": "string", "format": "date", "description": "a working day of the assignment, YYYY-MM-DD; one after its end makes it longer"},
+                    "work": {"type": ["number", "string"], "minimum": 0, "description": "that day's work: hours as a number, or text with a unit (`90m`); 0 splits this resource's work there. The other days keep theirs"},
+                }),
+                &["task", "resource", "date", "work"],
+            )
+        },
+        run: |p, v| {
+            let id = |k: &str| {
+                let id = v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                id.ok_or_else(|| CmdError::Params(format!("`{k}` is a Unique ID")))
+            };
+            let s = model::schedule(p)?;
+            Ok(p.set_day_work(&s, TaskId(id("task")?), ResourceId(id("resource")?), date_param(v, "date")?, work_param(p, v)?)?)
+        },
+    },
+    CommandSpec {
         id: "assignment.remove",
         label: "Remove Assignment",
         effect: Effect::Edit,
@@ -4027,6 +4051,10 @@ mod tests {
             "assignment.setRateTable" => vec![json!({"task": 1, "resource": 1, "table": "B"}), json!({"tasks": [2, 5], "resource": 2, "table": "E"})],
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
             "assignment.setWork" => vec![json!({"task": 1, "resource": 1, "work": 20}), json!({"tasks": [2, 5], "resource": 2, "work": "3d"})],
+            "assignment.setDayWork" => vec![
+                json!({"task": 5, "resource": 2, "date": "2026-11-12", "work": 0}),
+                json!({"task": 5, "resource": 2, "date": "2026-11-18", "work": "90m"}),
+            ],
             "assignment.move" => vec![json!({"task": 1, "resource": 1, "to": 2})],
             "assignment.remove" => vec![json!({"task": 1, "resource": 1}), json!({"tasks": [1, 2, 3], "resource": 1})],
             "task.setResourceNames" => vec![json!({"id": 4, "text": "Priya Shah[50%], Packing boxes[2 boxes/d], Travel[£20], New person"})],

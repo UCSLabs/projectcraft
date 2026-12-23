@@ -10,7 +10,8 @@
 //! Either shows the work, the work done, and the costs of each day ([`DayFigure`]), as many of
 //! them as are chosen, a line for each.
 //!
-//! They only show: the figures come from the engine ([`projectcraft_engine::Session::usage`] and
+//! An assignment's work on a day can be typed into its cell, day by day on the timescale
+//! (`assignment.setDayWork`). All else only shows: the figures come from the engine ([`projectcraft_engine::Session::usage`] and
 //! [`projectcraft_engine::Session::day_amounts`]).
 //! lean: on paper always the work alone.
 
@@ -42,6 +43,8 @@ pub(crate) fn day_w(preset: timescale::Preset) -> f32 {
 /// One row: a resource (with its overallocated days), a task, a group's heading, or one of the
 /// assignments under them.
 struct Row<'a> {
+    /// The assignment it is, whose work can be typed by day.
+    of: Option<(TaskId, ResourceId)>,
     /// The row number, for a resource or a task.
     id: Option<usize>,
     name: Cow<'a, str>,
@@ -87,7 +90,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
             let mine: Vec<&Assignment> = p.assignments.iter().filter(|a| a.resource == r.id).collect();
             let row = |id, name, strong, indent, days: Vec<&'a BTreeMap<Date, i64>>| {
                 let work = total(p, other.figure, &days);
-                Row { id, name: Cow::Borrowed(name), strong, indent, work, over_anywhere: false, days, over: None }
+                Row { of: None, id, name: Cow::Borrowed(name), strong, indent, work, over_anywhere: false, days, over: None }
             };
             let days = mine.iter().filter_map(|a| other.assignment(a.task, r.id)).collect();
             out.push(row(Some(i.saturating_add(1)), r.name.as_str(), true, 0, days));
@@ -102,6 +105,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
             continue;
         }
         out.push(Row {
+            of: None,
             id: Some(i.saturating_add(1)),
             name: Cow::Borrowed(&r.name),
             strong: true,
@@ -113,6 +117,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
         });
         if let Some(u) = u.filter(|u| !u.elsewhere.is_empty()) {
             out.push(Row {
+                of: None,
                 id: None,
                 name: Cow::Borrowed(tl!("Other plans")),
                 strong: false,
@@ -134,6 +139,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
 
 fn assignment<'a>(p: &Project, a: &Assignment, name: &'a str, indent: usize, days: Option<&'a BTreeMap<Date, i64>>) -> Row<'a> {
     Row {
+        of: matches!(a.units, projectcraft_engine::model::Units::Work(_)).then_some((a.task, a.resource)),
         id: None,
         name: Cow::Borrowed(name),
         strong: false,
@@ -168,6 +174,7 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
             ShownRow::Group { level, title, .. } => {
                 let name = Cow::Borrowed(title.as_str());
                 out.push(Row {
+                    of: None,
                     id: None,
                     name,
                     strong: true,
@@ -188,6 +195,7 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
             None => under.iter().filter_map(|t| worked.get(&t.id)).flatten().map(|(_, d)| *d).collect(),
         };
         out.push(Row {
+            of: None,
             id: Some(i.saturating_add(1)),
             name: Cow::Borrowed(&t.name),
             strong: sheet.is_summary(i),
@@ -213,6 +221,15 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
     out
 }
 
+/// A day's work being typed.
+pub(crate) struct DayEdit {
+    of: (TaskId, ResourceId),
+    day: Date,
+    text: String,
+    /// It has yet to be given the keyboard.
+    new: bool,
+}
+
 impl App {
     /// Resource Usage, or Task Usage with `tasks`.
     pub(crate) fn usage_view(&mut self, ui: &mut egui::Ui, tasks: bool) {
@@ -235,6 +252,8 @@ impl App {
             shown.response.labelled_by(l.id);
         });
         let figures = self.usage_figures.clone();
+        let mut edit = self.day_edit.take();
+        let mut typed = None;
         let p = &self.session.project;
         if p.resources.is_empty() && !tasks {
             ui.add_space(12.0);
@@ -306,10 +325,19 @@ impl App {
                     font,
                     colour,
                 );
-                cells(ui, p, scale, chart_w, row, figure, &t);
+                let rect = cells(ui, p, scale, chart_w, row, figure, &t);
+                if let Some(of) = row.of.filter(|_| figure == DayFigure::Work) {
+                    typed = typed.take().or(day_cell(ui, p, scale, rect, of, row, &mut edit));
+                }
                 ui.end_row();
             }
         });
+        self.day_edit = edit;
+        if let Some(DayEdit { of: (task, resource), day, text, .. }) = typed {
+            // Emptied is none.
+            let work = if text.trim().is_empty() { "0" } else { text.trim() };
+            self.run("assignment.setDayWork", serde_json::json!({"task": task.0, "resource": resource.0, "date": day.to_string(), "work": work}));
+        }
     }
 }
 
@@ -326,9 +354,58 @@ fn name_cell(ui: &mut egui::Ui, rect: egui::Rect, r: egui::Response, row: &Row<'
     }
 }
 
+/// Typing an assignment's work on a day: a click opens its cell, Enter or leaving it takes what
+/// is typed and Escape doesn't. Only where the timescale shows days. What was typed, once done.
+fn day_cell(
+    ui: &mut egui::Ui,
+    p: &Project,
+    scale: timescale::Scale,
+    rect: egui::Rect,
+    of: (TaskId, ResourceId),
+    row: &Row<'_>,
+    edit: &mut Option<DayEdit>,
+) -> Option<DayEdit> {
+    let clip = ui.clip_rect().intersect(rect);
+    if timescale::tiers(scale.day_w).1 != timescale::Unit::Day || !clip.is_positive() {
+        return None;
+    }
+    let days = timescale::spans(scale, timescale::Unit::Day, clip.left() - rect.left(), clip.right() - rect.left());
+    let cell = |x0: f32, x1: f32| egui::Rect::from_min_max(egui::pos2(rect.left() + x0, rect.top()), egui::pos2(rect.left() + x1, rect.bottom()));
+    let mut done = None;
+    let r = ui.interact(clip, ui.scope_id().with(("day_work", of.0.0, of.1.0)), Sense::click());
+    let name = crate::i18n::fmt(tl!("Work by day: {name}"), &[("name", &row.name)]);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+    let r = r.on_hover_text(tl!("Click a day to type its work; none splits this work there"));
+    if r.clicked()
+        && let Some(at) = r.interact_pointer_pos()
+        && let Some((day, ..)) = days.iter().find(|(_, x0, x1)| cell(*x0, *x1).x_range().contains(at.x))
+    {
+        let work: i64 = row.days.iter().filter_map(|d| d.get(day)).fold(0, |a, w| a.saturating_add(*w));
+        let text = if work > 0 { assign::work_text(work, p) } else { String::new() };
+        // One being typed elsewhere is taken as it is.
+        done = done.or(edit.replace(DayEdit { of, day: *day, text, new: true }));
+    }
+    if let Some(e) = edit.as_mut().filter(|e| e.of == of)
+        && let Some((_, x0, x1)) = days.iter().find(|(d, ..)| *d == e.day)
+    {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell(*x0, x1.max(x0 + 40.0))));
+        let r = child.add_sized(child.max_rect().size(), egui::TextEdit::singleline(&mut e.text).margin(egui::Margin::symmetric(2, 0)));
+        let name = crate::i18n::fmt(tl!("Work on {date}"), &[("date", &e.day.to_string())]);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &name));
+        if std::mem::take(&mut e.new) {
+            r.request_focus();
+        } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            *edit = None;
+        } else if r.lost_focus() {
+            done = edit.take();
+        }
+    }
+    done
+}
+
 /// One row's timescale: the non-working days shaded, a line between units, and the work in each
 /// unit on screen; a resource's units over Max Units on a red ground in red.
-fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, row: &Row<'_>, figure: DayFigure, t: &Tokens) {
+fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, row: &Row<'_>, figure: DayFigure, t: &Tokens) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(chart_w, ROW_H), Sense::hover());
     let full = rect.expand2(Vec2::new(0.0, ui.spacing().item_spacing.y / 2.0));
     if scale.day_w >= 4.0 {
@@ -336,7 +413,7 @@ fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, 
     }
     let clip = ui.clip_rect().intersect(rect);
     if !clip.is_positive() {
-        return;
+        return rect;
     }
     let unit = timescale::tiers(scale.day_w).1;
     let (left, right) = (clip.left() - rect.left(), clip.right() - rect.left());
@@ -382,4 +459,5 @@ fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, 
             painter.galley(egui::pos2(cell.right() - 3.0 - galley.size().x, cell.center().y - galley.size().y / 2.0), galley, colour);
         }
     }
+    rect
 }

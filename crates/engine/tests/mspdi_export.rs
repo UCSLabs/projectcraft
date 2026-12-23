@@ -91,7 +91,9 @@ fn first_line_difference(a: &str, b: &str) -> String {
 
 fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
     // A break a late predecessor gives a task in progress goes out as its own.
-    let whole = s0.schedule.as_ref().map_or_else(|_| s0.project.clone(), |s| s0.project.with_waits(s).into_owned());
+    let mut whole = s0.schedule.as_ref().map_or_else(|_| s0.project.clone(), |s| s0.project.with_waits(s).into_owned());
+    // Work typed by day goes out as its duration has since stretched it.
+    whole.assignments.iter_mut().for_each(projectcraft_engine::model::Assignment::settle_shape);
     let e = interchange::export(Format::Mspdi, &s0.project, s0.schedule.as_ref().ok()).unwrap();
     let changed: Vec<_> = e.report.lines.iter().filter(|l| l.outcome == Outcome::ChangedOnExport).collect();
     prop_assert!(changed.is_empty(), "the export check explains every difference:\n{}", e.report.text());
@@ -158,6 +160,29 @@ fn a_task_of_another_plan_is_kept() {
         assert_eq!(back.schedule.as_ref().unwrap().finish, s.schedule.as_ref().unwrap().finish);
     }
     std::fs::remove_file(&xml).unwrap();
+}
+
+/// Work typed by day comes back from Microsoft Project XML as it was; on a task split as a whole
+/// too, the report says it is evened out.
+#[test]
+fn typed_days_on_a_split_task_are_said_to_be_evened() {
+    let mut s = projectcraft_engine::sample();
+    let day = |s: &mut Session, date: &str, work: u32| {
+        s.run("assignment.setDayWork", &serde_json::json!({"task": 5, "resource": 2, "date": date, "work": work})).unwrap();
+    };
+    day(&mut s, "2026-11-10", 0);
+    day(&mut s, "2026-11-12", 7);
+    let text = s.export(Format::Mspdi).unwrap();
+    assert!(text.contains("<WorkContour>8</WorkContour>"));
+    let back = Session::import(Format::Mspdi, text.as_bytes()).unwrap();
+    let cabling = |s: &Session| s.project.assignments.iter().find(|a| a.task.0 == 5).cloned();
+    assert!(cabling(&s).unwrap().shape.is_some());
+    assert_eq!(cabling(&back), cabling(&s));
+
+    s.run("task.split", &serde_json::json!({"id": 5, "stop": "2026-11-11", "resume": "2026-11-12"})).unwrap();
+    let e = interchange::export(Format::Mspdi, &s.project, s.schedule.as_ref().ok()).unwrap();
+    assert!(e.report.lines.iter().any(|l| l.feature == "Work typed by day"), "{}", e.report.text());
+    assert!(e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", e.report.text());
 }
 
 /// Day by day, every plan's costs and work done add up to its amounts exactly.

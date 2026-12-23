@@ -630,6 +630,7 @@ mod tests {
             duration: 2,
             rate_table: 1,
             contour: model::Contour::Bell,
+            shape: None,
             delay: 1,
             leveling_delay: 1,
             overtime: 1,

@@ -143,6 +143,7 @@ fn default_hint(project: &Project, id: ResourceId) -> String {
         baselines: Vec::new(),
         rate_table: 0,
         contour: Default::default(),
+        shape: None,
         delay: 0,
         leveling_delay: 0,
         overtime: 0,
@@ -264,13 +265,15 @@ impl App {
                         // How the work is spread, for work already assigned.
                         match a.filter(|a| all && matches!(a.units, projectcraft_engine::model::Units::Work(_))) {
                             Some(a) => {
-                                let mut now = a.contour;
-                                egui::ComboBox::from_id_salt(("contour", id.0)).width(96.0).selected_text(tl!(now.name())).show_ui(ui, |ui| {
+                                // One typed day by day is none of these; choosing one replaces it.
+                                let had = a.shape.is_none().then_some(a.contour);
+                                let mut now = had;
+                                egui::ComboBox::from_id_salt(("contour", id.0)).width(96.0).selected_text(tl!(a.contour_name())).show_ui(ui, |ui| {
                                     for c in projectcraft_engine::model::Contour::ALL {
-                                        ui.selectable_value(&mut now, c, tl!(c.name()));
+                                        ui.selectable_value(&mut now, Some(c), tl!(c.name()));
                                     }
                                 });
-                                if now != a.contour {
+                                if let Some(now) = now.filter(|_| now != had) {
                                     let mut params = form.target(*id);
                                     params["contour"] = json!(now.name());
                                     command = Some(("assignment.setContour", params));
