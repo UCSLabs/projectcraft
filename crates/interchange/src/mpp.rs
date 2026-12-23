@@ -126,7 +126,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
         (
             lists::unclaimed(&storage),
             "Lookup tables",
-            "a list whose field can't be told, as no task or resource uses it as a code; the values chosen from it are kept",
+            "a list of a field that isn't an outline code, or whose field can't be told; the values chosen from it are kept",
         ),
         (named, "Resource flags", "a resource's Flag1 to Flag20 aren't read from this kind of file; Microsoft Project XML has them"),
     ] {

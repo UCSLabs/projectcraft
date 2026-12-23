@@ -45,6 +45,32 @@ struct Layout {
     block: Option<u32>,
 }
 
+/// The values of the outline codes, for a project with any.
+const CODES: Layout = Layout {
+    table: 8,
+    list: 0x19,
+    name: "TBkndOutlCode",
+    prefix: 0x1640_0000,
+    fixed: &[(0x00, Long), (0x01, Long), (0x0B, Short), (0x0D, Long)],
+    second: &[(0x13, Guid), (0x15, Short), (0x19, Guid)],
+    text: &[(0x08, 1)],
+    block: None,
+};
+/// What only its full list has: a value's place among the others, and its text, which can be of any
+/// kind.
+const CODE_VALUES: [[u32; 7]; 2] =
+    [[0, 0x0202_FFFF, 0x06, 0x1640_0017, 0x10A8, Number as u32, 0], [0, 0x0203_FFFF, 0x04, 0x1640_0016, 0x10CA, ANY_TEXT, 0]];
+const ANY_TEXT: u32 = 0x1D;
+
+/// The row of a task's or resource's outline code (the field its value's GUID is in).
+fn code_row(field: u32) -> Vec<u8> {
+    let number = match field & 0xFFFF {
+        n if field >> 16 == 0x0B40 => 0x98 + n.saturating_sub(0x1A1) / 2,
+        n => 0x84 + n.saturating_sub(0x117) / 2,
+    };
+    u32s(&[0, 0x0200_FFFF | (number << 16), 0x04, field, 0x20CA, ANY_TEXT, 0])
+}
+
 const LAYOUTS: [Layout; 5] = [
     Layout {
         table: 1,
@@ -274,14 +300,19 @@ fn variable(l: &Layout) -> Vec<u8> {
 }
 
 /// Every table's counts and field lists, for the project's property list, from the streams made.
-pub(super) fn entries(streams: &[(String, Vec<u8>)]) -> Vec<Entry> {
+/// `codes`: the outline code fields in use.
+pub(super) fn entries(streams: &[(String, Vec<u8>)], codes: &[u32]) -> Vec<Entry> {
     let stream = |name: &str, part: &str| streams.iter().find(|(n, _)| *n == format!("   114/{name}/{part}")).map_or(&[][..], |(_, b)| b.as_slice());
     let mut out = vec![count(0x3540_0016, 14)];
-    for l in &LAYOUTS {
+    let coded = has_codes(streams);
+    for l in LAYOUTS.iter().chain(coded.then_some(&CODES)) {
         let records = stream(l.name, "FixedMeta").get(8..12).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes);
         out.extend(counts(l.table, usize::try_from(records).unwrap_or(0), stream(l.name, "Var2Data").len()));
-        let (first, size) = ([fields(l.prefix, l.fixed), variable(l)].concat(), |r: &[(u32, Kind)]| r.iter().map(|(_, k)| k.size() as usize).sum());
-        let all = [first.clone(), fields(l.prefix, l.second)].concat();
+        let used: Vec<u8> = codes.iter().filter(|c| **c & 0xFFFF_0000 == l.prefix).flat_map(|c| code_row(*c)).collect();
+        let (first, size) =
+            ([fields(l.prefix, l.fixed), variable(l), used].concat(), |r: &[(u32, Kind)]| r.iter().map(|(_, k)| k.size() as usize).sum());
+        let more = if l.table == CODES.table { u32s(CODE_VALUES.as_flattened()) } else { Vec::new() };
+        let all = [first.clone(), fields(l.prefix, l.second), more].concat();
         out.extend([
             count(0x0400_0000 | l.table, first.len() / 28),
             count(0x0040_0000 | l.table, size(l.fixed)),
@@ -290,15 +321,23 @@ pub(super) fn entries(streams: &[(String, Vec<u8>)]) -> Vec<Entry> {
         out.extend([count(0x0003_0000 | l.table, all.len() / 28), count(0x0004_0000 | l.table, size(l.second)), count(0x0005_0000 | l.table, 1)]);
         out.push((0x0002_0000 | l.list, false, all));
     }
-    out.extend(EMPTY_TABLES.iter().flat_map(|(table, list, _)| empty(*table, *list)));
+    out.extend(empty_tables(coded).flat_map(|(table, list, _)| empty(*table, *list)));
     out
 }
 
+fn has_codes(streams: &[(String, Vec<u8>)]) -> bool {
+    streams.iter().any(|(n, _)| n.contains(CODES.name))
+}
+
+fn empty_tables(coded: bool) -> impl Iterator<Item = &'static (u32, u32, &'static str)> {
+    EMPTY_TABLES.iter().filter(move |t| !coded || t.0 != CODES.table)
+}
+
 /// The streams of the tables with nothing in them, and the views' property list.
-pub(super) fn empty_streams() -> Vec<(String, Vec<u8>)> {
+pub(super) fn empty_streams(made: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
     const MAGIC: u32 = 0xFADF_ADBA;
     let mut out = Vec::new();
-    let project = EMPTY_TABLES.iter().map(|(_, _, n)| ("   114", *n));
+    let project = empty_tables(has_codes(made)).map(|(_, _, n)| ("   114", *n));
     for (folder, name) in project.chain(VIEW_TABLES.iter().filter(|(_, list, _)| *list != NO_LIST).map(|(_, _, n)| ("   214", *n))) {
         for (part, bytes) in
             [("FixedMeta", u32s(&[MAGIC, 4, 0, 0])), ("FixedData", vec![]), ("VarMeta", u32s(&[MAGIC, 0, 0, 0, 0, 0])), ("Var2Data", vec![])]

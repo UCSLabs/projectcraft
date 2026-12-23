@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::lists::{DEFINITION, guid_bytes};
 use super::xml_out::FLAGS;
 use super::{container, layout};
 use crate::custom::field_of;
@@ -20,10 +21,14 @@ const TASK: u32 = 0x0B40_0000;
 const RESOURCE: u32 = 0x0C40_0000;
 const CALENDAR: u32 = 0x0D40_0000;
 const ASSIGNMENT: u32 = 0x0F40_0000;
+const CODE: u32 = 0x1640_0000;
 /// No date, no duration, or no such row.
 const NA: [u8; 4] = [0xFF; 4];
 /// The class of a Project document.
 const CLASS: [u8; 16] = [0x3A, 0x8F, 0xB7, 0x74, 0xC8, 0xC8, 0xD1, 0x11, 0xBE, 0x11, 0x00, 0xC0, 0x4F, 0xB6, 0xFA, 0xF1];
+/// The setting that names the tables, and the ones every file has.
+const TABLES: u32 = 0x0240_03E8;
+const TABLE_NAMES: &str = "TBkndTask,TBkndRsc,TBkndAssn,TBkndCons,TBkndCal";
 /// The resource of a task without any.
 const UNASSIGNED: i32 = -65535;
 
@@ -298,9 +303,17 @@ pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven) -> Result<Vec<u8>
     assignments(&root, uneven, &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
-    settings.extend(layout::entries(&out));
+    let codes = codes(&root, &mut out);
+    if let Some(rules) = list_rules(&root) {
+        let at = settings.iter().position(|e| e.0 > super::lists::RULES).unwrap_or(settings.len());
+        settings.insert(at, (super::lists::RULES, false, rules));
+    }
+    if !codes.is_empty() {
+        settings.iter_mut().filter(|e| e.0 == TABLES).for_each(|e| e.2 = utf16(&format!("{TABLE_NAMES},TBkndOutlCode")));
+    }
+    settings.extend(layout::entries(&out, &codes));
+    out.extend(layout::empty_streams(&out));
     out.extend([("Props14".to_string(), props(&[])), ("   114/Props".to_string(), props(&settings))]);
-    out.extend(layout::empty_streams());
     out.push(("\u{1}CompObj".to_string(), layout::document_type(CLASS)));
     out.extend(layout::summary(&|name| root.text(name).unwrap_or("")));
     if dates.outside {
@@ -369,7 +382,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
         named(0x0240_138F, "DaysPerMonth", 20),
         text(0x0240_13BB, root.text("CurrencyCode").unwrap_or("")),
         named(0x0240_13C8, "NewTasksAreManual", 0),
-        text(0x0240_03E8, "TBkndTask,TBkndRsc,TBkndAssn,TBkndCons,TBkndCal"),
+        text(TABLES, TABLE_NAMES),
     ];
     for (_, entry) in chosen.into_iter().filter(|(on, _)| *on) {
         let at = out.iter().position(|e| e.0 > entry.0).unwrap_or(out.len());
@@ -538,9 +551,10 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
     definitions_of(root, TASK, "TBkndTask", out);
 }
 
-/// The definitions of a table's custom fields that have a name, if any.
+/// The definitions of a table's custom fields that have a name or a list, if any.
 fn definitions_of(root: &Node, table: u32, name: &str, out: &mut Vec<(String, Vec<u8>)>) {
-    let its = |d: &&Node| d.num::<u32>("FieldID").is_some_and(|id| id & 0xFFFF_0000 == table) && d.text("Alias").is_some();
+    let its =
+        |d: &&Node| d.num::<u32>("FieldID").is_some_and(|id| id & 0xFFFF_0000 == table) && (d.text("Alias").is_some() || d.text("Ltuid").is_some());
     let named: Vec<&Node> = root.list("ExtendedAttributes", "ExtendedAttribute").filter(its).collect();
     if !named.is_empty() {
         out.push((format!("   114/{name}/Props"), props(&[(0x0440_0001, false, definitions(&named))])));
@@ -556,7 +570,14 @@ fn custom_values(table: &mut Table, dates: &mut Dates, uid: u32, n: &Node) {
                 table.text(uid, id, a.text("Value"));
                 continue;
             }
-            FieldKind::Flag | FieldKind::OutlineCode => continue,
+            FieldKind::Flag => continue,
+            // By the listed value it is, beside the code's own field.
+            FieldKind::OutlineCode => {
+                if let Some(value) = a.text("ValueGUID").and_then(guid_bytes) {
+                    table.var.push((uid, id + 1, [&[1, 4, 0xFF, 0xFF, 0xFF, 0xFF][..], &value, &[0, 0]].concat()));
+                }
+                continue;
+            }
             FieldKind::Number | FieldKind::Cost => a.float("Value").to_le_bytes().to_vec(),
             FieldKind::Duration => a.tenths("Value").unwrap_or(0).to_le_bytes().to_vec(),
             FieldKind::Date | FieldKind::Start | FieldKind::Finish => dates.stamp(a.text("Value")).to_vec(),
@@ -669,23 +690,103 @@ fn finish_task(
     table.rows.push(r);
 }
 
-/// The custom field definitions (layout §12): the aliases, then a record a field.
+/// The custom field definitions (layout §12): the aliases, two empty blocks, then a record a field.
 fn definitions(fields: &[&Node]) -> Vec<u8> {
-    let n = u32::try_from(fields.len()).unwrap_or(0);
+    let named: Vec<(u32, &str)> = fields.iter().filter_map(|f| Some((f.num("FieldID")?, f.text("Alias")?))).collect();
     let (mut index, mut names, mut records) = (Vec::new(), Vec::new(), Vec::new());
-    let base = 12 + 8 * fields.len();
-    for (i, f) in fields.iter().enumerate() {
-        let field = f.num("FieldID").unwrap_or(0);
-        index.extend(u32s(&[field, u32::try_from(base + names.len()).unwrap_or(0)]));
-        names.extend([0u8; 4]);
-        names.extend(utf16(f.text("Alias").unwrap_or("")));
-        let mut r = Record::new(80);
-        r.u32(4, field);
-        r.put(0x18, &guid(0x0440_0000, u32::try_from(i).unwrap_or(0)));
+    // Places are from the end of the block's length.
+    let base = 8 + 8 * named.len();
+    for (field, alias) in &named {
+        index.extend(u32s(&[*field, u32::try_from(base + names.len()).unwrap_or(0)]));
+        names.extend(utf16(alias));
+    }
+    for f in fields {
+        let field: u32 = f.num("FieldID").unwrap_or(0);
+        let Some((_, custom)) = field_of(i64::from(field)) else { continue };
+        // Its kind as Project XML numbers them, after how its value is kept.
+        let (kept, kind) = match custom.kind() {
+            FieldKind::Cost => (0x05, 0),
+            FieldKind::Date => (0x13, 1),
+            FieldKind::Duration => (0x03, 2),
+            FieldKind::Finish => (0x13, 3),
+            FieldKind::Flag => (0x0B, 4),
+            FieldKind::Number => (0x05, 5),
+            FieldKind::Start => (0x13, 6),
+            FieldKind::Text | FieldKind::OutlineCode => (0x08, 7),
+        };
+        let mut r = Record::new(DEFINITION);
+        r.put(0, &u32s(&[field, kept, u32::MAX, kind]));
+        r.put(0x14, &guid(0x0440_0000, field));
+        r.put(super::lists::LIST_AT, &f.text("Ltuid").and_then(guid_bytes).unwrap_or_default());
         records.extend(r.0);
     }
-    let length = u32::try_from(base + names.len()).unwrap_or(0);
-    [u32s(&[length, length, n]), index, names, u32s(&[8, 8, 0, 0, n]), records].concat()
+    let count = |n: usize| u32::try_from(n).unwrap_or(0);
+    let length = count(base + names.len());
+    [
+        u32s(&[length, length, count(named.len())]),
+        index,
+        names,
+        u32s(&[8, 8, 0, 8, 8, 0, count(records.len() / DEFINITION), count(records.len())]),
+        records,
+    ]
+    .concat()
+}
+
+/// The outline codes' values (layout §12b), after a row for the table itself. Gives back the fields
+/// they are for.
+fn codes(root: &Node, out: &mut Vec<(String, Vec<u8>)>) -> Vec<u32> {
+    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 34, placeholders: 3 });
+    let mut add = |id: u32, level: u16, parent: i32, value: [u8; 16], kind: u16, list: [u8; 16], n: Option<&Node>| {
+        let mut r = table.row(14);
+        r.fixed.put(0, &u32s(&[id, id]));
+        r.fixed.u16(8, level);
+        r.fixed.put(10, &parent.to_le_bytes());
+        r.second.put(0, &value);
+        r.second.u16(0x10, kind);
+        r.second.put(0x12, &list);
+        table.rows.push(r);
+        table.var.push((id, CODE | 0x17, f64::from(id).to_le_bytes().to_vec()));
+        if let Some(n) = n {
+            table.text(id, CODE | 0x08, n.text("Description"));
+            table.text(id, CODE | 0x16, n.text("Value"));
+        }
+    };
+    add(0, 0, -1, guid(CODE, 0), 0, super::lists::NO_LIST, None);
+    let mut levels: HashMap<u32, u16> = HashMap::new();
+    for l in root.list("OutlineCodes", "OutlineCode") {
+        let Some(list) = l.text("Guid").and_then(guid_bytes) else { continue };
+        for v in l.list("Values", "Value") {
+            let (id, parent) = (v.num("ValueID").unwrap_or(0), v.num("ParentValueID").unwrap_or(0));
+            let level = levels.get(&parent).map_or(1, |l| l.saturating_add(1));
+            levels.insert(id, level);
+            let kind = v.num("Type").unwrap_or(0);
+            add(id, level, i32::try_from(parent).unwrap_or(0), v.text("FieldGUID").and_then(guid_bytes).unwrap_or_default(), kind, list, Some(v));
+        }
+    }
+    let listed = root.list("ExtendedAttributes", "ExtendedAttribute").filter(|d| d.text("Ltuid").is_some());
+    let fields: Vec<u32> = listed.filter_map(|d| d.num::<u32>("FieldID")?.checked_add(1)).collect();
+    if !fields.is_empty() {
+        table.streams("TBkndOutlCode", out);
+    }
+    fields
+}
+
+/// How each list's codes are made: a level's kind of characters, and what comes after it.
+/// lean: which characters, how many, and whether other codes are allowed aren't known; the report
+/// says so (`mspdi_check`).
+fn list_rules(root: &Node) -> Option<Vec<u8>> {
+    let mut lists = Vec::new();
+    let mut n = 1;
+    for l in root.list("OutlineCodes", "OutlineCode") {
+        let Some(list) = l.text("Guid").and_then(guid_bytes) else { continue };
+        n += 1;
+        lists.extend(list);
+        let levels: Vec<u32> = l.list("Masks", "Mask").map(|m| m.text("Separator").and_then(|s| s.chars().next()).map_or(0, u32::from)).collect();
+        lists.extend(u32s(&[u32::try_from(levels.len()).unwrap_or(0)]));
+        lists.extend(levels.iter().flat_map(|separator| u32s(&[3, *separator, 0])));
+        lists.extend([0, 1, 0, 0, 0, 0]);
+    }
+    (n > 1).then(|| [u32s(&[n]), lists, super::lists::NO_LIST.to_vec(), vec![0; 4]].concat())
 }
 
 fn links(root: &Node) -> Table {

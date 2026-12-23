@@ -142,6 +142,82 @@ fn outline_codes_are_projects_own() {
     assert_eq!(a, b);
 }
 
+/// The table of outline codes, the lists' rules and the codes' definitions, against Project's own
+/// bytes; only the GUIDs, which are new in every file, and what isn't known differ.
+#[test]
+#[ignore = "reads the owner's fixtures from plan/handover"]
+fn outline_codes_are_written_as_project_does() {
+    let Some(dir) = fixtures() else { return };
+    let project = std::fs::read(dir.join("FixtureG3.mpp")).unwrap();
+    let ours = export(Format::Mpp, &import(Format::Mpp, &project).unwrap().project, None).unwrap().bytes;
+    let read = |file: &[u8], name: &str| {
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut cfb::CompoundFile::open(Cursor::new(file)).unwrap().open_stream(format!("/   114/{name}")).unwrap(), &mut b)
+            .unwrap();
+        b
+    };
+    let number = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let both = |name: &str| (read(&project, name), read(&ours, name));
+    let same = |name: &str| {
+        let (a, b) = both(name);
+        assert_eq!(a, b, "{name}");
+    };
+    same("TBkndOutlCode/FixedData");
+    // Values by Unique ID and field, but the field whose use isn't known.
+    let values = |file: &[u8]| {
+        let (meta, data) = (read(file, "TBkndOutlCode/VarMeta"), read(file, "TBkndOutlCode/Var2Data"));
+        let mut out: Vec<_> = meta[24..]
+            .chunks(12)
+            .map(|r| {
+                let at = number(r, 4) as usize;
+                (number(r, 0), number(r, 8), data[at + 4..at + 4 + number(&data, at) as usize].to_vec())
+            })
+            .filter(|(_, field, _)| *field != 0x1640_001F)
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(values(&project), values(&ours));
+    let (a, b) = both("TBkndOutlCode/Fixed2Data");
+    let kinds = |b: &[u8]| b.chunks(34).map(|r| [r[16], r[17]]).collect::<Vec<_>>();
+    assert_eq!((a.len(), kinds(&a), &a[a.len() - 154..a.len() - 136]), (b.len(), kinds(&b), &b[b.len() - 154..b.len() - 136]));
+    let setting = |file: &[u8], key: u32| {
+        let b = read(file, "Props");
+        let mut at = 16;
+        loop {
+            let n = number(&b, at) as usize;
+            if number(&b, at + 4) == key {
+                return b[at + 12..at + 12 + n].to_vec();
+            }
+            at += 12 + n.next_multiple_of(2);
+        }
+    };
+    let blank = |mut b: Vec<u8>, range: std::ops::Range<usize>| {
+        b[range].fill(0);
+        b
+    };
+    assert_eq!(blank(setting(&project, 0x0240_138C), 4..20), blank(setting(&ours, 0x0240_138C), 4..20));
+    // The definition: after 12 bytes of the list's head and 8 of the entry's own.
+    let definition = |file: &[u8]| {
+        let b = read(file, "TBkndTask/Props");
+        let at = b.windows(4).position(|w| w == 0x0440_0001u32.to_le_bytes()).unwrap() + 8;
+        let r = b.len() - 88;
+        assert_eq!(b.len() - at, 154);
+        // Two bytes no one reads, the GUIDs, and four more unread.
+        blank(blank(b[at..].to_vec(), r - at + 18..r - at + 52), 150..154)
+    };
+    assert_eq!(definition(&project), definition(&ours));
+    // Every field said to be in the table is said as Project says it.
+    for key in [0x0300_0019, 0x0002_0019, 0x0300_0014] {
+        let all = setting(&project, key);
+        for row in setting(&ours, key).chunks(28).filter(|r| key != 0x0300_0014 || number(r, 12) == 0x0B40_01A1) {
+            let theirs = all.chunks(28).find(|r| number(r, 12) == number(row, 12)).unwrap();
+            assert_eq!((&theirs[..16], &theirs[20..24]), (&row[..16], &row[20..24]), "{key:x}");
+        }
+    }
+    println!("{:?}", String::from_utf8_lossy(&setting(&project, 0x0240_03E8)).replace('\0', ""));
+}
+
 #[test]
 fn not_an_mpp_is_refused() {
     assert_eq!(import(Format::Mpp, b"<Project/>").unwrap_err(), ImportError::NotMpp);
@@ -549,10 +625,46 @@ fn custom_fields_survive_an_mpp() {
     assert!(losses(&p).contains(&"Dropped Resource flags".to_owned()));
     p.set_rollup(CustomField::from_name("Number1").unwrap(), Some(model::Rollup::Sum)).unwrap();
     assert!(losses(&p).contains(&"Converted Roll-ups".to_owned()));
-    // Outline codes and their tables aren't written.
-    p.set_task_field(task, CustomField::from_name("Outline Code1").unwrap(), Some(V::Text("EMEA.UK".into()))).unwrap();
-    let lost = losses(&p);
-    assert!(["Dropped Outline codes", "Dropped Lookup tables"].iter().all(|l| lost.contains(&(*l).to_owned())), "{lost:?}");
+}
+
+/// Outline codes of tasks and resources, with their lists: the first and the last of each, a name,
+/// descriptions, separators, and a list no one uses.
+#[test]
+fn outline_codes_survive_an_mpp() {
+    use model::{CustomField, FieldTable, FieldValue as V, Lookup, LookupValue, MaskLevel};
+    let mut p = import(Format::Mpp, &container("   114", &plan())).unwrap().project;
+    let ann = p.add_resource(Some("Zoe"), model::ResourceType::Work, None).unwrap();
+    let ids: Vec<_> = p.tasks.iter().map(|t| t.id).collect();
+    let code = |n: u8| CustomField::from_name(&format!("Outline Code{n}")).unwrap();
+    let v = |level, text: &str, description: &str| LookupValue { value: V::Text(text.into()), description: description.into(), level };
+    let dash = MaskLevel { separator: "-".into(), ..Default::default() };
+    let values = vec![v(1, "EMEA", "Europe & more"), v(2, "UK", ""), v(3, "Hull £", "The yard"), v(2, "DE", ""), v(1, "APAC", "")];
+    p.set_lookup(FieldTable::Task, code(1), Lookup { values, mask: vec![dash, MaskLevel::default(), MaskLevel::default()], ..Default::default() })
+        .unwrap();
+    p.set_lookup(FieldTable::Task, code(3), Lookup { values: vec![v(1, "Unused", "")], ..Default::default() }).unwrap();
+    p.set_field_name(FieldTable::Task, code(1), "Region").unwrap();
+    p.set_task_field(ids[0], code(1), Some(V::Text("EMEA-UK.Hull £".into()))).unwrap();
+    p.set_task_field(ids[1], code(1), Some(V::Text("APAC".into()))).unwrap();
+    p.set_task_field(ids[1], code(10), Some(V::Text("A.B.C".into()))).unwrap();
+    p.set_resource_field(ann, code(1), Some(V::Text("Trades.Electrician".into()))).unwrap();
+    p.set_resource_field(ann, code(10), Some(V::Text("Z".into()))).unwrap();
+    assert!(!losses(&p).iter().any(|l| l.contains("utline") || l.contains("ookup")), "{:?}", losses(&p));
+    let back = import(Format::Mpp, &export(Format::Mpp, &p, None).unwrap().bytes).unwrap();
+    assert!(!back.report.lines.iter().any(|l| l.feature.contains("ookup")), "{:?}", back.report.lines);
+    let back = back.project;
+    assert_eq!((&back.task_fields, &back.resource_fields), (&p.task_fields, &p.resource_fields));
+    assert_eq!(back.tasks.iter().map(|t| &t.details.custom).collect::<Vec<_>>(), p.tasks.iter().map(|t| &t.details.custom).collect::<Vec<_>>());
+    assert_eq!(back.resources.last().unwrap().details.custom, p.resources.last().unwrap().details.custom);
+    // What the file can't hold is said, and the codes themselves stay when they can.
+    let mut strict = p.clone();
+    strict.task_fields.get_mut(&code(1)).unwrap().lookup.only_listed = true;
+    assert!(losses(&strict).contains(&"Converted Outline code rules".to_owned()));
+    let kept = import(Format::Mpp, &export(Format::Mpp, &strict, None).unwrap().bytes).unwrap().project;
+    assert_eq!(kept.task_fields, p.task_fields);
+    p.task_fields.get_mut(&code(1)).unwrap().lookup.mask[0].separator = "--".into();
+    assert!(losses(&p).contains(&"Dropped Outline codes".to_owned()));
+    p.set_lookup(FieldTable::Task, CustomField::from_name("Text5").unwrap(), Lookup { values: vec![v(1, "Ops", "")], ..Default::default() }).unwrap();
+    assert!(losses(&p).contains(&"Dropped Lookup tables".to_owned()));
 }
 
 /// Records name each other by GUID as well as by Unique ID: Microsoft Project opened a file without

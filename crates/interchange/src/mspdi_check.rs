@@ -115,22 +115,7 @@ fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
     if flags {
         lines.push(line(Outcome::Dropped, "Resource flags", "Project", "not written; Microsoft Project XML keeps them"));
     }
-    let code = |f: &crate::model::CustomField| f.kind() == crate::model::FieldKind::OutlineCode;
-    if any(&|c| c.keys().any(code)) {
-        lines.push(line(Outcome::Dropped, "Outline codes", "Project", "not written; Microsoft Project XML keeps them"));
-        let all = p.to_mut();
-        all.tasks.iter_mut().for_each(|t| t.details.custom.retain(|f, _| !code(f)));
-        all.resources.iter_mut().for_each(|r| r.details.custom.retain(|f, _| !code(f)));
-    }
-    let listed = |s: &crate::model::FieldSetup| !s.lookup.is_empty();
-    if p.task_fields.values().any(listed) || p.resource_fields.values().any(listed) {
-        lines.push(line(Outcome::Dropped, "Lookup tables", "Project", "not written, but the values chosen are; Microsoft Project XML keeps them"));
-        let all = p.to_mut();
-        for fields in [&mut all.task_fields, &mut all.resource_fields] {
-            fields.values_mut().for_each(|s| s.lookup = Default::default());
-            fields.retain(|_, s| *s != Default::default());
-        }
-    }
+    code_lists(p, lines);
     if units || flags {
         let p = p.to_mut();
         p.resources.iter_mut().for_each(|r| r.details.custom.retain(|_, v| *v != FieldValue::Yes));
@@ -140,6 +125,61 @@ fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
                 *u = DurationUnit::Days;
             }
         }
+    }
+}
+
+/// Outline codes go into an `.mpp` with the values listed for them.
+/// lean: where the file keeps the rest of a list's rules, a separator of more than one character,
+/// and the lists of other fields aren't known.
+fn code_lists(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
+    use crate::model::{FieldKind, FieldSetup, FieldTable, MaskLevel};
+    let one = |m: &MaskLevel| m.separator.encode_utf16().count() == 1;
+    let (mut lists, mut rules, mut long) = (false, false, Vec::new());
+    for (table, fields) in [(FieldTable::Task, &p.task_fields), (FieldTable::Resource, &p.resource_fields)] {
+        for (f, FieldSetup { lookup, .. }) in fields.iter().filter(|(_, s)| !s.lookup.is_empty()) {
+            if f.kind() != FieldKind::OutlineCode {
+                lists = true;
+            } else if lookup.mask.iter().all(one) {
+                rules |= lookup.only_listed || lookup.leaf_only || lookup.mask.iter().any(|m| m.length > 0 || m.kind != MaskLevel::default().kind);
+            } else {
+                long.push((table, *f));
+            }
+        }
+    }
+    if lists {
+        lines.push(line(Outcome::Dropped, "Lookup tables", "Project", "not written, but the values chosen are; Microsoft Project XML keeps them"));
+    }
+    if rules {
+        lines.push(line(
+            Outcome::Converted,
+            "Outline code rules",
+            "Project",
+            "the codes and their values are kept, but any other code is allowed too; Microsoft Project XML keeps the rules",
+        ));
+    }
+    if !long.is_empty() {
+        lines.push(line(
+            Outcome::Dropped,
+            "Outline codes",
+            "Project",
+            "not written where levels are parted by more than one character; Microsoft Project XML keeps them",
+        ));
+    }
+    if !lists && !rules && long.is_empty() {
+        return;
+    }
+    let all = p.to_mut();
+    all.tasks.iter_mut().for_each(|t| t.details.custom.retain(|f, _| !long.contains(&(FieldTable::Task, *f))));
+    all.resources.iter_mut().for_each(|r| r.details.custom.retain(|f, _| !long.contains(&(FieldTable::Resource, *f))));
+    for (table, fields) in [(FieldTable::Task, &mut all.task_fields), (FieldTable::Resource, &mut all.resource_fields)] {
+        for (f, FieldSetup { lookup, .. }) in fields.iter_mut() {
+            if f.kind() != FieldKind::OutlineCode || long.contains(&(table, *f)) {
+                *lookup = Default::default();
+            }
+            (lookup.only_listed, lookup.leaf_only) = (false, false);
+            lookup.mask.iter_mut().for_each(|m| (m.kind, m.length) = (MaskLevel::default().kind, 0));
+        }
+        fields.retain(|_, s| *s != Default::default());
     }
 }
 
