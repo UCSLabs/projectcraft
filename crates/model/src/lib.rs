@@ -35,7 +35,7 @@ mod gantt;
 mod indicator;
 mod page_setup;
 mod path;
-pub use path::TaskPath;
+pub use path::{PathParts, TaskPath};
 mod pool;
 mod recurring;
 pub use clipboard::Clip;

@@ -16,6 +16,25 @@ pub struct TaskPath {
     pub driven: BTreeSet<TaskId>,
 }
 
+/// Which parts of a path are shown, in the order of [`TaskPath::PARTS`].
+pub type PathParts = [bool; 4];
+
+impl TaskPath {
+    pub const PARTS: [&'static str; 4] = ["Predecessors", "Driving Predecessors", "Successors", "Driven Successors"];
+
+    /// The part `id` is coloured as when `shown` are: one that sets a start before one only linked.
+    pub fn part(&self, shown: PathParts, id: TaskId) -> Option<usize> {
+        let [before, driving, after, driven] = shown;
+        match () {
+            () if driving && self.driving.contains(&id) => Some(1),
+            () if driven && self.driven.contains(&id) => Some(3),
+            () if before && self.predecessors.contains(&id) => Some(0),
+            () if after && self.successors.contains(&id) => Some(2),
+            () => None,
+        }
+    }
+}
+
 /// Where a link holds a row or leaves it. A summary's hold is on its subtasks, and its start and
 /// finish are theirs.
 #[derive(Clone, Copy, PartialEq, Eq)]

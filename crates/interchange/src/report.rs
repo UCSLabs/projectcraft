@@ -81,7 +81,11 @@ impl Printout {
     }
 }
 
-/// The pages of `what`, scaled or fitted as the page setup says; the task sheet's with `columns`.
+/// A task's path and the parts of it to colour the bars by; none for the usual colours.
+pub type PathShown<'a> = Option<(&'a crate::model::TaskPath, crate::model::PathParts)>;
+
+/// The pages of `what`, scaled or fitted as the page setup says; the task sheet's with `columns`,
+/// its bars coloured by `path`.
 pub fn pages(
     p: &Project,
     schedule: Option<&Schedule>,
@@ -89,6 +93,7 @@ pub fn pages(
     columns: &[SheetColumn],
     figures: &[DayFigure],
     format: DateFormat,
+    path: PathShown,
 ) -> Printed {
     let mut p = std::borrow::Cow::Borrowed(p);
     let dates = schedule.and_then(|s| s.project.as_ref()).map_or((p.start, p.start), |d| (d.start, d.finish));
@@ -114,18 +119,18 @@ pub fn pages(
             }
         }
     }
-    let Some(most) = p.page.fit.map(usize::from) else { return scaled(&p, schedule, what, columns, figures, format) };
+    let Some(most) = p.page.fit.map(usize::from) else { return scaled(&p, schedule, what, columns, figures, format, path) };
     let mut p = p.into_owned();
     p.page.fit = None;
     p.page.scale = 100;
-    let whole = scaled(&p, schedule, what, columns, figures, format);
+    let whole = scaled(&p, schedule, what, columns, figures, format, path);
     if whole.pages.len() <= most {
         return whole;
     }
     // The largest that does it, halving what is left to try.
     let (mut low, mut high) = (crate::model::PageSetup::MIN_SCALE, 100u8);
     p.page.scale = low;
-    let mut best = scaled(&p, schedule, what, columns, figures, format);
+    let mut best = scaled(&p, schedule, what, columns, figures, format, path);
     if best.pages.len() > most {
         best.left_off.push(format!("everything on {most} pages"));
         return best;
@@ -133,7 +138,7 @@ pub fn pages(
     while high.saturating_sub(low) > 1 {
         let middle = low.saturating_add(high.saturating_sub(low) / 2);
         p.page.scale = middle;
-        let next = scaled(&p, schedule, what, columns, figures, format);
+        let next = scaled(&p, schedule, what, columns, figures, format, path);
         if next.pages.len() <= most {
             (low, best) = (middle, next);
         } else {
@@ -143,8 +148,16 @@ pub fn pages(
     best
 }
 
-fn scaled(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure], format: DateFormat) -> Printed {
-    let mut out = laid_out(p, schedule, what, columns, figures, format);
+fn scaled(
+    p: &Project,
+    schedule: Option<&Schedule>,
+    what: Printout,
+    columns: &[SheetColumn],
+    figures: &[DayFigure],
+    format: DateFormat,
+    path: PathShown,
+) -> Printed {
+    let mut out = laid_out(p, schedule, what, columns, figures, format, path);
     let k = p.page.factor();
     if p.page.scale != 100 {
         out.pages.iter_mut().for_each(|page| page.scale(k));
@@ -152,9 +165,17 @@ fn scaled(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[S
     out
 }
 
-fn laid_out(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure], format: DateFormat) -> Printed {
+fn laid_out(
+    p: &Project,
+    schedule: Option<&Schedule>,
+    what: Printout,
+    columns: &[SheetColumn],
+    figures: &[DayFigure],
+    format: DateFormat,
+    path: PathShown,
+) -> Printed {
     let blocks = match (what, schedule) {
-        (Printout::Tasks, _) => return sheet(p, schedule, columns, format),
+        (Printout::Tasks, _) => return sheet(p, schedule, columns, format, path),
         (Printout::Resources, _) => {
             let (headings, rows) = resources(p, schedule);
             vec![Block::table("", &headings, &[6, 7, 8, 9, 10, 11], rows)]

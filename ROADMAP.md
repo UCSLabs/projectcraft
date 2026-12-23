@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M76: speed) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M77: the task path on paper) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -373,7 +373,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 - [x] The tasks before and after the selected one coloured on the Gantt Chart, and those that set its start or whose start it sets
 - [x] Details says what sets a task's start and goes to it, and warns of a constraint against its links, a missed deadline or a resource with too much to do
-- [ ] The task path on paper
+- [x] The task path on paper (M77)
 
 ## Still to come from comparing with Microsoft Project
 
@@ -578,6 +578,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M74: a `.mpp` export opens in Microsoft Project with its tasks' names, and says when each assignment's work is, how long tasks nobody works on last, where work under way stops, which resources are materials and costs, and the outline code values tasks have |
 | 2026-12-23 | M75: Microsoft Project files: outline code values picked from their list in Project come in (they were left blank), and a `.mpp` export has them, the gap of a split task and the cost of cost resources as Project reads them |
 | 2026-12-23 | M76: large plans are scheduled and leveled faster, with the same dates: the largest a plan can be, a million assignments, in about half the time |
+| 2026-12-23 | M77: the task path on paper: with View ▸ Task Path on, the print preview and the PDF colour the selected task's path as the screen does, and the legend names the parts shown (`file.export`: `pathOf`, `pathShows`) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -747,3 +748,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | patch | M74: `.mpp` export |
 | 2026-12-23 | patch | M75: `.mpp` import and export |
 | 2026-12-23 | patch | M76: speed |
+| 2026-12-23 | patch | M77: the task path on paper |

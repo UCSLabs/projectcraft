@@ -220,7 +220,7 @@ impl App {
     }
 
     /// What `file.export` is given: a workbook and a PDF have the table shown.
-    fn export_params(&self, format: Format, path: &Path) -> serde_json::Value {
+    pub(crate) fn export_params(&self, format: Format, path: &Path) -> serde_json::Value {
         let mut params = serde_json::json!({"format": format.code(), "path": path.display().to_string()});
         if let (Format::Xlsx | Format::Pdf, Some(o)) = (format, params.as_object_mut()) {
             o.insert("table".into(), self.table.title(&self.session.project).into());
@@ -229,6 +229,11 @@ impl App {
                 let figures: Vec<&str> = self.usage_figures.iter().map(|f| f.name()).collect();
                 o.insert("figures".into(), figures.join(", ").into());
                 o.insert("dates".into(), self.dates.0.key().into());
+                if let Some(id) = self.path_of() {
+                    let parts = projectcraft_engine::model::TaskPath::PARTS.into_iter().zip(self.task_path).filter(|(_, on)| *on);
+                    o.insert("pathOf".into(), id.0.into());
+                    o.insert("pathShows".into(), parts.map(|(name, _)| name).collect::<Vec<_>>().join(", ").into());
+                }
             }
         }
         params

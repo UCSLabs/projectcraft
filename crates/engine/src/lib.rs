@@ -3691,6 +3691,8 @@ fn export_schema() -> Value {
             "print": {"type": "string", "enum": interchange::Printout::NAMES, "description": "pdf only: what to print; absent: the Task Sheet with its bars"},
             "figures": {"type": "string", "description": "Task Usage and Resource Usage only: what to print of each day, some of Work, Actual Work, Cost, Actual Cost, Cumulative Cost, with commas between; Work if absent"},
             "dates": {"type": "string", "enum": model::DateFormat::ALL.map(|(_, k)| k), "description": "pdf only: how dates are written, such as iso (2026-11-04), day (04/11/2026), month (11/04/2026) or day-month (4 Nov 2026); iso if absent"},
+            "pathOf": {"type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "pdf of the Task Sheet only: a task's Unique ID (not its row ID), to colour the bars on its path; absent: the usual colours"},
+            "pathShows": {"type": "string", "description": "with pathOf: which tasks on its path, some of Predecessors, Driving Predecessors, Successors, Driven Successors, with commas between; Predecessors, Successors if absent"},
             "table": table_schema("csv, txt, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry, the default, is the shown columns"),
         }),
         &["format", "path"],

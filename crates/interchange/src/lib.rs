@@ -175,7 +175,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
         Format::Txt => Ok(export_txt(project, schedule, &Table::Entry.columns(project))),
         Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.columns(project)),
-        Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project), &[], model::DateFormat::Iso)),
+        Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project), &[], model::DateFormat::Iso, None)),
         Format::Mpp => {
             let waits = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
             let (held, changed) = mspdi_check::for_mpp(&waits, schedule);
@@ -236,8 +236,9 @@ pub fn export_pdf(
     columns: &[SheetColumn],
     figures: &[model::DayFigure],
     dates: model::DateFormat,
+    path: report::PathShown,
 ) -> Export {
-    let printed = report::pages(project, schedule, what, columns, figures, dates);
+    let printed = report::pages(project, schedule, what, columns, figures, dates, path);
     let pdf = pdf::write(&printed.pages, &project.name);
     let line = |outcome, feature: &str, why: String| ReportLine { outcome, feature: feature.to_owned(), place: "Project".to_owned(), why };
     let mut lines = vec![line(Outcome::Converted, "The plan", "printed as pages to read; ProjectCraft doesn't open PDFs".to_owned())];

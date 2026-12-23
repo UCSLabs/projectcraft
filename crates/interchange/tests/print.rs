@@ -9,7 +9,7 @@ fn pages(
     what: Printout,
     columns: &[projectcraft_interchange::SheetColumn],
 ) -> projectcraft_interchange::print::Printed {
-    projectcraft_interchange::report::pages(p, s, what, columns, &[], model::DateFormat::Iso)
+    projectcraft_interchange::report::pages(p, s, what, columns, &[], model::DateFormat::Iso, None)
 }
 
 fn texts(page: &projectcraft_interchange::page::Page) -> Vec<&str> {
@@ -117,7 +117,7 @@ fn a_plan_is_scaled_or_fitted_and_carries_its_own_headers() {
     }
     // The same page with its dates another way.
     let format = model::DateFormat::DayMonth;
-    let page = projectcraft_interchange::report::pages(&p, Some(&s), Printout::Tasks, &Table::Entry.columns(&p), &[], format).pages.remove(0);
+    let page = projectcraft_interchange::report::pages(&p, Some(&s), Printout::Tasks, &Table::Entry.columns(&p), &[], format, None).pages.remove(0);
     let t = texts(&page);
     assert!(t.contains(&"Status date 14 Jan 2026") && t.contains(&"5 Jan 2026 to [Finish"), "{t:?}");
     assert!(!t.iter().any(|t| t.contains("2026-0")), "{t:?}");
@@ -217,7 +217,7 @@ fn usage_prints_the_figures_chosen() {
     p.set_fixed_cost(dig, 4_000).unwrap();
     let s = model::schedule(&p).unwrap();
     let print = |what, figures: &[DayFigure]| {
-        let pages = projectcraft_interchange::report::pages(&p, Some(&s), what, &[], figures, model::DateFormat::Iso).pages;
+        let pages = projectcraft_interchange::report::pages(&p, Some(&s), what, &[], figures, model::DateFormat::Iso, None).pages;
         texts(&pages[0]).into_iter().map(str::to_owned).collect::<Vec<_>>()
     };
     let count = |t: &[String], x: &str| t.iter().filter(|y| *y == x).count();
@@ -254,7 +254,34 @@ fn text_prints_in_bold_italics_and_underlined() {
     let (faces, after) = lines(&p);
     assert_eq!(faces.first(), Some(&(true, true)));
     assert!(after > before);
-    let pdf = projectcraft_interchange::export_pdf(&p, Some(&s), Printout::Tasks, &[], &[], model::DateFormat::Iso);
+    let pdf = projectcraft_interchange::export_pdf(&p, Some(&s), Printout::Tasks, &[], &[], model::DateFormat::Iso, None);
     let text = String::from_utf8_lossy(&pdf.bytes).into_owned();
     assert!(text.contains("/BaseFont /Helvetica-BoldOblique") && text.contains("BT /F4 "));
+}
+
+/// The bars of a task's path are coloured as its parts, and the legend names those shown.
+#[test]
+fn a_task_path_colours_its_bars_and_the_legend_says_so() {
+    use projectcraft_interchange::page::Rgb;
+    let mut p = plan(4);
+    p.page.legend = true;
+    let s = model::schedule(&p).unwrap();
+    let path = p.task_path(&s, p.tasks[2].id);
+    let print = |shown| {
+        let path = Some((&path, shown));
+        let columns = Table::Entry.columns(&p);
+        projectcraft_interchange::report::pages(&p, Some(&s), Printout::Tasks, &columns, &[], model::DateFormat::Iso, path).pages.remove(0)
+    };
+    let driving = Rgb(184, 92, 0);
+    let bars = |page: &projectcraft_interchange::page::Page| {
+        let of = |m: &&Mark| matches!(m, Mark::Fill { colour, .. } if *colour == driving);
+        page.marks.iter().filter(of).count()
+    };
+    let shown = print([false, true, false, false]);
+    // Two before it, and the legend's.
+    assert_eq!(bars(&shown), 3);
+    assert!(texts(&shown).contains(&"Driving Predecessors") && !texts(&shown).contains(&"Successors"));
+    let none = print([false; 4]);
+    assert_eq!(bars(&none), 0);
+    assert!(!texts(&none).contains(&"Driving Predecessors"));
 }

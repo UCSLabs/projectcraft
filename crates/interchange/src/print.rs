@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use crate::csv_export::Cells;
 use crate::model::{BarText, Column, Date, DateFormat, Font, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
 use crate::page::{Page, Rgb, link_path, text_width};
+use crate::report::PathShown;
 use crate::table::{SheetColumn, TrackingColumn};
 
 pub(crate) const INK: Rgb = Rgb(28, 28, 30);
@@ -19,6 +20,8 @@ pub(crate) const BAR: Rgb = Rgb(58, 118, 200);
 pub(crate) const CRITICAL: Rgb = Rgb(200, 58, 58);
 const LATE: Rgb = Rgb(176, 90, 0);
 pub(crate) const SUMMARY: Rgb = Rgb(60, 60, 66);
+/// A task path's parts, in the order of `TaskPath::PARTS`.
+const PATH: [Rgb; 4] = [Rgb(233, 179, 106), Rgb(184, 92, 0), Rgb(189, 163, 227), Rgb(106, 53, 181)];
 const BASELINE: Rgb = Rgb(140, 140, 146);
 pub(crate) const WHITE: Rgb = Rgb(255, 255, 255);
 
@@ -62,7 +65,7 @@ pub(crate) fn amounts(c: SheetColumn) -> bool {
 }
 
 /// The plan's pages, its sheet with `columns` after ID and Task Name.
-pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn], dates: DateFormat) -> Printed {
+pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn], dates: DateFormat, path: PathShown) -> Printed {
     let (width, height, margin) = p.page.points();
     let (left, right) = (margin, width - margin);
     let format = dates;
@@ -128,8 +131,8 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
     let left_off = headings.iter().skip(places.len()).map(|h| (*h).to_owned()).collect();
     let (size, row_h) = (SIZE * scale, ROW * scale);
 
-    let bars = schedule.filter(|_| chart).map(|s| Bars::new(p, s, x + 4.0, right, format));
-    let signs = if bars.is_some() && p.page.legend { signs(p, right - left) } else { Vec::new() };
+    let bars = schedule.filter(|_| chart).map(|s| Bars { path, ..Bars::new(p, s, x + 4.0, right, format) });
+    let signs = if bars.is_some() && p.page.legend { signs(p, path, right - left) } else { Vec::new() };
     let (top, bottom) = (margin + 20.0, height - margin - 14.0 - SIGN_H * signs.len() as f32);
     let first = top + 26.0;
     let per_page = (((bottom - first) / row_h).floor() as usize).max(1);
@@ -245,10 +248,12 @@ const SIGN_H: f32 = 12.0;
 const SIGN_W: f32 = 18.0;
 
 /// The legend's lines, each no wider than `room`: only what this plan's bars show.
-fn signs(p: &Project, room: f32) -> Vec<Vec<(Sign, &'static str, f32)>> {
+fn signs(p: &Project, path: PathShown, room: f32) -> Vec<Vec<(Sign, &'static str, f32)>> {
     let (g, c) = (&p.gantt, &p.gantt.colours);
     let based = p.baseline_used(g.baseline_shown, None);
     let outline = crate::model::Outline::of(p);
+    let parts = path.map(|(_, shown)| shown).unwrap_or_default();
+    let parts = PATH.into_iter().zip(crate::model::TaskPath::PARTS).zip(parts).map(|((c, name), on)| (Sign::Bar(c), name, on));
     let list = [
         (Sign::Bar(styled(c.task, BAR)), "Task", true),
         (Sign::Bar(styled(c.critical, CRITICAL)), "Critical", g.critical),
@@ -264,7 +269,7 @@ fn signs(p: &Project, room: f32) -> Vec<Vec<(Sign, &'static str, f32)>> {
     ];
     let mut lines: Vec<Vec<(Sign, &'static str, f32)>> = Vec::new();
     let mut x = f32::MAX;
-    for (sign, name, _) in list.into_iter().filter(|(.., on)| *on) {
+    for (sign, name, _) in list.into_iter().chain(parts).filter(|(.., on)| *on) {
         let width = SIGN_W + 4.0 + text_width(name, 7.0, false) + 14.0;
         if x + width > room {
             lines.push(Vec::new());
@@ -314,6 +319,7 @@ pub(crate) struct Bars<'a> {
     left: f32,
     right: f32,
     dates: DateFormat,
+    path: PathShown<'a>,
 }
 
 impl<'a> Bars<'a> {
@@ -324,7 +330,7 @@ impl<'a> Bars<'a> {
         let days = last.days_since(origin).saturating_add(1).clamp(1, MAX_CHART_DAYS);
         // A chart of the whole plan keeps room after the last bar for its text.
         let days = if p.page.to.is_none() { days.saturating_add(days / 5).saturating_add(2) } else { days };
-        Bars { p, s, origin, days, day_w: (right - left).max(1.0) / days as f32, left, right, dates }
+        Bars { p, s, origin, days, day_w: (right - left).max(1.0) / days as f32, left, right, dates, path: None }
     }
 
     /// Whether any day from `from` to `to` is on the chart.
@@ -420,14 +426,16 @@ impl<'a> Bars<'a> {
         let (x0, x1) = (self.at(d.start_at), self.at(d.finish_at));
         let x1 = if d.milestone { x0 } else { x1.max(x0 + 1.5) };
         let late = format.late && !summary && self.p.status_date.is_some_and(|s| d.is_late(s));
-        let colour = match () {
-            () if d.inactive => RULE,
-            () if task.details.bar_colour.is_some() => task.details.bar_colour.map_or(BAR, own),
-            () if summary => styled(format.colours.summary, SUMMARY),
-            () if d.milestone && format.colours.milestone.is_some() => styled(format.colours.milestone, BAR),
-            () if late => styled(format.colours.late, LATE),
-            () if d.critical && format.critical => styled(format.colours.critical, CRITICAL),
-            () => styled(format.colours.task, BAR),
+        let on_path = self.path.and_then(|(path, shown)| PATH.get(path.part(shown, task.id)?).copied());
+        let colour = match on_path {
+            Some(colour) => colour,
+            None if d.inactive => RULE,
+            None if task.details.bar_colour.is_some() => task.details.bar_colour.map_or(BAR, own),
+            None if summary => styled(format.colours.summary, SUMMARY),
+            None if d.milestone && format.colours.milestone.is_some() => styled(format.colours.milestone, BAR),
+            None if late => styled(format.colours.late, LATE),
+            None if d.critical && format.critical => styled(format.colours.critical, CRITICAL),
+            None => styled(format.colours.task, BAR),
         };
         if format.slack && !d.inactive && !summary && d.slack > 0 {
             let end = (self.day(d.late_finish) + self.day_w).min(self.right).max(x1);

@@ -495,7 +495,7 @@ pub struct App {
     details_open: bool,
     /// Which of the selected task's path is coloured: before it, driving it, after it, driven by it.
     /// lean: not kept in the file; it follows the selection, which isn't either.
-    task_path: [bool; 4],
+    task_path: projectcraft_engine::model::PathParts,
     detail: Option<(TaskId, Field, String)>,
     typing: Option<details::Typing>,
     bar_styles: Option<GanttFormat>,
@@ -1464,15 +1464,12 @@ impl App {
 
     /// The colour of a bar on the selected task's path, when that is shown: what decides over the rest.
     fn path_colour(&self, t: &Tokens, path: Option<&projectcraft_engine::model::TaskPath>, id: TaskId) -> Option<theme::Colour> {
-        let (path, [before, driving, after, driven]) = (path?, self.task_path);
-        let on = |shown: bool, of: &std::collections::BTreeSet<TaskId>| shown && of.contains(&id);
-        match () {
-            () if on(driving, &path.driving) => Some(t.path_driving),
-            () if on(driven, &path.driven) => Some(t.path_driven),
-            () if on(before, &path.predecessors) => Some(t.path_before),
-            () if on(after, &path.successors) => Some(t.path_after),
-            () => None,
-        }
+        [t.path_before, t.path_driving, t.path_after, t.path_driven].get(path?.part(self.task_path, id)?).copied()
+    }
+
+    /// The task whose path is shown, when any of it is.
+    pub(crate) fn path_of(&self) -> Option<TaskId> {
+        self.sel.cursor.filter(|_| self.task_path.contains(&true))
     }
 
     /// View ▸ Gantt Bars: what the bars show.
@@ -1737,7 +1734,7 @@ impl App {
                 ui.end_row();
             }
             let outline = Outline::of(&self.session.project);
-            let path = self.sel.cursor.filter(|_| self.task_path.contains(&true)).and_then(|id| self.session.task_path(id));
+            let path = self.path_of().and_then(|id| self.session.task_path(id));
             let overallocated = self.session.usage().map(|u| u.overallocated_tasks()).unwrap_or_default();
             // The ID column is the row number; commands get Unique IDs.
             let gutter = if (0..ids.len()).any(|i| outline.is_summary(i)) { FOLD_W } else { 0.0 };
@@ -2887,6 +2884,9 @@ mod tests {
         };
         let (some, drives) = (Some(t.path_before), Some(t.path_driving));
         assert_eq!(colours(&h), [drives, some, drives, drives, some, drives, None, Some(t.path_driven)]);
+        // Printed as shown.
+        let params = h.state().export_params(projectcraft_engine::interchange::Format::Pdf, std::path::Path::new("x.pdf"));
+        assert_eq!((&params["pathOf"], &params["pathShows"]), (&json!(7), &json!("Predecessors, Driving Predecessors, Driven Successors")));
         for label in ["View", "Task Path", "Clear Task Path", "View", "Details"] {
             click(&mut h, label, Modifiers::NONE);
         }
@@ -3362,7 +3362,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("projectcraft-print-{}.pdf", std::process::id()));
         h.state_mut().set_table(tracking::Table::Cost);
         h.state_mut().file_picked(files::FileRequest::Export(pdf), Some(path.clone()));
-        let printed = |h: &Harness<App>, what| h.state().session.printed(what, tracking::Table::Cost, &[], Default::default()).bytes;
+        let printed = |h: &Harness<App>, what| h.state().session.printed(what, tracking::Table::Cost, &[], Default::default(), None).bytes;
         use projectcraft_engine::interchange::Printout;
         assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::Tasks), "the table shown is printed");
         // A report opens in the same dialog, and is what is saved from it.

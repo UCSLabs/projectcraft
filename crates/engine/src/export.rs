@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::interchange::{self, Export, Format, Printout, Report, Table};
-use crate::model::{DateFormat, DayFigure};
+use crate::model::{DateFormat, DayFigure, PathParts, TaskId, TaskPath};
 use crate::{CmdError, Session};
 
 impl Session {
@@ -29,16 +29,19 @@ impl Session {
             Some(t) if format == Format::Xlsx => {
                 interchange::export_xlsx(&self.project, schedule, &t.columns(&self.project)).map_err(|e| CmdError::Io(e.to_string()))
             }
-            Some(t) if format == Format::Pdf => Ok(self.printed(Printout::Tasks, t, &[], DateFormat::Iso)),
+            Some(t) if format == Format::Pdf => Ok(self.printed(Printout::Tasks, t, &[], DateFormat::Iso, None)),
             Some(t) if format == Format::Txt => Ok(interchange::export_txt(&self.project, schedule, &t.columns(&self.project))),
             Some(_) if format != Format::Csv => Err(CmdError::Params("a table is chosen for a CSV, text, Excel or PDF export only".into())),
             Some(t) => Ok(interchange::export_csv(&self.project, schedule, &t.columns(&self.project))),
         }
     }
 
-    /// `what` as a PDF; the task sheet with `table`'s columns, a usage view with `figures`.
-    pub fn printed(&self, what: Printout, table: Table, figures: &[DayFigure], dates: DateFormat) -> Export {
-        interchange::export_pdf(&self.project, self.schedule.as_ref().ok(), what, &table.columns(&self.project), figures, dates)
+    /// `what` as a PDF; the task sheet with `table`'s columns and the bars of `path` coloured, a
+    /// usage view with `figures`.
+    pub fn printed(&self, what: Printout, table: Table, figures: &[DayFigure], dates: DateFormat, path: Option<(TaskId, PathParts)>) -> Export {
+        let path = path.and_then(|(id, parts)| Some((self.task_path(id)?, parts)));
+        let path = path.as_ref().map(|(path, parts)| (path.as_ref(), *parts));
+        interchange::export_pdf(&self.project, self.schedule.as_ref().ok(), what, &table.columns(&self.project), figures, dates, path)
     }
 
     /// Writes the project to `path` in `format`, atomically: the file there is always the
@@ -98,11 +101,25 @@ impl Session {
             Some(key) => DateFormat::from_key(key)
                 .ok_or_else(|| CmdError::Params(format!("`dates` is one of {}", DateFormat::ALL.map(|(_, k)| k).join(", "))))?,
         };
+        let coloured = match crate::opt_id_param(params, "pathOf")? {
+            None => None,
+            Some(_) if format != Format::Pdf => return Err(CmdError::Params("a task's path is coloured on a PDF only".into())),
+            Some(id) => {
+                self.project.task(id)?;
+                let mut parts = PathParts::default();
+                for name in params.get("pathShows").and_then(Value::as_str).unwrap_or("Predecessors, Successors").split(',').map(str::trim) {
+                    let at = TaskPath::PARTS.iter().position(|p| p.eq_ignore_ascii_case(name));
+                    let part = at.and_then(|at| parts.get_mut(at));
+                    *part.ok_or_else(|| CmdError::Params(format!("`pathShows` is some of {}", TaskPath::PARTS.join(", "))))? = true;
+                }
+                Some((id, parts))
+            }
+        };
         let e = match params.get("print").and_then(Value::as_str) {
-            None if format == Format::Pdf => self.printed(Printout::Tasks, table.unwrap_or(Table::Entry), &figures, dates),
+            None if format == Format::Pdf => self.printed(Printout::Tasks, table.unwrap_or(Table::Entry), &figures, dates, coloured),
             None => self.exported(format, table)?,
             Some(_) if format != Format::Pdf => return Err(CmdError::Params("what to print is chosen for a PDF only".into())),
-            Some(name) => self.printed(Printout::from_name(name)?, table.unwrap_or(Table::Entry), &figures, dates),
+            Some(name) => self.printed(Printout::from_name(name)?, table.unwrap_or(Table::Entry), &figures, dates, coloured),
         };
         if write {
             write_export(path, format, &e.bytes)?;
@@ -189,6 +206,25 @@ mod tests {
         // Written again over the old copy, atomically.
         s.run("file.export", &json!({"format": "mspdi", "path": path.to_str().unwrap()})).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), s.export(Format::Mspdi).unwrap());
+    }
+
+    #[test]
+    fn a_task_path_is_printed_for_a_task_there_is() {
+        let mut s = crate::sample();
+        let path = dir().join("Path.pdf");
+        let mut print = |more: Value| {
+            let mut params = json!({"format": "pdf", "path": path.to_str().unwrap()});
+            params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            s.run("file.export", &params).map(|()| std::fs::read(&path).unwrap())
+        };
+        let usual = print(json!({})).unwrap();
+        assert_ne!(print(json!({"pathOf": 7})).unwrap(), usual);
+        assert_ne!(print(json!({"pathOf": 7, "pathShows": "driving predecessors"})).unwrap(), print(json!({"pathOf": 7})).unwrap());
+        for bad in [json!({"pathOf": 99}), json!({"pathOf": 7, "pathShows": "Sideways"}), json!({"pathOf": "7"})] {
+            assert!(print(bad.clone()).is_err(), "{bad}");
+        }
+        let csv = dir().join("Path.csv");
+        assert!(s.run("file.export", &json!({"format": "csv", "path": csv.to_str().unwrap(), "pathOf": 7})).is_err());
     }
 
     #[test]
