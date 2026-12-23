@@ -551,6 +551,7 @@ mod tests {
                     text_colour: Some(model::MarkColour::Blue),
                     text_font: Some(model::Font { italic: true, ..Default::default() }),
                     bar_colour: Some(model::MarkColour::Amber),
+                    highlight: Some(model::MarkColour::Red),
                     ..Default::default()
                 },
             },
@@ -673,6 +674,7 @@ mod tests {
             colours: model::BarColours { task: Some(model::MarkColour::Green), summary: Some(model::MarkColour::Blue), ..Default::default() },
             text_colours: model::TextColours { late: Some(model::MarkColour::Amber), ..Default::default() },
             text_fonts: model::TextFonts { late: model::Font { bold: true, underline: true, ..Default::default() }, ..Default::default() },
+            highlights: model::TextColours { summary: Some(model::MarkColour::Grey), ..Default::default() },
             row_lines: true,
             shade_days_off: false,
         };

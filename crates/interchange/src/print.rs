@@ -155,6 +155,11 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
             let y = first + row_h * i as f32;
             let base = y + row_h / 2.0 + size * 0.35;
             let task = line.task.and_then(|r| Some((p.tasks.get(r)?, cells.sheet.is_summary(r))));
+            let behind = task.and_then(|(t, summary)| p.highlight(t, schedule.and_then(|s| s.tasks.get(&t.id)), summary));
+            if let Some(c) = behind {
+                // Beside the bars, not under them.
+                page.rect(left, y, if bars.is_some() { x } else { right }, y + row_h, pale(own(c)));
+            }
             let colour = task.and_then(|(t, summary)| p.text_colour(t, schedule.and_then(|s| s.tasks.get(&t.id)), summary)).map_or(INK, own);
             for (k, (text, at)) in line.cells.iter().zip(&places).enumerate() {
                 cell_in(&mut page, at, (base, size), line.font, if k == 1 { line.indent * scale } else { 0.0 }, colour, text);
@@ -199,6 +204,12 @@ pub(crate) fn own(colour: MarkColour) -> Rgb {
         MarkColour::Blue => BAR,
         MarkColour::Grey => DIM,
     }
+}
+
+/// A colour light enough to read text on.
+fn pale(Rgb(r, g, b): Rgb) -> Rgb {
+    let part = |c: u8| 255 - (255 - c) / 4;
+    Rgb(part(r), part(g), part(b))
 }
 
 /// The colour of a kind of bar: the plan's own, or the usual one.

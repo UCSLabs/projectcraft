@@ -745,14 +745,16 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         .tasks
         .iter()
         .enumerate()
-        .filter(|(_, t)| t.details.text_colour.is_some() || t.details.bar_colour.is_some() || t.details.text_font.is_some())
+        .filter(|(_, t)| {
+            t.details.text_colour.is_some() || t.details.bar_colour.is_some() || t.details.text_font.is_some() || t.details.highlight.is_some()
+        })
         .map(|(row, _)| row)
         .collect();
     if !coloured.is_empty() {
         lines.push(line(Outcome::Dropped, "Task colours", &rows_named(&p.tasks, &coloured), "a task's own colours and font aren't in the file"));
         for (u, t) in b.tasks.iter_mut().zip(&p.tasks) {
             (u.details.text_colour, u.details.bar_colour) = (t.details.text_colour, t.details.bar_colour);
-            u.details.text_font = t.details.text_font;
+            (u.details.text_font, u.details.highlight) = (t.details.text_font, t.details.highlight);
         }
     }
     let others: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external()).map(|(row, _)| row).collect();

@@ -50,21 +50,22 @@ impl App {
         let t = Tokens::get(ctx);
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("bar_styles")).show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(540.0);
             ui.heading(tl!("Bar and Text Styles"));
             ui.label(RichText::new(tl!("A task's own colours and font are used before these")).color(t.text_dim));
             ui.add_space(8.0);
-            egui::Grid::new("bar_styles_rows").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+            egui::Grid::new("bar_styles_rows").num_columns(5).spacing([16.0, 6.0]).show(ui, |ui| {
                 ui.label("");
-                let heads = ["Bars", "Text"].map(|h| ui.label(RichText::new(tl!(h)).strong()).id);
+                let heads = ["Bars", "Text", "Highlight"].map(|h| ui.label(RichText::new(tl!(h)).strong()).id);
                 ui.end_row();
-                for (_, label, colour, text, font) in rows(&mut form) {
+                for (_, label, colour, text) in rows(&mut form) {
                     let l = ui.label(tl!(label));
                     let shown = |c: Option<MarkColour>| {
                         let text = RichText::new(tl!(name(c)));
                         if let Some(c) = c { text.color(crate::indicator::fill(&t, c)) } else { text }
                     };
-                    let parts = [Some(colour), text].into_iter().zip(heads);
+                    let (text, behind, font) = text.map_or((None, None, None), |t| (Some(t.colour), Some(t.behind), Some(t.font)));
+                    let parts = [Some(colour), text, behind].into_iter().zip(heads);
                     for (colour, head) in parts.filter_map(|(c, h)| Some((c?, h))) {
                         egui::ComboBox::from_id_salt(("bar_style", label, head))
                             .height(300.0)
@@ -103,12 +104,12 @@ impl App {
         });
         if ok {
             let mut params = Map::new();
-            for (key, _, bar, text, font) in rows(&mut form) {
+            for (key, _, bar, text) in rows(&mut form) {
                 params.insert(key.to_owned(), json!(name(*bar)));
                 if let Some(text) = text {
-                    params.insert(format!("{key}Text"), json!(name(*text)));
-                }
-                if let Some(f) = font {
+                    params.insert(format!("{key}Text"), json!(name(*text.colour)));
+                    params.insert(format!("{key}Highlight"), json!(name(*text.behind)));
+                    let f = text.font;
                     params.insert(format!("{key}Font"), json!({"bold": f.bold, "italic": f.italic, "underline": f.underline}));
                 }
             }
@@ -121,17 +122,25 @@ impl App {
     }
 }
 
-/// Each kind: `view.setBarStyles`' parameter, its label, its bars' and its text's colour, and its text's font.
-type Kind<'a> = (&'static str, &'static str, &'a mut Option<MarkColour>, Option<&'a mut Option<MarkColour>>, Option<&'a mut Font>);
+/// How a kind of row's text looks.
+struct TextStyle<'a> {
+    colour: &'a mut Option<MarkColour>,
+    behind: &'a mut Option<MarkColour>,
+    font: &'a mut Font,
+}
+
+/// Each kind: `view.setBarStyles`' parameter, its label, its bars' colour and its text's look.
+type Kind<'a> = (&'static str, &'static str, &'a mut Option<MarkColour>, Option<TextStyle<'a>>);
 
 fn rows(form: &mut GanttFormat) -> [Kind<'_>; 6] {
-    let (c, t, f) = (&mut form.colours, &mut form.text_colours, &mut form.text_fonts);
+    let (c, t, h, f) = (&mut form.colours, &mut form.text_colours, &mut form.highlights, &mut form.text_fonts);
+    let text = |colour, behind, font| Some(TextStyle { colour, behind, font });
     [
-        ("ordinary", "Tasks", &mut c.task, None, None),
-        ("critical", "Critical Tasks", &mut c.critical, Some(&mut t.critical), Some(&mut f.critical)),
-        ("late", "Late Tasks", &mut c.late, Some(&mut t.late), Some(&mut f.late)),
-        ("milestone", "Milestones", &mut c.milestone, Some(&mut t.milestone), Some(&mut f.milestone)),
-        ("summary", "Summary Tasks", &mut c.summary, Some(&mut t.summary), Some(&mut f.summary)),
-        ("baseline", "Baseline", &mut c.baseline, None, None),
+        ("ordinary", "Tasks", &mut c.task, None),
+        ("critical", "Critical Tasks", &mut c.critical, text(&mut t.critical, &mut h.critical, &mut f.critical)),
+        ("late", "Late Tasks", &mut c.late, text(&mut t.late, &mut h.late, &mut f.late)),
+        ("milestone", "Milestones", &mut c.milestone, text(&mut t.milestone, &mut h.milestone, &mut f.milestone)),
+        ("summary", "Summary Tasks", &mut c.summary, text(&mut t.summary, &mut h.summary, &mut f.summary)),
+        ("baseline", "Baseline", &mut c.baseline, None),
     ]
 }

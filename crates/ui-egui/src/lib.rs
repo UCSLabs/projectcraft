@@ -1764,6 +1764,15 @@ impl App {
                     ui.scroll_to_rect(egui::Rect::from_x_y_ranges(across, r.rect.y_range()).expand2(Vec2::new(0.0, ROW_H)), None);
                 }
                 indicator(ui, dates, overallocated.contains(&id));
+                let p = &self.session.project;
+                if let Some(c) = p.task(id).ok().and_then(|task| p.highlight(task, dates.as_ref(), summary)) {
+                    // All along the table: an indented name leaves no gap.
+                    let gap = ui.spacing().item_spacing;
+                    let wide: f32 = fields.iter().map(|f| f.column().1 + gap.x).sum();
+                    let from = ui.cursor().left() - gap.x / 2.0;
+                    let rect = egui::Rect::from_x_y_ranges(from..=from + wide, r.rect.y_range().expand(gap.y / 2.0));
+                    ui.painter().rect_filled(rect, 0.0, indicator::fill(&t, c).gamma_multiply(0.25));
+                }
                 let indent = if grouped { 0.0 } else { (outline.level(i).saturating_sub(1).min(20) as f32) * INDENT_W };
                 for (k, &field) in fields.iter().enumerate() {
                     let width = field.column().1;
@@ -4079,7 +4088,11 @@ mod tests {
         for label in ["Edit", "Bar Colour", "Green"] {
             click(&mut h, label, Modifiers::NONE);
         }
+        for label in ["Edit", "Highlight", "Amber"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
         let d = h.state().session.project.task(TaskId(2)).unwrap().details.clone();
+        assert_eq!(d.highlight, Some(projectcraft_engine::model::MarkColour::Amber));
         assert_eq!((d.bar_colour, d.text_colour), (Some(projectcraft_engine::model::MarkColour::Green), None));
         for label in ["Edit", "Bar Colour", "Automatic"] {
             click(&mut h, label, Modifiers::NONE);

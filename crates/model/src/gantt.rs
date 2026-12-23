@@ -145,6 +145,9 @@ pub struct GanttFormat {
     pub text_colours: TextColours,
     #[serde(skip_serializing_if = "TextFonts::is_default")]
     pub text_fonts: TextFonts,
+    /// The colours behind it.
+    #[serde(skip_serializing_if = "TextColours::is_default")]
+    pub highlights: TextColours,
     /// A line under each row of the chart.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub row_lines: bool,
@@ -165,6 +168,7 @@ impl Default for GanttFormat {
             colours: BarColours::default(),
             text_colours: TextColours::default(),
             text_fonts: TextFonts::default(),
+            highlights: TextColours::default(),
             row_lines: false,
             shade_days_off: true,
         }
@@ -182,6 +186,12 @@ impl crate::Project {
     pub fn text_colour(&self, t: &crate::Task, dates: Option<&TaskDates>, summary: bool) -> Option<MarkColour> {
         let c = &self.gantt.text_colours;
         t.details.text_colour.or_else(|| self.of_kind(dates?, summary, [c.summary, c.milestone, c.late, c.critical]))
+    }
+
+    /// The colour behind a task's text: its own, else its kind's.
+    pub fn highlight(&self, t: &crate::Task, dates: Option<&TaskDates>, summary: bool) -> Option<MarkColour> {
+        let c = &self.gantt.highlights;
+        t.details.highlight.or_else(|| self.of_kind(dates?, summary, [c.summary, c.milestone, c.late, c.critical]))
     }
 
     /// How a task's text is written: its own way, else its kind's.
@@ -236,6 +246,12 @@ mod tests {
         p.status_date = Some("2026-01-05".parse().unwrap());
         p.task_mut(ids[1]).unwrap().details.text_colour = Some(Green);
         assert_eq!(colours(&p), [Some(Grey), Some(Green), Some(Amber), Some(Blue)]);
+        // So are the colours behind it, each apart from the text's.
+        p.gantt.highlights = TextColours { critical: Some(Blue), ..TextColours::default() };
+        p.task_mut(ids[3]).unwrap().details.highlight = Some(Red);
+        let s = crate::schedule(&p).unwrap();
+        let behind = p.tasks.iter().enumerate().map(|(i, t)| p.highlight(t, s.tasks.get(&t.id), i == 0)).collect::<Vec<_>>();
+        assert_eq!(behind, [None, Some(Blue), None, Some(Red)]);
         // Fonts likewise; a task's own is instead of its kind's, not as well.
         let bold = Font { bold: true, ..Font::default() };
         let italic = Font { italic: true, ..Font::default() };

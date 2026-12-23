@@ -44,6 +44,7 @@ impl App {
             ui.separator();
             ui.add_enabled_ui(some, |ui| {
                 ui.menu_button(tl!("Text Colour"), |ui| self.colour_menu(ui, "colour"));
+                ui.menu_button(tl!("Highlight"), |ui| self.colour_menu(ui, "highlight"));
                 ui.menu_button(tl!("Bar Colour"), |ui| self.colour_menu(ui, "bar"));
                 ui.menu_button(tl!("Font"), |ui| self.font_menu(ui));
             });
@@ -92,7 +93,7 @@ impl App {
         }
     }
 
-    /// The selected tasks' colour, of their text or their bars.
+    /// The selected tasks' colour, of their text, behind it or of their bars.
     fn colour_menu(&mut self, ui: &mut egui::Ui, part: &str) {
         let t = crate::theme::Tokens::get(ui.ctx());
         let mut chosen = ui.button(tl!("Automatic")).clicked().then_some("Automatic");
