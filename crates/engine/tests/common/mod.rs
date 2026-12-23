@@ -133,7 +133,7 @@ pub fn generated(seed: u64) -> Session {
             t.leveling_delay = if rng.chance(20) { rng.below(5_000) as i64 } else { 0 };
             t.estimated = rng.chance(20);
             if t.duration > 120 && rng.chance(15) {
-                t.splits = vec![model::Split { after: t.duration / 3, gap: 60 + rng.below(3_000) as i64 }];
+                t.splits = vec![model::Split::new(t.duration / 3, 60 + rng.below(3_000) as i64)];
             }
             t.inactive = rng.chance(12);
             if rng.chance(20) {

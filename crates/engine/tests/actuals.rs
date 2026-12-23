@@ -214,15 +214,23 @@ fn summaries_marked_milestones_and_deadlines_follow_the_pins() {
 }
 
 /// The sample: Priya Shah is overallocated on Wednesday 4 November by the survey (task 2) and the
-/// furniture order (task 3). The survey has started, so levelling can't move it: it delays the
-/// furniture order instead, to Monday 9 November, as when the survey has priority 1000.
+/// furniture order (task 3). The survey has started, so levelling can't move what is done of it on
+/// Wednesday: the furniture order waits a day, and the rest of the survey for the order. Without
+/// splits the order waits for the whole survey, to Monday 9 November, as when the survey has
+/// priority 1000.
 #[test]
-fn levelling_never_moves_a_started_task() {
+fn levelling_never_moves_the_start_of_a_started_task() {
     let mut s = sample();
     run(&mut s, "task.setProgress", json!({"id": 2, "percent": 10}));
     run(&mut s, "project.level", json!({}));
-    assert_eq!(s.level_report().unwrap().delayed, vec![TaskId(3)]);
+    let r = s.level_report().unwrap();
+    assert_eq!((&r.delayed, &r.split, r.still_over.len()), (&vec![TaskId(3)], &vec![TaskId(2)], 0));
     assert_eq!(dates(&s, 2).start.to_string(), "2026-11-04");
+    assert_eq!(dates(&s, 3).start.to_string(), "2026-11-05");
+    assert_eq!(s.schedule.as_ref().unwrap().segments[&TaskId(2)][1].0, at("2026-11-06", 8, 0));
+    run(&mut s, "project.level", json!({"split": false}));
+    let r = s.level_report().unwrap();
+    assert_eq!((&r.delayed, r.split.len()), (&vec![TaskId(3)], 0));
     assert_eq!(dates(&s, 3).start.to_string(), "2026-11-09");
     // A complete task neither.
     let mut s = sample();

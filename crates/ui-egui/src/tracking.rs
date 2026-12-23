@@ -237,6 +237,7 @@ impl App {
         let Ok(task) = self.session.project.task(form.task) else { return };
         let t = Tokens::get(ctx);
         let (name, mark, row) = (task.name.clone(), task.milestone, self.session.project.row_of(form.task));
+        let fixed = task.task_type == projectcraft_engine::model::TaskType::FixedDuration;
         let summary = row.is_some_and(|r| projectcraft_engine::model::Outline::of(&self.session.project).is_summary(r.saturating_sub(1)));
         let dates: Vec<(&str, String)> = row
             .map(|r| {
@@ -327,6 +328,13 @@ impl App {
                         .on_hover_text(tl!("When the task's fixed cost counts as spent"));
                 });
                 ui.checkbox(&mut form.details.hide_bar, tl!("Hide bar")).on_hover_text(tl!("Leaves it out of the Gantt Chart and the Calendar"));
+                let (split, single) = (&mut form.details.no_level_split, &mut form.details.no_level_assignments);
+                for (off, able, text) in [(split, true, tl!("Leveling can split")), (single, !fixed, tl!("Level assignments one by one"))] {
+                    let mut on = able && !*off;
+                    if ui.add_enabled(able, egui::Checkbox::new(&mut on, text)).changed() {
+                        *off = !on;
+                    }
+                }
                 ui.horizontal(|ui| {
                     let label = ui.label(tl!("Physical % complete"));
                     let by = &mut form.details.earned_by;
@@ -405,6 +413,10 @@ impl App {
                 }
                 if (&d.contact, d.hide_bar, d.fixed_cost_accrual) != (&had.contact, had.hide_bar, had.fixed_cost_accrual) {
                     let params = json!({"ids": [id], "contact": d.contact, "hideBar": d.hide_bar, "fixedCostAccrual": d.fixed_cost_accrual.name()});
+                    changes.push(("task.setDetails", params));
+                }
+                if (d.no_level_split, d.no_level_assignments) != (had.no_level_split, had.no_level_assignments) {
+                    let params = json!({"ids": [id], "levelingCanSplit": !d.no_level_split, "levelAssignments": !d.no_level_assignments});
                     changes.push(("task.setDetails", params));
                 }
                 if d.earned_by != had.earned_by {

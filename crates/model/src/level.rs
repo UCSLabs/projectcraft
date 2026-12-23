@@ -4,20 +4,32 @@
 //! (<https://support.microsoft.com/en-US/project/distribute-project-work-evenly-level-resource-assignments>):
 //! overallocations are looked for **day by day**, the **Standard** levelling order decides which
 //! task is delayed, levelling values are **cleared before levelling**, levelling may delay the
-//! project finish, and it never splits a task.
+//! project finish, may adjust **individual assignments**, and may **split** remaining work.
 //!
 //! A delay is stored on the task as its **Leveling Delay** ([`crate::Task::leveling_delay`]),
 //! working minutes of the project calendar after its links and constraint, and the scheduler adds
 //! it: dates still come only from [`crate::schedule`]. Clear Leveling sets every delay back to
 //! nothing.
 //!
+//! What moves work off a day depends on where the task stands:
+//! - Work under way by that day, or on a started task, stops the evening before and goes on the
+//!   next working day: a split ([`crate::Split::leveling`]), made longer day by day as needed.
+//! - Work that would begin that day waits: only the overallocated resource's
+//!   ([`crate::Assignment::leveling_delay`]) when others work on the task too, else the task.
+//!   A Fixed Duration task always moves whole, as that could make it longer.
+//!
+//! Both can be turned off, for all tasks or for one ([`crate::Details::no_level_split`],
+//! [`crate::Details::no_level_assignments`]); the task is then delayed whole.
+//! lean: a split is the whole task's, also when one of several resources caused it; splits held by
+//! an assignment if plans need them.
+//!
 //! The method, one round at a time:
 //! 1. Schedule the plan and work out each work resource's usage ([`crate::usage`]).
 //! 2. Take the earliest day any work resource is overallocated (more work than its Max Units
 //!    allow on its calendar that day).
 //! 3. For each resource overallocated that day, go through the tasks it works on that day in the
-//!    Standard order, keeping each whose work still fits; the rest are delayed to the start of
-//!    the next working day of the project calendar. In the Standard order a task levelling can't
+//!    Standard order, keeping each whose work still fits; the rest are moved to the start of
+//!    the next working day. In the Standard order a task levelling can't
 //!    move comes first, then one with successors (a predecessor) before one without, less total
 //!    slack before more, an earlier start before a later one (slack and start as the plan had
 //!    them before levelling, so the order never changes between rounds), a higher priority before
@@ -28,8 +40,8 @@
 //! 4. Repeat until no resource is overallocated on a day levelling can still do something about.
 //!
 //! Levelling never moves a summary task, a milestone, a task of priority [`MAX_PRIORITY`], one
-//! that must start or finish on a date, or one that has started or is complete (its actual start
-//! pins it). Material and cost resources are never overallocated, so
+//! that must start or finish on a date, or an As Late As Possible one in a plan scheduled from its
+//! start. Of a task that has started, only the work still to do can be split off. Material and cost resources are never overallocated, so
 //! never levelled.
 //!
 //! Bounded and deterministic: a round always moves a task later, gives up on a task its delays
@@ -37,11 +49,15 @@
 //! large plan), so a plan that can't be levelled stops with a report of what is still
 //! overallocated, the same way on every run. Nothing depends on hash order or the clock.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-use crate::schedule::schedule_dates;
-use crate::{Calendar, Constraint, Date, FULL_TIME, MAX_MINUTES, ModelError, Moment, Project, ResourceId, ResourceType, TaskId, usage};
+use crate::resource_calendar::{count_to, moment_at};
+use crate::schedule::{schedule_dates, works};
+use crate::split::MAX_SPLITS;
+use crate::{Calendar, Constraint, Date, FULL_TIME, MAX_MINUTES, ModelError, Moment, Project, ResourceId, ResourceType, Split, Task, TaskId, usage};
 
 /// A new task's priority, as in Microsoft Project.
 pub const DEFAULT_PRIORITY: u32 = 500;
@@ -70,8 +86,10 @@ pub fn check_priority(n: i64) -> Result<u32, ModelError> {
 /// What Level All did.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LevelReport {
-    /// The tasks it delayed, top to bottom.
+    /// The tasks it delayed, or some of whose resources it did, top to bottom.
     pub delayed: Vec<TaskId>,
+    /// The tasks it split, top to bottom.
+    pub split: Vec<TaskId>,
     /// The work resources still overallocated afterwards, in Resource Sheet order, each with the
     /// first day it is: delaying tasks couldn't resolve it (one assignment alone over Max Units,
     /// tasks levelling may not move), or levelling stopped first.
@@ -85,11 +103,13 @@ pub struct LevelReport {
 impl LevelReport {
     /// One line for the status bar or the command line.
     pub fn text(&self, p: &Project) -> String {
-        let mut out = match self.delayed.len() {
-            0 if self.still_over.is_empty() => "Nothing to level: no resource is overallocated.".to_owned(),
-            0 => "Levelling delayed no task.".to_owned(),
-            1 => "Levelling delayed 1 task.".to_owned(),
-            n => format!("Levelling delayed {n} tasks."),
+        let tasks = |n: usize| if n == 1 { "1 task".to_owned() } else { format!("{n} tasks") };
+        let mut out = match (self.delayed.len(), self.split.len()) {
+            (0, 0) if self.still_over.is_empty() => "Nothing to level: no resource is overallocated.".to_owned(),
+            (0, 0) => "Levelling delayed no task.".to_owned(),
+            (n, 0) => format!("Levelling delayed {}.", tasks(n)),
+            (0, n) => format!("Levelling split {}.", tasks(n)),
+            (n, m) => format!("Levelling delayed {} and split {}.", tasks(n), tasks(m)),
         };
         if self.stopped {
             out.push_str(&format!(" It stopped after {} rounds, the most it takes on a plan this size.", self.rounds));
@@ -165,8 +185,7 @@ impl LevelOrder {
 }
 
 /// Leveling Options. The default is what Level All does.
-/// lean: levelling doesn't split work that has started nor move manually scheduled tasks; add when
-/// plans need it.
+/// lean: levelling doesn't move manually scheduled tasks; add when plans need it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LevelOptions {
     pub basis: LevelBasis,
@@ -182,6 +201,10 @@ pub struct LevelOptions {
     pub proposed: bool,
     /// Adds to the levelling delays there are, instead of clearing them first.
     pub keep_delays: bool,
+    /// Moves tasks whole: "Leveling can adjust individual assignments on a task" off.
+    pub whole_tasks: bool,
+    /// Stops no task part way: "Leveling can create splits in remaining work" off.
+    pub no_splits: bool,
 }
 
 /// A task's place in the levelling order: the smaller is kept first. The Standard order's from the
@@ -232,21 +255,158 @@ impl Room {
 }
 
 /// What levelling knows of a task through the rounds.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 struct Track {
-    /// The delay it last moved with.
-    good: i64,
+    /// As it was before levelling.
+    was: Held,
+    /// What it last moved with.
+    good: Held,
     /// Rounds in a row its delay grew without moving it.
     strikes: u32,
     /// Levelling leaves it where it is from now on.
     frozen: bool,
 }
 
+/// Where each task and its working assignments are in the plan: levelling moves neither.
+struct Rows {
+    row: BTreeMap<TaskId, usize>,
+    crew: BTreeMap<TaskId, Vec<usize>>,
+    /// The working times worked out so far: a long calendar isn't built again for each assignment.
+    times: RefCell<BTreeMap<TimeOf, Rc<Time>>>,
+}
+
+/// What an assignment's working time depends on: the resource, and the task's calendar, whether it
+/// ignores the resource's, and whether its duration is elapsed.
+type TimeOf = (Option<ResourceId>, Option<crate::CalendarId>, bool, bool);
+
+struct Time {
+    cal: Calendar,
+    /// It is the project's.
+    usual: bool,
+}
+
+impl Rows {
+    fn of(p: &Project) -> Rows {
+        let mut crew: BTreeMap<TaskId, Vec<usize>> = BTreeMap::new();
+        for (i, a) in p.assignments.iter().enumerate().filter(|(_, a)| works(a)) {
+            crew.entry(a.task).or_default().push(i);
+        }
+        Rows { row: p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect(), crew, times: RefCell::default() }
+    }
+
+    fn task<'a>(&self, p: &'a Project, id: TaskId) -> Option<&'a Task> {
+        self.row.get(&id).and_then(|&i| p.tasks.get(i))
+    }
+
+    /// The time `r` (none: nobody) works on `t` in: `Project::working_time_for`.
+    fn time(&self, p: &Project, t: &Task, r: Option<ResourceId>) -> Rc<Time> {
+        let key = (r, t.calendar, t.ignore_resource_calendar, t.duration_unit.is_elapsed());
+        let make = || {
+            let cal = p.working_time_for(t, r.and_then(|r| p.resource(r).ok())).into_owned();
+            Rc::new(Time { usual: cal == p.calendar, cal })
+        };
+        self.times.borrow_mut().entry(key).or_insert_with(make).clone()
+    }
+
+    fn crew<'a>(&'a self, p: &'a Project, id: TaskId) -> impl Iterator<Item = &'a crate::Assignment> {
+        self.crew.get(&id).into_iter().flatten().filter_map(|&i| p.assignments.get(i))
+    }
+}
+
+/// What levelling changes of a task: its delay, its splits and its assignments' delays.
+#[derive(Default, Clone, PartialEq)]
+struct Held {
+    delay: i64,
+    splits: Vec<Split>,
+    crew: Vec<(ResourceId, i64)>,
+}
+
+impl Held {
+    fn of(p: &Project, rows: &Rows, id: TaskId) -> Held {
+        let Some(t) = rows.task(p, id) else { return Held::default() };
+        let crew = rows.crew(p, id).map(|a| (a.resource, a.leveling_delay)).collect();
+        Held { delay: t.leveling_delay, splits: t.splits.clone(), crew }
+    }
+
+    fn put_back(&self, p: &mut Project, rows: &Rows, id: TaskId) -> Result<(), ModelError> {
+        if Held::of(p, rows, id).crew != self.crew {
+            put_delays(p, rows, id, &self.crew)?;
+        }
+        let t = task_mut(p, rows, id)?;
+        t.leveling_delay = self.delay;
+        t.splits.clone_from(&self.splits);
+        Ok(())
+    }
+}
+
+/// Gives a task's assignments these levelling delays; it lasts until the last is done. Their work
+/// and lengths stay exactly as they are, so taking the delays away gives the plan back.
+fn put_delays(p: &mut Project, rows: &Rows, id: TaskId, crew: &[(ResourceId, i64)]) -> Result<(), ModelError> {
+    let mut longest = 0;
+    for i in rows.crew.get(&id).into_iter().flatten() {
+        let Some(a) = p.assignments.get_mut(*i) else { continue };
+        if let Some((_, delay)) = crew.iter().find(|(r, _)| *r == a.resource) {
+            let room = MAX_MINUTES.saturating_sub(a.span().saturating_sub(a.leveling_delay)).max(0);
+            a.leveling_delay = (*delay).clamp(0, room);
+        }
+        longest = longest.max(a.span());
+    }
+    if longest > 0 {
+        task_mut(p, rows, id)?.duration = longest;
+    }
+    Ok(())
+}
+
+/// How a task's work goes from a day it is too much on.
+#[derive(Clone, Copy)]
+enum Push {
+    /// The task later.
+    Delay,
+    /// One resource's work on it later.
+    Assignment(ResourceId),
+    /// A split after `after` minutes that lasts `gap`, `more` longer than it did.
+    Split { after: i64, gap: i64, more: i64 },
+}
+
+/// The split that takes the work `t` (its waits among its splits) has left on `day`'s period to the
+/// next working day, when some work comes before it and some after.
+fn split_at(p: &Project, rows: &Rows, t: &Task, start: Moment, basis: LevelBasis, day: Date) -> Option<Push> {
+    // On its longest assignment's calendar, the first of equals: see `Project::breaks_on`.
+    let longest = rows.crew(p, t.id).reduce(|l, a| if a.span() > l.span() { a } else { l });
+    let time = rows.time(p, t, longest.map(|a| a.resource));
+    let time = &time.cal;
+    let at = |m: Moment| count_to(time, start.date, m);
+    let from = at(start);
+    let span = if day > start.date { at(Moment { date: day, minute: 0 }).saturating_sub(from) } else { 0 };
+    let after = t.without_splits(span).max(t.actual_duration);
+    if after <= 0 || after >= t.duration {
+        return None;
+    }
+    let resumes = moment_at(time, start.date, from.saturating_add(t.resumes_after(after)), true)?;
+    // What is left of it on that day is done already.
+    if basis.start(resumes.date) > day {
+        return None;
+    }
+    let old = t.splits.iter().find(|s| s.after == after);
+    if old.is_none() && t.splits.len() >= MAX_SPLITS {
+        return None;
+    }
+    let more = to_next_day(time, resumes, day.max(resumes.date))?;
+    Some(Push::Split { after, gap: old.map_or(0, |s| s.gap).saturating_add(more).min(MAX_MINUTES), more })
+}
+
 impl Project {
-    /// Clear Leveling: every task's and assignment's levelling delay back to none.
+    /// Clear Leveling: every task's and assignment's levelling delay back to none, and the splits
+    /// levelling made in work still to do gone. Not of a task with the highest priority, which
+    /// levelling leaves alone.
     pub fn clear_leveling(&mut self) {
-        for t in &mut self.tasks {
+        for t in self.tasks.iter_mut().filter(|t| t.priority < MAX_PRIORITY) {
             t.leveling_delay = 0;
+            let done = t.actual_duration;
+            for s in t.splits.iter_mut().filter(|s| s.after >= done) {
+                (s.gap, s.leveling) = (s.gap.saturating_sub(s.leveling), 0);
+            }
+            t.splits.retain(|s| s.gap > 0);
         }
         self.clear_assignment_leveling();
     }
@@ -274,7 +434,6 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
         p.clear_leveling();
     }
     let basis = options.basis;
-    let had: BTreeMap<TaskId, i64> = p.tasks.iter().filter(|t| t.leveling_delay > 0).map(|t| (t.id, t.leveling_delay)).collect();
     let size = u64::try_from(p.tasks.len().saturating_add(p.assignments.len())).unwrap_or(u64::MAX).max(1);
     let rounds = usize::try_from(LEVEL_BUDGET / size).unwrap_or(MAX_LEVEL_ROUNDS).clamp(1, MAX_LEVEL_ROUNDS);
     // Each work resource to level, with its calendar, for its room each day: levelling changes neither.
@@ -294,7 +453,8 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
         u.resources.iter().filter_map(of).collect()
     };
     let has_succs: BTreeSet<TaskId> = p.tasks.iter().flat_map(|t| t.preds.iter().map(|l| l.pred)).collect();
-    let row: BTreeMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    let rows = Rows::of(p);
+    let row = &rows.row;
     let outline = crate::Outline::of(p);
     let summaries: BTreeSet<TaskId> = p.tasks.iter().enumerate().filter(|(i, _)| outline.is_summary(*i)).map(|(_, t)| t.id).collect();
     let moves = Moves::of(p);
@@ -302,7 +462,7 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
     // Days given up on, for a resource: nothing there levelling can move.
     let mut skip: BTreeSet<(Date, ResourceId)> = BTreeSet::new();
     // The tasks delayed last round, with where they were.
-    let mut pending: Vec<(TaskId, Moment, Moment)> = Vec::new();
+    let mut pending: Vec<Moved> = Vec::new();
     // The Standard order's slack and start are the plan's before levelling, so the order stays
     // the same through the rounds: a task kept before another is never delayed for it later.
     let unlevelled = schedule_dates(p)?;
@@ -311,23 +471,47 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
     while report.rounds < rounds {
         report.rounds += 1;
         let s = schedule_dates(p)?;
-        settle(p, &row, &s, &mut pending, &mut track)?;
+        settle(p, &rows, &s, &mut pending, &mut track)?;
         let u = usage(p, &s)?;
         let periods = over_in(&u);
-        let movable = |id: TaskId, track: &BTreeMap<TaskId, Track>| {
-            row.get(&id).and_then(|&i| p.tasks.get(i)).is_some_and(|t| {
-                t.priority < MAX_PRIORITY
-                    && t.duration > 0
-                    && t.actual_start.is_none()
-                    && t.manual.is_none()
-                    && !summaries.contains(&id)
-                    && !matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_))
-                    && t.leveling_delay < MAX_MINUTES
-                    && !track.get(&id).is_some_and(|k| k.frozen)
-            })
+        let held = p.with_waits(&s);
+        // Whether task `id` can leave the period of `day`.
+        let movable = |id: TaskId, day: Date, track: &BTreeMap<TaskId, Track>| -> bool {
+            let Some(t) = rows.task(&held, id) else { return false };
+            let fixed = matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_))
+                || (t.constraint == Constraint::AsLateAsPossible && p.finish.is_none());
+            if t.priority >= MAX_PRIORITY
+                || t.duration <= 0
+                || t.manual.is_some()
+                || fixed
+                || summaries.contains(&id)
+                || t.leveling_delay >= MAX_MINUTES
+                || track.get(&id).is_some_and(|k| k.frozen)
+            {
+                return false;
+            }
+            // What is left of a started task can, when it may be split there.
+            let split = || s.tasks.get(&id).and_then(|d| split_at(p, &rows, t, d.start_at, basis, day));
+            t.actual_start.is_none() || (!options.no_splits && !t.details.no_level_split && split().is_some())
+        };
+        // How it does, when it can and `r` first works on it on `first`.
+        let push = |id: TaskId, r: ResourceId, first: Date, day: Date| -> Option<Push> {
+            let t = rows.task(&held, id)?;
+            let started = t.actual_start.is_some();
+            if (started || first < day) && !options.no_splits && !t.details.no_level_split {
+                let split = split_at(p, &rows, t, s.tasks.get(&id)?.start_at, basis, day);
+                if split.is_some() {
+                    return split;
+                }
+            }
+            if started {
+                return None;
+            }
+            let alone = options.whole_tasks || t.details.no_level_assignments || t.task_type == crate::TaskType::FixedDuration;
+            Some(if first >= day && !alone && rows.crew.get(&id).is_some_and(|c| c.len() > 1) { Push::Assignment(r) } else { Push::Delay })
         };
         // The earliest day with something to delay, and what.
-        let mut delay: BTreeMap<TaskId, Date> = BTreeMap::new();
+        let mut delay: BTreeMap<(TaskId, Option<ResourceId>), (Date, Push)> = BTreeMap::new();
         while delay.is_empty() {
             let first = periods.iter().filter_map(|(r, over)| over.iter().find(|d| !skip.contains(&(**d, *r))).copied()).min();
             let Some(day) = first else {
@@ -341,7 +525,12 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                 let Some(room) = room.get(&r.id).map(|x| x.of(basis, day)) else { continue };
                 // Its tasks in that day (or week, or month), with their work, in the levelling order.
                 let mut work: BTreeMap<TaskId, i64> = BTreeMap::new();
+                // The day it first works on each.
+                let mut began: BTreeMap<TaskId, Date> = BTreeMap::new();
                 for (task, days) in &r.assignments {
+                    if let Some((d, _)) = days.iter().find(|(_, w)| **w > 0) {
+                        began.insert(*task, *d);
+                    }
                     let inside = days.range(day..).take_while(|(d, _)| basis.start(**d) == day);
                     for (d, w) in inside.filter(|(_, w)| **w > 0) {
                         let e = work.entry(*task).or_insert(0);
@@ -352,7 +541,7 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                 for (id, w) in work {
                     let (Some(t), Some(d)) = (row.get(&id).and_then(|&i| p.tasks.get(i)), unlevelled.tasks.get(&id)) else { continue };
                     let key = (
-                        movable(id, &track),
+                        movable(id, day, &track),
                         Reverse(if options.order == LevelOrder::PriorityStandard { t.priority } else { 0 }),
                         if options.order == LevelOrder::IdOnly { row.get(&id).copied().unwrap_or(usize::MAX) } else { 0 },
                         !has_succs.contains(&id),
@@ -364,14 +553,15 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                     );
                     order.push((key, id, w));
                 }
-                order.sort_unstable();
-                let rows: BTreeSet<usize> = order.iter().map(|(key, _, _)| key.8).collect();
+                // The row, last in the key, is each one's own.
+                order.sort_unstable_by_key(|x| x.0);
+                let others: BTreeSet<usize> = order.iter().map(|(key, ..)| key.8).collect();
                 // Work in other plans is there already: a task goes after it unless it is too much alone.
                 let there: i128 = r.elsewhere.range(day..).take_while(|(d, _)| basis.start(**d) == day).map(|(_, w)| i128::from(*w)).sum();
                 let (mut kept, mut any) = (there, false);
                 let mut moved = false;
                 for (key, id, w) in order {
-                    if delay.contains_key(&id) {
+                    if delay.contains_key(&(id, None)) {
                         // Already being delayed for another resource: its work goes from this day.
                         moved = true;
                         continue;
@@ -380,12 +570,18 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                     // Delaying a task that the others that day follow would take them along: the
                     // overallocation would follow it for ever.
                     let alone = !any && (there == 0 || i128::from(w) * i128::from(FULL_TIME) > room);
-                    if fits || alone || !key.0 || moves.reaches(key.8, &rows) {
-                        kept += i128::from(w);
-                        any = true;
-                    } else {
-                        delay.insert(id, day);
-                        moved = true;
+                    // One resource's work on it later takes along only what follows the task's finish.
+                    let stays = fits || alone || !key.0 || moves.reaches(key.8, &others);
+                    match if stays { None } else { push(id, r.id, began.get(&id).copied().unwrap_or(day), day) } {
+                        None => {
+                            kept += i128::from(w);
+                            any = true;
+                        }
+                        Some(how) => {
+                            let who = if let Push::Assignment(r) = how { Some(r) } else { None };
+                            delay.insert((id, who), (day, how));
+                            moved = true;
+                        }
                     }
                 }
                 if !moved {
@@ -396,42 +592,81 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
         if done {
             break;
         }
-        for (id, day) in delay {
+        // When all who work on a task are to wait, the task does.
+        let mut waiting: BTreeMap<TaskId, (usize, Date)> = BTreeMap::new();
+        for ((id, _), (day, _)) in delay.iter().filter(|(_, (_, how))| matches!(how, Push::Assignment(_))) {
+            waiting.entry(*id).or_insert((0, *day)).0 += 1;
+        }
+        waiting.retain(|id, (n, _)| rows.crew.get(id).is_some_and(|c| c.len() == *n));
+        delay.retain(|(id, _), _| !waiting.contains_key(id));
+        delay.extend(waiting.into_iter().map(|(id, (_, day))| ((id, None), (day, Push::Delay))));
+        for ((id, _), (day, how)) in delay {
             let Some(d) = s.tasks.get(&id) else { continue };
-            let k = track.entry(id).or_insert_with(|| Track { good: had.get(&id).copied().unwrap_or(0), ..Track::default() });
+            track.entry(id).or_insert_with(|| {
+                let was = Held::of(p, &rows, id);
+                Track { good: was.clone(), was, ..Track::default() }
+            });
             // By the week or month, a day at a time until it fits.
-            match to_next_day(&p.calendar, d.start_at, day.max(d.start)).filter(|more| !options.within_slack || *more <= d.slack) {
-                Some(more) => {
-                    let t = task_mut(p, &row, id)?;
-                    t.leveling_delay = t.leveling_delay.saturating_add(more).min(MAX_MINUTES);
-                    pending.push((id, d.start_at, d.finish_at));
+            let more = match how {
+                Push::Delay => to_next_day(&p.calendar, d.start_at, day.max(d.start)),
+                Push::Assignment(r) => assignment_more(p, &rows, &s, id, r, day),
+                Push::Split { more, .. } => Some(more),
+            };
+            let Some(more) = more.filter(|more| !options.within_slack || *more <= d.slack) else {
+                if let Some(k) = track.get_mut(&id) {
+                    k.frozen = true;
                 }
-                None => k.frozen = true,
+                continue;
+            };
+            let mut sure = false;
+            match how {
+                Push::Delay => {
+                    let t = task_mut(p, &rows, id)?;
+                    t.leveling_delay = t.leveling_delay.saturating_add(more).min(MAX_MINUTES);
+                }
+                Push::Assignment(r) => sure = delay_assignment(p, &rows, id, r, more)?,
+                Push::Split { after, gap, .. } => {
+                    let t = task_mut(p, &rows, id)?;
+                    // What it had by hand stays that.
+                    let by_hand = t.splits.iter().find(|s| s.after == after).map_or(0, |s| s.gap.saturating_sub(s.leveling));
+                    t.splits.retain(|s| s.after != after);
+                    t.splits.push(Split { after, gap, leveling: gap.saturating_sub(by_hand) });
+                    t.splits.sort_by_key(|s| s.after);
+                }
             }
+            pending.push(Moved { id, start: d.start_at, finish: d.finish_at, sure });
         }
     }
     report.stopped = !done;
     // Delays that didn't move their task: back to where they last moved it (the same dates).
     if !pending.is_empty() {
         let s = schedule_dates(p)?;
-        settle(p, &row, &s, &mut pending, &mut track)?;
+        settle(p, &rows, &s, &mut pending, &mut track)?;
     }
     for (id, k) in &track {
-        let t = task_mut(p, &row, *id)?;
-        if t.leveling_delay != k.good && (k.strikes > 0 || k.frozen) {
-            t.leveling_delay = k.good;
+        if k.strikes > 0 || k.frozen {
+            k.good.put_back(p, &rows, *id)?;
         }
     }
     let s = schedule_dates(p)?;
     let u = usage(p, &s)?;
     report.still_over = over_in(&u).iter().filter_map(|(r, over)| over.first().map(|d| (*r, *d))).collect();
-    report.delayed = p.tasks.iter().filter(|t| t.leveling_delay > had.get(&t.id).copied().unwrap_or(0)).map(|t| t.id).collect();
+    for t in &p.tasks {
+        let Some(k) = track.get(&t.id) else { continue };
+        let now = Held::of(p, &rows, t.id);
+        if now.splits != k.was.splits {
+            report.split.push(t.id);
+        }
+        if (now.delay, now.crew) != (k.was.delay, k.was.crew.clone()) {
+            report.delayed.push(t.id);
+        }
+    }
     Ok(report)
 }
 
-/// A task by its row, found through `row` rather than a search of every task.
-fn task_mut<'a>(p: &'a mut Project, row: &BTreeMap<TaskId, usize>, id: TaskId) -> Result<&'a mut crate::Task, ModelError> {
-    row.get(&id).and_then(|&i| p.tasks.get_mut(i)).ok_or(ModelError::NoTask(id))
+/// A task by its row, found through `rows` rather than a search of every task.
+fn task_mut<'a>(p: &'a mut Project, rows: &Rows, id: TaskId) -> Result<&'a mut crate::Task, ModelError> {
+    rows.row.get(&id).and_then(|&i| p.tasks.get_mut(i)).ok_or(ModelError::NoTask(id))
 }
 
 /// Most tasks looked through to see whether delaying one moves another; past it, it is taken to.
@@ -505,27 +740,74 @@ impl Moves {
     }
 }
 
+/// A task moved in the last round, and where it was before.
+struct Moved {
+    id: TaskId,
+    start: Moment,
+    finish: Moment,
+    /// Only one resource's work moved, inside the task perhaps: its dates needn't tell.
+    sure: bool,
+}
+
+/// How much later `r`'s work on a task has to start to be past `day`, in the time it works it in.
+fn assignment_more(p: &Project, rows: &Rows, s: &crate::Schedule, id: TaskId, r: ResourceId, day: Date) -> Option<i64> {
+    let t = rows.task(p, id)?;
+    let a = rows.crew(p, id).find(|a| a.resource == r)?;
+    let time = rows.time(p, t, Some(r));
+    let time = &time.cal;
+    let start = match s.assignments.get(&(id, r)) {
+        Some((start, _)) => *start,
+        None => {
+            let start = s.tasks.get(&id)?.start_at;
+            let k = count_to(time, start.date, start).saturating_add(t.resumes_after(a.offset()));
+            moment_at(time, start.date, k, true)?
+        }
+    };
+    to_next_day(time, start, day.max(start.date))
+}
+
+/// Delays `r`'s work on a task by `more`. When every resource on it then waits, the task does
+/// instead, by as long as they all do, if they work in the project's time. Whether the work is
+/// sure to have moved.
+fn delay_assignment(p: &mut Project, rows: &Rows, id: TaskId, r: ResourceId, more: i64) -> Result<bool, ModelError> {
+    let mut crew = Held::of(p, rows, id).crew;
+    if let Some((_, delay)) = crew.iter_mut().find(|(x, _)| *x == r) {
+        *delay = delay.saturating_add(more).min(MAX_MINUTES);
+    }
+    let all = crew.iter().map(|(_, delay)| *delay).min().unwrap_or(0);
+    let t = rows.task(p, id).ok_or(ModelError::NoTask(id))?;
+    let same = |r: ResourceId| rows.time(p, t, Some(r)).usual;
+    if all == 0 || !crew.iter().all(|(r, _)| same(*r)) {
+        put_delays(p, rows, id, &crew)?;
+        return Ok(true);
+    }
+    crew.iter_mut().for_each(|(_, delay)| *delay = delay.saturating_sub(all));
+    put_delays(p, rows, id, &crew)?;
+    let t = task_mut(p, rows, id)?;
+    t.leveling_delay = t.leveling_delay.saturating_add(all).min(MAX_MINUTES);
+    Ok(false)
+}
+
 /// After a round: each task delayed last round that moved keeps its delay; one that didn't gets
 /// a strike, and after [`MAX_STRIKES`] goes back to the delay it last moved with and is left
 /// there. A delay that doesn't move a task changes no date, so undoing it needs no reschedule.
 fn settle(
     p: &mut Project,
-    row: &BTreeMap<TaskId, usize>,
+    rows: &Rows,
     s: &crate::Schedule,
-    pending: &mut Vec<(TaskId, Moment, Moment)>,
+    pending: &mut Vec<Moved>,
     track: &mut BTreeMap<TaskId, Track>,
 ) -> Result<(), ModelError> {
-    for (id, start, finish) in pending.drain(..) {
-        let moved = s.tasks.get(&id).is_some_and(|d| d.start_at > start || d.finish_at > finish);
-        let t = task_mut(p, row, id)?;
+    for Moved { id, start, finish, sure } in pending.drain(..) {
+        let moved = sure || s.tasks.get(&id).is_some_and(|d| d.start_at > start || d.finish_at > finish);
         let k = track.entry(id).or_default();
         if moved {
-            k.good = t.leveling_delay;
+            k.good = Held::of(p, rows, id);
             k.strikes = 0;
         } else {
             k.strikes += 1;
             if k.strikes >= MAX_STRIKES {
-                t.leveling_delay = k.good;
+                k.good.put_back(p, rows, id)?;
                 k.frozen = true;
             }
         }
@@ -645,10 +927,13 @@ mod tests {
         p.task_mut(a).unwrap().priority = 400;
         assert_eq!(p.level().unwrap().delayed, vec![a]);
         assert_eq!(dates(&p, a), ("2026-01-07".into(), "2026-01-08".into()));
-        // 1000 on the lower priority: it is never delayed, so the other one is.
+        // 1000 on the lower priority: it is never delayed, so the other one is. The delay it has
+        // is its own from then on, so that goes first.
+        p.clear_leveling();
         p.task_mut(a).unwrap().priority = MAX_PRIORITY;
         assert_eq!(p.level().unwrap().delayed, vec![b]);
         // Both at 1000: nothing moves, and the report says Ann is still overallocated.
+        p.clear_leveling();
         p.task_mut(b).unwrap().priority = MAX_PRIORITY;
         let r = p.level().unwrap();
         assert!(r.delayed.is_empty());
@@ -667,6 +952,7 @@ mod tests {
         let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![b]);
         // When A is the one delayed (B can't move), C goes with it.
+        p.clear_leveling();
         p.task_mut(b).unwrap().priority = MAX_PRIORITY;
         let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![a]);
@@ -850,6 +1136,93 @@ mod tests {
         assert!(!over(&p));
     }
 
+    /// Dig is under way when Ann's more pressing day on Wednesday comes: it stops on Tuesday evening
+    /// and goes on on Thursday. Clear Leveling joins it up again, but for the break made by hand.
+    #[test]
+    fn work_under_way_is_split_around_a_more_pressing_task() {
+        let (mut p, ann) = plan();
+        let dig = task(&mut p, "Dig", 4, &[(ann, 100)]);
+        let visit = task(&mut p, "Visit", 1, &[(ann, 100)]);
+        p.task_mut(visit).unwrap().priority = MAX_PRIORITY;
+        p.task_mut(visit).unwrap().constraint = Constraint::StartNoEarlierThan(d("2026-01-07"));
+        let before = p.clone();
+        let r = p.level().unwrap();
+        assert_eq!((r.split.clone(), r.delayed.len(), r.still_over.len()), (vec![dig], 0, 0));
+        assert_eq!(r.text(&p), "Levelling split 1 task.");
+        assert_eq!(p.task(dig).unwrap().splits, [Split { after: 2 * D, gap: D, leveling: D }]);
+        assert_eq!(dates(&p, dig), ("2026-01-05".into(), "2026-01-09".into()));
+        p.clear_leveling();
+        assert_eq!(p, before);
+        // A day's break of its own there already: longer, and as it was after.
+        p.task_mut(dig).unwrap().splits = vec![Split::new(D, D)];
+        let own = p.clone();
+        p.level().unwrap();
+        assert_eq!(p.task(dig).unwrap().splits, [Split { after: D, gap: 2 * D, leveling: D }]);
+        p.clear_leveling();
+        assert_eq!(p, own);
+        // Neither for all tasks nor for this one: it waits whole, for after the visit.
+        for whole in [true, false] {
+            let mut p = before.clone();
+            p.task_mut(dig).unwrap().details.no_level_split = !whole;
+            assert_eq!(with(&mut p, |o| o.no_splits = whole).delayed, vec![dig]);
+            assert_eq!(dates(&p, dig), ("2026-01-08".into(), "2026-01-13".into()));
+        }
+    }
+
+    /// A day of Dig is done; what remains makes way, the day done doesn't.
+    #[test]
+    fn only_the_work_still_to_do_of_a_started_task_moves() {
+        let (mut p, ann) = plan();
+        let dig = task(&mut p, "Dig", 3, &[(ann, 100)]);
+        let visit = task(&mut p, "Visit", 2, &[(ann, 100)]);
+        p.task_mut(visit).unwrap().priority = MAX_PRIORITY;
+        p.set_progress(dig, &crate::Progress { percent: Some(34), ..Default::default() }).unwrap();
+        let done = p.task(dig).unwrap().actual_duration;
+        let r = p.level().unwrap();
+        assert_eq!(r.split, vec![dig]);
+        assert_eq!(p.task(dig).unwrap().splits.iter().map(|s| s.after).collect::<Vec<_>>(), [done]);
+        assert_eq!(dates(&p, dig), ("2026-01-05".into(), "2026-01-08".into()));
+        // Monday, when both were worked on, can't be helped.
+        assert_eq!(r.still_over, vec![(ann, d("2026-01-05"))]);
+        // Once more of it is done, the break is what happened.
+        p.set_progress(dig, &crate::Progress { percent: Some(67), ..Default::default() }).unwrap();
+        p.clear_leveling();
+        assert_eq!(p.task(dig).unwrap().splits.len(), 1);
+    }
+
+    /// Ann and Bob lay pipes; Ann has another day's work first, and Bob doesn't wait for her.
+    #[test]
+    fn only_the_overallocated_resource_waits() {
+        let (mut p, ann) = plan();
+        let bob = p.add_resource(Some("Bob"), ResourceType::Work, None).unwrap();
+        let first = task(&mut p, "First", 1, &[(ann, 100)]);
+        p.task_mut(first).unwrap().priority = MAX_PRIORITY;
+        let pipes = task(&mut p, "Pipes", 2, &[(ann, 100), (bob, 100)]);
+        let before = p.clone();
+        let r = p.level().unwrap();
+        assert_eq!((r.delayed.clone(), r.still_over.len()), (vec![pipes], 0));
+        let waits = |p: &Project| p.assignments.iter().filter(|a| a.task == pipes).map(|a| a.leveling_delay).collect::<Vec<_>>();
+        assert_eq!((waits(&p), p.task(pipes).unwrap().leveling_delay), (vec![D, 0], 0));
+        assert_eq!(dates(&p, pipes), ("2026-01-05".into(), "2026-01-07".into()));
+        p.clear_leveling();
+        assert_eq!(p, before);
+        // Bob is needed on First too: both wait, so the task does.
+        p.assign(first, bob, None).unwrap();
+        p.level().unwrap();
+        assert_eq!((waits(&p), p.task(pipes).unwrap().leveling_delay), (vec![0, 0], D));
+        // Told to move tasks whole, or a Fixed Duration one: Bob waits with Ann.
+        for way in 0..3 {
+            let mut p = before.clone();
+            match way {
+                0 => p.task_mut(pipes).unwrap().task_type = crate::TaskType::FixedDuration,
+                1 => p.task_mut(pipes).unwrap().details.no_level_assignments = true,
+                _ => {}
+            }
+            with(&mut p, |o| o.whole_tasks = way == 2);
+            assert_eq!((waits(&p), p.task(pipes).unwrap().leveling_delay), (vec![0, 0], D), "{way}");
+        }
+    }
+
     proptest::proptest! {
         /// Plans with links, priorities, constraints, leave and overlapping assignments: levelling
         /// never panics or spins, levelling twice is the same, and Clear Leveling restores the plan.
@@ -904,6 +1277,7 @@ mod tests {
             proptest::prop_assert_eq!(&left, &r.still_over);
             for t in &p.tasks {
                 proptest::prop_assert!((0..=MAX_MINUTES).contains(&t.leveling_delay));
+                proptest::prop_assert!(t.check_splits().is_ok());
                 if t.priority == MAX_PRIORITY || p.is_summary(t.id) || t.duration == 0 {
                     proptest::prop_assert_eq!(t.leveling_delay, 0);
                 }

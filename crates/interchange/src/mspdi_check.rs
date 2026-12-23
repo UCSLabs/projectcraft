@@ -33,8 +33,21 @@ use crate::{Format, Outcome, ReportLine};
 /// The lines of what a Microsoft Project XML `text` of `p` loses or changes, measured by
 /// importing it again.
 pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
-    let mut lines = check_as(Format::Mspdi, p, text.as_bytes());
-    lines.extend(outside_dates(p));
+    let mut p = std::borrow::Cow::Borrowed(p);
+    let mut lines = Vec::new();
+    // The file has the breaks, not who made them.
+    let made = p.tasks.iter().filter(|t| t.splits.iter().any(|s| s.leveling != 0)).count();
+    if made > 0 {
+        lines.push(line(
+            Outcome::Converted,
+            "Splits made by leveling",
+            &plural(made, "task"),
+            "written as any other split: Clear Leveling won't take them away",
+        ));
+        p.to_mut().tasks.iter_mut().flat_map(|t| &mut t.splits).for_each(|s| s.leveling = 0);
+    }
+    lines.extend(check_as(Format::Mspdi, &p, text.as_bytes()));
+    lines.extend(outside_dates(&p));
     lines
 }
 

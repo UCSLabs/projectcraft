@@ -1250,7 +1250,7 @@ pub(super) fn splits(s: &Storage) -> BTreeMap<i64, Vec<Split>> {
             let done = duration.checked_sub(remaining).filter(|d| *d >= 0)?;
             // One before any work is a delay, and one after all of it nothing.
             let sound = worked == remaining && stops.iter().all(|(after, _)| *after > 0 && *after < worked);
-            sound.then(|| (i64::from(task), stops.into_iter().map(|(after, gap)| Split { after: after + done, gap }).collect()))
+            sound.then(|| (i64::from(task), stops.into_iter().map(|(after, gap)| Split::new(after + done, gap)).collect()))
         };
         if let Some((task, splits)) = found() {
             out.entry(task).or_insert(splits);

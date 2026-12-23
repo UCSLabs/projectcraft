@@ -27,8 +27,9 @@ fn over(s: &Session) -> Vec<String> {
 
 /// The sample: Priya Shah works half time on "Survey the new floor" (3 days, 2 days of slack)
 /// and full time on "Order furniture" (1 day, critical), both from Wednesday 4 November: 150%.
-/// Levelling delays the survey, which has the slack, by a day, and the cabling after it; Tom
-/// Okafor, 50% on the survey and the cabling, is never over. The Removals crew's 300% on Move day
+/// Levelling delays the survey, which has the slack, by a day, and the cabling after it. Tom
+/// Okafor, 50% on the survey and the cabling, is never over: he begins the survey on Wednesday all
+/// the same, unless levelling moves tasks whole. The Removals crew's 300% on Move day
 /// is within its Max Units.
 #[test]
 fn level_all_delays_the_task_with_slack_in_one_undo_step() {
@@ -38,6 +39,12 @@ fn level_all_delays_the_task_with_slack_in_one_undo_step() {
     let before = s.project.clone();
     let finish = s.schedule.as_ref().unwrap().finish;
     s.run("project.level", &json!({})).unwrap();
+    assert!(over(&s).is_empty());
+    assert_eq!(dates(&s, 2), ("2026-11-04".into(), "2026-11-09".into()));
+    let waits: Vec<i64> = s.project.assignments.iter().filter(|a| a.task == TaskId(2)).map(|a| a.leveling_delay).collect();
+    assert_eq!((waits, s.project.task(TaskId(2)).unwrap().leveling_delay), (vec![480, 0], 0));
+    s.run("edit.undo", &json!({})).unwrap();
+    s.run("project.level", &json!({"individualAssignments": false})).unwrap();
     assert!(over(&s).is_empty());
     assert_eq!(dates(&s, 3), ("2026-11-04".into(), "2026-11-04".into()), "the critical task stays");
     assert_eq!(dates(&s, 2), ("2026-11-05".into(), "2026-11-09".into()));

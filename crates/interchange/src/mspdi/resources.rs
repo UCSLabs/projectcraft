@@ -1235,7 +1235,7 @@ mod tests {
         };
         let worked = [period(2, 5, "PT8H0M0S"), period(1, 6, "PT0H0M0S"), period(1, 8, "PT8H0M0S"), period(4, 6, "PT8H0M0S")].concat();
         let p = crate::import(crate::Format::Mspdi, xml("-65535", worked).as_bytes()).unwrap().project;
-        assert_eq!(p.tasks[0].splits, [Split { after: 480, gap: 960 }]);
+        assert_eq!(p.tasks[0].splits, [Split::new(480, 960)]);
         // Ann works all day and Tuesday; the glue's periods, of whole days, say nothing about it.
         let glued = |glue: &str| {
             format!(

@@ -411,7 +411,7 @@ fn a_stop_in_the_work_is_a_split_and_a_note_comes_in() {
     };
     // Pour: 480 minutes at half time; it stops after 120 for a day.
     let p = read(work_left(&[(0, 60.0), (120, 60.0), (600, 240.0)], 960));
-    assert_eq!(p.tasks[1].splits, [model::Split { after: 120, gap: 480 }]);
+    assert_eq!(p.tasks[1].splits, [model::Split::new(120, 480)]);
     assert_eq!((p.tasks[1].duration, p.assignments[0].notes.as_str()), (480, "Bring boots"));
     // Without a stop; a stop that doesn't leave the task's duration; one before any work.
     for (rows, end) in [(vec![(0, 60.0), (120, 240.0)], 480), (vec![(0, 60.0), (120, 60.0), (600, 240.0)], 900), (vec![(0, 0.0), (480, 240.0)], 960)]

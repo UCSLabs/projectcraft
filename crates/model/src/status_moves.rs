@@ -146,7 +146,7 @@ impl Project {
         self.check_actual(moved)?;
         let mut splits: Vec<Split> = t.splits.iter().copied().filter(|s| s.after != done).collect();
         if gap > 0 {
-            splits.push(Split { after: done, gap });
+            splits.push(Split::new(done, gap));
             splits.sort_by_key(|s| s.after);
         }
         if splits.len() > MAX_SPLITS {

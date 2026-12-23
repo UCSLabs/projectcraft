@@ -20,6 +20,8 @@ pub(crate) struct LevelForm {
     within_slack: bool,
     proposed: bool,
     keep: bool,
+    whole_tasks: bool,
+    no_splits: bool,
     resource: Option<ResourceId>,
 }
 
@@ -44,6 +46,11 @@ impl LevelForm {
         for (key, on) in [("withinSlack", self.within_slack), ("proposed", self.proposed), ("keepDelays", self.keep)] {
             if on {
                 v[key] = json!(true);
+            }
+        }
+        for (key, off) in [("individualAssignments", self.whole_tasks), ("split", self.no_splits)] {
+            if off {
+                v[key] = json!(false);
             }
         }
         if let Some(r) = self.resource {
@@ -124,9 +131,15 @@ impl App {
             ui.add_space(4.0);
             ui.checkbox(&mut form.within_slack, tl!("Level only within available slack")).on_hover_text(tl!("The project's finish stays"));
             ui.checkbox(&mut form.proposed, tl!("Level resources with the Proposed booking type"));
-            let mut clear = !form.keep;
-            ui.checkbox(&mut clear, tl!("Clear leveling values before leveling"));
-            form.keep = !clear;
+            for (off, text) in [
+                (&mut form.whole_tasks, tl!("Leveling can adjust individual assignments on a task")),
+                (&mut form.no_splits, tl!("Leveling can create splits in remaining work")),
+                (&mut form.keep, tl!("Clear leveling values before leveling")),
+            ] {
+                let mut on = !*off;
+                ui.checkbox(&mut on, text);
+                *off = !on;
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 run = ui.button(tl!("Level Now")).clicked();
@@ -156,10 +169,14 @@ mod tests {
             range: true,
             from: " 2026-05-04 ".into(),
             within_slack: true,
+            no_splits: true,
             resource: Some(ResourceId(3)),
             ..LevelForm::default()
         };
-        assert_eq!(form.params().unwrap(), json!({"basis": "Week by Week", "start": "2026-05-04", "withinSlack": true, "resources": [3]}));
+        assert_eq!(
+            form.params().unwrap(),
+            json!({"basis": "Week by Week", "start": "2026-05-04", "withinSlack": true, "split": false, "resources": [3]})
+        );
         assert!(LevelForm { to: "May".into(), ..form }.params().is_err());
     }
 }

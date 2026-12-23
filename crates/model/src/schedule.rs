@@ -2885,7 +2885,7 @@ mod tests {
         assert!(p.tasks.iter().all(|t| t.splits.is_empty()), "worked out, not kept");
         // More of it done: through the break, which is kept from then on.
         p.set_progress(b, &crate::Progress { percent: Some(75), ..Default::default() }).unwrap();
-        assert_eq!(p.task(b).unwrap().splits, [crate::Split { after: 480, gap: 3 * 480 }]);
+        assert_eq!(p.task(b).unwrap().splits, [crate::Split::new(480, 3 * 480)]);
         assert_eq!(day(&schedule(&p).unwrap(), b), ("2026-01-05".into(), "2026-01-09".into()));
         p.task_mut(b).unwrap().splits.clear();
         p.options.whole_in_progress = true;

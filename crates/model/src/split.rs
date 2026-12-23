@@ -17,6 +17,19 @@ pub struct Split {
     pub after: i64,
     /// Minutes of working time until it resumes.
     pub gap: i64,
+    /// How much of the gap levelling made: Clear Leveling takes it away again.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub leveling: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+impl Split {
+    pub fn new(after: i64, gap: i64) -> Split {
+        Split { after, gap, leveling: 0 }
+    }
 }
 
 impl Task {
@@ -52,9 +65,10 @@ impl Task {
     /// Makes the split just after the work done last `gap`; 0 removes it.
     pub(crate) fn rest_after(&mut self, gap: i64) {
         let after = self.actual_duration;
+        let leveling = self.splits.iter().find(|s| s.after == after).map_or(0, |s| s.leveling.min(gap));
         self.splits.retain(|s| s.after != after);
         if gap > 0 {
-            self.splits.push(Split { after, gap });
+            self.splits.push(Split { after, gap, leveling });
             self.splits.sort_by_key(|s| s.after);
         }
     }
@@ -91,7 +105,10 @@ impl Task {
     /// Splits in order, inside the duration, with lengths in range.
     pub fn check_splits(&self) -> Result<(), ModelError> {
         let ordered = self.splits.windows(2).all(|w| matches!(w, [a, b] if a.after < b.after));
-        let ranged = self.splits.iter().all(|s| s.after > 0 && s.after < self.duration && (1..=MAX_MINUTES).contains(&s.gap));
+        let ranged = self
+            .splits
+            .iter()
+            .all(|s| s.after > 0 && s.after < self.duration && (1..=MAX_MINUTES).contains(&s.gap) && (0..=s.gap).contains(&s.leveling));
         if ordered && ranged && self.splits.len() <= MAX_SPLITS {
             return Ok(());
         }
@@ -162,7 +179,7 @@ impl Project {
         let mut splits = t.splits.clone();
         match splits.iter_mut().find(|s| s.after == after) {
             Some(s) => s.gap = s.gap.saturating_add(gap).min(MAX_MINUTES),
-            None => splits.push(Split { after, gap: gap.min(MAX_MINUTES) }),
+            None => splits.push(Split::new(after, gap.min(MAX_MINUTES))),
         }
         if splits.len() > MAX_SPLITS {
             return bad("a task holds at most 100 splits");
@@ -188,7 +205,7 @@ impl Project {
             let (a, b) = (count_to(&cal, self.start, *a), count_to(&cal, self.start, *b));
             let gap = end.map_or(0, |e| a - e);
             if gap > 0 && worked > 0 && worked < t.duration && out.len() < MAX_SPLITS {
-                out.push(Split { after: worked, gap: gap.min(MAX_MINUTES) });
+                out.push(Split::new(worked, gap.min(MAX_MINUTES)));
             }
             worked = worked.saturating_add((b - end.map_or(a, |e| e.max(a))).max(0));
             end = Some(end.map_or(b, |e| e.max(b)));
@@ -237,7 +254,7 @@ mod tests {
         p.assign(a, ann, Some(Units::Work(10_000))).unwrap();
         let work = p.assignments[0].work;
         p.split_task(a, at("2026-01-07", 8), at("2026-01-09", 8)).unwrap();
-        assert_eq!(p.task(a).unwrap().splits, [Split { after: 960, gap: 960 }]);
+        assert_eq!(p.task(a).unwrap().splits, [Split::new(960, 960)]);
         let s = schedule(&p).unwrap();
         assert_eq!((s.tasks[&a].finish_at, s.tasks[&b].start_at), (at("2026-01-12", 17), at("2026-01-13", 8)));
         assert_eq!(s.segments[&a], [(at("2026-01-05", 8), at("2026-01-06", 17)), (at("2026-01-09", 8), at("2026-01-12", 17))]);
@@ -263,7 +280,7 @@ mod tests {
         let mut p = Project::new("x", "2026-01-05".parse().unwrap());
         let a = p.add_task("A", 100).unwrap();
         let t = p.task_mut(a).unwrap();
-        t.splits = vec![Split { after: 30, gap: 5 }, Split { after: 60, gap: 7 }];
+        t.splits = vec![Split::new(30, 5), Split::new(60, 7)];
         assert_eq!(t.stretches(), [(0, 30), (35, 65), (72, 112)]);
         for worked in 0..=100 {
             assert_eq!(t.without_splits(t.with_splits(worked)), worked, "{worked}");

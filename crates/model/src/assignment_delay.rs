@@ -42,7 +42,8 @@ impl Project {
     /// Takes away what levelling added to assignments; the tasks end as early as that lets them.
     pub(crate) fn clear_assignment_leveling(&mut self) {
         let mut tasks = std::collections::BTreeSet::new();
-        for a in self.assignments.iter_mut().filter(|a| a.leveling_delay != 0) {
+        let kept: std::collections::BTreeSet<TaskId> = self.tasks.iter().filter(|t| t.priority >= crate::MAX_PRIORITY).map(|t| t.id).collect();
+        for a in self.assignments.iter_mut().filter(|a| a.leveling_delay != 0 && !kept.contains(&a.task)) {
             a.leveling_delay = 0;
             tasks.insert(a.task);
         }
@@ -183,7 +184,7 @@ mod tests {
     #[test]
     fn a_delay_waits_through_a_split() {
         let (mut p, t, _) = plan();
-        p.task_mut(t).unwrap().splits = vec![crate::Split { after: 480, gap: 480 }];
+        p.task_mut(t).unwrap().splits = vec![crate::Split::new(480, 480)];
         assert_eq!(schedule(&p).unwrap().tasks[&t].finish, d("2026-01-08"));
         assert_eq!(days(&p, 1), [("2026-01-07".to_owned(), 480), ("2026-01-08".to_owned(), 480)]);
     }

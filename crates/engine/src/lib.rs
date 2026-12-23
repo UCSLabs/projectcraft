@@ -861,6 +861,7 @@ fn lookup_param(p: &Project, field: model::CustomField, v: &Value) -> Result<mod
 fn level_options(v: &Value) -> Result<model::LevelOptions, CmdError> {
     let day = |k: &str| if v.get(k).is_some() { date_param(v, k).map(Some) } else { Ok(None) };
     let on = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let off = |k: &str| v.get(k).and_then(Value::as_bool) == Some(false);
     let name = |k: &str| v.get(k).map(|_| str_param(v, k)).transpose();
     let ids = v.get("resources").and_then(Value::as_array).into_iter().flatten();
     Ok(model::LevelOptions {
@@ -872,6 +873,8 @@ fn level_options(v: &Value) -> Result<model::LevelOptions, CmdError> {
         resources: ids.filter_map(Value::as_u64).map(|n| model::ResourceId(u32::try_from(n).unwrap_or(u32::MAX))).collect(),
         proposed: on("proposed"),
         keep_delays: on("keepDelays"),
+        whole_tasks: off("individualAssignments"),
+        no_splits: off("split"),
     })
 }
 
@@ -1267,6 +1270,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "resources": {"type": "array", "items": resource_id(" to level; all of them unless given"), "maxItems": 1000},
                     "proposed": {"type": "boolean", "description": "level resources with the Proposed booking type too"},
                     "keepDelays": {"type": "boolean", "description": "add to the levelling delays there are instead of clearing them first"},
+                    "individualAssignments": {"type": "boolean", "description": "false to move tasks whole, not one resource's work on them"},
+                    "split": {"type": "boolean", "description": "false to delay tasks and never split them"},
                 }),
                 &[],
             )
@@ -1889,8 +1894,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "ids": ids_for("the tasks to set"),
                     "contact": {"type": "string", "maxLength": model::MAX_PROPERTY, "description": "who to ask about the task; empty clears it"},
                     "hideBar": {"type": "boolean", "description": "leaves its bar out of the Gantt Chart and the Calendar"},
-                    "levelingCanSplit": {"type": "boolean", "description": "kept for Microsoft Project, whose leveling may split the task; leveling here never does. Default true"},
-                    "levelAssignments": {"type": "boolean", "description": "kept for Microsoft Project, whose leveling may delay its assignments one by one; leveling here delays the whole task. Default true"},
+                    "levelingCanSplit": {"type": "boolean", "description": "whether leveling may split the task. Default true"},
+                    "levelAssignments": {"type": "boolean", "description": "whether leveling may delay its assignments one by one; never for a Fixed Duration task. Default true"},
                     "fixedCostAccrual": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when its fixed cost is spent: when it starts, when it ends, or with the share of it done (Prorated)"},
                 }),
                 &["ids"],

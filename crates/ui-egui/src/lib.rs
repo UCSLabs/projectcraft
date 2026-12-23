@@ -3466,7 +3466,7 @@ mod tests {
         click(&mut h, "Resource", Modifiers::NONE);
         click(&mut h, "Level All", Modifiers::NONE);
         assert_eq!(h.state().status(), "Levelling delayed 1 task.");
-        assert!(h.state().session.project.task(TaskId(2)).unwrap().leveling_delay > 0);
+        assert!(h.state().session.project.assignments.iter().any(|a| a.task == TaskId(2) && a.leveling_delay > 0));
         click(&mut h, "Resource", Modifiers::NONE);
         click(&mut h, "Clear Leveling", Modifiers::NONE);
         assert_eq!(h.state().session.project, before);
