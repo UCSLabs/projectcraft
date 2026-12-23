@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M53: baselines of budgets) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M54: leveling round other plans) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -244,7 +244,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M32 — Late predecessors
 - [x] The rest of a task in progress waits for a finish-to-start or start-to-start predecessor that turns out late, unless tasks in progress aren't split
 - [x] A task's break is counted in the working time of whoever works on it
-- [ ] The same for a task started with nothing done yet, and for a late predecessor of its summary
+- [x] The same for a task started with nothing done yet (M51)
+- [ ] And for a late predecessor of its summary
 
 ## M33 — Leveling that splits
 - [x] Leveling splits work under way, and what is left of a started task, instead of delaying it whole
@@ -269,7 +270,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Leveling minute by minute or hour by hour: two tasks at the same time clash though the day has room for both
 - [x] Manually scheduled tasks leveled when asked
 - [x] Contours and work typed by day counted by the minute and hour (M45)
-- [ ] Other plans' work counted by the minute and hour
+- [x] Other plans' work counted by the minute and hour (M54)
 
 ## M37 — Links between projects
 - [x] A task can follow one of another plan: it gets a row here, held at its dates there, and only the other plan can change it
@@ -361,6 +362,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Baseline Budget Work and Baseline Budget Cost on the project summary row, in the Resource Sheet and by day in Resource Usage
 - [x] Budgets typed by day move with the project; a plan started over has no money spent
 - [ ] Typing over a budget's baseline
+
+## M54 — Leveling round other plans
+
+- [x] By the minute or the hour, a shared resource's work in other plans takes its share of each working day; tasks here go after it or beside it
+- [ ] The time of day another plan's work is at (only its hours a day are kept)
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -530,6 +536,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M51: a task that has started with nothing done waits for a late predecessor: its start stays, its work and finish follow the link, and the chart shows dots between |
 | 2026-12-23 | M52: what a task cost on a day is typed on its own line in Task Usage (`task.setDayActualCost`) and shared among its resources and its fixed cost |
 | 2026-12-23 | M53: a baseline of the whole project saves its budgets, by day too, shown beside the budgets as they are now; a new plan made from an old one no longer keeps typed actual costs |
+| 2026-12-23 | M54: leveling by the minute or the hour goes round the work other plans give a shared resource, as leveling by the day does |
 
 ## Revision history
 | Date | Change | Summary |
@@ -676,3 +683,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M51: started tasks wait |
 | 2026-12-23 | minor | M52: a task's actual costs by day |
 | 2026-12-23 | minor | M53: baselines of budgets |
+| 2026-12-23 | minor | M54: leveling round other plans |

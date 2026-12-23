@@ -129,8 +129,11 @@ impl LevelReport {
 /// room on Friday is overallocated by the day and not by the week. By the minute or the hour, two
 /// tasks at the same time are, though the day has room for both one after the other.
 ///
-/// lean: by the minute or the hour an assignment with a contour, or typed by day, on a split task counts at its units throughout, work in other plans
-/// (known by the day) isn't counted, and Max Units are those of the moment the overlap begins.
+/// Work in other plans is known by the day: by the minute or the hour it takes the same share of the
+/// resource all through its working day.
+///
+/// lean: by the minute or the hour an assignment with a contour, or typed by day, on a split task
+/// counts at its units throughout, and Max Units are those of the moment the overlap begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LevelBasis {
     Minute,
@@ -231,9 +234,29 @@ type Key = (bool, Reverse<u32>, usize, bool, i64, Moment, Reverse<u32>, bool, us
 struct Room {
     resource: crate::Resource,
     cal: Calendar,
+    /// By the minute or the hour, when other plans take how much of it.
+    there: Vec<Stretch>,
 }
 
 impl Room {
+    /// The work other plans give it, `days`, over its working times: days alike are one stretch, so
+    /// that what waits for them does so at once.
+    fn fill(&mut self, days: &BTreeMap<Date, i64>) {
+        for (d, w) in days {
+            let times = self.cal.times_on(*d);
+            let (Some(first), Some(last)) = (times.first(), times.last()) else { continue };
+            let units = w.saturating_mul(i64::from(FULL_TIME)).checked_div(self.cal.minutes_on(*d)).unwrap_or(0);
+            let (from, to) = (Moment { date: *d, minute: first.from }, Moment { date: *d, minute: last.to });
+            if units <= 0 {
+                continue;
+            }
+            match self.there.last_mut() {
+                Some(x) if x.units == units && count_to(&self.cal, x.to.date, from) == count_to(&self.cal, x.to.date, x.to) => x.to = to,
+                _ => self.there.push(Stretch { task: ELSEWHERE, units, from, to }),
+            }
+        }
+    }
+
     fn on(&self, day: Date) -> i128 {
         i128::from(self.resource.units_on(day)).saturating_mul(i128::from(self.cal.minutes_on(day)))
     }
@@ -404,6 +427,9 @@ impl When {
     }
 }
 
+/// Stands for every other plan's tasks.
+const ELSEWHERE: TaskId = TaskId(0);
+
 /// One stretch of a resource's work on a task.
 #[derive(Clone, Copy)]
 struct Stretch {
@@ -443,22 +469,34 @@ fn stretches(p: &Project, rows: &Rows, s: &crate::Schedule, room: &BTreeMap<Reso
             None => add(from, to),
         }
     }
-    out.values_mut().for_each(|v| v.sort_by_key(|x| (x.from, x.task)));
+    for (r, work) in &mut out {
+        // What other plans take while it works here.
+        let (from, to) = (work.iter().map(|x| x.from).min(), work.iter().map(|x| x.to).max());
+        if let (Some(from), Some(to), Some(room)) = (from, to, room.get(r)) {
+            work.extend(room.there.iter().skip_while(|x| x.to <= from).take_while(|x| x.from < to));
+        }
+        work.sort_by_key(|x| (x.from, x.task));
+    }
     out
 }
 
 /// The moments from which `work` is over the room, `least` working minutes of it or more in one go.
+/// Other plans' work alone isn't: there is nothing here to move.
 fn over_from(work: &[Stretch], room: &Room, least: i64) -> BTreeSet<Moment> {
-    let mut change: BTreeMap<Moment, i64> = BTreeMap::new();
+    // Of all the work, and of this plan's.
+    let mut change: BTreeMap<Moment, (i64, i64)> = BTreeMap::new();
     for x in work {
-        *change.entry(x.from).or_insert(0) += x.units;
-        *change.entry(x.to).or_insert(0) -= x.units;
+        let own = if x.task == ELSEWHERE { 0 } else { x.units };
+        for (at, by, own) in [(x.from, x.units, own), (x.to, -x.units, -own)] {
+            let e = change.entry(at).or_insert((0, 0));
+            *e = (e.0.saturating_add(by), e.1.saturating_add(own));
+        }
     }
-    let (mut out, mut run, mut excess, mut units) = (BTreeSet::new(), Vec::new(), 0i128, 0i64);
+    let (mut out, mut run, mut excess, mut units, mut ours) = (BTreeSet::new(), Vec::new(), 0i128, 0i64, 0i64);
     let ends = change.keys().skip(1).copied().map(Some).chain([None]);
-    for ((at, by), end) in change.iter().zip(ends) {
-        units += by;
-        let above = units - i64::from(room.resource.units_on(at.date));
+    for ((at, (by, own)), end) in change.iter().zip(ends) {
+        (units, ours) = (units.saturating_add(*by), ours.saturating_add(*own));
+        let above = if ours > 0 { units.saturating_sub(i64::from(room.resource.units_on(at.date))) } else { 0 };
         let time = end.map_or(0, |e| count_to(&room.cal, at.date, e) - count_to(&room.cal, at.date, *at));
         if above > 0 && time > 0 {
             run.push(*at);
@@ -555,9 +593,10 @@ struct Clash {
     began: BTreeMap<TaskId, Moment>,
     /// When the stretch of each there ends, by the minute or hour.
     ends: BTreeMap<TaskId, Moment>,
-    /// How much it has room for, and what other plans take of that.
+    /// How much it has room for, and what other plans take of that; until when, by the minute or hour.
     room: i128,
     there: i128,
+    there_until: Option<Moment>,
 }
 
 impl Clash {
@@ -584,6 +623,12 @@ impl Clash {
             Load::Times(work, _) => {
                 out.room = i128::from(room.resource.units_on(at.date)) * i128::from(FULL_TIME);
                 for x in work.get(&r).into_iter().flatten() {
+                    if x.task == ELSEWHERE {
+                        if x.from <= at && at < x.to {
+                            (out.there, out.there_until) = (i128::from(x.units), Some(x.to));
+                        }
+                        continue;
+                    }
                     out.began.entry(x.task).or_insert(x.from);
                     if x.from <= at && at < x.to {
                         out.work.insert(x.task, x.units);
@@ -604,8 +649,6 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
         p.clear_leveling();
     }
     let basis = options.basis;
-    let size = u64::try_from(p.tasks.len().saturating_add(p.assignments.len())).unwrap_or(u64::MAX).max(1);
-    let rounds = usize::try_from(LEVEL_BUDGET / size).unwrap_or(MAX_LEVEL_ROUNDS).clamp(1, MAX_LEVEL_ROUNDS);
     // Each work resource to level, with its calendar, for its room each day: levelling changes neither.
     let chosen = |r: &crate::Resource| {
         r.kind == ResourceType::Work
@@ -613,8 +656,18 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
             && (options.proposed || !r.details.proposed)
             && (options.resources.is_empty() || options.resources.contains(&r.id))
     };
-    let room: BTreeMap<ResourceId, Room> =
-        p.resources.iter().filter(|r| chosen(r)).map(|r| (r.id, Room { resource: r.clone(), cal: p.calendar_of(r).into_owned() })).collect();
+    let mut room: BTreeMap<ResourceId, Room> = p
+        .resources
+        .iter()
+        .filter(|r| chosen(r))
+        .map(|r| (r.id, Room { resource: r.clone(), cal: p.calendar_of(r).into_owned(), there: Vec::new() }))
+        .collect();
+    if basis.least().is_some() && !p.other_plans.is_empty() {
+        room.iter_mut().for_each(|(r, room)| room.fill(&p.work_elsewhere(*r)));
+    }
+    let there = room.values().map(|r| r.there.len()).fold(0usize, usize::saturating_add);
+    let size = u64::try_from(p.tasks.len().saturating_add(p.assignments.len()).saturating_add(there)).unwrap_or(u64::MAX).max(1);
+    let rounds = usize::try_from(LEVEL_BUDGET / size).unwrap_or(MAX_LEVEL_ROUNDS).clamp(1, MAX_LEVEL_ROUNDS);
     // The periods each is over in, in the range, by resource.
     let first = options.from.map(|d| basis.start(d));
     let within = |d: Date| first.is_none_or(|f| f <= d) && options.to.is_none_or(|t| d <= t);
@@ -704,10 +757,10 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
             for r in clash.collect::<Vec<_>>() {
                 let Some(room) = room.get(&r) else { continue };
                 // Its tasks there, in the levelling order.
-                let Clash { work, began, ends, room, there } = Clash::of(&load, basis, r, room, at);
-                let mut when = When { from: at, until: None };
+                let Clash { work, began, ends, room, there, there_until } = Clash::of(&load, basis, r, room, at);
+                let mut when = When { from: at, until: there_until };
                 // Only asked whether something can move: when what is kept ends isn't known yet.
-                let soon = When { until: ends.values().min().copied(), ..when };
+                let soon = When { until: ends.values().copied().chain(there_until).min(), ..when };
                 let mut order: Vec<(Key, TaskId, i64)> = Vec::with_capacity(work.len());
                 for (id, w) in work {
                     let (Some(t), Some(d)) = (row.get(&id).and_then(|&i| p.tasks.get(i)), unlevelled.tasks.get(&id)) else { continue };
@@ -1439,6 +1492,43 @@ mod tests {
         assert_eq!(p.task(a).unwrap().splits, [Split { after: 60, gap: 60, leveling: 60 }]);
     }
 
+    /// Another plan has Ann for half of Monday to Wednesday and all of Thursday. A full-time task goes
+    /// after all of it, one at 50% runs beside it until Thursday; where she has nothing here, that
+    /// she is too busy there is not this plan's to level.
+    #[test]
+    fn by_the_minute_other_plans_work_takes_its_share_of_the_day() {
+        let there = |ann: ResourceId, days: &[(&str, i64)]| crate::OtherPlan {
+            name: "Fair".into(),
+            work: [(ann, days.iter().map(|(day, w)| (d(day), *w)).collect())].into(),
+        };
+        let week = [("2026-01-05", 240), ("2026-01-06", 240), ("2026-01-07", 240), ("2026-01-08", 480)];
+        for basis in [LevelBasis::Minute, LevelBasis::Hour] {
+            let levelled = |days: i64, units: u32, week: &[(&str, i64)]| {
+                let (mut p, ann) = plan();
+                let a = task(&mut p, "A", days, &[(ann, units)]);
+                p.other_plans = vec![there(ann, week)];
+                let r = with(&mut p, |o| o.basis = basis);
+                let now = schedule(&p).unwrap().tasks[&a];
+                (now.start_at, now.finish_at.date, r)
+            };
+            let (start, finish, r) = levelled(1, 100, &week);
+            assert_eq!((start, finish), (Moment { date: d("2026-01-09"), minute: 480 }, d("2026-01-09")));
+            assert_eq!((r.delayed.len(), r.still_over.len()), (1, 0));
+            assert!(r.rounds <= 4, "the days alike are waited for at once: {}", r.rounds);
+            let (start, _, r) = levelled(3, 50, &week);
+            assert_eq!((start.date, r.delayed.len(), r.still_over.len()), (d("2026-01-05"), 0, 0));
+            // Four days of it: the last goes round Thursday.
+            let (start, finish, r) = levelled(4, 50, &week);
+            assert_eq!((start.date, finish, r.split.len(), r.still_over.len()), (d("2026-01-05"), d("2026-01-09"), 1, 0));
+            // Too busy there, on Tuesday; here only Monday.
+            let (start, _, r) = levelled(1, 100, &[("2026-01-06", 960)]);
+            assert_eq!((start.date, r.delayed.len(), r.still_over.len()), (d("2026-01-05"), 0, 0));
+            // Too much by itself stays where it is, and is said.
+            let (start, _, r) = levelled(1, 200, &week);
+            assert_eq!((start.date, r.delayed.len(), r.still_over.len()), (d("2026-01-05"), 0, 1));
+        }
+    }
+
     /// Ann is off Dig on Tuesday, typed by day, so a day's Survey then is no clash; on Wednesday it
     /// is. Nor is Survey at 50% while a Back Loaded task is at 50% or less.
     #[test]
@@ -1494,6 +1584,7 @@ mod tests {
             leave in proptest::collection::vec((0usize..3, 0i64..30), 0..6),
             max in proptest::collection::vec(1u32..30_000, 3),
             assigned in proptest::collection::vec((0usize..10, 0usize..3, 1u32..30_000), 0..14),
+            there in proptest::collection::btree_map((0u32..3, 0i64..20), 1i64..900, 0..12),
             basis in 0usize..5,
         ) {
             let mut p = Project::new("t", d("2026-01-05"));
@@ -1521,6 +1612,14 @@ mod tests {
                 if let Some(&id) = ids.get(row) {
                     let _ = p.assign(id, people[r], Some(Units::Work(units)));
                 }
+            }
+            let mut elsewhere: BTreeMap<ResourceId, Vec<(Date, i64)>> = BTreeMap::new();
+            for ((r, day), w) in there {
+                elsewhere.entry(ResourceId(r + 1)).or_default().push((d("2026-01-05").add_days(day).unwrap(), w));
+            }
+            if !elsewhere.is_empty() {
+                p.other_plans = vec![crate::OtherPlan { name: "Fair".into(), work: elsewhere }];
+                p.check_other_plans().unwrap();
             }
             let before = p.clone();
             if schedule(&p).is_err() {
