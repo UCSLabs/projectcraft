@@ -750,6 +750,20 @@ fn resource_ids_param(v: &Value) -> Result<Vec<ResourceId>, CmdError> {
         .collect()
 }
 
+fn colour_schema(what: &str) -> Value {
+    let names: Vec<&str> = std::iter::once("Automatic").chain(model::MarkColour::NAMES).collect();
+    json!({"type": "string", "enum": names, "description": format!("{what}; Automatic: the usual one; absent: as it is")})
+}
+
+/// The colour given as `key`, if one is: `Some(None)` for the usual one.
+fn colour_param(v: &Value, key: &str) -> Result<Option<Option<model::MarkColour>>, CmdError> {
+    if v.get(key).is_none() {
+        return Ok(None);
+    }
+    let name = str_param(v, key)?;
+    Ok(Some(if name.trim().eq_ignore_ascii_case("Automatic") { None } else { Some(model::MarkColour::from_name(name)?) }))
+}
+
 /// Whose field a command is about: `table`, Task unless given.
 fn table_param(v: &Value) -> Result<FieldTable, CmdError> {
     Ok(v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task))
@@ -1826,27 +1840,17 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Task Colours",
         effect: Effect::Edit,
         schema: || {
-            let names: Vec<&str> = std::iter::once("Automatic").chain(model::MarkColour::NAMES).collect();
-            let colour =
-                |what: &str| json!({"type": "string", "enum": names, "description": format!("{what}; Automatic: the usual one; absent: as it is")});
             object(
                 json!({
                     "ids": ids_for("the tasks"),
-                    "colour": colour("the colour of their text in the sheet"),
-                    "bar": colour("the colour of their bars, over the critical and late ones"),
+                    "colour": colour_schema("the colour of their text in the sheet"),
+                    "bar": colour_schema("the colour of their bars, over the critical and late ones"),
                 }),
                 &["ids"],
             )
         },
         run: |p, v| {
-            let colour = |key: &str| -> Result<Option<Option<model::MarkColour>>, CmdError> {
-                if v.get(key).is_none() {
-                    return Ok(None);
-                }
-                let name = str_param(v, key)?;
-                Ok(Some(if name.trim().eq_ignore_ascii_case("Automatic") { None } else { Some(model::MarkColour::from_name(name)?) }))
-            };
-            let (text, bar) = (colour("colour")?, colour("bar")?);
+            let (text, bar) = (colour_param(v, "colour")?, colour_param(v, "bar")?);
             for id in ids_param(v)? {
                 let d = &mut p.task_mut(id)?.details;
                 d.text_colour = text.unwrap_or(d.text_colour);
@@ -2630,6 +2634,44 @@ const COMMANDS: &[CommandSpec] = &[
             if v.get("baselineShown").is_some() {
                 g.baseline_shown = u8::try_from(int_param(v, "baselineShown")?).unwrap_or(0);
             }
+            p.gantt = g;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "view.setBarStyles",
+        label: "Bar Styles",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ordinary": colour_schema("the colour of tasks' bars"),
+                    "critical": colour_schema("of critical tasks', where they have their own"),
+                    "late": colour_schema("of late tasks', where they have their own"),
+                    "milestone": colour_schema("of every milestone"),
+                    "summary": colour_schema("of summary tasks' bars"),
+                    "baseline": colour_schema("of the baseline and slippage"),
+                    "rowLines": {"type": "boolean", "description": "a line under each row of the chart; absent: as it is"},
+                    "shadeDaysOff": {"type": "boolean", "description": "days off shaded; absent: as it is"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut g = p.gantt;
+            let c = &mut g.colours;
+            for (key, part) in [
+                ("ordinary", &mut c.task),
+                ("critical", &mut c.critical),
+                ("late", &mut c.late),
+                ("milestone", &mut c.milestone),
+                ("summary", &mut c.summary),
+                ("baseline", &mut c.baseline),
+            ] {
+                *part = colour_param(v, key)?.unwrap_or(*part);
+            }
+            g.row_lines = v.get("rowLines").and_then(Value::as_bool).unwrap_or(g.row_lines);
+            g.shade_days_off = v.get("shadeDaysOff").and_then(Value::as_bool).unwrap_or(g.shade_days_off);
             p.gantt = g;
             Ok(())
         },
@@ -3511,6 +3553,7 @@ mod tests {
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
+            "view.setBarStyles" => vec![json!({"ordinary": "Green", "summary": "Grey"}), json!({"rowLines": true, "shadeDaysOff": false})],
             "project.startOver" => vec![json!({"date": "2027-01-04"})],
             "view.setGanttFormat" => vec![
                 json!({"baselineShown": 3, "slippage": true}),

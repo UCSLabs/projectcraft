@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ModelError, TaskDates};
+use crate::{MarkColour, ModelError, TaskDates};
 
 /// The text to the right of a bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -31,6 +31,31 @@ impl BarText {
     }
 }
 
+/// The colour of each kind of bar; none: the usual one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BarColours {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<MarkColour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub critical: Option<MarkColour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late: Option<MarkColour>,
+    /// Every milestone, critical and late ones too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<MarkColour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<MarkColour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<MarkColour>,
+}
+
+impl BarColours {
+    fn is_default(&self) -> bool {
+        *self == BarColours::default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GanttFormat {
@@ -51,6 +76,12 @@ pub struct GanttFormat {
     /// Lines for the links.
     pub links: bool,
     pub text: BarText,
+    #[serde(skip_serializing_if = "BarColours::is_default")]
+    pub colours: BarColours,
+    /// A line under each row of the chart.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub row_lines: bool,
+    pub shade_days_off: bool,
 }
 
 impl Default for GanttFormat {
@@ -64,6 +95,9 @@ impl Default for GanttFormat {
             slippage: false,
             links: true,
             text: BarText::ResourceNames,
+            colours: BarColours::default(),
+            row_lines: false,
+            shade_days_off: true,
         }
     }
 }

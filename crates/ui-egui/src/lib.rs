@@ -33,6 +33,7 @@ pub mod timescale;
 use theme::Tokens;
 mod arrange;
 mod assign;
+mod bar_styles;
 mod browser;
 mod calendar_view;
 mod compare;
@@ -457,6 +458,7 @@ pub struct App {
     details_open: bool,
     detail: Option<(TaskId, Field, String)>,
     typing: Option<details::Typing>,
+    bar_styles: Option<GanttFormat>,
     statistics_open: bool,
     print_dialog: Option<print::PrintDialog>,
     find: Option<find::FindForm>,
@@ -550,6 +552,7 @@ impl App {
             details_open: false,
             detail: None,
             typing: None,
+            bar_styles: None,
             statistics_open: false,
             print_dialog: None,
             find: None,
@@ -907,6 +910,7 @@ impl App {
         self.wbs_codes_dialog(&ctx);
         self.arrange_dialog(&ctx);
         self.statistics_dialog(&ctx);
+        self.bar_styles_dialog(&ctx);
         self.print_dialog(&ctx);
         self.find_window(&ctx);
         self.go_to_dialog(&ctx);
@@ -940,6 +944,7 @@ impl App {
             || self.split.is_some()
             || self.move_project.is_some()
             || self.level_form.open
+            || self.bar_styles.is_some()
             || self.resource_info.is_some()
             || self.field_names.is_some()
             || self.wbs_codes.is_some()
@@ -1321,6 +1326,11 @@ impl App {
             if ui.radio(g.text == text, tl!(text.name())).clicked() {
                 run = Some(json!({"barText": text.name()}));
             }
+        }
+        ui.separator();
+        if ui.button(tl!("Bar Styles…")).clicked() {
+            self.bar_styles = Some(g);
+            ui.close();
         }
         if let Some(v) = run {
             self.run("view.setGanttFormat", v);
@@ -1936,8 +1946,16 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(chart.w, ROW_H), Sense::hover());
     // Through the gaps between rows too, so the shading and the status line run top to bottom unbroken.
     let full = rect.expand2(Vec2::new(0.0, ui.spacing().item_spacing.y / 2.0));
-    timescale::shade(ui, full, chart.scale, chart.calendar);
+    if chart.format.shade_days_off {
+        timescale::shade(ui, full, chart.scale, chart.calendar);
+    }
     let t = Tokens::get(ui.ctx());
+    if chart.format.row_lines {
+        ui.painter().hline(full.x_range(), full.bottom(), Stroke::new(1.0, t.border));
+    }
+    let kinds = chart.format.colours;
+    let styled = |c: Option<projectcraft_engine::model::MarkColour>, usual| c.map_or(usual, |c| indicator::fill(&t, c));
+    let baseline = styled(kinds.baseline, t.bar_baseline);
     let p = ui.painter();
     // Behind the bars and their text, so both stay readable where it crosses them.
     if let Some(x) = chart.status_x {
@@ -1955,12 +1973,13 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     let done = d.complete_through.map_or(x0, |m| x(m).clamp(x0, x1));
     let late = chart.format.late && row.shape == Bar::Task && chart.status.is_some_and(|s| d.is_late(s));
     let own = row.colour.map(|c| indicator::fill(&t, c));
-    let summary = own.unwrap_or(t.bar_summary);
+    let summary = own.unwrap_or(styled(kinds.summary, t.bar_summary));
     let colour = match own {
         Some(c) => c,
-        None if late => t.warning,
-        None if d.critical && chart.format.critical => t.bar_critical,
-        None => t.bar,
+        None if row.shape == Bar::Milestone && kinds.milestone.is_some() => styled(kinds.milestone, t.bar),
+        None if late => styled(kinds.late, t.warning),
+        None if d.critical && chart.format.critical => styled(kinds.critical, t.bar_critical),
+        None => styled(kinds.task, t.bar),
     };
     // A split task's bar in pieces; any other's whole.
     let parts: Vec<(f32, f32)> =
@@ -1974,10 +1993,10 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
         p.vline(end, egui::Rangef::new(y - 3.0, y + 3.0), Stroke::new(1.5, t.text_dim));
     }
     if let Some((b0, _)) = base.filter(|(b0, _)| chart.format.slippage && !chart.tracking && *b0 != x0) {
-        p.hline(b0.min(x0)..=b0.max(x0), rect.center().y, Stroke::new(1.5, t.bar_baseline));
+        p.hline(b0.min(x0)..=b0.max(x0), rect.center().y, Stroke::new(1.5, baseline));
     }
     if let Some((b0, b1)) = base.filter(|_| chart.format.baseline && !chart.tracking) {
-        p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, rect.bottom() - 4.0..=rect.bottom() - 1.0), 0.0, t.bar_baseline);
+        p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, rect.bottom() - 4.0..=rect.bottom() - 1.0), 0.0, baseline);
     }
     match (row.shape, chart.tracking) {
         // An inactive task: an outline, no progress.
@@ -2002,19 +2021,19 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
         }
         (Bar::Summary, true) => {
             if let Some((b0, b1)) = base {
-                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 14.0..=top + 18.0), 0.0, t.bar_baseline);
+                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 14.0..=top + 18.0), 0.0, baseline);
             }
             summary_bar(p, x0, x1.max(x0 + 1.0), top + 3.0, 5.0, summary);
         }
         (Bar::Milestone, true) => {
             if let Some((b0, _)) = base {
-                diamond(p, egui::pos2(b0, top + 15.0), 5.0, t.bar_baseline, Stroke::new(1.0, t.surface));
+                diamond(p, egui::pos2(b0, top + 15.0), 5.0, baseline, Stroke::new(1.0, t.surface));
             }
             diamond(p, egui::pos2(x0, top + 8.0), 6.0, colour, Stroke::new(1.0, t.surface));
         }
         (Bar::Task, true) => {
             if let Some((b0, b1)) = base {
-                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 12.0..=top + 18.0), 1.0, t.bar_baseline);
+                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 12.0..=top + 18.0), 1.0, baseline);
             }
             let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 3.0..=top + 11.0);
             for &(a, b) in &parts {
@@ -3526,6 +3545,18 @@ mod tests {
         h.get_by_label("£90.00");
         h.get_by_label("£105.00");
         h.get_by_label("Red Flag");
+    }
+
+    #[test]
+    fn bar_styles_are_one_command() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["View", "Gantt Bars", "Bar Styles…", "Lines between rows", "Shade days off", "Milestones", "Green", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let g = h.state().session.project.gantt;
+        assert_eq!((g.colours.milestone, g.row_lines, g.shade_days_off), (Some(projectcraft_engine::model::MarkColour::Green), true, false));
+        h.state_mut().run("edit.undo", json!({}));
+        assert!(h.state().session.project.gantt.is_default());
     }
 
     #[test]

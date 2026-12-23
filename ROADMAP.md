@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M18 complete) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M19: bar styles) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -180,6 +180,9 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A Resource Form to edit in, and assignments' units in both forms
 - [x] Formulas and graphical indicators in resource fields
 
+## M19 — Bar styles
+- [x] A colour for each kind of bar, lines between rows, and shading of days off
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -311,6 +314,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M17: a legend and the project summary row in print, and the Network Diagram and Team Planner as pages |
 | 2026-12-23 | M18.1: the details pane edits the selected resource, and an assignment's units can be typed or the assignment removed in either form |
 | 2026-12-23 | M18 complete: formulas and marks in resource fields, over the resource's own fields and totals, kept in Microsoft Project XML (the formulas) |
+| 2026-12-23 | M19: Bar Styles (`view.setBarStyles`), on screen, in print and in the legend |
 
 ## Revision history
 | Date | Change | Summary |
@@ -420,3 +424,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M17: printing the other views |
 | 2026-12-23 | minor | M18.1: the Resource Form |
 | 2026-12-23 | minor | M18 complete |
+| 2026-12-23 | minor | M19: bar styles |

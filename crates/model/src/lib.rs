@@ -37,7 +37,7 @@ pub use compare::{Change, Difference, compare, compare_text};
 pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics};
 pub use find::{find_text, replace_text};
 pub use formula::{FORMULA_ERROR, FUNCTIONS, MAX_FORMULA, ShownFields, formula_fields};
-pub use gantt::{BarText, GanttFormat};
+pub use gantt::{BarColours, BarText, GanttFormat};
 pub use indicator::{Indicator, MAX_INDICATORS, Mark, MarkColour};
 pub use page_setup::{PageSetup, Paper};
 pub use recurring::InterimFrom;

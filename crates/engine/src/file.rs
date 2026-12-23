@@ -632,6 +632,9 @@ mod tests {
             slippage: true,
             links: false,
             text: model::BarText::Dates,
+            colours: model::BarColours { task: Some(model::MarkColour::Green), summary: Some(model::MarkColour::Blue), ..Default::default() },
+            row_lines: true,
+            shade_days_off: false,
         };
         p.page = model::PageSetup {
             paper: model::Paper::A3,

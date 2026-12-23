@@ -198,6 +198,11 @@ pub(crate) fn own(colour: MarkColour) -> Rgb {
     }
 }
 
+/// The colour of a kind of bar: the plan's own, or the usual one.
+fn styled(colour: Option<MarkColour>, usual: Rgb) -> Rgb {
+    colour.map_or(usual, own)
+}
+
 /// A summary's bar: thin, with a point down at each end.
 fn summary_bar(page: &mut Page, x0: f32, x1: f32, middle: f32, colour: Rgb) {
     page.rect(x0, middle - 3.0, x1, middle, colour);
@@ -212,10 +217,10 @@ fn summary_bar(page: &mut Page, x0: f32, x1: f32, middle: f32, colour: Rgb) {
 #[derive(Clone, Copy, PartialEq)]
 enum Sign {
     Bar(Rgb),
-    Progress,
-    Milestone,
-    Summary,
-    Baseline,
+    Progress(Rgb),
+    Milestone(Rgb),
+    Summary(Rgb),
+    Baseline(Rgb),
     /// A thin line: slack, slippage.
     Line(Rgb),
     Deadline,
@@ -227,18 +232,18 @@ const SIGN_W: f32 = 18.0;
 
 /// The legend's lines, each no wider than `room`: only what this plan's bars show.
 fn signs(p: &Project, room: f32) -> Vec<Vec<(Sign, &'static str, f32)>> {
-    let g = &p.gantt;
+    let (g, c) = (&p.gantt, &p.gantt.colours);
     let based = p.baseline_used(g.baseline_shown, None);
     let outline = crate::model::Outline::of(p);
     let list = [
-        (Sign::Bar(BAR), "Task", true),
-        (Sign::Bar(CRITICAL), "Critical", g.critical),
-        (Sign::Bar(LATE), "Late", g.late && p.status_date.is_some()),
-        (Sign::Progress, "Progress", p.tasks.iter().any(|t| t.actual_start.is_some())),
-        (Sign::Milestone, "Milestone", p.tasks.iter().any(|t| t.milestone.unwrap_or(t.duration == 0))),
-        (Sign::Summary, "Summary", p.show_summary || (0..p.tasks.len()).any(|r| outline.is_summary(r))),
-        (Sign::Baseline, "Baseline", g.baseline && based),
-        (Sign::Line(BASELINE), "Slippage", g.slippage && based),
+        (Sign::Bar(styled(c.task, BAR)), "Task", true),
+        (Sign::Bar(styled(c.critical, CRITICAL)), "Critical", g.critical),
+        (Sign::Bar(styled(c.late, LATE)), "Late", g.late && p.status_date.is_some()),
+        (Sign::Progress(styled(c.task, BAR)), "Progress", p.tasks.iter().any(|t| t.actual_start.is_some())),
+        (Sign::Milestone(styled(c.milestone.or(c.task), BAR)), "Milestone", p.tasks.iter().any(|t| t.milestone.unwrap_or(t.duration == 0))),
+        (Sign::Summary(styled(c.summary, SUMMARY)), "Summary", p.show_summary || (0..p.tasks.len()).any(|r| outline.is_summary(r))),
+        (Sign::Baseline(styled(c.baseline, BASELINE)), "Baseline", g.baseline && based),
+        (Sign::Line(styled(c.baseline, BASELINE)), "Slippage", g.slippage && based),
         (Sign::Line(DIM), "Slack", g.slack),
         (Sign::Deadline, "Deadline", p.tasks.iter().any(|t| t.deadline.is_some())),
         (Sign::Status, "Status date", p.status_date.is_some()),
@@ -267,13 +272,13 @@ fn legend(page: &mut Page, line: &[(Sign, &'static str, f32)], left: f32, top: f
         let mut fill = |points, colour| page.marks.push(crate::page::Mark::Fill { points, colour });
         match *sign {
             Sign::Bar(c) => page.rect(x0, y - 3.0, x1, y + 3.0, c),
-            Sign::Progress => {
-                page.rect(x0, y - 3.0, x1, y + 3.0, BAR);
+            Sign::Progress(c) => {
+                page.rect(x0, y - 3.0, x1, y + 3.0, c);
                 page.rect(x0, y - 1.0, middle, y + 1.0, WHITE);
             }
-            Sign::Milestone => fill(vec![(middle, y - 3.5), (middle + 3.5, y), (middle, y + 3.5), (middle - 3.5, y)], BAR),
-            Sign::Summary => summary_bar(page, x0, x1, y + 1.0, SUMMARY),
-            Sign::Baseline => page.rect(x0, y - 1.0, x1, y + 1.0, BASELINE),
+            Sign::Milestone(c) => fill(vec![(middle, y - 3.5), (middle + 3.5, y), (middle, y + 3.5), (middle - 3.5, y)], c),
+            Sign::Summary(c) => summary_bar(page, x0, x1, y + 1.0, c),
+            Sign::Baseline(c) => page.rect(x0, y - 1.0, x1, y + 1.0, c),
             Sign::Line(c) => page.line(vec![(x0, y), (x1, y)], 1.0, c),
             Sign::Deadline => fill(vec![(middle - 3.0, y - 3.0), (middle + 3.0, y - 3.0), (middle, y + 2.5)], INK),
             Sign::Status => page.line(vec![(middle, y - 4.0), (middle, y + 4.0)], 1.0, LATE),
@@ -324,7 +329,7 @@ impl<'a> Bars<'a> {
 
     /// Days off shaded, the status date's line, and the two rows of the timescale.
     pub fn behind(&self, page: &mut Page, top: f32, first: f32, end: f32) {
-        if self.day_w >= 2.0 {
+        if self.day_w >= 2.0 && self.p.gantt.shade_days_off {
             for d in (0..self.days).filter_map(|n| self.origin.add_days(n)).filter(|d| self.p.calendar.times_on(*d).is_empty()) {
                 page.rect(self.day(d), first, (self.day(d) + self.day_w).min(self.right), end, SHADE);
             }
@@ -372,7 +377,7 @@ impl<'a> Bars<'a> {
     fn whole(&self, page: &mut Page, top: f32) {
         if let Some(d) = self.s.project.as_ref().filter(|d| self.shows(d.start, d.finish)) {
             let x0 = self.at(d.start_at);
-            summary_bar(page, x0, self.at(d.finish_at).max(x0 + 1.5), top + ROW / 2.0, SUMMARY);
+            summary_bar(page, x0, self.at(d.finish_at).max(x0 + 1.5), top + ROW / 2.0, styled(self.p.gantt.colours.summary, SUMMARY));
         }
     }
 
@@ -386,11 +391,11 @@ impl<'a> Bars<'a> {
         if let Some(b) = task.baselines.iter().find(|b| b.slot == format.baseline_shown) {
             let (x0, x1) = (self.at(b.start), self.at(b.finish));
             if x1 > x0 && format.baseline {
-                page.rect(x0, top + ROW - 3.5, x1, top + ROW - 1.5, BASELINE);
+                page.rect(x0, top + ROW - 3.5, x1, top + ROW - 1.5, styled(format.colours.baseline, BASELINE));
             }
             let start = self.at(d.start_at);
             if format.slippage && x0 != start {
-                page.line(vec![(x0, middle), (start, middle)], 1.0, BASELINE);
+                page.line(vec![(x0, middle), (start, middle)], 1.0, styled(format.colours.baseline, BASELINE));
             }
         }
         if d.finish < self.origin || after(d.start) {
@@ -403,10 +408,11 @@ impl<'a> Bars<'a> {
         let colour = match () {
             () if d.inactive => RULE,
             () if task.details.bar_colour.is_some() => task.details.bar_colour.map_or(BAR, own),
-            () if summary => SUMMARY,
-            () if late => LATE,
-            () if d.critical && format.critical => CRITICAL,
-            () => BAR,
+            () if summary => styled(format.colours.summary, SUMMARY),
+            () if d.milestone && format.colours.milestone.is_some() => styled(format.colours.milestone, BAR),
+            () if late => styled(format.colours.late, LATE),
+            () if d.critical && format.critical => styled(format.colours.critical, CRITICAL),
+            () => styled(format.colours.task, BAR),
         };
         if format.slack && !d.inactive && !summary && d.slack > 0 {
             let end = (self.day(d.late_finish) + self.day_w).min(self.right).max(x1);
