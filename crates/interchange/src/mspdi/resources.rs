@@ -40,6 +40,7 @@ use super::tracking::AssignmentActuals;
 use super::{child, duration_minutes, int, is, line, named_list, plural, truthy};
 
 const RESOURCE: &[&str] = &["Project", "Resources", "Resource"];
+const RESOURCE_CODE: &[&str] = &["Project", "Resources", "Resource", "OutlineCode"];
 const RESOURCE_CUSTOM: &[&str] = &["Project", "Resources", "Resource", "ExtendedAttribute"];
 const RATE: &[&str] = &["Project", "Resources", "Resource", "Rates", "Rate"];
 const AVAILABILITY: &[&str] = &["Project", "Resources", "Resource", "AvailabilityPeriods", "AvailabilityPeriod"];
@@ -191,7 +192,7 @@ impl Reader {
         }
         if is(path, RESOURCE) {
             self.resource = Some(FileResource::default());
-        } else if is(path, RESOURCE_CUSTOM) {
+        } else if is(path, RESOURCE_CUSTOM) || is(path, RESOURCE_CODE) {
             if let Some(r) = self.resource.as_mut() {
                 r.custom_over |= r.custom.len() >= super::MAX_CUSTOM;
                 if !r.custom_over {
@@ -262,7 +263,7 @@ impl Reader {
             if let Some(slot) = period.zip(at).and_then(|(p, i)| p.get_mut(i)) {
                 *slot = kept(text);
             }
-        } else if let Some(name) = child(path, RESOURCE_CUSTOM) {
+        } else if let Some(name) = child(path, RESOURCE_CUSTOM).or_else(|| child(path, RESOURCE_CODE)) {
             if let Some(v) = self.resource.as_mut().filter(|r| !r.custom_over).and_then(|r| r.custom.last_mut()) {
                 v.read(name, text);
             }
@@ -662,6 +663,7 @@ pub(super) fn apply(
     reader: Reader,
     task_uids: &[Option<i64>],
     calendars: &BTreeMap<i64, BuiltCalendar>,
+    listed: &mut crate::lookup::Listed,
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
     let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgeted, .. } = reader;
@@ -768,7 +770,8 @@ pub(super) fn apply(
         if res.details.fit() || r.accounts {
             n |= ResNote::Details.bit();
         }
-        let kept = r.custom.iter().fold(!r.custom_over, |all, v| v.keep(p, crate::model::FieldTable::Resource, &mut res.details.custom) && all);
+        let table = crate::model::FieldTable::Resource;
+        let kept = r.custom.iter().fold(!r.custom_over, |all, v| listed.keep(p, table, v, &mut res.details.custom) && all);
         if !kept {
             n |= ResNote::CustomFields.bit();
         }

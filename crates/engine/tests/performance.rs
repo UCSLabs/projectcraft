@@ -15,8 +15,9 @@
 
 use std::time::{Duration, Instant};
 
-use projectcraft_engine::Session;
+use projectcraft_engine::interchange::{Format, import};
 use projectcraft_engine::model::{Assignment, Constraint, Date, Link, LinkKind, Project, ResourceId, ResourceType, TaskId, Units};
+use projectcraft_engine::{Session, model};
 use serde_json::json;
 
 /// The gate: the median reschedule of the 200-task plan, in release.
@@ -866,6 +867,36 @@ fn levelling_a_staffed_plan_stays_bounded() {
         if !cfg!(debug_assertions) {
             assert!(t < LEVEL_LARGE_GATE, "Level All on {what} took {t:.2?}, over the {LEVEL_LARGE_GATE:?} gate");
         }
+    }
+}
+
+/// The most importing a file may take whose tasks have ten thousand outline codes that no table
+/// lists: each is a change to its field's list.
+const CODES_GATE: Duration = Duration::from_secs(5);
+
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn unlisted_outline_codes_import_in_bounded_time() {
+    let mut xml = String::from("<Project xmlns=\"http://schemas.microsoft.com/project\"><StartDate>2026-03-02T08:00:00</StartDate><Tasks>");
+    for i in 1..=20_000 {
+        xml.push_str(&format!("<Task><UID>{i}</UID><ID>{i}</ID><Name>T</Name><OutlineLevel>1</OutlineLevel><Duration>PT8H0M0S</Duration>"));
+        for k in 0..10 {
+            xml.push_str(&format!(
+                "<ExtendedAttribute><FieldID>{}</FieldID><Value>A{}.B{i}</Value></ExtendedAttribute>",
+                188_744_096 + 2 * k,
+                i % 40
+            ));
+        }
+        xml.push_str("</Task>");
+    }
+    xml.push_str("</Tasks></Project>");
+    let t0 = Instant::now();
+    let i = import(Format::Mspdi, xml.as_bytes()).unwrap();
+    let t = t0.elapsed();
+    println!("perf: importing 200,000 unlisted outline codes {t:.2?} (gate: under {CODES_GATE:?})");
+    assert!(i.project.task_fields.values().all(|s| s.lookup.values.len() <= model::MAX_LOOKUP));
+    if !cfg!(debug_assertions) {
+        assert!(t < CODES_GATE, "took {t:.2?}, over the {CODES_GATE:?} gate");
     }
 }
 

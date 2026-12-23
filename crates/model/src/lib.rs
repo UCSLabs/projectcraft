@@ -23,6 +23,8 @@ mod inactive;
 mod manual;
 pub use manual::Manual;
 mod level;
+mod lookup;
+pub use lookup::{CodeKind, Lookup, LookupValue, MAX_CODE_LEVELS, MAX_LOOKUP, MAX_SEPARATOR, MaskLevel};
 mod move_project;
 mod outline;
 mod progress;

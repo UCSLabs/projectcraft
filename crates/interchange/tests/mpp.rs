@@ -321,7 +321,7 @@ fn custom_fields_survive_an_mpp() {
     let mut p = import(Format::Mpp, &container("   114", &plan())).unwrap().project;
     let ann = p.add_resource(Some("Zoe"), model::ResourceType::Work, None).unwrap();
     let task = p.tasks[0].id;
-    for f in CustomField::all() {
+    for f in CustomField::all().filter(|f| f.kind() != FieldKind::OutlineCode) {
         let n = i64::from(f.number());
         let v = match f.kind() {
             FieldKind::Text => V::Text(format!("Bay {n} £")),
@@ -354,6 +354,10 @@ fn custom_fields_survive_an_mpp() {
     assert!(says(&container("   112", &plan()), "Flag fields") && !says(&container("   114", &plan()), "Flag fields"));
     p.set_resource_field(ann, CustomField::from_name("Flag1").unwrap(), Some(V::Yes)).unwrap();
     assert!(losses(&p).contains(&"Dropped Resource flags".to_owned()));
+    // Outline codes and their tables aren't written.
+    p.set_task_field(task, CustomField::from_name("Outline Code1").unwrap(), Some(V::Text("EMEA.UK".into()))).unwrap();
+    let lost = losses(&p);
+    assert!(["Dropped Outline codes", "Dropped Lookup tables"].iter().all(|l| lost.contains(&(*l).to_owned())), "{lost:?}");
 }
 
 /// Records name each other by GUID as well as by Unique ID: Microsoft Project opened a file without

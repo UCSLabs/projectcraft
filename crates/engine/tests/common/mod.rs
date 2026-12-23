@@ -190,6 +190,22 @@ pub fn generated(seed: u64) -> Session {
         p.set_field_name(model::FieldTable::Task, field("Text30"), "Site & <gate>").unwrap();
         p.set_field_name(model::FieldTable::Task, field("Cost4"), if rng.chance(20) { "ProjectCraft" } else { "Retention" }).unwrap();
         p.set_field_name(model::FieldTable::Resource, field("Flag10"), "Driver").unwrap();
+        let v = |level, t: &str| model::LookupValue {
+            value: model::FieldValue::Text(t.into()),
+            description: if level == 2 { "A & b".into() } else { String::new() },
+            level,
+        };
+        let kind = *rng.pick(&model::CodeKind::ALL);
+        let mask = vec![model::MaskLevel::default(), model::MaskLevel { kind, length: rng.below(4) as u8, separator: "-<".into() }];
+        let list = |field: model::CustomField, values, mask| (field, model::Lookup { values, mask, only_listed: false, leaf_only: false });
+        for (f, mut l) in [
+            list(field("Text5"), vec![v(1, "Ops"), v(1, "Ops <east> & \"west\" 😀")], vec![]),
+            list(field("Outline Code2"), vec![v(1, "Ops"), v(1, "A")], mask),
+        ] {
+            l.only_listed = rng.chance(50);
+            // Codes already in use stay listed, so a list may be refused.
+            let _ = p.set_lookup(model::FieldTable::Task, f, l);
+        }
     }
     let mut people: Vec<ResourceId> = Vec::new();
     for k in 0..rng.below(6) {
@@ -219,8 +235,12 @@ pub fn generated(seed: u64) -> Session {
             };
         }
         if rng.chance(30) {
-            r.details.custom = custom(&mut rng, start);
+            let values = custom(&mut rng, start);
+            for (f, v) in values {
+                p.set_resource_field(id, f, Some(v)).unwrap();
+            }
         }
+        let r = p.resources.iter_mut().find(|r| r.id == id).unwrap();
         if kind != ResourceType::Cost && rng.chance(30) {
             let row = |rng: &mut Lcg, from: Option<Date>| model::RateRow {
                 from,
@@ -418,6 +438,7 @@ fn custom(rng: &mut Lcg, start: Date) -> model::FieldValues {
             let v = match f.kind() {
                 FieldKind::Text => V::Text("Ops <east> & \"west\" 😀".into()),
                 FieldKind::Number => V::Number(rng.signed(1_000_000_000)),
+                FieldKind::OutlineCode => V::Text(["Ops", "Ops.East & west", "Ops.North.3", "A"][rng.below(4) as usize].into()),
                 FieldKind::Flag => V::Yes,
                 FieldKind::Cost => V::Cost(rng.signed(1_000_000)),
                 FieldKind::Duration => V::Duration(rng.below(100_000) as i64, unit),

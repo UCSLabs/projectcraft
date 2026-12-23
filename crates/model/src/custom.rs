@@ -28,10 +28,12 @@ pub enum FieldKind {
     Date,
     Start,
     Finish,
+    /// A place in a tree of values ([`crate::Lookup`]).
+    OutlineCode,
 }
 
 impl FieldKind {
-    pub const ALL: [FieldKind; 8] = [
+    pub const ALL: [FieldKind; 9] = [
         FieldKind::Text,
         FieldKind::Number,
         FieldKind::Flag,
@@ -40,8 +42,9 @@ impl FieldKind {
         FieldKind::Date,
         FieldKind::Start,
         FieldKind::Finish,
+        FieldKind::OutlineCode,
     ];
-    pub const NAMES: [&'static str; 8] = ["Text", "Number", "Flag", "Cost", "Duration", "Date", "Start", "Finish"];
+    pub const NAMES: [&'static str; 9] = ["Text", "Number", "Flag", "Cost", "Duration", "Date", "Start", "Finish", "Outline Code"];
 
     pub fn name(self) -> &'static str {
         FieldKind::NAMES.get(self as usize).copied().unwrap_or("Text")
@@ -129,7 +132,7 @@ impl TryFrom<String> for CustomField {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldValue {
-    /// One line.
+    /// One line; an outline code's whole path.
     Text(String),
     /// Ten-thousandths.
     Number(i64),
@@ -148,7 +151,7 @@ impl FieldValue {
     pub fn check(&self, field: CustomField) -> Result<(), ModelError> {
         let bad = |why: &str| Err(ModelError::Invalid(format!("{field}: {why}")));
         match (field.kind, self) {
-            (FieldKind::Text, FieldValue::Text(t)) => {
+            (FieldKind::Text | FieldKind::OutlineCode, FieldValue::Text(t)) => {
                 if t.is_empty() || one_line(t) != *t {
                     return bad("a text is one line, with no blank at its ends");
                 }
@@ -177,6 +180,9 @@ pub struct FieldSetup {
     /// Its own name, shown in place of Text1; empty for none.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// The values it can be given.
+    #[serde(skip_serializing_if = "crate::Lookup::is_empty")]
+    pub lookup: crate::Lookup,
 }
 
 /// Whose fields: tasks and resources each have the whole set.
@@ -236,18 +242,27 @@ impl Project {
     pub fn set_field_name(&mut self, table: FieldTable, field: CustomField, name: &str) -> Result<(), ModelError> {
         let name = one_line(name);
         let clear = name.is_empty() || CustomField::from_name(&name) == Some(field);
-        let mut fields = self.fields(table).clone();
+        let name = if clear { String::new() } else { name };
+        check_name(&name)?;
+        let lower = name.to_lowercase();
+        if !name.is_empty() && self.fields(table).iter().any(|(f, s)| *f != field && s.name.to_lowercase() == lower) {
+            return Err(ModelError::Invalid(format!("another field is called {name:?}")));
+        }
+        self.setup(table, field, |s| s.name = name);
+        Ok(())
+    }
+
+    /// Changes how a field is set up; one back to nothing is forgotten.
+    pub(crate) fn setup(&mut self, table: FieldTable, field: CustomField, change: impl FnOnce(&mut FieldSetup)) {
+        let fields = match table {
+            FieldTable::Task => &mut self.task_fields,
+            FieldTable::Resource => &mut self.resource_fields,
+        };
         let setup = fields.entry(field).or_default();
-        setup.name = if clear { String::new() } else { name };
+        change(setup);
         if *setup == FieldSetup::default() {
             fields.remove(&field);
         }
-        check_fields(&fields)?;
-        match table {
-            FieldTable::Task => self.task_fields = fields,
-            FieldTable::Resource => self.resource_fields = fields,
-        }
-        Ok(())
     }
 
     /// A value as typed; none when it is empty or No.
@@ -258,7 +273,7 @@ impl Project {
         }
         let bad = |why: &str| ModelError::Invalid(format!("{field}: {:?} is not {why}", t.chars().take(40).collect::<String>()));
         let value = match field.kind {
-            FieldKind::Text => FieldValue::Text(t),
+            FieldKind::Text | FieldKind::OutlineCode => FieldValue::Text(t),
             FieldKind::Number => {
                 FieldValue::Number(signed(&t, NUMBER_DIGITS, MAX_FIELD_NUMBER).ok_or_else(|| bad("a number of up to four decimal places"))?)
             }
@@ -299,18 +314,34 @@ impl Project {
 
     /// Sets a task's field, or clears it.
     pub fn set_task_field(&mut self, id: TaskId, field: CustomField, value: Option<FieldValue>) -> Result<(), ModelError> {
+        self.task(id)?;
+        if let Some(v) = &value {
+            self.admit(FieldTable::Task, field, v)?;
+        }
         put(&mut self.task_mut(id)?.details.custom, field, value)
     }
 
     /// Sets a resource's field, or clears it.
     pub fn set_resource_field(&mut self, id: ResourceId, field: CustomField, value: Option<FieldValue>) -> Result<(), ModelError> {
+        self.resource(id)?;
+        if let Some(v) = &value {
+            self.admit(FieldTable::Resource, field, v)?;
+        }
         put(&mut self.resource_mut(id)?.details.custom, field, value)
     }
 
     /// Refuses names no command could have given: for a loaded file.
     pub fn check_fields(&self) -> Result<(), ModelError> {
-        check_fields(&self.task_fields)?;
-        check_fields(&self.resource_fields)
+        for table in [FieldTable::Task, FieldTable::Resource] {
+            check_fields(self.fields(table))?;
+            for f in CustomField::all().filter(|f| f.kind == FieldKind::OutlineCode) {
+                let none = crate::Lookup::default();
+                if self.unlisted(table, f, self.lookup(table, f).unwrap_or(&none)).is_some() {
+                    return Err(ModelError::Invalid(format!("a code in use isn't in {f}'s list")));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -329,14 +360,23 @@ fn put(values: &mut FieldValues, field: CustomField, value: Option<FieldValue>) 
 
 fn check_fields(fields: &BTreeMap<CustomField, FieldSetup>) -> Result<(), ModelError> {
     let mut seen = std::collections::BTreeSet::new();
-    for (f, s) in fields.iter().filter(|(_, s)| !s.name.is_empty()) {
-        within(&s.name, MAX_FIELD_NAME, "a field's name")?;
-        if one_line(&s.name) != s.name {
-            return Err(ModelError::Invalid(format!("{f}'s name has control characters or blanks at its ends")));
-        }
-        if CustomField::from_name(&s.name).is_some() || !seen.insert(s.name.to_lowercase()) {
+    for (f, s) in fields {
+        s.lookup.check(*f)?;
+        check_name(&s.name)?;
+        if !s.name.is_empty() && !seen.insert(s.name.to_lowercase()) {
             return Err(ModelError::Invalid(format!("another field is called {:?}", s.name)));
         }
+    }
+    Ok(())
+}
+
+fn check_name(name: &str) -> Result<(), ModelError> {
+    within(name, MAX_FIELD_NAME, "a field's name")?;
+    if one_line(name) != name {
+        return Err(ModelError::Invalid("a field's name has control characters or blanks at its ends".into()));
+    }
+    if CustomField::from_name(name).is_some() {
+        return Err(ModelError::Invalid(format!("another field is called {name:?}")));
     }
     Ok(())
 }
@@ -357,8 +397,8 @@ mod tests {
     }
 
     #[test]
-    fn there_are_120_fields_each_with_its_name() {
-        assert_eq!(CustomField::all().count(), 30 + 20 + 20 + 5 * 10);
+    fn there_are_130_fields_each_with_its_name() {
+        assert_eq!(CustomField::all().count(), 30 + 20 + 20 + 6 * 10);
         assert!(CustomField::all().all(|x| CustomField::from_name(&x.to_string()) == Some(x)));
         for bad in ["", "Text", "Text0", "Text01", "Text31", "Number21", "Cost11", "Text999", "Text1x", "é1", "7"] {
             assert_eq!(CustomField::from_name(bad), None, "{bad}");

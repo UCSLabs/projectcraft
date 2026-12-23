@@ -31,6 +31,7 @@ use theme::Tokens;
 mod assign;
 mod browser;
 mod custom_fields;
+mod field_list;
 mod files;
 mod import_report;
 mod options;
@@ -2677,6 +2678,26 @@ mod tests {
         assert!(h.query_by_label("Site (Text1)").is_some());
         click(&mut h, "OK", Modifiers::NONE);
         assert!(h.state().info.is_none());
+    }
+
+    /// An outline code's list, opened from Custom Fields, drawn with every button it has, and saved.
+    #[test]
+    fn an_outline_code_s_list_is_edited_from_custom_fields() {
+        let mut s = projectcraft_engine::sample();
+        s.run("task.setField", &json!({"ids": [1], "field": "Outline Code1", "value": "EMEA.UK"})).unwrap();
+        let mut h = sheet(s);
+        h.state_mut().open_custom_fields();
+        let field = CustomField::from_name("Outline Code1").unwrap();
+        let list = field_list::ListForm::new(&h.state().session.project, FieldTable::Task, field);
+        h.state_mut().field_names.as_mut().unwrap().list = Some(list);
+        h.run_steps(3);
+        assert!(h.query_by_label("Value 2").is_some() && h.query_all_by_label("Indent").count() == 2);
+        click(&mut h, "Add Level", Modifiers::NONE);
+        click(&mut h, "Take only values in this list", Modifiers::NONE);
+        click(&mut h, "OK", Modifiers::NONE);
+        let l = h.state().session.project.lookup(FieldTable::Task, field).unwrap();
+        assert!(l.only_listed && l.mask.len() == 1 && l.values.len() == 2);
+        assert!(h.state().field_names.is_some(), "back to the names");
     }
 
     /// Project ▸ Project Information… schedules from a finish date, and OK on the start goes back.

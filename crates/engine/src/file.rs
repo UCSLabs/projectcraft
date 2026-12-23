@@ -606,9 +606,15 @@ mod tests {
         }];
         p.baselines_saved = [(0, Date::from_ymd(2026, 3, 1).unwrap()), (10, Date::from_ymd(2026, 3, 2).unwrap())].into();
         p.status_date = Some(Date::from_ymd(2026, 3, 20).unwrap());
-        p.task_fields = [(model::CustomField::from_name("Text1").unwrap(), model::FieldSetup { name: "Site".into() })].into();
-        p.resource_fields = [(model::CustomField::from_name("Flag20").unwrap(), model::FieldSetup { name: "Driver".into() })].into();
+        p.task_fields = [(model::CustomField::from_name("Text1").unwrap(), model::FieldSetup { name: "Site".into(), lookup: lookup() })].into();
+        p.resource_fields =
+            [(model::CustomField::from_name("Flag20").unwrap(), model::FieldSetup { name: "Driver".into(), ..Default::default() })].into();
         p
+    }
+
+    fn lookup() -> model::Lookup {
+        let value = model::FieldValue::Text("North".into());
+        model::Lookup { values: vec![model::LookupValue { value, description: "Yard".into(), level: 1 }], only_listed: true, ..Default::default() }
     }
 
     /// A custom field of each type.

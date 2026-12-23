@@ -621,7 +621,7 @@ fn resource_ids_param(v: &Value) -> Result<Vec<ResourceId>, CmdError> {
 }
 
 fn field_name() -> Value {
-    json!({"type": "string", "description": "a custom field: Text1 to Text30, Number1 to Number20, Flag1 to Flag20, or Cost, Duration, Date, Start and Finish 1 to 10; or the name it was given"})
+    json!({"type": "string", "description": "a custom field: Text1 to Text30, Number1 to Number20, Flag1 to Flag20, or Cost, Duration, Date, Start, Finish and Outline Code 1 to 10; or the name it was given"})
 }
 
 fn field_value() -> Value {
@@ -632,6 +632,24 @@ fn field_value() -> Value {
 fn field_param(p: &Project, field: model::CustomField, v: &Value) -> Result<Option<model::FieldValue>, CmdError> {
     let text = v.get("value").map_or_else(String::new, |x| x.as_str().map_or_else(|| x.to_string(), str::to_owned));
     Ok(p.parse_field(field, &text)?)
+}
+
+/// A field's list as `project.setFieldList` has it.
+fn lookup_param(p: &Project, field: model::CustomField, v: &Value) -> Result<model::Lookup, CmdError> {
+    let list = |k: &str| v.get(k).and_then(Value::as_array).into_iter().flatten();
+    let on = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let number = |x: &Value, k: &str, none: u8| x.get(k).map_or(none, |n| n.as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(u8::MAX));
+    let mut lookup = model::Lookup { only_listed: on("onlyListed"), leaf_only: on("leafOnly"), ..Default::default() };
+    for x in list("values").take(model::MAX_LOOKUP.saturating_add(1)) {
+        let value = field_param(p, field, x)?.ok_or_else(|| CmdError::Params("a listed value is empty".into()))?;
+        let description = x.get("description").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        lookup.values.push(model::LookupValue { value, description, level: number(x, "level", 1) });
+    }
+    for x in list("mask").take(model::MAX_CODE_LEVELS.saturating_add(1)) {
+        let separator = x.get("separator").and_then(Value::as_str).unwrap_or(".").to_owned();
+        lookup.mask.push(model::MaskLevel { kind: model::CodeKind::from_name(str_param(x, "type")?)?, length: number(x, "length", 0), separator });
+    }
+    Ok(lookup)
 }
 
 /// Leveling Options, those not given as Level All has them.
@@ -1383,6 +1401,46 @@ const COMMANDS: &[CommandSpec] = &[
                 v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task);
             let field = p.field_named(table, str_param(v, "field")?)?;
             Ok(p.set_field_name(table, field, v.get("name").and_then(Value::as_str).unwrap_or(""))?)
+        },
+    },
+    CommandSpec {
+        id: "project.setFieldList",
+        label: "Lookup Table",
+        effect: Effect::Edit,
+        schema: || {
+            let value = object(
+                json!({
+                    "value": field_value(),
+                    "description": {"type": "string", "maxLength": model::MAX_FIELD_TEXT},
+                    "level": {"type": "integer", "minimum": 1, "maximum": model::MAX_CODE_LEVELS, "description": "an outline code's: 1 unless given, at most one more than the value above"},
+                }),
+                &["value"],
+            );
+            let level = object(
+                json!({
+                    "type": {"type": "string", "enum": model::CodeKind::NAMES},
+                    "length": {"type": "integer", "minimum": 0, "maximum": 255, "description": "its characters; 0, or absent, for any number"},
+                    "separator": {"type": "string", "description": "between it and the next level; a full stop unless given"},
+                }),
+                &["type"],
+            );
+            object(
+                json!({
+                    "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
+                    "field": field_name(),
+                    "values": {"type": "array", "items": value, "maxItems": model::MAX_LOOKUP, "description": "every value the field can be given, in order; an outline code's as a tree, each value one level's part"},
+                    "onlyListed": {"type": "boolean", "description": "the field takes no other value"},
+                    "leafOnly": {"type": "boolean", "description": "an outline code must go down to a value with none under it"},
+                    "mask": {"type": "array", "items": level, "maxItems": model::MAX_CODE_LEVELS, "description": "an outline code's levels, from the top"},
+                }),
+                &["field", "values"],
+            )
+        },
+        run: |p, v| {
+            let table =
+                v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task);
+            let field = p.field_named(table, str_param(v, "field")?)?;
+            Ok(p.set_lookup(table, field, lookup_param(p, field, v)?)?)
         },
     },
     CommandSpec {
@@ -2691,6 +2749,11 @@ mod tests {
                 json!({"ids": [2], "field": "Flag1", "value": true}),
             ],
             "resource.setField" => vec![json!({"id": 1, "field": "Cost1", "value": "12.50"})],
+            "project.setFieldList" => vec![
+                json!({"field": "Text1", "values": [{"value": "North", "description": "Yard"}, {"value": "South"}], "onlyListed": true}),
+                json!({"table": "Resource", "field": "Outline Code1", "values": [{"value": "CIV"}, {"value": "1", "level": 2}], "leafOnly": true,
+                    "mask": [{"type": "Uppercase Letters", "length": 3, "separator": "-"}, {"type": "Numbers"}]}),
+            ],
             "project.setFieldName" => {
                 vec![json!({"table": "Resource", "field": "Text1", "name": "Team"}), json!({"field": "Date2", "name": "Signed off"})]
             }

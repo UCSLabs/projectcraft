@@ -554,7 +554,7 @@ pub(super) fn baseline_fields(n: u32) -> [u32; 6] {
 /// A table's custom fields but the flags, by field number. A task's flags are bits, read apart
 /// ([`FLAGS`]); where a resource's are isn't known.
 fn custom_fields(table: FieldTable) -> impl Iterator<Item = (u32, FieldKind)> {
-    let fields = CustomField::all().filter(|f| f.kind() != FieldKind::Flag);
+    let fields = CustomField::all().filter(|f| !matches!(f.kind(), FieldKind::Flag | FieldKind::OutlineCode));
     fields.filter_map(move |f| Some((u32::try_from(crate::custom::field_id(table, f)).ok()?, f.kind())))
 }
 
@@ -578,7 +578,7 @@ fn custom_value(kind: FieldKind, v: &[u8]) -> Option<String> {
         FieldKind::Cost => f64_at(v, 0).map(money),
         FieldKind::Duration => u32_at(v, 0).filter(|&d| d != u32::MAX).map(|d| pt_tenths(i64::from(d))),
         FieldKind::Date | FieldKind::Start | FieldKind::Finish => stamp_at(v, 0).map(Stamp::iso),
-        FieldKind::Flag => None,
+        FieldKind::Flag | FieldKind::OutlineCode => None,
     }
 }
 

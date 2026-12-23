@@ -52,6 +52,22 @@ fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
     if flags {
         lines.push(line(Outcome::Dropped, "Resource flags", "Project", "not written; Microsoft Project XML keeps them"));
     }
+    let code = |f: &crate::model::CustomField| f.kind() == crate::model::FieldKind::OutlineCode;
+    if any(&|c| c.keys().any(code)) {
+        lines.push(line(Outcome::Dropped, "Outline codes", "Project", "not written; Microsoft Project XML keeps them"));
+        let all = p.to_mut();
+        all.tasks.iter_mut().for_each(|t| t.details.custom.retain(|f, _| !code(f)));
+        all.resources.iter_mut().for_each(|r| r.details.custom.retain(|f, _| !code(f)));
+    }
+    let listed = |s: &crate::model::FieldSetup| !s.lookup.is_empty();
+    if p.task_fields.values().any(listed) || p.resource_fields.values().any(listed) {
+        lines.push(line(Outcome::Dropped, "Lookup tables", "Project", "not written, but the values chosen are; Microsoft Project XML keeps them"));
+        let all = p.to_mut();
+        for fields in [&mut all.task_fields, &mut all.resource_fields] {
+            fields.values_mut().for_each(|s| s.lookup = Default::default());
+            fields.retain(|_, s| !s.name.is_empty());
+        }
+    }
     if units || flags {
         let p = p.to_mut();
         p.resources.iter_mut().for_each(|r| r.details.custom.retain(|_, v| *v != FieldValue::Yes));

@@ -35,6 +35,8 @@ fn runs(table: FieldTable, kind: FieldKind) -> &'static [Run] {
         // Flag10 comes before Flag1.
         (FieldTable::Resource, FieldKind::Flag) => &[(1, 127, 9, 1), (10, 126, 1, 1), (11, 195, 10, 1)],
         (FieldTable::Resource, FieldKind::Date) => &[(1, 173, 10, 1)],
+        (FieldTable::Task, FieldKind::OutlineCode) => &[(1, 416, 10, 2)],
+        (FieldTable::Resource, FieldKind::OutlineCode) => &[(1, 278, 10, 2)],
     }
 }
 
@@ -48,7 +50,7 @@ pub(crate) fn field_id(table: FieldTable, field: CustomField) -> i64 {
     base + at.unwrap_or(0)
 }
 
-/// The field a `FieldID` names; none for an outline code, an enterprise field or a built-in one.
+/// The field a `FieldID` names; none for an enterprise field or a built-in one.
 pub(crate) fn field_of(id: i64) -> Option<(FieldTable, CustomField)> {
     use std::collections::HashMap;
     use std::sync::LazyLock;
@@ -66,6 +68,9 @@ pub(crate) struct FileValue {
     pub value: String,
     /// `DurationFormat`.
     pub format: Option<i64>,
+    /// `ValueGUID` and `ValueID`: the listed value it is.
+    pub guid: String,
+    pub value_id: Option<i64>,
 }
 
 impl FileValue {
@@ -73,26 +78,15 @@ impl FileValue {
         match name {
             "FieldID" => self.id = text.trim().parse().ok(),
             "Value" => text.trim().clone_into(&mut self.value),
+            "ValueGUID" => self.guid = text.trim().to_lowercase(),
+            "ValueID" => self.value_id = text.trim().parse().ok(),
             "DurationFormat" => self.format = text.trim().parse().ok(),
             _ => {}
         }
     }
 
-    /// Puts it in `values` if it is one of `table`'s fields; whether it all fitted.
-    pub fn keep(&self, p: &Project, table: FieldTable, values: &mut crate::model::FieldValues) -> bool {
-        let Some((_, field)) = self.id.and_then(field_of).filter(|(t, _)| *t == table) else { return false };
-        if self.value.is_empty() {
-            return true;
-        }
-        let (value, whole) = self.value_of(p, field);
-        if let Some(v) = value.filter(|v| v.check(field).is_ok()) {
-            values.insert(field, v);
-        }
-        whole
-    }
-
     /// Its value, brought within what the field holds, and whether that changed it.
-    fn value_of(&self, p: &Project, field: CustomField) -> (Option<FieldValue>, bool) {
+    pub fn value_of(&self, p: &Project, field: CustomField) -> (Option<FieldValue>, bool) {
         let text = &self.value;
         let within = |read: Option<(i128, bool)>, most: i64| {
             let (n, rounded) = read?;
@@ -101,7 +95,7 @@ impl FileValue {
         };
         let number = |read: Option<(i64, bool)>, make: fn(i64) -> FieldValue| read.map_or((None, false), |(n, whole)| (Some(make(n)), whole));
         match field.kind() {
-            FieldKind::Text => match p.parse_field(field, text) {
+            FieldKind::Text | FieldKind::OutlineCode => match p.parse_field(field, text) {
                 Ok(v) => (v, true),
                 Err(_) => {
                     let cut: String = text.chars().take(MAX_FIELD_TEXT).collect();
@@ -153,7 +147,7 @@ mod tests {
     fn every_field_has_a_number_of_its_own() {
         for t in [FieldTable::Task, FieldTable::Resource] {
             let ids: std::collections::BTreeSet<i64> = CustomField::all().map(|f| field_id(t, f)).collect();
-            assert_eq!(ids.len(), 120);
+            assert_eq!(ids.len(), 130);
             assert!(CustomField::all().all(|f| field_of(field_id(t, f)) == Some((t, f))));
         }
         // From the published enumeration.
@@ -166,9 +160,11 @@ mod tests {
             (FieldTable::Resource, "Cost1", 205_521_019),
             (FieldTable::Resource, "Flag10", 205_521_022),
             (FieldTable::Resource, "Flag20", 205_521_100),
+            (FieldTable::Task, "Outline Code6", 188_744_106),
+            (FieldTable::Resource, "Outline Code10", 205_521_192),
         ] {
             assert_eq!(field_id(t, CustomField::from_name(name).unwrap()), id, "{name}");
         }
-        assert_eq!(field_of(188_744_096), None, "an outline code");
+        assert_eq!(field_of(188_744_339), None, "an enterprise field");
     }
 }

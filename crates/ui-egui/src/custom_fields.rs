@@ -6,6 +6,7 @@ use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, FieldValues
 use serde_json::json;
 
 use crate::App;
+use crate::field_list::ListForm;
 use crate::theme::Tokens;
 
 const NONE: &str = "";
@@ -53,7 +54,10 @@ impl FieldRows {
                             FieldKind::Date | FieldKind::Start | FieldKind::Finish => "YYYY-MM-DD",
                             _ => NONE,
                         };
-                        ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(200.0)).labelled_by(l.id);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(200.0)).labelled_by(l.id);
+                            choose(ui, p, self.table, *f, value);
+                        });
                     }
                     ui.end_row();
                 }
@@ -74,6 +78,26 @@ impl FieldRows {
             (had != now).then_some((*f, now.as_str()))
         })
     }
+}
+
+/// The values a field's list has, to pick one.
+fn choose(ui: &mut egui::Ui, p: &Project, table: FieldTable, f: CustomField, value: &mut String) {
+    let Some(l) = p.lookup(table, f).filter(|l| !l.values.is_empty()) else { return };
+    ui.push_id(("choose", f.name()), |ui| {
+        ui.menu_button(tl!("Choose…"), |ui| {
+            ui.set_min_width(220.0);
+            egui::ScrollArea::vertical().max_height(240.0).min_scrolled_height(160.0).show(ui, |ui| {
+                for (whole, v) in l.whole(f).iter().zip(&l.values) {
+                    let text = p.field_text(whole);
+                    let shown = if v.description.is_empty() { text.clone() } else { format!("{text}: {}", v.description) };
+                    if ui.button(shown).clicked() {
+                        *value = text;
+                        ui.close();
+                    }
+                }
+            });
+        });
+    });
 }
 
 /// A menu of every custom field by kind, those `name` gives a name; the one picked.
@@ -105,6 +129,8 @@ pub(crate) struct FieldNames {
     table: FieldTable,
     kind: FieldKind,
     names: Vec<(FieldTable, CustomField, String)>,
+    /// The field whose list is being edited.
+    pub list: Option<ListForm>,
 }
 
 fn own_name(p: &Project, table: FieldTable, f: CustomField) -> &str {
@@ -117,16 +143,22 @@ impl App {
         let table = if self.view == crate::View::ResourceSheet { FieldTable::Resource } else { FieldTable::Task };
         let all = [FieldTable::Task, FieldTable::Resource].into_iter().flat_map(|t| CustomField::all().map(move |f| (t, f)));
         let names = all.map(|(t, f)| (t, f, own_name(p, t, f).to_owned())).collect();
-        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names });
+        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names, list: None });
         self.status.clear();
     }
 
     pub(crate) fn custom_fields_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.field_names.take() else { return };
         let t = Tokens::get(ctx);
+        if let Some(list) = form.list.take() {
+            form.list = self.field_list_dialog(ctx, list);
+            self.field_names = Some(form);
+            return;
+        }
+        let mut edit = None;
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("custom_fields")).show(ctx, |ui| {
-            ui.set_width(380.0);
+            ui.set_width(420.0);
             ui.heading(tl!("Custom Fields"));
             ui.label(RichText::new(tl!("Name the spare fields every task and resource has")).color(t.text_dim));
             ui.add_space(6.0);
@@ -137,6 +169,7 @@ impl App {
                 let l = ui.label(tl!("Type"));
                 egui::ComboBox::from_id_salt("field_kind")
                     .width(110.0)
+                    .height(300.0)
                     .selected_text(tl!(form.kind.name()))
                     .show_ui(ui, |ui| {
                         for k in FieldKind::ALL {
@@ -149,16 +182,23 @@ impl App {
             ui.separator();
             let (table, kind) = (form.table, form.kind);
             egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
-                egui::Grid::new("field_names").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-                    for h in ["Field", "Name"] {
+                egui::Grid::new("field_names").num_columns(3).spacing([16.0, 6.0]).show(ui, |ui| {
+                    for h in ["Field", "Name", ""] {
                         ui.label(RichText::new(tl!(h)).strong());
                     }
                     ui.end_row();
                     for (_, f, name) in form.names.iter_mut().filter(|(t, f, _)| *t == table && f.kind() == kind) {
                         let l = ui.label(f.name());
                         ui.push_id((table == FieldTable::Task, f.name()), |ui| {
-                            ui.add(egui::TextEdit::singleline(name).desired_width(220.0)).labelled_by(l.id);
+                            ui.add(egui::TextEdit::singleline(name).desired_width(200.0).min_size(egui::vec2(200.0, 0.0))).labelled_by(l.id);
                         });
+                        if kind != FieldKind::Flag {
+                            let has = self.session.project.lookup(table, *f).map_or(0, |l| l.values.len());
+                            let b = if has == 0 { tl!("Lookup…").to_owned() } else { format!("{} ({has})", tl!("Lookup…")) };
+                            if ui.button(b).on_hover_text(tl!("The values it can be given")).clicked() {
+                                edit = Some(*f);
+                            }
+                        }
                         ui.end_row();
                     }
                 });
@@ -187,7 +227,44 @@ impl App {
                 return;
             }
         }
+        if let Some(f) = edit {
+            self.status.clear();
+            form.list = Some(ListForm::new(&self.session.project, form.table, f));
+        }
         self.field_names = Some(form);
+    }
+
+    /// A field's list, over the names until OK or Cancel.
+    fn field_list_dialog(&mut self, ctx: &egui::Context, mut form: ListForm) -> Option<ListForm> {
+        let t = Tokens::get(ctx);
+        let (mut ok, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("field_list_dialog")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.heading(tl!("Lookup Table"));
+            ui.label(RichText::new(label(&self.session.project, form.table, form.field)).strong());
+            ui.add_space(6.0);
+            form.show(ui, t.text_dim);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            self.status.clear();
+            return None;
+        }
+        if ok {
+            match form.params() {
+                Ok(v) if self.run("project.setFieldList", v.clone()) => return None,
+                Ok(_) => {}
+                Err(e) => self.status = e,
+            }
+        }
+        Some(form)
     }
 }
 

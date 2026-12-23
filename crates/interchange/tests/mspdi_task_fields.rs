@@ -349,7 +349,7 @@ fn custom_fields_are_imported() {
 }
 
 /// What doesn't fit is brought within the field or left out, and the report says so: a long text, a
-/// number too fine or too large, an unreadable date, and an outline code's field.
+/// number too fine or too large, an unreadable date, and an enterprise field.
 #[test]
 fn custom_values_that_do_not_fit_are_reported() {
     for (id, value, kept) in [
@@ -357,7 +357,7 @@ fn custom_values_that_do_not_fit_are_reported() {
         (188_743_767, "1.23456".into(), Some("1.2346".into())),
         (188_743_767, "1e300".into(), Some("1000000000000".into())),
         (188_743_945, "soon".into(), None),
-        (188_744_096, "EMEA.UK".into(), None),
+        (188_744_339, "1".into(), None),
     ] {
         let i = mspdi(&plan(&[(1, "Dig", 8, &format!("<ExtendedAttribute><FieldID>{id}</FieldID><Value>{value}</Value></ExtendedAttribute>"))]));
         assert_eq!(find(&i, "Custom fields").outcome, Outcome::Dropped);
@@ -453,4 +453,43 @@ fn a_constraint_time_of_day_that_moves_the_task_is_reported() {
     assert_eq!(i.project.tasks[0].constraint, Constraint::StartNoEarlierThan(d(2026, 3, 4)), "the day is kept");
     let s = model::schedule(&i.project).unwrap();
     assert_eq!((s.tasks[&TaskId(1)].start, s.tasks[&TaskId(1)].finish), (d(2026, 3, 4), d(2026, 3, 4)));
+}
+
+/// An outline code's table as Project writes it: the tree, its restrictions, and each task's code by
+/// the listed value it names. A ring of parents and a value listed twice are left out, reported.
+#[test]
+fn outline_codes_come_in_with_their_table() {
+    let row = |id: u32, parent: u32, v: &str| {
+        format!(
+            "<Value><ValueID>{id}</ValueID><FieldGUID>AA-{id}</FieldGUID><ParentValueID>{parent}</ParentValueID><Type>21</Type><Value>{v}</Value><Description>About {v}</Description></Value>"
+        )
+    };
+    let head = |rows: &str| {
+        format!(
+            "<OutlineCodes><OutlineCode><Guid>AB-1</Guid><Enterprise>0</Enterprise><LeafOnly>1</LeafOnly><OnlyTableValuesAllowed>1</OnlyTableValuesAllowed>\
+<Masks><Mask><Level>1</Level><Type>1</Type><Length>0</Length><Separator>-</Separator></Mask></Masks><Values>{rows}</Values></OutlineCode></OutlineCodes>\
+<ExtendedAttributes><ExtendedAttribute><FieldID>188744096</FieldID><FieldName>Outline Code1</FieldName><Alias>Region</Alias><Ltuid>ab-1</Ltuid></ExtendedAttribute></ExtendedAttributes>"
+        )
+    };
+    // The child comes before its parent in the file.
+    let rows = [row(2, 1, "UK"), row(1, 0, "EMEA"), row(4, 0, "APAC"), row(3, 1, "DE")].concat();
+    let by_guid = "<ExtendedAttribute><FieldID>188744096</FieldID><Value>UK</Value><ValueGUID>aa-2</ValueGUID></ExtendedAttribute>";
+    let old = "<OutlineCode><FieldID>188744096</FieldID><ValueID>3</ValueID></OutlineCode>";
+    let unlisted = "<ExtendedAttribute><FieldID>188744096</FieldID><Value>LATAM-BR</Value></ExtendedAttribute>";
+    let tasks = [(1, "A", 8, by_guid), (2, "B", 8, old), (3, "C", 8, unlisted)];
+    let i = mspdi(&plan_with(&head(&rows), &tasks));
+    let p = &i.project;
+    let shown: Vec<String> = p.tasks.iter().map(|t| t.details.custom.values().map(|v| p.field_text(v)).collect()).collect();
+    assert_eq!(shown, ["EMEA-UK", "EMEA-DE", "LATAM-BR"]);
+    let field = model::CustomField::from_name("Outline Code1").unwrap();
+    let l = p.lookup(model::FieldTable::Task, field).unwrap();
+    let all: Vec<String> = l.whole(field).iter().map(|v| p.field_text(v)).collect();
+    assert_eq!(all, ["EMEA", "EMEA-UK", "EMEA-DE", "APAC", "LATAM", "LATAM-BR"]);
+    assert!(l.only_listed && l.leaf_only && l.values[1].description == "About UK");
+    assert!(others(&i).is_empty(), "{:#?}", others(&i));
+
+    let ring = [row(1, 2, "A"), row(2, 1, "B"), row(3, 0, "C"), row(4, 0, "C")].concat();
+    let i = mspdi(&plan_with(&head(&ring), &[(1, "A", 8, "")]));
+    assert_eq!(i.project.lookup(model::FieldTable::Task, field).unwrap().values.len(), 1);
+    assert_eq!(find(&i, "Lookup tables").outcome, Outcome::Dropped);
 }

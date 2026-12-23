@@ -530,6 +530,7 @@ fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
     if rows.is_empty() {
         return;
     }
+    tables(w, p);
     w.open("ExtendedAttributes");
     for (table, field, name) in rows {
         w.open("ExtendedAttribute");
@@ -538,17 +539,98 @@ fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
         if !name.is_empty() {
             w.field("Alias", text(name));
         }
+        if p.lookup(table, field).is_some() {
+            w.field("Ltuid", list_guid(table, field, 0));
+        }
         w.close("ExtendedAttribute");
     }
     w.close("ExtendedAttributes");
 }
 
+/// The GUID of a field's list, or of its value at `place` from 1: the same for the same plan.
+fn list_guid(table: FieldTable, field: CustomField, place: usize) -> String {
+    format!("{:08X}-5043-8000-8000-{place:012X}", custom::field_id(table, field))
+}
+
+/// The fields' lists of values.
+fn tables(w: &mut Writer, p: &Project) {
+    let of = |t: FieldTable| p.fields(t).keys().filter_map(move |f| Some((t, *f, p.lookup(t, *f)?)));
+    let all: Vec<_> = of(FieldTable::Task).chain(of(FieldTable::Resource)).collect();
+    if all.is_empty() {
+        return;
+    }
+    let mut id = 0u32;
+    w.open("OutlineCodes");
+    for (table, field, l) in all {
+        w.open("OutlineCode");
+        w.field("Guid", list_guid(table, field, 0));
+        w.flag("Enterprise", false);
+        w.flag("ResourceSubstitutionEnabled", false);
+        w.flag("LeafOnly", l.leaf_only);
+        w.flag("AllLevelsRequired", false);
+        w.flag("OnlyTableValuesAllowed", l.only_listed);
+        w.open("Masks");
+        let levels = l.values.iter().map(|v| usize::from(v.level)).max().unwrap_or(1).max(l.mask.len());
+        for i in 0..levels {
+            let m = l.mask.get(i).cloned().unwrap_or_default();
+            w.open("Mask");
+            w.field("Level", i + 1);
+            w.field("Type", m.kind as u8);
+            w.field("Length", m.length);
+            w.field("Separator", &m.separator);
+            w.close("Mask");
+        }
+        w.close("Masks");
+        w.open("Values");
+        // Each level's last value, for the ones under it.
+        let mut path: Vec<u32> = Vec::new();
+        for (i, v) in l.values.iter().enumerate() {
+            id = id.saturating_add(1);
+            path.truncate(usize::from(v.level).saturating_sub(1));
+            w.open("Value");
+            w.field("ValueID", id);
+            w.field("FieldGUID", list_guid(table, field, i + 1));
+            w.field("ParentValueID", path.last().copied().unwrap_or(0));
+            path.push(id);
+            let code = match field.kind() {
+                FieldKind::Date | FieldKind::Start => 4,
+                FieldKind::Duration => 6,
+                FieldKind::Cost => 9,
+                FieldKind::Number => 15,
+                FieldKind::Flag => 17,
+                FieldKind::Text | FieldKind::OutlineCode => 21,
+                FieldKind::Finish => 27,
+            };
+            w.field("Type", code);
+            w.field("Value", text(&custom::value_text(p, field, &v.value, |d| day_bounds(p, d))));
+            if !v.description.is_empty() {
+                w.field("Description", text(&v.description));
+            }
+            w.close("Value");
+        }
+        w.close("Values");
+        w.close("OutlineCode");
+    }
+    w.close("OutlineCodes");
+}
+
+/// Where each listed value is in its field's list, from 1, by its text.
+type Places = std::collections::HashMap<(CustomField, String), usize>;
+
+fn places(p: &Project, table: FieldTable) -> Places {
+    let lists = p.fields(table).keys().filter_map(|f| Some((*f, p.lookup(table, *f)?)));
+    lists.flat_map(|(f, l)| l.whole(f).into_iter().enumerate().map(move |(i, v)| ((f, p.field_text(&v)), i + 1))).collect()
+}
+
 /// A task's or resource's custom fields.
-fn custom_values(w: &mut Writer, p: &Project, table: FieldTable, values: &FieldValues) {
+fn custom_values(w: &mut Writer, p: &Project, table: FieldTable, values: &FieldValues, places: &Places) {
     for (field, value) in values {
         w.open("ExtendedAttribute");
         w.field("FieldID", custom::field_id(table, *field));
         w.field("Value", text(&custom::value_text(p, *field, value, |d| day_bounds(p, d))));
+        if let Some(place) = (!places.is_empty()).then(|| places.get(&(*field, p.field_text(value)))).flatten() {
+            w.field("ValueGUID", list_guid(table, *field, *place));
+        }
         if let FieldValue::Duration(_, unit) = value {
             w.field("DurationFormat", format_code(*unit));
         }
@@ -572,6 +654,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
     }
     let outline = Outline::of(p);
     let own_field = own_field(p);
+    let places = places(p, FieldTable::Task);
     let costs = p.cost_by_task(schedule);
     let (codes, numbers, inactive) = (p.wbs_codes(), outline.numbers(), p.inactive_rows());
     w.open("Tasks");
@@ -646,7 +729,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("LagFormat", format_code(l.lag_unit));
             w.close("PredecessorLink");
         }
-        custom_values(w, p, FieldTable::Task, &t.details.custom);
+        custom_values(w, p, FieldTable::Task, &t.details.custom, &places);
         if let Some((v, field)) = own.get(row).cloned().flatten().zip(own_field) {
             w.open("ExtendedAttribute");
             w.field("FieldID", custom::field_id(FieldTable::Task, field));
@@ -720,6 +803,7 @@ fn resources(w: &mut Writer, p: &Project) {
     }
     let calendars: std::collections::HashMap<_, _> = resource_calendars(p).into_iter().map(|(r, uid)| (r.id, uid)).collect();
     let digits = p.currency.digits;
+    let places = places(p, FieldTable::Resource);
     w.open("Resources");
     for (row, r) in p.resources.iter().enumerate() {
         w.open("Resource");
@@ -758,7 +842,7 @@ fn resources(w: &mut Writer, p: &Project) {
         }
         w.flag("IsCostResource", r.kind == ResourceType::Cost);
         w.flag("IsBudget", d.budget);
-        custom_values(w, p, FieldTable::Resource, &d.custom);
+        custom_values(w, p, FieldTable::Resource, &d.custom, &places);
         if !r.availability.is_empty() {
             w.open("AvailabilityPeriods");
             for a in &r.availability {

@@ -26,7 +26,7 @@
 
 use std::borrow::Cow;
 
-use crate::model::{Column, DurationUnit, Outline, Project, Schedule, SheetText, duration_text};
+use crate::model::{Column, DurationUnit, FieldKind, Outline, Project, Schedule, SheetText, duration_text};
 use crate::table::{SheetColumn, TrackingColumn};
 
 /// The byte order mark the file starts with.
@@ -55,7 +55,9 @@ pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: 
             cells.push(match c {
                 SheetColumn::Entry(Column::ResourceNames) => guard(sheet.cell(row, Column::ResourceNames)),
                 // Free text, which a spreadsheet mustn't take for a formula.
-                SheetColumn::Entry(c @ Column::Custom(f)) if f.kind() == crate::model::FieldKind::Text => guard(sheet.cell(row, c)),
+                SheetColumn::Entry(c @ Column::Custom(f)) if matches!(f.kind(), FieldKind::Text | FieldKind::OutlineCode) => {
+                    guard(sheet.cell(row, c))
+                }
                 SheetColumn::Entry(c) => Cow::Owned(sheet.cell(row, c)),
                 SheetColumn::Tracking(c) => Cow::Owned(tracking.cell(row, c)),
             });
@@ -158,6 +160,20 @@ pub(crate) fn unguard(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every field that holds free text is guarded, not only names.
+    #[test]
+    fn custom_text_and_outline_codes_are_guarded() {
+        use crate::model::{CustomField, FieldValue};
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let id = p.add_task("Dig", 480).unwrap();
+        for name in ["Text1", "Outline Code1"] {
+            let f = CustomField::from_name(name).unwrap();
+            p.set_task_field(id, f, Some(FieldValue::Text("=1+1".into()))).unwrap();
+            let csv = export_columns(&p, None, &[SheetColumn::Entry(Column::Custom(f))]);
+            assert!(csv.contains("Dig,'=1+1"), "{name}: {csv}");
+        }
+    }
 
     fn quoted(cell: &str) -> String {
         let mut out = String::new();

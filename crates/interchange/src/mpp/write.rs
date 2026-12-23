@@ -512,7 +512,7 @@ fn custom_values(table: &mut Table, dates: &mut Dates, uid: u32, n: &Node) {
                 table.text(uid, id, a.text("Value"));
                 continue;
             }
-            FieldKind::Flag => continue,
+            FieldKind::Flag | FieldKind::OutlineCode => continue,
             FieldKind::Number | FieldKind::Cost => a.float("Value").to_le_bytes().to_vec(),
             FieldKind::Duration => a.tenths("Value").unwrap_or(0).to_le_bytes().to_vec(),
             FieldKind::Date | FieldKind::Start | FieldKind::Finish => dates.stamp(a.text("Value")).to_vec(),
