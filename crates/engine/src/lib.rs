@@ -2749,6 +2749,27 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "resource.setDayBudget",
+        label: "Budget on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "resource": {"type": "integer", "description": "the budget resource's Unique ID"},
+                    "date": {"type": "string", "format": "date", "description": "any day, YYYY-MM-DD"},
+                    "amount": {"type": "string", "description": "the project's budget for it that day, as `budgetAmount` of `resource.set` is typed (100h, 5 tons, £500); empty is none. The other days keep theirs, and its budget is all of them"},
+                }),
+                &["resource", "date", "amount"],
+            )
+        },
+        run: |p, v| {
+            let s = model::schedule(p)?;
+            let resource =
+                opt_resource_param(v, "resource")?.ok_or_else(|| CmdError::Params("`resource` (a resource's Unique ID) is required".into()))?;
+            Ok(p.set_day_budget(&s, resource, date_param(v, "date")?, str_param(v, "amount")?)?)
+        },
+    },
+    CommandSpec {
         id: "assignment.setDayActualCost",
         label: "Actual Cost on a Day",
         effect: Effect::Edit,
@@ -4100,6 +4121,7 @@ mod tests {
             "assignment.setRateTable" => vec![json!({"task": 1, "resource": 1, "table": "B"}), json!({"tasks": [2, 5], "resource": 2, "table": "E"})],
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
             "assignment.setWork" => vec![json!({"task": 1, "resource": 1, "work": 20}), json!({"tasks": [2, 5], "resource": 2, "work": "3d"})],
+            "resource.setDayBudget" => vec![json!({"resource": BUDGET, "date": "2026-11-09", "amount": "£50"})],
             "assignment.setDayActualCost" => vec![json!({"task": 8, "resource": 1, "date": "2026-11-20", "cost": 2500})],
             "assignment.setDayActualWork" => vec![json!({"task": 5, "resource": 2, "date": "2026-11-09", "work": 3})],
             "assignment.setDayWork" => vec![
@@ -4158,6 +4180,9 @@ mod tests {
     /// Wednesday 4 November (to remove), Priya working Monday mornings only (to follow the
     /// project calendar again), a levelling delay on task 4 (to clear), and a baseline in slot 0
     /// (to clear and overwrite), and a status date (to update the project through).
+    /// The budget resource of [`hostile_base`].
+    const BUDGET: u32 = 6;
+
     fn hostile_base() -> Session {
         let mut s = sample();
         for (id, params) in [
@@ -4176,6 +4201,8 @@ mod tests {
             ("project.setStatusDate", json!({"date": "2026-11-06"})),
             ("assignment.add", json!({"task": 8, "resource": 1})),
             ("task.setProgress", json!({"id": 8, "percent": 100})),
+            ("resource.add", json!({"name": "Hire budget", "type": "Cost"})),
+            ("resource.set", json!({"id": BUDGET, "budget": true, "budgetAmount": "£500"})),
         ] {
             assert!(s.run(id, &params).is_ok(), "{id} {params}");
         }

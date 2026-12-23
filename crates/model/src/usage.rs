@@ -191,6 +191,11 @@ impl<'a> Spreader<'a> {
         Ok(if summary || t.splits.is_empty() { minutes } else { worked_days(t, &minutes) }.into_iter().collect())
     }
 
+    /// The project calendar's minutes on each day between two moments.
+    pub(crate) fn project_days(&mut self, from: Moment, to: Moment) -> Result<Vec<(Date, i64)>, ModelError> {
+        walk(&self.p.calendar, from, Some(to), MAX_MINUTES, &mut self.steps).ok_or_else(too_long)
+    }
+
     /// A work assignment's work on each day; `None` for another kind, or a task without dates.
     pub(crate) fn days(&mut self, a: &crate::Assignment, r: &'a crate::Resource) -> Result<Option<BTreeMap<Date, i64>>, ModelError> {
         Ok(self.minutes(a, r, None)?.map(|minutes| a.spread(&minutes)))

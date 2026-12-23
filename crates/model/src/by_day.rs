@@ -28,10 +28,25 @@ pub enum DayFigure {
     Cost,
     ActualCost,
     CumulativeCost,
+    /// A budget resource's, work or material; on no task.
+    BudgetWork,
+    BudgetCost,
 }
 
 impl DayFigure {
-    pub const ALL: [DayFigure; 5] = [DayFigure::Work, DayFigure::ActualWork, DayFigure::Cost, DayFigure::ActualCost, DayFigure::CumulativeCost];
+    pub const ALL: [DayFigure; 7] = [
+        DayFigure::Work,
+        DayFigure::ActualWork,
+        DayFigure::Cost,
+        DayFigure::ActualCost,
+        DayFigure::CumulativeCost,
+        DayFigure::BudgetWork,
+        DayFigure::BudgetCost,
+    ];
+
+    pub fn is_budget(self) -> bool {
+        matches!(self, DayFigure::BudgetWork | DayFigure::BudgetCost)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -40,6 +55,8 @@ impl DayFigure {
             DayFigure::Cost => "Cost",
             DayFigure::ActualCost => "Actual Cost",
             DayFigure::CumulativeCost => "Cumulative Cost",
+            DayFigure::BudgetWork => "Budget Work",
+            DayFigure::BudgetCost => "Budget Cost",
         }
     }
 }
@@ -55,10 +72,10 @@ pub struct ByDay {
 }
 
 impl ByDay {
-    /// The days of `figure`; none for the work, which is the usage's.
+    /// The days of `figure`; none for the work, which is the usage's, and a budget, which is a resource's.
     pub fn of(&self, figure: DayFigure) -> Option<&BTreeMap<Date, i64>> {
         match figure {
-            DayFigure::Work => None,
+            DayFigure::Work | DayFigure::BudgetWork | DayFigure::BudgetCost => None,
             DayFigure::ActualWork => Some(&self.actual_work),
             DayFigure::ActualCost => Some(&self.actual_cost),
             DayFigure::Cost | DayFigure::CumulativeCost => Some(&self.cost),
@@ -72,6 +89,29 @@ pub struct DayAmounts {
     pub assignments: BTreeMap<(TaskId, ResourceId), ByDay>,
     /// Each task's fixed cost.
     pub fixed: BTreeMap<TaskId, ByDay>,
+    /// Each budget resource's budget, in what it counts.
+    pub budgets: BTreeMap<ResourceId, BTreeMap<Date, i64>>,
+}
+
+impl DayAmounts {
+    /// The days of `r`'s budget, when `figure` is the one it has.
+    pub fn budget(&self, r: &crate::Resource, figure: DayFigure) -> Option<&BTreeMap<Date, i64>> {
+        let its = if r.kind == crate::ResourceType::Cost { DayFigure::BudgetCost } else { DayFigure::BudgetWork };
+        self.budgets.get(&r.id).filter(|_| figure == its)
+    }
+}
+
+/// A budget resource's budget by day: as typed, else evenly over the project's working time.
+pub(crate) fn budget_days(p: &Project, s: &Schedule, r: &crate::Resource) -> Result<BTreeMap<Date, i64>, ModelError> {
+    let d = &r.details;
+    if !d.budget_days.is_empty() && crate::actual_cost::sum(&d.budget_days) == d.budget_amount {
+        return Ok(d.budget_days.clone());
+    }
+    let whole = s.project.as_ref().map(|x| Spreader::new(p, s).project_days(x.start_at, x.finish_at)).transpose()?.unwrap_or_default();
+    let shares: Shares = whole.into_iter().map(|(d, m)| (d, i128::from(m))).collect();
+    let mut out = BTreeMap::new();
+    put(&mut out, d.budget_amount, &shares, s.project.as_ref().map_or(p.start, |x| x.start));
+    Ok(out)
 }
 
 /// Days with their share of something.
@@ -254,6 +294,9 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
                 Costs { amounts, accrue: t.details.fixed_cost_accrual, per_use: 0, typed, by_day: None, until: until(how.spread_cost), rate: &|_| 1 };
             out.fixed.insert(t.id, costs.spread(&days, &before, &rest, d.start, d.finish));
         }
+    }
+    for r in p.resources.iter().filter(|r| r.details.budget) {
+        out.budgets.insert(r.id, budget_days(p, s, r)?);
     }
     Ok(out)
 }

@@ -207,6 +207,15 @@ impl Project {
         ResourceTotals::default().text(self, r.id, figure)
     }
 
+    /// Part of a budget resource's budget, in what it counts, as shown and typed.
+    pub fn budget_part_text(&self, r: &crate::Resource, amount: i64) -> String {
+        match r.kind {
+            ResourceType::Work => duration_text(amount, DurationUnit::Hours, &self.options),
+            ResourceType::Material => format!("{} {}", quantity_text(amount), r.material_label).trim_end().to_owned(),
+            ResourceType::Cost => self.currency.format(amount),
+        }
+    }
+
     /// The budget of all its budget resources of `kind`; none when it has none of them.
     pub fn budget(&self, kind: ResourceType) -> Option<i64> {
         self.resources.iter().filter(|r| r.details.budget && r.kind == kind).map(|r| r.details.budget_amount).reduce(i64::saturating_add)

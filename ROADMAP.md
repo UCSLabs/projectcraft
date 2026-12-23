@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M49: actual costs typed by day) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M50: budgets over time) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -230,7 +230,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M29 — Budgets
 - [x] Budget resources, each with an amount of work, material or money for the whole project
 - [x] Budget Work and Budget Cost beside the plan's own, on the project summary row and in the Resource Sheet
-- [ ] Budgets in a `.mpp`; a budget spread over time
+- [x] A budget spread over time (M50)
+- [ ] Budgets in a `.mpp`
 
 ## M30 — Work around the status date
 - [x] Entering progress can move the done part back, or the rest forward, to the status date, splitting the task between them
@@ -335,6 +336,13 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The days go to Microsoft Project XML and come back; a `.mpp` keeps their total, and the export report says so
 - [x] An amount too wide for its day shows as … instead of nothing
 - [ ] A task's own line, and its fixed cost, by day
+
+## M50 — Budgets over time
+
+- [x] Budget Work and Budget Cost by day in Resource Usage and its printout: spread evenly over the project until a day is typed
+- [x] A day's budget is typed on the resource's own line; the budget is then all its days
+- [x] Files for Microsoft Project keep the whole budget in XML, and the export report says the days don't go
+- [ ] A budget's baseline
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -500,6 +508,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M47: outline codes go out in a `.mpp` with their values, descriptions and separators; a list no task uses comes in; custom field names are kept as Project keeps them |
 | 2026-12-23 | M48: contours, splits and waits of work under way go out in a `.mpp`, from where the work resumes |
 | 2026-12-23 | M49: actual costs typed day by day in the usage views (`assignment.setDayActualCost`), and kept in Microsoft Project XML; an amount too wide for its day shows as … |
+| 2026-12-23 | M50: a budget resource's budget by day in Resource Usage and on paper, and typed there (`resource.setDayBudget`); costs typed by day follow a change of the currency's decimal places |
 
 ## Revision history
 | Date | Change | Summary |
@@ -642,3 +651,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M47: outline codes in a `.mpp` |
 | 2026-12-23 | minor | M48: contours and splits of work under way in a `.mpp` |
 | 2026-12-23 | minor | M49: actual costs typed by day |
+| 2026-12-23 | minor | M50: budgets over time |

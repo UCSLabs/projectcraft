@@ -2916,6 +2916,27 @@ mod tests {
         assert_eq!(h.state().session.project.tasks[0].percent_complete(), 38);
     }
 
+    /// A budget is typed by day on its resource's own line in Resource Usage.
+    #[test]
+    fn a_budget_is_typed_by_day_in_resource_usage() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("resource.add", json!({"name": "Hire", "type": "Cost"})));
+        let id = h.state().session.project.resources.last().unwrap().id;
+        assert!(h.state_mut().run("resource.set", json!({"id": id.0, "budget": true, "budgetAmount": "£1500"})));
+        h.state_mut().set_view(View::ResourceUsage);
+        h.state_mut().usage_figures = vec![projectcraft_engine::model::DayFigure::BudgetCost];
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label_contains("Budget by day").count(), 1);
+        h.get_by_label("Budget by day: Hire").click();
+        h.run_steps(3);
+        h.get_by_label_contains("Budget on 2026-").type_text("£250");
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let d = &h.state().session.project.resource(id).unwrap().details;
+        assert!(d.budget_days.values().any(|n| *n == 25_000), "{} {:?}", h.state().status, d.budget_days);
+    }
+
     /// Actual cost is typed by day only where it can be: here, once the plan's are typed.
     #[test]
     fn actual_cost_is_typed_by_day_in_task_usage() {

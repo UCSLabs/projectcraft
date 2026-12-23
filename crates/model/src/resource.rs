@@ -507,6 +507,30 @@ impl Project {
         Ok(n.min(crate::max_budget(kind)))
     }
 
+    /// Types a budget resource's budget on `day`, as [`ResourceField::BudgetAmount`] is typed; the other
+    /// days stay as they are, and the budget is all of them.
+    pub fn set_day_budget(&mut self, s: &crate::Schedule, id: ResourceId, day: crate::Date, text: &str) -> Result<(), ModelError> {
+        let r = self.resource(id)?;
+        if !r.details.budget {
+            return Err(ModelError::Invalid(format!("{} isn't a budget resource", r.name)));
+        }
+        let (amount, most) = (self.budget_of(r.kind, text)?, crate::max_budget(r.kind));
+        let mut days = crate::by_day::budget_days(self, s, r)?;
+        if days.get(&day).copied().unwrap_or(0) == amount {
+            return Ok(());
+        }
+        days.insert(day, amount);
+        days.retain(|_, n| *n != 0);
+        crate::actual_cost::check_days(&days)?;
+        let all = crate::actual_cost::sum(&days);
+        if all > most {
+            return Err(ModelError::Invalid("the budget is more than one resource holds".into()));
+        }
+        let d = &mut self.resource_mut(id)?.details;
+        (d.budget_amount, d.budget_days) = (all, days);
+        Ok(())
+    }
+
     /// The 1-based row a resource is on in the Resource Sheet: its ID, which renumbers.
     pub fn resource_row_of(&self, id: ResourceId) -> Option<usize> {
         self.resources.iter().position(|r| r.id == id).map(|i| i.saturating_add(1))
@@ -635,6 +659,10 @@ impl Project {
         if !r.details.budget || (retyped && r.details.budget_amount == had.details.budget_amount) {
             r.details.budget_amount = 0;
         }
+        // Another amount is spread evenly again.
+        if retyped || r.details.budget_amount != had.details.budget_amount {
+            r.details.budget_days.clear();
+        }
         *self.resource_mut(id)? = r;
         if retyped {
             // Only a work resource has a calendar.
@@ -748,8 +776,26 @@ mod tests {
         let sheet = SheetText::new(&p, Some(&s));
         assert_eq!([sheet.figure(None, Figure::BudgetWork), sheet.figure(None, Figure::BudgetCost)], ["100h", "£1,200.50"]);
         assert_eq!(sheet.figure(Some(0), Figure::BudgetCost), "");
-        // Another type, or no longer a budget resource: the amount goes.
         let ids: Vec<ResourceId> = p.resources.iter().map(|r| r.id).collect();
+        // By day: evenly over the plan's days until one is typed, and again once the amount is.
+        let s = crate::schedule(&p).unwrap();
+        let days = |p: &Project, id| -> Vec<i64> { crate::day_amounts(p, &s).unwrap().budgets[&id].values().copied().collect() };
+        assert_eq!(days(&p, ids[0]).iter().sum::<i64>(), 6_000);
+        let even = days(&p, ids[2]);
+        assert_eq!(even.iter().sum::<i64>(), 120_050);
+        let first = s.project.unwrap().start;
+        p.set_day_budget(&s, ids[2], first, "£100").unwrap();
+        let typed = days(&p, ids[2]);
+        assert_eq!((typed[0], &typed[1..]), (10_000, &even[1..]));
+        assert_eq!(p.resource(ids[2]).unwrap().details.budget_amount, 120_050 - even[0] + 10_000);
+        let mut other = p.clone();
+        other.set_currency(crate::Currency { digits: 3, ..p.currency.clone() }).unwrap();
+        assert_eq!(days(&other, ids[2])[0], 100_000);
+        other.set_resource(ids[2], &[ResourceField::BudgetAmount("5".into())]).unwrap();
+        assert!(other.resource(ids[2]).unwrap().details.budget_days.is_empty());
+        assert!(p.set_day_budget(&s, ids[1], first, "junk").is_err());
+        p.set_resource(ids[2], &[ResourceField::BudgetAmount("£1200.50".into())]).unwrap();
+        // Another type, or no longer a budget resource: the amount goes.
         p.set_resource(ids[0], &[ResourceField::Type(ResourceType::Cost)]).unwrap();
         p.set_resource(ids[1], &[ResourceField::Budget(false)]).unwrap();
         assert_eq!(p.resources.iter().map(|r| r.details.budget_amount).collect::<Vec<_>>(), [0, 0, 120_050]);

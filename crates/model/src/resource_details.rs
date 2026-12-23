@@ -30,6 +30,10 @@ pub struct ResourceDetails {
     /// units of a cost. 0 unless it is a budget resource.
     #[serde(skip_serializing_if = "is_nothing")]
     pub budget_amount: i64,
+    /// The days that budget was typed on, when it was typed by day ([`crate::Project::set_day_budget`]);
+    /// they add up to it, or don't count.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub budget_days: std::collections::BTreeMap<crate::Date, i64>,
     /// Leveling leaves its work where it is.
     #[serde(skip_serializing_if = "is_false")]
     pub no_leveling: bool,
@@ -81,6 +85,7 @@ impl ResourceDetails {
         if fitted.fit() || fitted != *self {
             return Err(ModelError::Invalid("its details are too long, or have control characters or blanks at their ends".into()));
         }
+        crate::actual_cost::check_days(&self.budget_days)?;
         crate::custom::check_values(&self.custom)
     }
 }

@@ -46,6 +46,13 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
         ));
         p.to_mut().tasks.iter_mut().flat_map(|t| &mut t.splits).for_each(|s| s.leveling = 0);
     }
+    // The published format has no timephased budget.
+    let by_day: Vec<String> = p.resources.iter().filter(|r| !r.details.budget_days.is_empty()).map(|r| r.name.clone()).collect();
+    if !by_day.is_empty() {
+        let place = named_list(by_day.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), by_day.len(), "more resource");
+        lines.push(line(Outcome::Dropped, "Budgets by day", &place, "only the whole budget is written, which is spread evenly over the project"));
+        p.to_mut().resources.iter_mut().for_each(|r| r.details.budget_days.clear());
+    }
     lines.extend(check_as(Format::Mspdi, &p, text.as_bytes()));
     lines.extend(outside_dates(&p));
     lines
@@ -283,7 +290,10 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
     if !kept.is_empty() {
         let place = crate::mspdi::named_list(kept.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), kept.len(), "more resource");
         lines.push(line(Outcome::Dropped, "Budget work and cost", &place, "not written; Microsoft Project XML keeps it"));
-        p.to_mut().resources.iter_mut().for_each(|r| r.details.budget_amount = 0);
+        for r in &mut p.to_mut().resources {
+            r.details.budget_amount = 0;
+            r.details.budget_days.clear();
+        }
     }
     custom_fields(&mut p, &mut lines);
     // lean: the file's place for the definition isn't known.

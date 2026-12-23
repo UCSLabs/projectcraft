@@ -323,6 +323,10 @@ impl Project {
                 r.cost_per_use = scale(r.cost_per_use)?;
                 if r.kind == crate::ResourceType::Cost {
                     r.details.budget_amount = scale(r.details.budget_amount)?;
+                    r.details.budget_days.values_mut().try_for_each(|n| scale(*n).map(|m| *n = m))?;
+                    if !r.details.budget_days.is_empty() {
+                        r.details.budget_amount = check_money(crate::actual_cost::sum(&r.details.budget_days))?;
+                    }
                 }
                 for row in &mut r.rates {
                     row.standard_rate = scale(row.standard_rate)?;
@@ -343,6 +347,10 @@ impl Project {
                     a.units = Units::Cost(scale(m)?);
                 }
                 a.actual_cost = a.actual_cost.map(scale).transpose()?;
+                if !a.actual_cost_days.is_empty() {
+                    a.actual_cost_days.values_mut().try_for_each(|n| scale(*n).map(|m| *n = m))?;
+                    a.actual_cost = Some(check_money(crate::actual_cost::sum(&a.actual_cost_days))?);
+                }
             }
             for t in &mut p.tasks {
                 t.fixed_cost = scale(t.fixed_cost)?;

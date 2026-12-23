@@ -471,6 +471,13 @@ fn budgets_survive_xml() {
     assert_eq!(amounts(&p), [6_000, 525, 120_050]);
     assert_eq!((amounts(&back.project), back.project.tasks.len()), (amounts(&p), 1));
     assert!(back.report.lines.iter().all(|l| !l.feature.contains("udget") && !l.feature.contains("ssignment")), "{:?}", back.report.lines);
+    // The days it is typed on have no place in the published format: the whole of it goes.
+    let s = schedule(&p).unwrap();
+    let travel = p.resources[2].id;
+    p.set_day_budget(&s, travel, s.finish, "£2000").unwrap();
+    let out = projectcraft_interchange::export(projectcraft_interchange::Format::Mspdi, &p, Some(&s)).unwrap();
+    assert!(out.report.lines.iter().any(|l| l.feature == "Budgets by day" && l.outcome == Outcome::Dropped), "{:?}", out.report.lines);
+    assert_eq!(amounts(&mspdi(&out.text()).project), [6_000, 525, 200_000]);
     // On one that isn't a budget resource there is nowhere to hold it.
     let i = mspdi(&text.replace("<IsBudget>1</IsBudget>", ""));
     assert_eq!(amounts(&i.project), [0; 3]);

@@ -47,18 +47,18 @@ impl ActualCosts {
     }
 }
 
-/// The most days with an actual cost typed on one assignment: over ten years of them.
+/// The most days with an amount typed on them, of one actual cost or budget: over ten years of them.
 const MAX_COST_DAYS: usize = 4_000;
 
 /// Refuses days no command could have made.
 pub(crate) fn check_days(days: &BTreeMap<Date, i64>) -> Result<(), ModelError> {
     if days.len() > MAX_COST_DAYS {
-        return Err(ModelError::Invalid(format!("more than {MAX_COST_DAYS} days of actual cost on one assignment")));
+        return Err(ModelError::Invalid(format!("more than {MAX_COST_DAYS} days with amounts typed on them")));
     }
     days.values().try_for_each(|c| check_money(*c).map(|_| ()))
 }
 
-fn sum(days: &BTreeMap<Date, i64>) -> i64 {
+pub(crate) fn sum(days: &BTreeMap<Date, i64>) -> i64 {
     days.values().fold(0, |a, c| a.saturating_add(*c))
 }
 
@@ -256,6 +256,10 @@ mod tests {
         assert_eq!(days(&p).actual_cost.into_iter().collect::<Vec<_>>(), [(day(5), 6_000), (day(6), 500)]);
         // What is left to do costs what it did, on its own day.
         assert_eq!(days(&p).cost.into_iter().collect::<Vec<_>>(), [(day(5), 6_000), (day(6), 8_500)]);
+        // In a currency of three decimal places the days are ten times the number, too.
+        let mut other = p.clone();
+        other.set_currency(crate::Currency { digits: 3, ..p.currency.clone() }).unwrap();
+        assert_eq!((other.assignments[0].actual_cost, other.assignments[0].actual_cost_days[&day(6)]), (Some(65_000), 5_000));
         assert!(put(&mut p, 5, -1).is_err() && put(&mut p, 5, crate::MAX_MONEY).is_err());
         // A total typed is spread again, and days that don't add up to it don't count.
         let before = p.clone();

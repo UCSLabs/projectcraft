@@ -136,6 +136,7 @@ impl<'a> Figures<'a> {
             (Of::Elsewhere(days), DayFigure::Work) => vec![*days],
             (Of::Elsewhere(_), _) => Vec::new(),
             (Of::Resource(r), DayFigure::Work) => self.usage.resource(*r).map(|u| &u.days).into_iter().collect(),
+            (Of::Resource(r), _) if figure.is_budget() => self.p.resource(*r).ok().and_then(|r| self.others.budget(r, figure)).into_iter().collect(),
             (Of::Resource(r), _) => {
                 let theirs = self.p.assignments.iter().filter(|a| a.resource == *r);
                 theirs.filter_map(|a| self.others.assignments.get(&(a.task, *r))?.of(figure)).collect()
@@ -160,7 +161,11 @@ fn is_work(figure: DayFigure) -> bool {
     matches!(figure, DayFigure::Work | DayFigure::ActualWork)
 }
 
-fn amount(p: &Project, figure: DayFigure, n: i64) -> String {
+/// `n` of `figure`, on a line of `of`.
+fn amount(p: &Project, of: &Of<'_>, figure: DayFigure, n: i64) -> String {
+    if let (true, Of::Resource(r)) = (figure.is_budget(), of) {
+        return p.resource(*r).map_or_else(|_| String::new(), |r| p.budget_part_text(r, n));
+    }
     if is_work(figure) { duration_text(n, DurationUnit::Hours, &p.options) } else { p.currency.format(n) }
 }
 
@@ -287,7 +292,7 @@ pub(crate) fn usage(p: &Project, s: &Schedule, tasks: bool, title: &str, figures
                 };
                 let n = days.iter().fold(0i64, |a, d| a.saturating_add(of(d)));
                 if n > 0 {
-                    let text = amount(p, figure, n);
+                    let text = amount(p, &line.of, figure, n);
                     let room = columns.width - 3.0;
                     let x = columns.x(i + 1) - 2.0 - text_width(&text, 6.5, false).min(room);
                     page.text((x, y + 9.0), room, 6.5, false, if over { CRITICAL } else { INK }, &text);
@@ -303,7 +308,7 @@ pub(crate) fn usage(p: &Project, s: &Schedule, tasks: bool, title: &str, figures
                     page.text((left + NAME_W + 3.0, y + 9.0), DETAIL_W - 6.0, 7.0, false, DIM, figure.name());
                 }
                 let total = days.iter().flat_map(|d| d.values()).fold(0i64, |a, w| a.saturating_add(*w));
-                let total = amount(p, figure, total);
+                let total = amount(p, &line.of, figure, total);
                 let x = total_at + total_w - 3.0 - text_width(&total, SIZE, line.bold).min(total_w - 4.0);
                 page.text((x, y + 9.0), total_w - 4.0, SIZE, line.bold, INK, &total);
             }

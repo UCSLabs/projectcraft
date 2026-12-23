@@ -44,6 +44,8 @@ pub(crate) fn day_w(preset: timescale::Preset) -> f32 {
 struct Row<'a> {
     /// The assignment it is, whose work can be typed by day.
     of: Option<(TaskId, ResourceId)>,
+    /// The budget resource whose budget its days are.
+    budget: Option<&'a projectcraft_engine::model::Resource>,
     /// It is a work resource's: its work is typed by day, as well as its actual cost.
     works: bool,
     /// The row number, for a resource or a task.
@@ -58,8 +60,11 @@ struct Row<'a> {
     over: Option<&'a BTreeSet<Date>>,
 }
 
-/// A row's total of the figure shown: its days', added up.
+/// A row's total of the figure shown: its days', added up; a budget is only a budget resource's.
 fn total(p: &Project, figure: DayFigure, days: &[&BTreeMap<Date, i64>]) -> String {
+    if figure.is_budget() {
+        return String::new();
+    }
     let sum = days.iter().flat_map(|d| d.values()).fold(0i64, |a, n| a.saturating_add(*n));
     if figure == DayFigure::ActualWork { assign::work_text(sum, p) } else { p.currency.format(sum) }
 }
@@ -91,10 +96,27 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
             let mine: Vec<&Assignment> = p.assignments.iter().filter(|a| a.resource == r.id).collect();
             let row = |id, name, strong, indent, days: Vec<&'a BTreeMap<Date, i64>>| {
                 let work = total(p, other.figure, &days);
-                Row { of: None, works: false, id, name: Cow::Borrowed(name), strong, indent, work, over_anywhere: false, days, over: None }
+                Row {
+                    of: None,
+                    budget: None,
+                    works: false,
+                    id,
+                    name: Cow::Borrowed(name),
+                    strong,
+                    indent,
+                    work,
+                    over_anywhere: false,
+                    days,
+                    over: None,
+                }
             };
             let days = mine.iter().filter_map(|a| other.assignment(a.task, r.id)).collect();
-            out.push(row(Some(i.saturating_add(1)), r.name.as_str(), true, 0, days));
+            let mut whole = row(Some(i.saturating_add(1)), r.name.as_str(), true, 0, days);
+            if let Some(days) = other.days.budget(r, other.figure) {
+                (whole.budget, whole.days, whole.of) = (Some(r), vec![days], Some((THE_PROJECT, r.id)));
+                whole.work = p.budget_text(r);
+            }
+            out.push(whole);
             // The same rows whatever the figure: what other plans cost isn't known.
             if u.is_some_and(|u| !u.elsewhere.is_empty()) {
                 out.push(Row { work: String::new(), ..row(None, tl!("Other plans"), false, 1, Vec::new()) });
@@ -107,6 +129,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
         }
         out.push(Row {
             of: None,
+            budget: None,
             works: false,
             id: Some(i.saturating_add(1)),
             name: Cow::Borrowed(&r.name),
@@ -120,6 +143,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
         if let Some(u) = u.filter(|u| !u.elsewhere.is_empty()) {
             out.push(Row {
                 of: None,
+                budget: None,
                 works: false,
                 id: None,
                 name: Cow::Borrowed(tl!("Other plans")),
@@ -143,6 +167,7 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
 fn assignment<'a>(p: &Project, a: &Assignment, name: &'a str, indent: usize, days: Option<&'a BTreeMap<Date, i64>>) -> Row<'a> {
     Row {
         of: Some((a.task, a.resource)),
+        budget: None,
         works: matches!(a.units, projectcraft_engine::model::Units::Work(_)),
         id: None,
         name: Cow::Borrowed(name),
@@ -179,6 +204,7 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
                 let name = Cow::Borrowed(title.as_str());
                 out.push(Row {
                     of: None,
+                    budget: None,
                     works: false,
                     id: None,
                     name,
@@ -201,6 +227,7 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
         };
         out.push(Row {
             of: None,
+            budget: None,
             works: false,
             id: Some(i.saturating_add(1)),
             name: Cow::Borrowed(&t.name),
@@ -226,6 +253,9 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
     }
     out
 }
+
+/// The project as a whole, which budgets are on.
+const THE_PROJECT: TaskId = TaskId(0);
 
 /// A day's work being typed.
 pub(crate) struct DayEdit {
@@ -346,6 +376,7 @@ impl App {
                     DayFigure::Work | DayFigure::ActualWork => row.works,
                     DayFigure::ActualCost => p.options.actual_costs.by_hand || p.task(of.0).is_ok_and(|t| t.is_complete()),
                     DayFigure::Cost | DayFigure::CumulativeCost => false,
+                    DayFigure::BudgetWork | DayFigure::BudgetCost => true,
                 };
                 if let Some(of) = row.of.filter(can_type) {
                     typed = typed.take().or(day_cell(ui, p, scale, rect, (of, figure), row, &mut edit));
@@ -357,6 +388,11 @@ impl App {
         if let Some(DayEdit { of: (task, resource), day, figure, text, .. }) = typed {
             // Emptied is none.
             let work = if text.trim().is_empty() { "0" } else { text.trim() };
+            if figure.is_budget() {
+                let params = serde_json::json!({"resource": resource.0, "date": day.to_string(), "amount": text.trim()});
+                self.run("resource.setDayBudget", params);
+                return;
+            }
             if figure == DayFigure::ActualCost {
                 let currency = &self.session.project.currency;
                 match projectcraft_engine::model::parse_money(work, &currency.symbol, currency.digits) {
@@ -407,6 +443,7 @@ fn day_cell(
     let mut done = None;
     let r = ui.interact(clip, ui.scope_id().with(("day_work", of.0.0, of.1.0, figure.name())), Sense::click());
     let name = match figure {
+        DayFigure::BudgetWork | DayFigure::BudgetCost => tl!("Budget by day: {name}"),
         DayFigure::ActualCost => tl!("Actual cost by day: {name}"),
         DayFigure::ActualWork => tl!("Actual work by day: {name}"),
         _ => tl!("Work by day: {name}"),
@@ -414,6 +451,7 @@ fn day_cell(
     let name = crate::i18n::fmt(name, &[("name", &row.name)]);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     let r = r.on_hover_text(match figure {
+        DayFigure::BudgetWork | DayFigure::BudgetCost => tl!("Click a day to type its budget; the other days keep theirs"),
         DayFigure::ActualCost => tl!("Click a day to type what it cost; the other days keep theirs"),
         DayFigure::ActualWork => tl!("Click a day to type the work done; what is left of the day comes after the rest"),
         _ => tl!("Click a day to type its work; none splits this work there"),
@@ -425,6 +463,7 @@ fn day_cell(
         let work: i64 = row.days.iter().filter_map(|d| d.get(day)).fold(0, |a, w| a.saturating_add(*w));
         let text = match figure {
             _ if work <= 0 => String::new(),
+            DayFigure::BudgetWork | DayFigure::BudgetCost => row.budget.map_or_else(String::new, |r| p.budget_part_text(r, work)),
             DayFigure::ActualCost => p.currency.format(work),
             _ => assign::work_text(work, p),
         };
@@ -436,7 +475,11 @@ fn day_cell(
     {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell(*x0, x1.max(x0 + 40.0))));
         let r = child.add_sized(child.max_rect().size(), egui::TextEdit::singleline(&mut e.text).margin(egui::Margin::symmetric(2, 0)));
-        let name = if figure == DayFigure::ActualCost { tl!("Actual cost on {date}") } else { tl!("Work on {date}") };
+        let name = match figure {
+            DayFigure::BudgetWork | DayFigure::BudgetCost => tl!("Budget on {date}"),
+            DayFigure::ActualCost => tl!("Actual cost on {date}"),
+            _ => tl!("Work on {date}"),
+        };
         let name = crate::i18n::fmt(name, &[("date", &e.day.to_string())]);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &name));
         if std::mem::take(&mut e.new) {
@@ -493,6 +536,8 @@ fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, 
         }
         let text = if matches!(figure, DayFigure::Work | DayFigure::ActualWork) {
             assign::work_text(work, p)
+        } else if let Some(r) = row.budget.filter(|r| r.kind != ResourceType::Cost) {
+            p.budget_part_text(r, work)
         } else {
             let text = p.currency.format(work);
             // Whole amounts without their zeros, to fit.
