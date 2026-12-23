@@ -144,7 +144,8 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
         for (i, line) in lines.iter().enumerate() {
             let y = first + row_h * i as f32;
             let base = y + row_h / 2.0 + size * 0.35;
-            let colour = line.task.and_then(|r| p.tasks.get(r)?.details.text_colour).map_or(INK, own);
+            let task = line.task.and_then(|r| Some((p.tasks.get(r)?, cells.sheet.is_summary(r))));
+            let colour = task.and_then(|(t, summary)| p.text_colour(t, schedule.and_then(|s| s.tasks.get(&t.id)), summary)).map_or(INK, own);
             for (k, (text, at)) in line.cells.iter().zip(&places).enumerate() {
                 cell_in(&mut page, at, (base, size), line.bold, if k == 1 { line.indent * scale } else { 0.0 }, colour, text);
             }

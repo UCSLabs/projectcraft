@@ -56,6 +56,26 @@ impl BarColours {
     }
 }
 
+/// The colour of the text of each kind of row; none: the usual one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextColours {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub critical: Option<MarkColour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub late: Option<MarkColour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milestone: Option<MarkColour>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<MarkColour>,
+}
+
+impl TextColours {
+    fn is_default(&self) -> bool {
+        *self == TextColours::default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GanttFormat {
@@ -78,6 +98,8 @@ pub struct GanttFormat {
     pub text: BarText,
     #[serde(skip_serializing_if = "BarColours::is_default")]
     pub colours: BarColours,
+    #[serde(skip_serializing_if = "TextColours::is_default")]
+    pub text_colours: TextColours,
     /// A line under each row of the chart.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub row_lines: bool,
@@ -96,6 +118,7 @@ impl Default for GanttFormat {
             links: true,
             text: BarText::ResourceNames,
             colours: BarColours::default(),
+            text_colours: TextColours::default(),
             row_lines: false,
             shade_days_off: true,
         }
@@ -105,6 +128,24 @@ impl Default for GanttFormat {
 impl GanttFormat {
     pub fn is_default(&self) -> bool {
         *self == GanttFormat::default()
+    }
+}
+
+impl crate::Project {
+    /// The colour of a task's text: its own, else its kind's, as the bars choose theirs.
+    pub fn text_colour(&self, t: &crate::Task, dates: Option<&TaskDates>, summary: bool) -> Option<MarkColour> {
+        let c = &self.gantt.text_colours;
+        let kind = || {
+            let d = dates?;
+            match () {
+                () if summary => c.summary,
+                () if d.milestone && c.milestone.is_some() => c.milestone,
+                () if c.late.is_some() && self.status_date.is_some_and(|s| d.is_late(s)) => c.late,
+                () if d.critical => c.critical,
+                () => None,
+            }
+        };
+        t.details.text_colour.or_else(kind)
     }
 }
 
@@ -120,6 +161,26 @@ impl TaskDates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_s_text_takes_its_kind_s_colour_unless_it_has_its_own() {
+        let mut p = crate::Project::new("t", "2026-01-05".parse().unwrap());
+        let ids = [("All", 480), ("A", 960), ("Short", 480), ("Done", 0)].map(|(n, d)| p.add_task(n, d).unwrap());
+        for id in &ids[1..] {
+            p.task_mut(*id).unwrap().outline_level = 2;
+        }
+        use MarkColour::{Amber, Blue, Green, Grey, Red};
+        p.gantt.text_colours = TextColours { critical: Some(Red), late: Some(Amber), milestone: Some(Blue), summary: Some(Grey) };
+        let colours = |p: &crate::Project| {
+            let s = crate::schedule(p).unwrap();
+            let of = |(i, t): (usize, &crate::Task)| p.text_colour(t, s.tasks.get(&t.id), i == 0);
+            p.tasks.iter().enumerate().map(of).collect::<Vec<_>>()
+        };
+        assert_eq!(colours(&p), [Some(Grey), Some(Red), None, Some(Blue)]);
+        p.status_date = Some("2026-01-05".parse().unwrap());
+        p.task_mut(ids[1]).unwrap().details.text_colour = Some(Green);
+        assert_eq!(colours(&p), [Some(Grey), Some(Green), Some(Amber), Some(Blue)]);
+    }
 
     #[test]
     fn a_task_is_late_only_while_work_due_is_not_done() {

@@ -2665,7 +2665,7 @@ const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         id: "view.setBarStyles",
-        label: "Bar Styles",
+        label: "Bar and Text Styles",
         effect: Effect::Edit,
         schema: || {
             object(
@@ -2676,6 +2676,10 @@ const COMMANDS: &[CommandSpec] = &[
                     "milestone": colour_schema("of every milestone"),
                     "summary": colour_schema("of summary tasks' bars"),
                     "baseline": colour_schema("of the baseline and slippage"),
+                    "criticalText": colour_schema("the text of critical tasks"),
+                    "lateText": colour_schema("the text of tasks behind at the status date"),
+                    "milestoneText": colour_schema("the text of milestones"),
+                    "summaryText": colour_schema("the text of summary tasks"),
                     "rowLines": {"type": "boolean", "description": "a line under each row of the chart; absent: as it is"},
                     "shadeDaysOff": {"type": "boolean", "description": "days off shaded; absent: as it is"},
                 }),
@@ -2684,7 +2688,7 @@ const COMMANDS: &[CommandSpec] = &[
         },
         run: |p, v| {
             let mut g = p.gantt;
-            let c = &mut g.colours;
+            let (c, text) = (&mut g.colours, &mut g.text_colours);
             for (key, part) in [
                 ("ordinary", &mut c.task),
                 ("critical", &mut c.critical),
@@ -2692,6 +2696,10 @@ const COMMANDS: &[CommandSpec] = &[
                 ("milestone", &mut c.milestone),
                 ("summary", &mut c.summary),
                 ("baseline", &mut c.baseline),
+                ("criticalText", &mut text.critical),
+                ("lateText", &mut text.late),
+                ("milestoneText", &mut text.milestone),
+                ("summaryText", &mut text.summary),
             ] {
                 *part = colour_param(v, key)?.unwrap_or(*part);
             }
@@ -3651,7 +3659,11 @@ mod tests {
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
-            "view.setBarStyles" => vec![json!({"ordinary": "Green", "summary": "Grey"}), json!({"rowLines": true, "shadeDaysOff": false})],
+            "view.setBarStyles" => vec![
+                json!({"ordinary": "Green", "summary": "Grey"}),
+                json!({"rowLines": true, "shadeDaysOff": false}),
+                json!({"criticalText": "Red"}),
+            ],
             "project.startOver" => vec![json!({"date": "2027-01-04"})],
             "view.setGanttFormat" => vec![
                 json!({"baselineShown": 3, "slippage": true}),

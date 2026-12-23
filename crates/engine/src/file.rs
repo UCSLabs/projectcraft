@@ -638,6 +638,7 @@ mod tests {
             links: false,
             text: model::BarText::Dates,
             colours: model::BarColours { task: Some(model::MarkColour::Green), summary: Some(model::MarkColour::Blue), ..Default::default() },
+            text_colours: model::TextColours { late: Some(model::MarkColour::Amber), ..Default::default() },
             row_lines: true,
             shade_days_off: false,
         };

@@ -210,7 +210,7 @@ pub(crate) fn network(p: &Project, s: &Schedule) -> Printed {
             page.marks.push(Mark::Fill { points: vec![(x, y - r), (x + r, y), (x, y + r), (x - r, y)], colour: edge });
         }
         let room = x1 - x0 - 12.0;
-        page.text((x0 + 6.0, y0 + 13.0), room, 8.5, true, task.details.text_colour.map_or(INK, own), &task.name);
+        page.text((x0 + 6.0, y0 + 13.0), room, 8.5, true, p.text_colour(task, d, summary).map_or(INK, own), &task.name);
         let id = format!("ID {} · {}", a.row.saturating_add(1), cells.sheet.cell(a.row, Column::Duration));
         page.text((x0 + 6.0, y0 + 24.5), room, 7.0, false, DIM, &id);
         if let Some(d) = d {

@@ -1345,7 +1345,7 @@ impl App {
             }
         }
         ui.separator();
-        if ui.button(tl!("Bar Styles…")).clicked() {
+        if ui.button(tl!("Bar and Text Styles…")).clicked() {
             self.bar_styles = Some(g);
             ui.close();
         }
@@ -1732,7 +1732,11 @@ impl App {
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, value));
         let t = Tokens::get(ui.ctx());
         let inactive = self.is_inactive(id);
-        let own = self.session.project.task(id).ok().and_then(|task| task.details.text_colour);
+        let p = &self.session.project;
+        // Looked up only when a kind has a colour: this is done for every cell.
+        let summary = p.gantt.text_colours != Default::default() && p.is_summary(id);
+        let dates = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id));
+        let own = p.task(id).ok().and_then(|task| p.text_colour(task, dates, summary));
         let colour = match own {
             _ if inactive => t.text_dim,
             // The baseline's grey is too faint to read as text.
@@ -3631,7 +3635,7 @@ mod tests {
     #[test]
     fn bar_styles_are_one_command() {
         let mut h = sheet(projectcraft_engine::sample());
-        for label in ["View", "Gantt Bars", "Bar Styles…", "Lines between rows", "Shade days off", "Milestones", "Green", "OK"] {
+        for label in ["View", "Gantt Bars", "Bar and Text Styles…", "Lines between rows", "Shade days off", "Milestones Bars", "Green", "OK"] {
             click(&mut h, label, Modifiers::NONE);
         }
         let g = h.state().session.project.gantt;
