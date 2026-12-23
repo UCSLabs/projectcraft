@@ -121,6 +121,25 @@ proptest! {
     }
 }
 
+/// Day by day, every plan's costs and work done add up to its amounts exactly.
+#[test]
+fn days_add_up_to_the_amounts() {
+    for seed in 0..400 {
+        let s = generated(seed);
+        let (Ok(all), Ok(days)) = (s.schedule.as_ref(), s.day_amounts()) else { continue };
+        let sum = |d: &std::collections::BTreeMap<_, i64>| d.values().sum::<i64>();
+        for (key, d) in &days.assignments {
+            let a = all.assignment_amounts[key];
+            assert_eq!((sum(&d.cost), sum(&d.actual_cost)), (a.cost, a.actual_cost), "seed {seed} {key:?}");
+            let work =
+                matches!(s.project.assignments_of(key.0).find(|x| x.resource == key.1).unwrap().units, projectcraft_engine::model::Units::Work(_));
+            assert!(!work || sum(&d.actual_work) == a.actual_work, "seed {seed} {key:?}");
+        }
+        let total: i64 = days.assignments.values().chain(days.fixed.values()).map(|d| sum(&d.cost)).sum();
+        assert_eq!(total, all.totals.cost, "seed {seed}");
+    }
+}
+
 /// Plans that once didn't round trip: an assignment's duration a minute from its work ÷ units
 /// (53 minutes at 50%; an effort-driven Fixed Work task's work shared out rounded), material
 /// and cost resources, and every kind of text.

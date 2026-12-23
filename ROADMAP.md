@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M34: typed actual costs) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M35: costs day by day) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -255,7 +255,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Actual costs typed for a task or one resource on it: any time where Project Options don't have them calculated, else once the task is complete
 - [x] The remaining cost still comes from the remaining work, and the cost is the two together
 - [x] Kept in Microsoft Project XML, with the options to spread costs and % complete to the status date
-- [ ] Costs and progress shown, typed and spread day by day
+
+## M35 — Costs day by day
+- [x] Task Usage and Resource Usage show work, work done, cost, actual cost or cumulative cost in each day
+- [x] Typed actual costs and % complete spread to the status date, when asked
+- [ ] Several figures at once, typing into a day, and the other figures on paper
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -406,6 +410,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M32: the rest of a task in progress waits for a late predecessor, as in Microsoft Project; plans with one get later dates than before. Breaks are counted in the assigned person's working time |
 | 2026-12-23 | M33: Level All splits tasks and delays assignments one by one, as Microsoft Project does by default; turn either off in Leveling Options. A task given priority 1000 keeps the leveling it already has |
 | 2026-12-23 | M34: actual costs can be typed, in the Tracking table and in Assign Resources' Details; plans from Microsoft Project keep theirs |
+| 2026-12-23 | M35: Task Usage and Resource Usage can show costs and work done in each day, not only the work |
 
 ## Revision history
 | Date | Change | Summary |
@@ -533,3 +538,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M32: late predecessors |
 | 2026-12-23 | minor | M33: leveling that splits |
 | 2026-12-23 | minor | M34: typed actual costs |
+| 2026-12-23 | minor | M35: costs day by day |

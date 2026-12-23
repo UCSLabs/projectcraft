@@ -18,18 +18,17 @@ use serde::{Deserialize, Serialize};
 use crate::resource::check_money;
 use crate::{ModelError, Project, ResourceId, TaskId, Units, div_half_even, schedule};
 
-/// Who enters actual costs. The two about spreading are kept for Microsoft Project.
-/// lean: costs aren't shown day by day here, so what is typed isn't spread; use them when they are.
+/// Who enters actual costs, and the days what is typed falls on ([`crate::day_amounts`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActualCosts {
     /// They are typed, never worked out.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub by_hand: bool,
-    /// Project spreads those typed up to the status date.
+    /// Those typed are spread up to the status date, not just over the days work is done.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub spread_cost: bool,
-    /// And progress typed as % complete.
+    /// And so is the work done.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub spread_percent: bool,
 }

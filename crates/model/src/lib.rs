@@ -11,6 +11,7 @@ mod availability;
 pub use availability::{Available, MAX_AVAILABILITY};
 mod base_calendar;
 mod baseline;
+mod by_day;
 mod calendar_rules;
 mod contour;
 pub use contour::Contour;
@@ -87,6 +88,7 @@ pub use assignment::{
 };
 pub use base_calendar::{BaseCalendar, CalendarId, CalendarOf, MAX_CALENDARS, NewCalendar};
 pub use baseline::{AssignmentBaseline, BASELINE_SLOTS, Baseline, check_baselines};
+pub use by_day::{ByDay, DayAmounts, DayFigure, day_amounts};
 pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
 pub use cost::{
     Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, SymbolPosition, assignment_cost, div_half_even,

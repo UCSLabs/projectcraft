@@ -83,6 +83,8 @@ pub struct Session {
     /// Each work resource's usage over the schedule, worked out when first asked for after a
     /// change ([`Session::usage`]).
     usage: OnceCell<Result<Usage, ModelError>>,
+    /// The costs and work done by day, worked out as `usage` is ([`Session::day_amounts`]).
+    day_amounts: OnceCell<Result<model::DayAmounts, ModelError>>,
     /// The rows the task sheet shows, worked out as `usage` is ([`Session::rows`]).
     rows: OnceCell<model::ShownRows>,
     /// What the import that made this project converted or dropped ([`Session::import_report`]).
@@ -118,6 +120,7 @@ impl Session {
             project,
             schedule,
             usage: OnceCell::new(),
+            day_amounts: OnceCell::new(),
             rows: OnceCell::new(),
             import_report: None,
             level_report: None,
@@ -171,6 +174,7 @@ impl Session {
     fn rescheduled(&mut self) {
         self.schedule = model::schedule(&self.project);
         self.usage = OnceCell::new();
+        self.day_amounts = OnceCell::new();
         self.rows = OnceCell::new();
         self.work_out_fields();
     }
@@ -180,6 +184,12 @@ impl Session {
     pub fn usage(&self) -> Result<&Usage, ModelError> {
         let schedule = self.schedule.as_ref().map_err(Clone::clone);
         self.usage.get_or_init(|| model::usage(&self.project, schedule?)).as_ref().map_err(Clone::clone)
+    }
+
+    /// The costs and work done of each assignment and fixed cost, day by day ([`model::day_amounts`]).
+    pub fn day_amounts(&self) -> Result<&model::DayAmounts, ModelError> {
+        let schedule = self.schedule.as_ref().map_err(Clone::clone);
+        self.day_amounts.get_or_init(|| model::day_amounts(&self.project, schedule?)).as_ref().map_err(Clone::clone)
     }
 
     /// The rows the task sheet shows: filtered, sorted, grouped and folded; worked out once per
@@ -1146,8 +1156,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "moveCompletedForward": {"type": "boolean", "description": "with moveRemainingForward: the done part then ends there too; default false"},
                     "splitInProgress": {"type": "boolean", "description": "a task in progress may be split to move the rest of it; default true"},
                     "calculateActualCosts": {"type": "boolean", "description": "actual costs are worked out from the work done, and typed only on complete tasks; false: they are always typed. True clears those typed. Default true"},
-                    "spreadActualCosts": {"type": "boolean", "description": "kept for Microsoft Project, which spreads typed actual costs up to the status date; default false"},
-                    "spreadPercentComplete": {"type": "boolean", "description": "kept for Microsoft Project, which spreads % complete up to the status date; default false"},
+                    "spreadActualCosts": {"type": "boolean", "description": "day by day, a typed actual cost is spread up to the status date, not just over the days work is done; default false"},
+                    "spreadPercentComplete": {"type": "boolean", "description": "day by day, the work done is spread up to the status date, not taken as the first planned; default false"},
                     "defaultTaskType": {"type": "string", "enum": model::TaskType::NAMES, "description": "the type new tasks get; default Fixed Units"},
                     "newTasksEffortDriven": {"type": "boolean", "description": "whether new tasks are effort-driven; default false (new Fixed Work tasks always are)"},
                     "newTasksManual": {"type": "boolean", "description": "whether new tasks are manually scheduled; default false"},
@@ -4095,6 +4105,7 @@ mod tests {
                 }
                 // Whatever the command left, the usage is worked out or refused, never a panic.
                 let _ = s.usage();
+                let _ = s.day_amounts();
                 let _ = s.rows();
             }
         }

@@ -7,21 +7,26 @@
 //! Task Usage: each task the sheet shows with its assignments under it, a summary's work the sum of
 //! its subtasks'.
 //!
-//! They only show: the usage comes from the scheduler ([`projectcraft_engine::Session::usage`]).
+//! Either shows the work, the work done, or the costs of each day ([`DayFigure`]).
+//!
+//! They only show: the figures come from the engine ([`projectcraft_engine::Session::usage`] and
+//! [`projectcraft_engine::Session::day_amounts`]).
+//! lean: one figure at a time, and on paper always the work.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use egui::{RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::model::{
-    Assignment, Column, Date, Outline, Project, ResourceId, ResourceType, Schedule, SheetText, ShownRow, ShownRows, TaskId, Usage,
+    Assignment, Column, Date, DayAmounts, DayFigure, Outline, Project, ResourceId, ResourceType, Schedule, SheetText, ShownRow, ShownRows, TaskId,
+    Usage,
 };
 
 use crate::theme::Tokens;
 use crate::{App, ID_W, INDENT_W, ROW_H, assign, timescale};
 
 const NAME_W: f32 = 220.0;
-const WORK_W: f32 = 80.0;
+const WORK_W: f32 = 110.0;
 
 /// The timescale presets' day widths in this view: wide enough for "7.5h" in a day.
 pub(crate) fn day_w(preset: timescale::Preset) -> f32 {
@@ -47,11 +52,49 @@ struct Row<'a> {
     over: Option<&'a BTreeSet<Date>>,
 }
 
+/// A row's total of the figure shown: its days', added up.
+fn total(p: &Project, figure: DayFigure, days: &[&BTreeMap<Date, i64>]) -> String {
+    let sum = days.iter().flat_map(|d| d.values()).fold(0i64, |a, n| a.saturating_add(*n));
+    if figure == DayFigure::ActualWork { assign::work_text(sum, p) } else { p.currency.format(sum) }
+}
+
+/// Another figure than the work, and its days.
+struct Other<'a> {
+    figure: DayFigure,
+    days: &'a DayAmounts,
+}
+
+impl<'a> Other<'a> {
+    fn assignment(&self, task: TaskId, r: ResourceId) -> Option<&'a BTreeMap<Date, i64>> {
+        self.days.assignments.get(&(task, r)).and_then(|d| d.of(self.figure))
+    }
+
+    /// A task's own and its assignments'.
+    fn task(&self, task: TaskId) -> impl Iterator<Item = &'a BTreeMap<Date, i64>> {
+        let assigned = self.days.assignments.range((task, ResourceId(0))..=(task, ResourceId(u32::MAX))).map(|(_, d)| d);
+        assigned.chain(self.days.fixed.get(&task)).filter_map(|d| d.of(self.figure))
+    }
+}
+
 /// Each resource in Resource Sheet order, then its assignments in the project's order.
-fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>) -> Vec<Row<'a>> {
+fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Other<'a>>) -> Vec<Row<'a>> {
     let mut out = Vec::new();
     for (i, r) in p.resources.iter().enumerate() {
         let u = usage.and_then(|u| u.resource(r.id));
+        if let Some(other) = other {
+            let mine: Vec<&Assignment> = p.assignments.iter().filter(|a| a.resource == r.id).collect();
+            let row = |id, name, strong, indent, days: Vec<&'a BTreeMap<Date, i64>>| {
+                let work = total(p, other.figure, &days);
+                Row { id, name: Cow::Borrowed(name), strong, indent, work, over_anywhere: false, days, over: None }
+            };
+            let days = mine.iter().filter_map(|a| other.assignment(a.task, r.id)).collect();
+            out.push(row(Some(i.saturating_add(1)), r.name.as_str(), true, 0, days));
+            for a in mine {
+                let name = p.task(a.task).map_or("", |t| t.name.as_str());
+                out.push(row(None, name, false, 1, other.assignment(a.task, r.id).into_iter().collect()));
+            }
+            continue;
+        }
         out.push(Row {
             id: Some(i.saturating_add(1)),
             name: Cow::Borrowed(&r.name),
@@ -97,7 +140,7 @@ fn assignment<'a>(p: &Project, a: &Assignment, name: &'a str, indent: usize, day
 }
 
 /// Each task the sheet shows, as it is filtered, sorted and grouped, then its assignments.
-fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>, shown: &'a ShownRows) -> Vec<Row<'a>> {
+fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>, shown: &'a ShownRows, other: Option<&Other<'a>>) -> Vec<Row<'a>> {
     let sheet = SheetText::new(p, s);
     let outline = Outline::of(p);
     let mut assigned: HashMap<TaskId, Vec<&Assignment>> = HashMap::new();
@@ -134,19 +177,31 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
         let Some(t) = p.tasks.get(i) else { continue };
         let indent = if grouped { 0 } else { usize::try_from(sheet.level(i).saturating_sub(1).min(20)).unwrap_or(0) };
         let under = p.tasks.get(i..outline.subtree_end(i)).unwrap_or_default();
+        let days: Vec<_> = match other {
+            Some(o) => under.iter().flat_map(|t| o.task(t.id)).collect(),
+            None => under.iter().filter_map(|t| worked.get(&t.id)).flatten().map(|(_, d)| *d).collect(),
+        };
         out.push(Row {
             id: Some(i.saturating_add(1)),
             name: Cow::Borrowed(&t.name),
             strong: sheet.is_summary(i),
             indent,
-            work: sheet.cell(i, Column::Work),
+            work: other.map_or_else(|| sheet.cell(i, Column::Work), |o| total(p, o.figure, &days)),
             over_anywhere: false,
-            days: under.iter().filter_map(|t| worked.get(&t.id)).flatten().map(|(_, d)| *d).collect(),
+            days,
             over: None,
         });
         for a in assigned.get(&t.id).into_iter().flatten() {
-            let days = worked.get(&t.id).and_then(|w| w.iter().find(|(r, _)| *r == a.resource)).map(|(_, d)| *d);
-            out.push(assignment(p, a, names.get(&a.resource).copied().unwrap_or_default(), indent.saturating_add(1), days));
+            let name = names.get(&a.resource).copied().unwrap_or_default();
+            let days = match other {
+                Some(o) => o.assignment(t.id, a.resource),
+                None => worked.get(&t.id).and_then(|w| w.iter().find(|(r, _)| *r == a.resource)).map(|(_, d)| *d),
+            };
+            let mut row = assignment(p, a, name, indent.saturating_add(1), days);
+            if let Some(o) = other {
+                row.work = total(p, o.figure, &row.days);
+            }
+            out.push(row);
         }
     }
     out
@@ -156,6 +211,17 @@ impl App {
     /// Resource Usage, or Task Usage with `tasks`.
     pub(crate) fn usage_view(&mut self, ui: &mut egui::Ui, tasks: bool) {
         let t = Tokens::get(ui.ctx());
+        ui.horizontal(|ui| {
+            let l = ui.label(tl!("Show"));
+            let combo = egui::ComboBox::from_id_salt("usage_figure").width(140.0).selected_text(tl!(self.usage_figure.name()));
+            let shown = combo.show_ui(ui, |ui| {
+                for f in DayFigure::ALL {
+                    ui.selectable_value(&mut self.usage_figure, f, tl!(f.name()));
+                }
+            });
+            shown.response.labelled_by(l.id);
+        });
+        let figure = self.usage_figure;
         let p = &self.session.project;
         if p.resources.is_empty() && !tasks {
             ui.add_space(12.0);
@@ -166,20 +232,27 @@ impl App {
         if let Err(e) = &usage {
             ui.label(RichText::new(e.to_string()).color(t.text_dim));
         }
-        let rows = if tasks { by_task(p, self.session.schedule.as_ref().ok(), usage.ok(), self.session.rows()) } else { by_resource(p, usage.ok()) };
-        let scale = timescale::Scale::for_project(p.start, self.usage_day_w, p.options.periods);
+        let other = if figure == DayFigure::Work { None } else { self.session.day_amounts().ok().map(|days| Other { figure, days }) };
+        let rows = if tasks {
+            by_task(p, self.session.schedule.as_ref().ok(), usage.ok(), self.session.rows(), other.as_ref())
+        } else {
+            by_resource(p, usage.ok(), other.as_ref())
+        };
+        // Amounts of money take more room than hours.
+        let money = !matches!(figure, DayFigure::Work | DayFigure::ActualWork);
+        let scale = timescale::Scale::for_project(p.start, self.usage_day_w * if money { 1.8 } else { 1.0 }, p.options.periods);
         let finish = self.session.schedule.as_ref().map_or(p.start, |s| s.finish);
         let chart_w = timescale::chart_width(scale, finish, ui.clip_rect().width());
         egui::Grid::new(("usage", tasks)).striped(true).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {
             ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
             ui.add_sized([NAME_W, ROW_H], egui::Label::new(RichText::new(if tasks { tl!("Task Name") } else { tl!("Resource Name") }).strong()));
             let (rect, r) = ui.allocate_exact_size(Vec2::new(WORK_W, ROW_H), Sense::hover());
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tl!("Work")));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tl!(figure.name())));
             let font = egui::TextStyle::Body.resolve(ui.style());
             ui.painter().text(
                 rect.right_center() - Vec2::new(6.0, 0.0),
                 egui::Align2::RIGHT_CENTER,
-                tl!("Work"),
+                tl!(figure.name()),
                 font,
                 ui.visuals().strong_text_color(),
             );
@@ -216,7 +289,7 @@ impl App {
                     font,
                     colour,
                 );
-                cells(ui, p, scale, chart_w, row, &t);
+                cells(ui, p, scale, chart_w, row, figure, &t);
                 ui.end_row();
             }
         });
@@ -225,7 +298,7 @@ impl App {
 
 /// One row's timescale: the non-working days shaded, a line between units, and the work in each
 /// unit on screen; a resource's units over Max Units on a red ground in red.
-fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, row: &Row<'_>, t: &Tokens) {
+fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, row: &Row<'_>, figure: DayFigure, t: &Tokens) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(chart_w, ROW_H), Sense::hover());
     let full = rect.expand2(Vec2::new(0.0, ui.spacing().item_spacing.y / 2.0));
     if scale.day_w >= 4.0 {
@@ -244,7 +317,19 @@ fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, 
         painter.line_segment([cell.left_top(), cell.left_bottom()], Stroke::new(1.0, t.border));
         let span = ((x1 - x0) / scale.day_w).round().max(1.0) as i64;
         let Some(to) = from.add_days(span) else { continue };
-        let work = row.days.iter().flat_map(|d| d.range(from..to)).fold(0i64, |a, (_, w)| a.saturating_add(*w));
+        // A running total goes on to the end of what it adds up.
+        let running = figure == DayFigure::CumulativeCost;
+        if running && !row.days.iter().any(|d| d.range(from..).next().is_some()) {
+            continue;
+        }
+        let up_to = |d: &BTreeMap<Date, i64>| -> i64 {
+            if running {
+                d.range(..to).fold(0, |a, (_, w)| a.saturating_add(*w))
+            } else {
+                d.range(from..to).fold(0, |a, (_, w)| a.saturating_add(*w))
+            }
+        };
+        let work = row.days.iter().fold(0i64, |a, d| a.saturating_add(up_to(d)));
         if work <= 0 {
             continue;
         }
@@ -252,7 +337,14 @@ fn cells(ui: &mut egui::Ui, p: &Project, scale: timescale::Scale, chart_w: f32, 
         if over {
             painter.rect_filled(cell.shrink2(Vec2::new(1.0, 1.5)), 2.0, t.overallocated_fill);
         }
-        let text = assign::work_text(work, p);
+        let text = if matches!(figure, DayFigure::Work | DayFigure::ActualWork) {
+            assign::work_text(work, p)
+        } else {
+            let text = p.currency.format(work);
+            // Whole amounts without their zeros, to fit.
+            let zeros = format!(".{}", "0".repeat(usize::try_from(p.currency.digits).unwrap_or(0)));
+            text.replacen(&zeros, "", usize::from(p.currency.digits > 0))
+        };
         let colour = if over { t.overallocated } else { t.text };
         let galley = painter.layout_no_wrap(text, font.clone(), colour);
         // A number too wide for its unit is left out rather than overlapping the next.

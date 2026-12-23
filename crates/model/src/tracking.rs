@@ -234,6 +234,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         })
         .collect();
     s.own_actual_costs = p.tasks.iter().zip(&own).map(|(t, o)| (t.id, o.actual_cost)).collect();
+    s.own_remaining_costs = p.tasks.iter().zip(&own).map(|(t, o)| (t.id, o.remaining_cost)).collect();
     let mut by_assignment = BTreeMap::new();
     let mut spreader = crate::usage::Spreader::new(p, s);
     for a in &p.assignments {

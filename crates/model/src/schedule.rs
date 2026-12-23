@@ -214,6 +214,8 @@ pub struct Schedule {
     pub assignment_amounts: BTreeMap<(TaskId, ResourceId), Amounts>,
     /// Each task's actual cost apart from its assignments' and subtasks'.
     pub own_actual_costs: BTreeMap<TaskId, i64>,
+    /// And its remaining cost, the same way.
+    pub own_remaining_costs: BTreeMap<TaskId, i64>,
     /// The project's: every task's own, once.
     pub totals: Amounts,
     /// The stretches a split task is worked in, in order; only tasks with a break in them.
@@ -1653,6 +1655,7 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
         assignments,
         assignment_amounts: BTreeMap::new(),
         own_actual_costs: BTreeMap::new(),
+        own_remaining_costs: BTreeMap::new(),
         totals: Amounts::default(),
     };
     Ok((out, waits))

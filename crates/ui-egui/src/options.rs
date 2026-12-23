@@ -126,7 +126,7 @@ pub(crate) struct OptionsForm {
     fixed_cost_accrual: AccrueAt,
     status_moves: StatusMoves,
     whole_in_progress: bool,
-    costs_by_hand: bool,
+    actual_costs: projectcraft_engine::model::ActualCosts,
 }
 
 /// The default rates: their labels and `project.setOptions` parameters.
@@ -155,7 +155,7 @@ impl OptionsForm {
             fixed_cost_accrual: project.options.fixed_cost_accrual,
             status_moves: project.options.status_moves,
             whole_in_progress: project.options.whole_in_progress,
-            costs_by_hand: project.options.actual_costs.by_hand,
+            actual_costs: project.options.actual_costs,
         }
     }
 
@@ -205,7 +205,9 @@ impl OptionsForm {
             ("moveRemainingBack", self.status_moves.remaining_back, o.status_moves.remaining_back),
             ("moveRemainingForward", self.status_moves.remaining_forward, o.status_moves.remaining_forward),
             ("moveCompletedForward", self.status_moves.completed_forward, o.status_moves.completed_forward),
-            ("calculateActualCosts", !self.costs_by_hand, !o.actual_costs.by_hand),
+            ("calculateActualCosts", !self.actual_costs.by_hand, !o.actual_costs.by_hand),
+            ("spreadActualCosts", self.actual_costs.spread_cost, o.actual_costs.spread_cost),
+            ("spreadPercentComplete", self.actual_costs.spread_percent, o.actual_costs.spread_percent),
             ("splitInProgress", !self.whole_in_progress, !o.whole_in_progress),
             ("newTasksStartToday", self.new_on_today, o.new_on_today),
         ] {
@@ -319,6 +321,18 @@ impl App {
                 if ui.checkbox(&mut honour, tl!("Tasks always honour their constraint dates")).on_hover_text(why).changed() {
                     form.soft_constraints = !honour;
                 }
+                ui.add_space(10.0);
+                ui.label(RichText::new(tl!("Actual costs")).strong());
+                ui.add_space(4.0);
+                let costs = &mut form.actual_costs;
+                let mut worked_out = !costs.by_hand;
+                let hint = tl!("From the work done. Turned off, you type them; turned on again, those typed are cleared");
+                if ui.checkbox(&mut worked_out, tl!("Actual costs are always calculated")).on_hover_text(hint).changed() {
+                    costs.by_hand = !worked_out;
+                }
+                let hint = tl!("In the usage views: up to then, not just over the days work is done");
+                ui.checkbox(&mut costs.spread_cost, tl!("Spread typed actual costs to the status date")).on_hover_text(hint);
+                ui.checkbox(&mut costs.spread_percent, tl!("Spread % complete to the status date")).on_hover_text(hint);
                 let ui = right;
                 ui.label(RichText::new(tl!("Assignment units")).strong());
                 ui.add_space(4.0);
@@ -428,11 +442,6 @@ impl App {
                 let mut split = !form.whole_in_progress;
                 if ui.checkbox(&mut split, tl!("Split tasks in progress")).on_hover_text(tl!("To move the rest of one")).changed() {
                     form.whole_in_progress = !split;
-                }
-                let mut worked_out = !form.costs_by_hand;
-                let hint = tl!("From the work done. Turned off, you type them; turned on again, those typed are cleared");
-                if ui.checkbox(&mut worked_out, tl!("Actual costs are always calculated")).on_hover_text(hint).changed() {
-                    form.costs_by_hand = !worked_out;
                 }
             });
             if !error.is_empty() {

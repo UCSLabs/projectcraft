@@ -105,6 +105,10 @@ fn clipped(times: &[crate::WorkingTime], lo: u16, hi: u16) -> i64 {
     times.iter().map(|t| i64::from(t.to.min(hi).saturating_sub(t.from.max(lo)))).sum()
 }
 
+fn too_long() -> ModelError {
+    ModelError::Invalid(format!("the resources' work spans more than {MAX_USAGE_DAYS} days: too much to show day by day"))
+}
+
 /// Walks a calendar from `from`, day by day: the working minutes of each day up to `to` (if
 /// given) and no more than `budget` minutes in all. Counts each day it steps against `steps`;
 /// `None` when that runs out.
@@ -180,6 +184,13 @@ impl<'a> Spreader<'a> {
         self.calendars.entry((r.id, None)).or_insert_with(|| p.calendar_of(r))
     }
 
+    /// The working minutes of each day of a task, in its own working time; a summary's in the project's.
+    pub(crate) fn task_days(&mut self, t: &crate::Task, d: &crate::TaskDates, summary: bool) -> Result<BTreeMap<Date, i64>, ModelError> {
+        let cal = if summary { Cow::Borrowed(&self.p.calendar) } else { self.p.working_time_for(t, None) };
+        let minutes = walk(&cal, d.start_at, Some(d.finish_at), MAX_MINUTES, &mut self.steps).ok_or_else(too_long)?;
+        Ok(if summary || t.splits.is_empty() { minutes } else { worked_days(t, &minutes) }.into_iter().collect())
+    }
+
     /// A work assignment's work on each day; `None` for another kind, or a task without dates.
     pub(crate) fn days(&mut self, a: &crate::Assignment, r: &'a crate::Resource) -> Result<Option<BTreeMap<Date, i64>>, ModelError> {
         let (Units::Work(_), Some(dates)) = (a.units, self.s.tasks.get(&a.task)) else { return Ok(None) };
@@ -194,7 +205,7 @@ impl<'a> Spreader<'a> {
             Some((from, to)) => walk(cal, *from, Some(*to), MAX_MINUTES, &mut self.steps),
             None => walk(cal, dates.start_at, None, length, &mut self.steps),
         }
-        .ok_or_else(|| ModelError::Invalid(format!("the resources' work spans more than {MAX_USAGE_DAYS} days: too much to show day by day")))?;
+        .ok_or_else(too_long)?;
         let worked = split.map(|t| worked_days(t, &minutes)).unwrap_or(minutes);
         Ok(Some(spread(a.work, a.contour, &if wait > 0 { after(wait, worked) } else { worked })))
     }

@@ -425,6 +425,8 @@ pub struct App {
     day_w: f32,
     /// The Resource Usage view's day width in points, likewise.
     usage_day_w: f32,
+    /// What the usage views show in each day.
+    usage_figure: projectcraft_engine::model::DayFigure,
     /// The view showing: view state, not saved and not undone.
     pub view: View,
     /// The Resource Sheet's selection and editing.
@@ -536,6 +538,7 @@ impl App {
             browser_dir: None,
             day_w: timescale::Preset::Days.day_w(),
             usage_day_w: resource_usage::day_w(timescale::Preset::Days),
+            usage_figure: Default::default(),
             view: View::default(),
             resources: resource_sheet::ResourceSheet::default(),
             assign: None,
@@ -2968,6 +2971,20 @@ mod tests {
         h.state_mut().step_month(1);
         h.run_steps(2);
         h.get_by_label("December 9999");
+    }
+
+    /// Task Usage can show costs in place of work: the task's total is its Cost.
+    #[test]
+    fn task_usage_shows_the_figure_chosen() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().view = View::TaskUsage;
+        h.run_steps(3);
+        for f in projectcraft_engine::model::DayFigure::ALL {
+            h.state_mut().usage_figure = f;
+            h.run_steps(3);
+            // The box and the column's heading.
+            assert!(h.query_all_by_label_contains(f.name()).count() >= 1, "{}", f.name());
+        }
     }
 
     #[test]
