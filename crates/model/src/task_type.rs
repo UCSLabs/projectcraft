@@ -241,24 +241,42 @@ impl Crew {
             if current.iter().any(|w| *w > 0) { current } else { self.list.iter().filter_map(Crew::work_units).map(i64::from).collect() };
         let mut shares = split(work, &weights).into_iter();
         for a in &mut self.list {
-            let Some(u) = Crew::work_units(a) else { continue };
-            let share = shares.next().unwrap_or(0);
-            a.work = share;
-            a.limit_overtime();
-            if self.ty == TaskType::FixedDuration {
-                match units_of(a.regular_work(), a.duration, a.contour)? {
-                    Some(units) => a.units = Units::Work(units),
-                    None if share > 0 => return Err(ModelError::Invalid("a Fixed Duration task with no duration can't take work".into())),
-                    None => {}
-                }
-            } else {
-                match duration_of(a.regular_work(), u, a.contour)? {
-                    Some(d) => a.duration = d,
-                    None if share > 0 => return Err(ModelError::Invalid("an assignment at 0% can't do work; give it units first".into())),
-                    None => {}
-                }
+            if Crew::work_units(a).is_some() {
+                Crew::take_work(a, shares.next().unwrap_or(0), self.ty)?;
             }
         }
+        self.settle();
+        Ok(())
+    }
+
+    /// New work for one work assignment: its duration follows, or a Fixed Duration task's units do.
+    fn take_work(a: &mut Assignment, work: i64, ty: TaskType) -> Result<(), ModelError> {
+        let Some(u) = Crew::work_units(a) else { return Err(ModelError::Invalid("only a work resource does work".into())) };
+        a.work = work;
+        a.limit_overtime();
+        if ty == TaskType::FixedDuration {
+            match units_of(a.regular_work(), a.duration, a.contour)? {
+                Some(units) => a.units = Units::Work(units),
+                None if work > 0 => return Err(ModelError::Invalid("a Fixed Duration task with no duration can't take work".into())),
+                None => {}
+            }
+        } else {
+            match duration_of(a.regular_work(), u, a.contour)? {
+                Some(d) => a.duration = d,
+                None if work > 0 => return Err(ModelError::Invalid("an assignment at 0% can't do work; give it units first".into())),
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// New work for work assignment `i` alone; the task lasts as long as its longest.
+    pub fn set_one_work(&mut self, i: usize, work: i64) -> Result<(), ModelError> {
+        if !(0..=MAX_WORK).contains(&work) {
+            return Err(ModelError::Invalid(format!("work must be between 0 and {} hours", MAX_WORK / 60)));
+        }
+        let ty = self.ty;
+        Crew::take_work(self.list.get_mut(i).ok_or_else(|| ModelError::Invalid("no such assignment".into()))?, work, ty)?;
         self.settle();
         Ok(())
     }

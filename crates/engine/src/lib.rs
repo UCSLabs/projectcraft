@@ -766,6 +766,16 @@ fn colour_param(v: &Value, key: &str) -> Result<Option<Option<model::MarkColour>
     Ok(Some(if name.trim().eq_ignore_ascii_case("Automatic") { None } else { Some(model::MarkColour::from_name(name)?) }))
 }
 
+/// `work`: hours, or text with a unit; in minutes.
+fn work_param(p: &Project, v: &Value) -> Result<i64, CmdError> {
+    let text = match v.get("work") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => return Err(CmdError::Params("`work` (hours, or text such as 20h) is required".into())),
+    };
+    Ok(model::parse_work(&text, &p.options)?)
+}
+
 /// Whose field a command is about: `table`, Task unless given.
 fn table_param(v: &Value) -> Result<FieldTable, CmdError> {
     Ok(v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task))
@@ -1425,12 +1435,7 @@ const COMMANDS: &[CommandSpec] = &[
             )
         },
         run: |p, v| {
-            let text = match v.get("work") {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Number(n)) => n.to_string(),
-                _ => return Err(CmdError::Params("`work` (hours, or text such as 20h) is required".into())),
-            };
-            let work = model::parse_work(&text, &p.options)?;
+            let work = work_param(p, v)?;
             p.set_task_work(id_param(v)?, work)?;
             Ok(())
         },
@@ -2513,6 +2518,24 @@ const COMMANDS: &[CommandSpec] = &[
             let todo = holding(p, &tasks, resource, true);
             for task in if todo.is_empty() { tasks } else { todo } {
                 p.set_assignment_units(task, resource, units)?;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "assignment.setWork",
+        label: "Assignment Work",
+        effect: Effect::Edit,
+        schema: || {
+            let work = json!({"type": ["number", "string"], "minimum": 0, "description": "the work resource's work on each: hours as a number (20, 7.5), or text with a unit (30m, 20h, 2d, 1w). Fixed Units and Fixed Work tasks change duration, Fixed Duration tasks its units; the other resources' work stays."});
+            assignment_schema("those it isn't assigned to are left alone", json!({"work": work}), &["resource", "work"])
+        },
+        run: |p, v| {
+            let (tasks, resource) = assignment_params(p, v)?;
+            let work = work_param(p, v)?;
+            let todo = holding(p, &tasks, resource, true);
+            for task in if todo.is_empty() { tasks } else { todo } {
+                p.set_assignment_work(task, resource, work)?;
             }
             Ok(())
         },
@@ -3725,6 +3748,7 @@ mod tests {
             }
             "assignment.setRateTable" => vec![json!({"task": 1, "resource": 1, "table": "B"}), json!({"tasks": [2, 5], "resource": 2, "table": "E"})],
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
+            "assignment.setWork" => vec![json!({"task": 1, "resource": 1, "work": 20}), json!({"tasks": [2, 5], "resource": 2, "work": "3d"})],
             "assignment.move" => vec![json!({"task": 1, "resource": 1, "to": 2})],
             "assignment.remove" => vec![json!({"task": 1, "resource": 1}), json!({"tasks": [1, 2, 3], "resource": 1})],
             "task.setResourceNames" => vec![json!({"id": 4, "text": "Priya Shah[50%], Packing boxes[2 boxes/d], Travel[£20], New person"})],

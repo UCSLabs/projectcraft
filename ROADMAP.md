@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M20 complete) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M21: assignment work) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -187,6 +187,9 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A plan takes another's resources, with their rates, availability and calendars
 - [x] Overallocation and levelling that allow for the work of other plans
 
+## M21 — Assignment work
+- [x] One assignment's work, typed in the Task Form and the Resource Form
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -321,6 +324,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M19: Bar Styles (`view.setBarStyles`), on screen, in print and in the legend |
 | 2026-12-23 | M20.1: resources taken from a pool (`project.takeResources`) |
 | 2026-12-23 | M20 complete: another plan's work counted (`project.countPlan`), in overallocation, levelling, Resource Usage and Resource Graph |
+| 2026-12-23 | M21: one assignment's work (`assignment.setWork`), typed in both forms |
 
 ## Revision history
 | Date | Change | Summary |
@@ -433,3 +437,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M19: bar styles |
 | 2026-12-23 | minor | M20.1: resources from a pool |
 | 2026-12-23 | minor | M20 complete |
+| 2026-12-23 | minor | M21: assignment work |

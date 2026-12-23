@@ -3,7 +3,7 @@
 //! sheet is) with its assignments, whose units can be typed and which can be removed.
 
 use egui::{RichText, Ui};
-use projectcraft_engine::model::{Assignment, ResourceId, TaskId};
+use projectcraft_engine::model::{Assignment, ResourceId, TaskId, Units};
 use serde_json::json;
 
 use crate::resource_sheet::{RField, cell_text};
@@ -43,13 +43,22 @@ const RESOURCE_BOXES: [&[(RField, &str, f32)]; 2] = [
 pub(crate) enum Typing {
     Resource(ResourceId, RField, String),
     Units(TaskId, ResourceId, String),
+    Work(TaskId, ResourceId, String),
 }
 
 /// A form's box showing `now`, or what is being typed in it: the text so far, and whether it is
 /// done with (`Some(true)`) or given up (`Some(false)`, by Escape).
-fn text_box(ui: &mut Ui, now: String, typed: Option<String>, width: f32, salt: impl egui::AsIdSalt, label: egui::Id) -> (String, bool, Option<bool>) {
+fn text_box(
+    ui: &mut Ui,
+    now: String,
+    typed: Option<String>,
+    width: f32,
+    salt: impl egui::AsIdSalt,
+    labels: &[egui::Id],
+) -> (String, bool, Option<bool>) {
     let mut text = typed.unwrap_or(now);
-    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).min_size(egui::Vec2::new(width, 0.0)).id_salt(salt)).labelled_by(label);
+    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).min_size(egui::Vec2::new(width, 0.0)).id_salt(salt));
+    let r = labels.iter().fold(r, |r, label| r.labelled_by(*label));
     let left = r.lost_focus().then(|| !ui.input(|i| i.key_pressed(egui::Key::Escape)));
     (text, r.has_focus(), left)
 }
@@ -68,7 +77,7 @@ impl App {
         }
         let elsewhere = |typing: &mut Typing| match typing {
             Typing::Resource(id, ..) => Some(*id) != resource,
-            Typing::Units(t, r, _) => Some(*t) != task && Some(*r) != resource,
+            Typing::Units(t, r, _) | Typing::Work(t, r, _) => Some(*t) != task && Some(*r) != resource,
         };
         if let Some(typing) = self.typing.take_if(elsewhere) {
             self.commit_typing(typing);
@@ -91,6 +100,13 @@ impl App {
                 let now = p.assignments_of(task).find(|a| a.resource == resource).map(|a| p.units_text_full(a));
                 if now.is_some_and(|now| now != text.trim()) {
                     self.run("assignment.setUnits", json!({"task": task.0, "resource": resource.0, "units": text.trim()}));
+                }
+            }
+            Typing::Work(task, resource, text) => {
+                let p = &self.session.project;
+                let now = p.assignments_of(task).find(|a| a.resource == resource).map(|a| assign::assignment_work_text(p, a));
+                if now.is_some_and(|now| now != text.trim()) {
+                    self.run("assignment.setWork", json!({"task": task.0, "resource": resource.0, "work": text.trim()}));
                 }
             }
         }
@@ -150,7 +166,7 @@ impl App {
                         Some(Typing::Resource(_, f, t)) if f == field => Some(t.clone()),
                         _ => None,
                     };
-                    let (text, focused, left) = text_box(ui, now, typed, *width, ("resource_form", id.0, label.id), label.id);
+                    let (text, focused, left) = text_box(ui, now, typed, *width, ("resource_form", id.0, label.id), &[label.id]);
                     let typing = Typing::Resource(id, *field, text);
                     match left {
                         Some(keep) => {
@@ -184,7 +200,11 @@ impl App {
         let s = self.session.schedule.as_ref().ok();
         let (mut typing, mut done, mut remove) = (self.typing.clone(), None, None);
         egui::Grid::new("detail_assignments").striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
-            for h in [heading, tl!("Units"), tl!("Work"), tl!("Start"), tl!("Finish"), tl!("Cost"), ""] {
+            for h in [heading, tl!("Units")] {
+                ui.label(RichText::new(h).strong());
+            }
+            let work_head = ui.label(RichText::new(tl!("Work")).strong()).id;
+            for h in [tl!("Start"), tl!("Finish"), tl!("Cost"), ""] {
                 ui.label(RichText::new(h).strong());
             }
             ui.end_row();
@@ -196,7 +216,7 @@ impl App {
                     Some(Typing::Units(t, r, text)) if (*t, *r) == (a.task, a.resource) => Some(text.clone()),
                     _ => None,
                 };
-                let (text, focused, left) = text_box(ui, p.units_text_full(a), typed, 110.0, ("units", a.task.0, a.resource.0), label.id);
+                let (text, focused, left) = text_box(ui, p.units_text_full(a), typed, 110.0, ("units", a.task.0, a.resource.0), &[label.id]);
                 let now = Typing::Units(a.task, a.resource, text);
                 match left {
                     Some(keep) => {
@@ -206,7 +226,25 @@ impl App {
                     None if focused => typing = Some(now),
                     None => {}
                 }
-                ui.label(assign::assignment_work_text(p, a));
+                let work = assign::assignment_work_text(p, a);
+                if matches!(a.units, Units::Work(_)) {
+                    let typed = match &typing {
+                        Some(Typing::Work(t, r, text)) if (*t, *r) == (a.task, a.resource) => Some(text.clone()),
+                        _ => None,
+                    };
+                    let (text, focused, left) = text_box(ui, work, typed, 70.0, ("work", a.task.0, a.resource.0), &[label.id, work_head]);
+                    let now = Typing::Work(a.task, a.resource, text);
+                    match left {
+                        Some(keep) => {
+                            typing = None;
+                            done = keep.then_some(now);
+                        }
+                        None if focused => typing = Some(now),
+                        None => {}
+                    }
+                } else {
+                    ui.label(work);
+                }
                 ui.label(dates.map_or_else(String::new, |d| d.0.to_string()));
                 ui.label(dates.map_or_else(String::new, |d| d.1.to_string()));
                 ui.label(p.currency.format(p.assignment_cost(a, s)));

@@ -3591,6 +3591,9 @@ mod tests {
             p.assignments_of(TaskId(5)).map(|a| p.units_text_full(a)).collect::<Vec<_>>()
         };
         assert_eq!(units(&h), ["80%"], "{}", h.state().status());
+        let before = h.state().session.project.task_work(TaskId(5));
+        retype(&mut h, "Network cabling Work", "50h");
+        assert_eq!((h.state().session.project.task_work(TaskId(5)), units(&h)), (3_000, vec!["80%".to_owned()]), "was {before}");
         h.get_by_label("Remove: Network cabling").click();
         h.run_steps(3);
         assert!(units(&h).is_empty());

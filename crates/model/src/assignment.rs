@@ -415,6 +415,16 @@ impl Project {
         Ok(())
     }
 
+    /// Sets how much one work resource does on a task: Fixed Units and Fixed Work tasks keep its
+    /// units and change its duration, Fixed Duration ones the other way round. The task's other
+    /// assignments keep their work.
+    pub fn set_assignment_work(&mut self, task: TaskId, resource: ResourceId, work: i64) -> Result<(), ModelError> {
+        let mut crew = self.crew(task)?;
+        crew.set_one_work(Project::position_in(&crew, resource)?, work)?;
+        self.put_crew(crew);
+        Ok(())
+    }
+
     /// [`Project::set_assignment_units`] on a task's [`Crew`], the units already checked.
     fn set_units_in(&self, crew: &mut Crew, resource: ResourceId, units: Units) -> Result<(), ModelError> {
         let i = Project::position_in(crew, resource)?;
@@ -685,6 +695,34 @@ mod tests {
         p.set_resource(c, &[ResourceField::MaterialLabel("tons".into())]).unwrap();
         p.add_resource(Some("Travel"), ResourceType::Cost, None).unwrap();
         (p, t)
+    }
+
+    /// Ann and Bob, both full time for two days; Ann is then given four days' work.
+    #[test]
+    fn one_assignment_s_work_changes_as_the_task_type_says() {
+        use crate::TaskType::{FixedDuration, FixedUnits, FixedWork};
+        for (ty, units, duration) in [(FixedUnits, 10_000, 1_920), (FixedWork, 10_000, 1_920), (FixedDuration, 20_000, 960)] {
+            let mut p = Project::new("t", crate::Date::from_ymd(2026, 1, 5).unwrap());
+            let task = p.add_task("A", 960).unwrap();
+            let who = ["Ann", "Bob"].map(|n| p.add_resource(Some(n), ResourceType::Work, None).unwrap());
+            for r in who {
+                p.assign(task, r, None).unwrap();
+            }
+            p.set_task_type(task, Some(ty), None).unwrap();
+            let bob = p.assignments[1].clone();
+            p.set_assignment_work(task, who[0], bob.work * 2).unwrap();
+            let ann = &p.assignments[0];
+            assert_eq!((ann.work, ann.units, p.tasks[0].duration), (bob.work * 2, Units::Work(units), duration * bob.work / 960), "{ty:?}");
+            assert_eq!((p.assignments[1].work, p.assignments[1].units), (bob.work, bob.units), "{ty:?}");
+            assert!(p.check_assignments().is_ok());
+            let sand = p.add_resource(Some("Sand"), ResourceType::Material, None).unwrap();
+            p.assign(task, sand, None).unwrap();
+            let before = p.clone();
+            for (r, work) in [(sand, 60), (who[0], -1), (who[0], i64::MAX), (ResourceId(99), 60)] {
+                assert!(p.set_assignment_work(task, r, work).is_err());
+            }
+            assert_eq!(p, before);
+        }
     }
 
     #[test]
