@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M80: gaps and costs in `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M81: links between inserted projects) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -381,7 +381,9 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
-- [ ] Inserted projects: changed from the master, their resources and work, and links from one to another joined up
+- [x] Links between two inserted projects joined up (M81)
+- [ ] Inserted projects: changed from the master, and their resources and work
+- [ ] When each assignment starts and finishes, in Microsoft Project XML both ways: a part-time one's length can come back a minute of its work out (the export report says so)
 - [x] Views and tables of one's own, saved under a name (M68)
 - [x] Zoom to the whole project or the selected tasks (M62)
 - [x] The units durations and work are typed in (M63)
@@ -585,6 +587,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M78: what is left of a started task waits for a late finish-to-start or start-to-start predecessor of any summary over it, as it does for its own. A date on the summary still holds the task as before |
 | 2026-12-23 | M79: a `.mpp` file keeps breaks already past, on tasks under way or done, and work typed by day until work starts; both come in again. A wait after a past break is no longer lost. Not yet checked in Microsoft Project |
 | 2026-12-23 | M80: checked in Microsoft Project: outline code values of a `.mpp` export are right. A split task is now marked as one, and a cost resource's cost takes no time, as in plans made there; still to be checked |
+| 2026-12-23 | M81: where two inserted plans are linked to each other, the link is drawn between their own tasks, and the row each had for the other's task goes. Updating either keeps it so. The Microsoft Project XML report says when a part-time assignment's length is rounded |
 
 ## Revision history
 | Date | Change | Summary |
@@ -758,3 +761,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | patch | M78: late predecessors of summaries |
 | 2026-12-23 | patch | M79: past breaks and typed days in `.mpp` |
 | 2026-12-23 | patch | M80: gaps and costs in `.mpp` |
+| 2026-12-23 | patch | M81: links between inserted projects |

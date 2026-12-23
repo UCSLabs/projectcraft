@@ -723,7 +723,9 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     }
     let mut minute = 0;
     for (a, l) in b.assignments.iter_mut().zip(&p.assignments) {
-        if a.units == l.units && a.work == l.work && a.duration != l.duration && a.duration.abs_diff(l.duration) <= 1 {
+        // A minute, or the time a minute of its work takes at its units: work is whole minutes.
+        let most = if let Units::Work(u) = l.units { u64::from(crate::model::FULL_TIME / u.max(1)).max(1) } else { 1 };
+        if a.units == l.units && a.work == l.work && a.duration != l.duration && a.duration.abs_diff(l.duration) <= most {
             a.duration = l.duration;
             minute += 1;
         }
@@ -733,7 +735,7 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
             Outcome::Converted,
             "Assignment durations",
             &crate::mspdi::plural(minute, "assignment"),
-            "worked out again from work and units, a minute from what the project held",
+            "worked out again from work and units, within a minute of work of what the project held",
         ));
     }
     let mut rated = Vec::new();
@@ -1035,6 +1037,14 @@ mod tests {
         let p = plan();
         let mut b = p.clone();
         b.assignments[0].duration += 1;
+        assert_eq!(checked(&p, b.clone()), ["Converted | Assignment durations | 1 assignment"]);
+        b.assignments[0].duration += 1;
+        assert_eq!(checked(&p, b), ["Changed on export | assignments.duration | 1 assignment"]);
+        // At a quarter of the time, a minute of work takes four.
+        let mut p = p;
+        p.assignments[0].units = Units::Work(2_500);
+        let mut b = p.clone();
+        b.assignments[0].duration += 4;
         assert_eq!(checked(&p, b.clone()), ["Converted | Assignment durations | 1 assignment"]);
         b.assignments[0].duration += 1;
         assert_eq!(checked(&p, b), ["Changed on export | assignments.duration | 1 assignment"]);

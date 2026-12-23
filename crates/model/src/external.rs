@@ -23,6 +23,18 @@ pub struct External {
     /// Of a plan inserted whole ([`Project::insert_project`]); with no task, the plan's own summary task.
     #[serde(default, skip_serializing_if = "crate::is_false")]
     pub inserted: bool,
+    /// In an inserted plan, a row that is itself of another plan: that plan, and its Unique ID there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stands_for: Option<(String, TaskId)>,
+    /// The tasks of other inserted plans it follows in place of such rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<TaskId>,
+}
+
+impl External {
+    pub fn new(plan: &str, task: Option<TaskId>, inserted: bool) -> External {
+        External { plan: plan.to_owned(), task, inserted, stands_for: None, joined: Vec::new() }
+    }
 }
 
 /// The longest file name or path kept.
@@ -35,11 +47,13 @@ pub(crate) fn file_name(path: &str) -> &str {
 
 /// Whether two paths name the same plan: the same file name, whatever its folder and kind.
 pub(crate) fn same_plan(a: &str, b: &str) -> bool {
-    let stem = |p: &str| {
-        let name = file_name(p);
-        name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_lowercase()
-    };
-    stem(a) == stem(b)
+    plan_key(a) == plan_key(b)
+}
+
+/// What the paths of the same plan have in common.
+pub(crate) fn plan_key(path: &str) -> String {
+    let name = file_name(path);
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_lowercase()
 }
 
 /// How a task of another plan is here, and there now.
@@ -92,7 +106,7 @@ impl Theirs {
 
     pub(crate) fn put(self, t: &mut Task, plan: &str) {
         (t.name, t.duration, t.duration_unit, t.manual) = (self.name, self.duration, self.unit, Some(self.dates));
-        t.details.external = Some(External { plan: plan.to_owned(), task: Some(self.id), inserted: false });
+        t.details.external = Some(External::new(plan, Some(self.id), false));
     }
 }
 

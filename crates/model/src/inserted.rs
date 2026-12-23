@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::external::{Theirs, file_name, same_plan};
+use crate::external::{Theirs, file_name, plan_key, same_plan};
 use crate::{
     Constraint, External, ExternalChange, Link, MAX_OUTLINE_LEVEL, MAX_TASKS, Manual, ModelError, Outline, Project, Schedule, Task, TaskId,
     check_money,
@@ -42,7 +42,7 @@ impl Project {
         let id = id?;
         let top = self.task_mut(id)?;
         (top.estimated, top.constraint) = (false, Constraint::Asap);
-        top.details.external = Some(External { plan: plan.to_owned(), task: None, inserted: true });
+        top.details.external = Some(External::new(plan, None, true));
         self.fill_inserted(id, plan, (other, s))?;
         Ok(id)
     }
@@ -70,8 +70,12 @@ impl Project {
                 Some(mine) => mine,
                 None => self.new_task(String::new(), 0, 1)?,
             };
+            // Links to other inserted plans are made again, from this plan as it is now.
+            let joined = mine.details.external.take().map(|x| x.joined).unwrap_or_default();
+            mine.preds.retain(|l| !joined.contains(&l.pred));
             there.put(&mut mine, plan);
-            mine.details.external = Some(External { plan: plan.to_owned(), task: Some(t.id), inserted: true });
+            let stands_for = t.details.external.as_ref().and_then(|x| Some((x.plan.clone(), x.task?)));
+            mine.details.external = Some(External { stands_for, ..External::new(plan, Some(t.id), true) });
             mine.outline_level = level.saturating_add(theirs.level(r));
             if mine.outline_level > MAX_OUTLINE_LEVEL {
                 return Err(ModelError::Invalid("the outline is too deep there for this plan".into()));
@@ -97,7 +101,60 @@ impl Project {
         self.tasks.iter_mut().for_each(|t| t.preds.retain(|l| here.contains(&l.pred)));
         let name = if other.name.trim().is_empty() { file_name(plan) } else { &other.name };
         self.task_mut(top)?.name = name.to_owned();
+        self.join_inserted();
         Ok(())
+    }
+
+    /// Where an inserted plan has a row for a task of another one inserted here, what follows that
+    /// row follows the task itself, and the row goes. It stays where that would close a loop, leave a
+    /// summary task without subtasks, or lose a link the task hasn't.
+    /// lean: each link is checked by itself; check them together if plans with thousands turn up.
+    fn join_inserted(&mut self) {
+        let rows = || self.tasks.iter().filter_map(|t| Some((t.id, t.details.external.as_ref().filter(|x| x.inserted)?)));
+        let own: BTreeMap<(String, TaskId), TaskId> =
+            rows().filter(|(_, x)| x.stands_for.is_none()).filter_map(|(id, x)| Some(((plan_key(&x.plan), x.task?), id))).collect();
+        let find = |(id, x): (TaskId, &External)| {
+            let (plan, task) = x.stands_for.as_ref()?;
+            Some((id, *own.get(&(plan_key(plan), *task))?))
+        };
+        let pairs: BTreeMap<TaskId, TaskId> = rows().filter_map(find).collect();
+        if pairs.is_empty() {
+            return;
+        }
+        let followers: Vec<TaskId> = self.tasks.iter().filter(|t| t.preds.iter().any(|l| pairs.contains_key(&l.pred))).map(|t| t.id).collect();
+        for id in followers {
+            let Ok(t) = self.task(id) else { continue };
+            let (mut preds, mut joined): (Vec<Link>, Vec<TaskId>) = (Vec::with_capacity(t.preds.len()), Vec::new());
+            for l in &t.preds {
+                let to = pairs.get(&l.pred).copied().unwrap_or(l.pred);
+                if to != l.pred {
+                    // Once, where it follows the task already.
+                    if t.preds.iter().chain(&preds).any(|x| x.pred == to) {
+                        continue;
+                    }
+                    joined.push(to);
+                }
+                preds.push(Link { pred: to, ..*l });
+            }
+            if self.set_preds(id, preds).is_ok()
+                && let Ok(t) = self.task_mut(id)
+                && let Some(x) = t.details.external.as_mut()
+            {
+                x.joined.extend(joined);
+            }
+        }
+        for (row, task) in pairs {
+            let needed = self.tasks.iter().any(|t| t.preds.iter().any(|l| l.pred == row));
+            let follows: BTreeSet<TaskId> = self.task(task).iter().flat_map(|t| &t.preds).map(|l| l.pred).collect();
+            let told = self.task(row).is_ok_and(|t| t.preds.iter().all(|l| follows.contains(&l.pred)));
+            let Ok(i) = self.row_index(row) else { continue };
+            let level = |i: Option<usize>| i.and_then(|i| self.tasks.get(i)).map_or(0, |t| t.outline_level);
+            let mine = level(Some(i));
+            let alone = level(i.checked_sub(1)) < mine && level(i.checked_add(1)) < mine;
+            if !needed && told && !alone {
+                self.tasks.remove(i);
+            }
+        }
     }
 
     /// How the inserted plan at `top` is here, and there now.
@@ -105,7 +162,7 @@ impl Project {
         let mut updated = self.clone();
         updated.fill_inserted(top.id, plan, (other, s))?;
         let now = updated.task(top.id)?.name.clone();
-        let there = span(s.tasks.values().map(|d| Manual { start: Some(d.start_at), finish: Some(d.finish_at) }));
+        let there = updated.inserted_dates(top.id);
         let changed = updated.tasks != self.tasks;
         Ok(ExternalChange { id: top.id, name: top.name.clone(), was: self.inserted_dates(top.id), now: Some((now, there)), changed })
     }
@@ -248,7 +305,92 @@ mod tests {
         q.tasks.retain(|t| t.id != top);
         assert!(!q.bad_external().is_empty());
         let mut q = before.clone();
-        q.task_mut(paint).unwrap().details.external = Some(External { plan: "x".into(), task: None, inserted: true });
+        q.task_mut(paint).unwrap().details.external = Some(External::new("x", None, true));
         assert!(!q.bad_external().is_empty());
+    }
+
+    /// Frame, and Skin, whose Cladding follows Frame's Bolts by a row it has for it.
+    fn frame_and_skin() -> (Project, Project, [TaskId; 3]) {
+        let (f, ids) = frame();
+        let mut skin = Project::new("Skin", "2026-01-05".parse().unwrap());
+        let cladding = skin.add_task("Cladding", 480).unwrap();
+        skin.link_external("Frame.projectcraft", (&f, &schedule(&f).unwrap()), ids[2], cladding, (LinkKind::FS, 0, DurationUnit::Days)).unwrap();
+        (f, skin, ids)
+    }
+
+    fn names(p: &Project) -> Vec<&str> {
+        p.tasks.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    #[test]
+    fn links_between_inserted_plans_are_joined() {
+        let (f, mut skin, _) = frame_and_skin();
+        for frame_first in [true, false] {
+            let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+            let mut plans = [("Frame.projectcraft", &f), ("Skin.projectcraft", &skin)];
+            if !frame_first {
+                plans.reverse();
+            }
+            for (name, q) in plans {
+                p.insert_project(name, (q, &schedule(q).unwrap()), None).unwrap();
+            }
+            assert_eq!(p.tasks.iter().filter(|t| t.name == "Bolts").count(), 1, "{:?}", names(&p));
+            assert_eq!(row(&p, "Cladding").preds, fs(row(&p, "Bolts").id));
+            assert!(p.bad_external().is_empty());
+            schedule(&p).unwrap();
+            // Up to date with both, and still so once updated.
+            for (name, q) in plans {
+                let s = schedule(q).unwrap();
+                let (was, change) = (p.clone(), p.external_changes(name, q, &s).unwrap().remove(0));
+                p.update_external(name, q, &s).unwrap();
+                assert_eq!(p.tasks, was.tasks);
+                assert!(change.is_same(), "{change:?}");
+            }
+        }
+        // Frame goes: Skin's own row for Bolts is back when it is updated.
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        let top = p.insert_project("Frame.projectcraft", (&f, &schedule(&f).unwrap()), None).unwrap();
+        p.insert_project("Skin.projectcraft", (&skin, &schedule(&skin).unwrap()), None).unwrap();
+        let mut without = p.clone();
+        without.delete_tasks(&[top]).unwrap();
+        without.update_external("Skin.projectcraft", &skin, &schedule(&skin).unwrap()).unwrap();
+        assert_eq!(names(&without), ["Skin", "Bolts", "Cladding"]);
+        assert_eq!(row(&without, "Cladding").preds, fs(row(&without, "Bolts").id));
+        // The link is taken away in Skin, and so here.
+        let cladding = row(&skin, "Cladding").id;
+        skin.set_preds(cladding, Vec::new()).unwrap();
+        p.update_external("Skin.projectcraft", &skin, &schedule(&skin).unwrap()).unwrap();
+        assert!(row(&p, "Cladding").preds.is_empty());
+    }
+
+    #[test]
+    fn a_link_that_would_close_a_loop_keeps_its_row() {
+        let (mut f, skin, ids) = frame_and_skin();
+        // Frame's Steel has come to follow Cladding, which follows Bolts, which follows Steel.
+        let s = schedule(&skin).unwrap();
+        let cladding = row(&skin, "Cladding").id;
+        f.link_external("Skin.projectcraft", (&skin, &s), cladding, ids[1], (LinkKind::FS, 0, DurationUnit::Days)).unwrap();
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        p.insert_project("Skin.projectcraft", (&skin, &s), None).unwrap();
+        p.insert_project("Frame.projectcraft", (&f, &schedule(&f).unwrap()), None).unwrap();
+        schedule(&p).unwrap();
+        assert!(p.bad_external().is_empty());
+        assert_eq!(names(&p).iter().filter(|n| **n == "Bolts" || **n == "Cladding").count(), 3, "{:?}", names(&p));
+    }
+
+    #[test]
+    fn a_summary_keeps_its_last_row() {
+        let (f, mut skin, _) = frame_and_skin();
+        let over = skin.insert_task(Some(skin.tasks[0].id), "Before", 480).unwrap();
+        let bolts = skin.tasks[1].id;
+        skin.indent(&[bolts]).unwrap();
+        assert!(Outline::of(&skin).is_summary(0), "{over:?}");
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        for (name, q) in [("Frame.projectcraft", &f), ("Skin.projectcraft", &skin)] {
+            p.insert_project(name, (q, &schedule(q).unwrap()), None).unwrap();
+        }
+        assert_eq!(names(&p), ["Frame", "Works", "Steel", "Bolts", "Skin", "Before", "Bolts", "Cladding"]);
+        assert_eq!(row(&p, "Cladding").preds, fs(p.tasks[3].id));
+        assert!(p.bad_external().is_empty());
     }
 }
