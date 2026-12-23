@@ -139,6 +139,29 @@ impl Assignment {
         self.shape = Shape::new(parts, units);
     }
 
+    /// How long it works at which units, one after the other: a gap in days typed is at none. Without
+    /// its overtime, which isn't in the working time.
+    pub(crate) fn pieces(&self) -> Vec<(i64, i64)> {
+        let Units::Work(units) = self.units else { return Vec::new() };
+        if self.shape.is_none() {
+            let mut begun = 0;
+            let tenth = |(i, share): (i64, i64)| {
+                let end = self.duration.saturating_mul(i) / 10;
+                let length = end - std::mem::replace(&mut begun, end);
+                (length, i64::from(units) * share / 100)
+            };
+            return (1..).zip(self.contour.shares()).map(tenth).filter(|(length, _)| *length > 0).collect();
+        }
+        let mut whole = self.clone();
+        whole.settle_shape();
+        let part = |(length, work): &(i64, i64)| {
+            let regular = i128::from(*work) * i128::from(FULL_TIME) * i128::from(self.regular_work());
+            let all = i128::from((*length).max(1)) * i128::from(self.work.max(1));
+            (*length, i64::try_from(regular / all).unwrap_or(i64::MAX))
+        };
+        whole.shape.map_or_else(|| vec![(self.duration, i64::from(units))], |s| s.parts.iter().map(part).collect())
+    }
+
     /// Its work on each of these days, which have so many minutes for it.
     pub(crate) fn spread(&self, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
         let Some(shape) = &self.shape else { return crate::usage::spread(self.work, self.contour, minutes) };

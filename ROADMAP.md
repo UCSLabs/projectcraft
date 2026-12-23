@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M44: late predecessors held to the last moment) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M45: leveling by the minute as work is spread) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -265,7 +265,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M36 — Leveling by the hour
 - [x] Leveling minute by minute or hour by hour: two tasks at the same time clash though the day has room for both
 - [x] Manually scheduled tasks leveled when asked
-- [ ] Contours and other plans' work counted by the minute and hour
+- [x] Contours and work typed by day counted by the minute and hour (M45)
+- [ ] Other plans' work counted by the minute and hour
 
 ## M37 — Links between projects
 - [x] A task can follow one of another plan: it gets a row here, held at its dates there, and only the other plan can change it
@@ -302,6 +303,10 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 ## M44 — Late predecessors held to the last moment
 - [x] An As Late As Possible predecessor that can't start at its latest start no longer moves the project later round after round when a started task waits for it: such tasks are scheduled as soon as possible instead
+
+## M45 — Leveling by the minute as work is spread
+- [x] A work contour, or work typed by day, counts at the units of each stretch, and not at all on a day typed as none
+- [ ] The same on a task that is split
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -462,6 +467,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M42: actual work typed day by day, on a task one resource works on |
 | 2026-12-23 | M43: each resource on a task can have work done of their own |
 | 2026-12-23 | M44: a started task waiting for an As Late As Possible one no longer pushes the project years later |
+| 2026-12-23 | M45: leveling by the minute and hour counts contours and work typed by day as they are spread |
 
 ## Revision history
 | Date | Change | Summary |
@@ -599,3 +605,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M42: actual work typed by day |
 | 2026-12-23 | minor | M43: progress of each resource on a task |
 | 2026-12-23 | minor | M44: late predecessors held to the last moment |
+| 2026-12-23 | minor | M45: leveling by the minute as work is spread |

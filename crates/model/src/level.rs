@@ -129,7 +129,7 @@ impl LevelReport {
 /// room on Friday is overallocated by the day and not by the week. By the minute or the hour, two
 /// tasks at the same time are, though the day has room for both one after the other.
 ///
-/// lean: by the minute or the hour an assignment with a contour, or typed by day, counts at its units throughout, work in other plans
+/// lean: by the minute or the hour an assignment with a contour, or typed by day, on a split task counts at its units throughout, work in other plans
 /// (known by the day) isn't counted, and Max Units are those of the moment the overlap begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LevelBasis {
@@ -420,11 +420,24 @@ fn stretches(p: &Project, rows: &Rows, s: &crate::Schedule, room: &BTreeMap<Reso
     for a in p.assignments.iter().filter(|a| works(a) && room.contains_key(&a.resource) && !inactive.contains(&a.task)) {
         let (Some(t), crate::Units::Work(units)) = (rows.task(p, a.task), a.units) else { continue };
         let Some((from, to)) = assignment_times(p, rows, s, t, a) else { continue };
-        let mut add = |from: Moment, to: Moment| {
-            if from < to {
-                out.entry(a.resource).or_default().push(Stretch { task: a.task, units: i64::from(units), from, to });
+        let mut push = |units: i64, from: Moment, to: Moment| {
+            if from < to && units > 0 {
+                out.entry(a.resource).or_default().push(Stretch { task: a.task, units, from, to });
             }
         };
+        if !a.is_even() && !s.segments.contains_key(&a.task) {
+            let cal = &rows.time(p, t, Some(a.resource)).cal;
+            let mut at = count_to(cal, from.date, from);
+            for (length, units) in a.pieces() {
+                let end = at.saturating_add(length);
+                if let (Some(x), Some(y)) = (moment_at(cal, from.date, at, true), moment_at(cal, from.date, end, false)) {
+                    push(units, x, y);
+                }
+                at = end;
+            }
+            continue;
+        }
+        let mut add = |from: Moment, to: Moment| push(i64::from(units), from, to);
         match s.segments.get(&a.task) {
             Some(parts) => parts.iter().for_each(|(x, y)| add(from.max(*x), to.min(*y))),
             None => add(from, to),
@@ -1424,6 +1437,34 @@ mod tests {
         let r = with(&mut p, |o| (o.basis, o.keep_delays) = (LevelBasis::Minute, true));
         assert_eq!((r.split, r.still_over.len()), (vec![a], 0));
         assert_eq!(p.task(a).unwrap().splits, [Split { after: 60, gap: 60, leveling: 60 }]);
+    }
+
+    /// Ann is off Dig on Tuesday, typed by day, so a day's Survey then is no clash; on Wednesday it
+    /// is. Nor is Survey at 50% while a Back Loaded task is at 50% or less.
+    #[test]
+    fn by_the_minute_work_counts_as_it_is_spread() {
+        let on = |day: &str, shaped: bool| {
+            let (mut p, ann) = plan();
+            let dig = task(&mut p, "Dig", 3, &[(ann, 100)]);
+            if shaped {
+                let s = schedule(&p).unwrap();
+                p.set_day_work(&s, dig, ann, d("2026-01-06"), 0).unwrap();
+            }
+            let survey = task(&mut p, "Survey", 1, &[(ann, 100)]);
+            p.task_mut(survey).unwrap().constraint = Constraint::StartNoEarlierThan(d(day));
+            let r = with(&mut p, |o| o.basis = LevelBasis::Minute);
+            r.delayed.len() + r.split.len()
+        };
+        assert_eq!((on("2026-01-06", false), on("2026-01-06", true), on("2026-01-07", true)), (1, 0, 1));
+        let loaded = |days: i64| {
+            let (mut p, ann) = plan();
+            let a = task(&mut p, "A", 5, &[(ann, 100)]);
+            p.set_contour(a, ann, crate::Contour::BackLoaded).unwrap();
+            task(&mut p, "B", days, &[(ann, 50)]);
+            let r = with(&mut p, |o| o.basis = LevelBasis::Minute);
+            r.delayed.len() + r.split.len()
+        };
+        assert_eq!((loaded(4), loaded(9) > 0), (0, true));
     }
 
     #[test]
