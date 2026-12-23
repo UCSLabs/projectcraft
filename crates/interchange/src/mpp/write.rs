@@ -451,6 +451,7 @@ fn tasks(root: &Node, length: i64, stops: &Stops, dates: &mut Dates, out: &mut V
     let mut table = Table::new(Shape { second: 64, placeholders: 3, uid_at: 4 });
     let tasks: Vec<&Node> = root.list("Tasks", "Task").collect();
     let work = work_by_task(root, &tasks);
+    let listed = listed_values(root);
     let worked = worked_tasks(root);
     let above = above(&tasks, &worked);
 
@@ -570,7 +571,7 @@ fn tasks(root: &Node, length: i64, stops: &Stops, dates: &mut Dates, out: &mut V
         if let Some(link) = hyperlink(t) {
             table.var.push((uid, TASK | 0xD7, link));
         }
-        custom_values(&mut table, dates, uid, t);
+        custom_values(&mut table, dates, uid, t, &listed);
         for b in t.all("Baseline") {
             let [start, finish, cost, work, duration, format] = super::xml_out::baseline_fields(b.num("Number").unwrap_or(0));
             for (field, v) in [
@@ -599,8 +600,14 @@ fn definitions_of(root: &Node, table: u32, name: &str, out: &mut Vec<(String, Ve
     }
 }
 
+/// The number of each value of the outline codes' lists, by its GUID.
+fn listed_values(root: &Node) -> HashMap<&str, u32> {
+    let values = root.list("OutlineCodes", "OutlineCode").flat_map(|l| l.list("Values", "Value"));
+    values.filter_map(|v| Some((v.text("FieldGUID")?, v.num("ValueID")?))).collect()
+}
+
 /// A task's or resource's custom fields but its flags, each as its kind is stored.
-fn custom_values(table: &mut Table, dates: &mut Dates, uid: u32, n: &Node) {
+fn custom_values(table: &mut Table, dates: &mut Dates, uid: u32, n: &Node, listed: &HashMap<&str, u32>) {
     for a in n.all("ExtendedAttribute") {
         let Some((id, (_, field))) = a.num::<u32>("FieldID").and_then(|id| Some((id, field_of(i64::from(id))?))) else { continue };
         let bytes = match field.kind() {
@@ -611,8 +618,10 @@ fn custom_values(table: &mut Table, dates: &mut Dates, uid: u32, n: &Node) {
             FieldKind::Flag => continue,
             // By the listed value it is, beside the code's own field.
             FieldKind::OutlineCode => {
-                if let Some(value) = a.text("ValueGUID").and_then(guid_bytes) {
-                    table.var.push((uid, id + 1, [&[1, 4, 0xFF, 0xFF, 0xFF, 0xFF][..], &value, &[0, 0]].concat()));
+                // As one picked from the list in Project is: its number and its GUID.
+                let value = a.text("ValueGUID").and_then(|v| Some((listed.get(v)?, guid_bytes(v)?)));
+                if let Some((number, value)) = value {
+                    table.var.push((uid, id + 1, [&[1, 7][..], &number.to_le_bytes(), &value, &[0; 4]].concat()));
                 }
                 continue;
             }
@@ -895,6 +904,7 @@ fn calendar_uids(root: &Node) -> BTreeMap<u32, u32> {
 
 fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { second: 40, placeholders: 3, uid_at: 0 });
+    let listed = listed_values(root);
     // Cost, work and actual work by resource.
     let mut totals: HashMap<&str, [f64; 3]> = HashMap::new();
     for a in root.list("Assignments", "Assignment") {
@@ -928,6 +938,9 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> 
         }
         r.meta.bit((0x0C, 6), n.text("CanLevel") != Some("0"));
         r.meta2.bit((0x08, 4), cost_resource);
+        if cost_resource {
+            r.fixed.f64(0x52, cost);
+        }
         r.meta2.bit((0x08, 6), n.yes("IsBudget"));
         r.meta2.bit((0x23, 7), n.yes("IsGeneric"));
         r.meta2.bit((0x31, 7), n.yes("IsInactive"));
@@ -957,7 +970,7 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> 
         if let Some(link) = hyperlink(n) {
             table.var.push((uid, RESOURCE | 0x88, link));
         }
-        custom_values(&mut table, dates, uid, n);
+        custom_values(&mut table, dates, uid, n, &listed);
         // Written when empty too: a resource without any gets its name's first letter.
         table.var.push((uid, RESOURCE | 0x02, utf16(n.text("Initials").unwrap_or(""))));
     }
@@ -1048,8 +1061,6 @@ pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, i64
         at += piece.0;
     }
     let total = u32::try_from(at * 8).unwrap_or(u32::MAX);
-    // An even stretch with a break in it is one edited by hand (8).
-    let contour = if contour == 0 && pieces.iter().any(|p| p.1 == 0) { 8 } else { contour };
     // The most it is worked at in what is left.
     let most = pieces.iter().map(|p| p.1).max().unwrap_or(100);
     let mut b = Record::new(0x28);
@@ -1102,11 +1113,9 @@ fn worked_so_far(done: f64, length: f64) -> Vec<u8> {
     b.0
 }
 
-/// How the cost of a cost resource is spread, as Project keeps one not yet spent.
-fn spread_cost(any: bool) -> Vec<u8> {
-    let one = if any { 0x3FF0_0000 } else { 0 };
-    u32s(&[0x0004_0001, 0x10, 0, 0, 0, one, 2, 0, 0, 0, 2, 0, 0, 0, 0x340A_75F7])
-}
+/// How the cost of a cost resource is spread, as Project keeps one typed on the assignment: with
+/// anything in the first of its rows, it takes the cost for none.
+const TYPED_COST: [u32; 15] = [0x0004_0001, 0x10, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0x340A_75F7];
 
 /// The tasks work resources, materials and costs are assigned to, by Unique ID.
 fn worked_tasks(root: &Node) -> HashSet<u32> {
@@ -1171,6 +1180,8 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
                 let area: i64 = pieces.iter().map(|(length, share)| length * share).sum();
                 units = left / (area.max(1) as f64);
             }
+            // An even one split has a flag to say so: without it, Project draws no gap.
+            r.meta.bit((0x0A, 2), *contour == 0 && pieces.iter().any(|p| p.1 == 0));
             timephased(units, left, *contour, pieces)
         } else {
             let left = (work - done).max(0.0);
@@ -1182,7 +1193,7 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
             } else {
                 0.0
             };
-            even(units, left, length, done > 0.0)
+            even(units, left, length, done > 0.0 && left > 0.0)
         };
         r.second.put(0, &guid(ASSIGNMENT, uid));
         r.second.put(0x10, &guid(TASK, task.num("UID").unwrap_or(0)));
@@ -1201,7 +1212,7 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
             table.var.push((uid, ASSIGNMENT | 0x32, worked_so_far(done, tenths("ActualDuration") * 8.0)));
         }
         if cost_resource {
-            table.var.push((uid, ASSIGNMENT | 0x28C, spread_cost(cost > 0.0)));
+            table.var.push((uid, ASSIGNMENT | 0x28C, u32s(&TYPED_COST)));
         }
         table.var.push((uid, ASSIGNMENT | 0x299, vec![0; 16]));
         if let Some(notes) = a.text("Notes") {

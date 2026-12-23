@@ -312,7 +312,8 @@ const LAYOUTS: [Layout; 5] = [
             flag(0x54, UNLESS, 0x1020, 11, Always),
             flag(0x10D, IF, 0x1028, 10, Always),
             flag(0x118, IF, 0x1028, 12, Always),
-            // Work is done; it has a resource; that is a cost resource.
+            // It is even but split; work is done; it has a resource; that is a cost resource.
+            flag(0x28, IF, 0x1028, 0, First(0x0A, 2)),
             flag(0x29, IF, 0x1028, 1, First(0x0A, 3)),
             flag(0x305, IF, 0x1028, 11, Second(0x09, 3)),
             flag(0x284, IF, 0x1028, 16, Second(0x08, 4)),

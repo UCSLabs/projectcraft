@@ -659,6 +659,21 @@ fn outline_codes_survive_an_mpp() {
     assert_eq!((&back.task_fields, &back.resource_fields), (&p.task_fields, &p.resource_fields));
     assert_eq!(back.tasks.iter().map(|t| &t.details.custom).collect::<Vec<_>>(), p.tasks.iter().map(|t| &t.details.custom).collect::<Vec<_>>());
     assert_eq!(back.resources.last().unwrap().details.custom, p.resources.last().unwrap().details.custom);
+    // A value goes as one picked in Project does, its number first (7); one kept only by its GUID (4)
+    // reads the same. Project left the column empty when the last bytes were missing.
+    let mut cf = cfb::CompoundFile::open(Cursor::new(export(Format::Mpp, &p, None).unwrap().bytes)).unwrap();
+    let mut values = Vec::new();
+    std::io::Read::read_to_end(&mut cf.open_stream("/   114/TBkndTask/Var2Data").unwrap(), &mut values).unwrap();
+    let picked: Vec<usize> = (4..values.len()).filter(|&i| values[i - 4..].starts_with(&[26, 0, 0, 0, 1, 7])).collect();
+    assert!(!picked.is_empty());
+    for at in picked {
+        assert_ne!(values[at + 2..at + 6], [0; 4]);
+        values[at + 1] = 4;
+        values[at + 2..at + 6].fill(0xFF);
+    }
+    cf.create_stream("/   114/TBkndTask/Var2Data").unwrap().write_all(&values).unwrap();
+    let by_guid = import(Format::Mpp, &cf.into_inner().into_inner()).unwrap().project;
+    assert_eq!((&by_guid.tasks, &by_guid.task_fields), (&back.tasks, &back.task_fields));
     // What the file can't hold is said, and the codes themselves stay when they can.
     let mut strict = p.clone();
     strict.task_fields.get_mut(&code(1)).unwrap().lookup.only_listed = true;
@@ -792,6 +807,35 @@ fn every_assignment_says_when_its_work_is() {
         }
     }
     assert!(nobody > 0);
+}
+
+/// An even stretch with a break is flagged as split, and a cost resource's cost as typed: without
+/// them Microsoft Project drew no gap and took the cost for nothing.
+#[test]
+fn a_split_and_a_typed_cost_are_marked() {
+    let mut p = model::Project::new("Fit-out", "2026-01-05".parse().unwrap());
+    let ann = p.add_resource(Some("Zoe"), model::ResourceType::Work, None).unwrap();
+    let taxi = p.add_resource(Some("Taxi"), model::ResourceType::Cost, None).unwrap();
+    let t = p.add_task("Wire", 4 * 480).unwrap();
+    p.assign(t, ann, None).unwrap();
+    p.assign(t, taxi, Some(model::Units::Cost(15_000))).unwrap();
+    let assignments = |p: &model::Project| {
+        let mut cf = cfb::CompoundFile::open(Cursor::new(export(Format::Mpp, p, model::schedule(p).ok().as_ref()).unwrap().bytes)).unwrap();
+        ["FixedMeta", "FixedData", "Var2Data"].map(|name| {
+            let mut b = Vec::new();
+            std::io::Read::read_to_end(&mut cf.open_stream(format!("/   114/TBkndAssn/{name}")).unwrap(), &mut b).unwrap();
+            b
+        })
+    };
+    let whole = assignments(&p);
+    let at = |day: &str| model::Moment { date: day.parse().unwrap(), minute: 480 };
+    p.split_task(t, at("2026-01-06"), at("2026-01-09")).unwrap();
+    let split = assignments(&p);
+    // One bit of one row's index item: that it is split.
+    assert_eq!(whole[0].len(), split[0].len());
+    assert_eq!(whole[0].iter().zip(&split[0]).map(|(a, b)| (a ^ b).count_ones()).sum::<u32>(), 1);
+    let typed: Vec<u8> = [0x0004_0001u32, 0x10, 0, 0, 0, 0, 2].iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert!(whole[2].windows(typed.len()).any(|w| w == typed));
 }
 
 /// A date of zero is one in 1983: Microsoft Project showed a project whose tasks had it as their

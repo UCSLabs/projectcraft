@@ -1167,7 +1167,7 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
             o.text("Notes", &notes);
         }
         let timephased = s.assignments.var(uid, ASSIGNMENT | 0x31);
-        // An even stretch with a break in it is Contoured in the file; its break says it all.
+        // An even stretch with a break in it may be Contoured in the file; its break says it all.
         let contour = timephased.and_then(|b| u8_at(b, 0x1C)).unwrap_or(0);
         let even = timephased.is_some_and(is_even);
         o.el("WorkContour", if contour == 8 && even { 0 } else { contour });

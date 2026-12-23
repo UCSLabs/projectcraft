@@ -109,10 +109,10 @@ fn values(s: &Storage) -> Vec<Value> {
 }
 
 /// The GUID of the listed value a task or resource has in an outline code: kept beside the code's
-/// own field number. lean: seen for Outline Code1; the others follow the published numbering, and
+/// own field number, as saved (4) or as picked in Project since (7). lean: seen for Outline Code1; the others follow the published numbering, and
 /// count only when they name a value of a list.
 fn chosen(t: &Table, uid: u32, code: u32) -> Option<Guid> {
-    let v = t.var(uid, code + 1).filter(|v| v.starts_with(&[0x01, 0x04]))?;
+    let v = t.var(uid, code + 1).filter(|v| matches!(v, [1, 4 | 7, ..]))?;
     guid_at(v, 6)
 }
 
