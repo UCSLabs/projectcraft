@@ -34,6 +34,8 @@ pub enum FileRequest {
     SaveAs,
     /// File › New from Existing: a plan or a template to start a new one from.
     NewFrom,
+    /// File › Open in New Window.
+    NewWindow,
     /// Project › Compare: an earlier version, only read.
     Compare,
     /// Resource › Take from a Pool: a plan whose resources to take, only read.
@@ -126,7 +128,16 @@ impl App {
             }
             (FileRequest::SaveAs, Some(p)) => {
                 let p = with_extension(p);
+                let held = match self.hold(&p) {
+                    Ok(held) => held,
+                    Err(why) => {
+                        self.after_save = None;
+                        self.status = i18n::fmt(tl!("Couldn't save: {error}"), &[("error", &why)]);
+                        return;
+                    }
+                };
                 if self.save_to(&p) {
+                    self.held = Some(held);
                     self.path = Some(p);
                     if let Some(then) = self.after_save.take() {
                         self.proceed(then);
@@ -134,6 +145,7 @@ impl App {
                 }
             }
             (FileRequest::NewFrom, Some(p)) => self.new_from(&p),
+            (FileRequest::NewWindow, Some(p)) => self.open_in_new_window(&p),
             (FileRequest::Compare, Some(p)) => self.compare_with(&p),
             (FileRequest::Pool, Some(p)) => self.take_from_pool(&p),
             (FileRequest::OtherPlan, Some(p)) => self.count_plan(&p),
@@ -245,8 +257,16 @@ impl App {
             self.import_path(path);
             return;
         }
+        let held = match self.hold(path) {
+            Ok(held) => held,
+            Err(why) => {
+                self.status = i18n::fmt(tl!("Couldn't open: {error}"), &[("error", &why)]);
+                return;
+            }
+        };
         match Session::open(path) {
             Ok(session) => {
+                self.held = Some(held);
                 // The project being left was saved or its changes dropped: its recovery copy goes.
                 self.drop_recovery();
                 self.saved = session.project.clone();
@@ -277,12 +297,13 @@ impl App {
     }
 
     /// `session` in place of the project open, as one with no file yet.
-    fn start_new(&mut self, session: Session) {
+    pub(crate) fn start_new(&mut self, session: Session) {
         // The project being left was saved or its changes dropped: its recovery copy goes.
         self.drop_recovery();
         self.saved = session.project.clone();
         self.replace_session(session);
         self.path = None;
+        self.held = None;
         self.unsaved_import = false;
         self.report_dialog = None;
         self.editing = None;
@@ -328,6 +349,7 @@ impl App {
                 });
                 self.replace_session(session);
                 self.path = None;
+                self.held = None;
                 self.unsaved_import = true;
                 self.editing = None;
                 self.sel = Selection::default();
@@ -522,6 +544,15 @@ impl App {
                     }
                 });
             });
+            if self.windows {
+                let why = tl!("Another plan beside this one");
+                if ui.add(egui::Button::new(tl!("New Window")).shortcut_text(ui.ctx().format_shortcut(&NEW_WINDOW))).on_hover_text(why).clicked() {
+                    self.window_request = Some(None);
+                }
+                if ui.button(tl!("Open in New Window…")).clicked() {
+                    self.file_request = Some(FileRequest::NewWindow);
+                }
+            }
             ui.separator();
             if ui.add(egui::Button::new(tl!("Save")).shortcut_text(ui.ctx().format_shortcut(&SAVE))).clicked() {
                 self.save();
@@ -554,6 +585,10 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&PRINT)) {
             self.open_print(self.view_printout());
         }
+        // First: Ctrl+N would match Ctrl+Shift+N too.
+        if self.windows && ctx.input_mut(|i| i.consume_shortcut(&NEW_WINDOW)) {
+            self.window_request = Some(None);
+        }
         if ctx.input_mut(|i| i.consume_shortcut(&NEW)) {
             self.request(Then::New);
         }
@@ -576,6 +611,7 @@ enum Answer {
     Cancel,
 }
 
+const NEW_WINDOW: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::N);
 const NEW: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
 const OPEN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
 const PRINT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::P);

@@ -53,6 +53,7 @@ mod recurring;
 mod team_planner;
 mod timeline;
 mod wbs_codes;
+mod windows;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
 mod level_options;
 mod recovery;
@@ -408,6 +409,10 @@ pub struct App {
     title: String,
     /// Autosave and the recovery copy; `None` keeps nothing (the sample, screenshots).
     keeper: Option<recovery::Keeper>,
+    held: Option<windows::Held>,
+    /// Whether the shell can start another window.
+    pub windows: bool,
+    window_request: Option<Option<std::path::PathBuf>>,
     /// The Change Working Time dialog, while it is open.
     working_time: Option<working_time::WorkingTimeForm>,
     /// The Project Options dialog, while it is open.
@@ -520,6 +525,9 @@ impl App {
             closing: false,
             title: String::new(),
             keeper: None,
+            held: None,
+            windows: false,
+            window_request: None,
             working_time: None,
             options: None,
             browser: None,
@@ -2675,6 +2683,24 @@ mod tests {
         assert_eq!(h.state().session.project, before);
         h.state_mut().file_picked(files::FileRequest::Pool, Some("/no/such/plan.projectcraft".into()));
         assert!(h.state().status.starts_with("Couldn't take the resources"));
+    }
+
+    #[test]
+    fn a_new_window_is_asked_of_the_shell() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "File", Modifiers::NONE);
+        assert!(h.query_by_label_contains("New Window").is_none(), "a shell that can't start one");
+        h.key_press(Key::Escape);
+        h.state_mut().windows = true;
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+        h.run();
+        assert_eq!(h.state_mut().take_window_request(), Some(None));
+        assert!(h.state_mut().take_window_request().is_none() && h.state().session.project.tasks.len() == 8, "this one's plan stays");
+        for label in ["File", "Open in New Window…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::NewWindow));
     }
 
     #[test]

@@ -47,7 +47,7 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 /// The files a request lists: projects, and for Open also the files ProjectCraft imports.
 pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str] {
     match request {
-        FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewFrom => {
+        FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewWindow | FileRequest::NewFrom => {
             &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"]
         }
         FileRequest::SaveAs => &[EXTENSION],
@@ -199,7 +199,7 @@ impl FileBrowser {
             return Step::Stay;
         }
         match self.request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewFrom => {
+            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewWindow | FileRequest::NewFrom => {
                 if path.is_file() {
                     return Step::Pick(path);
                 }
@@ -257,7 +257,9 @@ impl App {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"));
         let name = match request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewFrom => String::new(),
+            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewWindow | FileRequest::NewFrom => {
+                String::new()
+            }
             FileRequest::SaveAs => self.save_as_name(),
             FileRequest::Export(f) => self.export_name(f),
         };
@@ -295,6 +297,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::Pool => tl!("Take Resources from a Pool").to_owned(),
         FileRequest::OtherPlan => tl!("Count Another Plan's Work").to_owned(),
         FileRequest::NewFrom => tl!("New from Existing").to_owned(),
+        FileRequest::NewWindow => tl!("Open in New Window").to_owned(),
         FileRequest::SaveAs => tl!("Save As").to_owned(),
         FileRequest::Export(f) => i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]),
     });
@@ -401,7 +404,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         }
     });
     let kinds = match b.request {
-        FileRequest::Open => {
+        FileRequest::Open | FileRequest::NewWindow => {
             tl!(
                 "ProjectCraft projects (*.projectcraft), and Microsoft Project files (*.mpp), Microsoft Project XML (*.xml), CSV (*.csv) and text (*.txt), imported as a new project"
             )
@@ -429,7 +432,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         cancel |= ui.button(tl!("Cancel")).clicked();
         let ok = match b.request {
-            FileRequest::Open => tl!("Open"),
+            FileRequest::Open | FileRequest::NewWindow => tl!("Open"),
             FileRequest::Compare => tl!("Compare"),
             FileRequest::Pool => tl!("Take"),
             FileRequest::OtherPlan => tl!("Count"),

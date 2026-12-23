@@ -57,13 +57,15 @@ impl Dialogs {
         let mut dialog = rfd::AsyncFileDialog::new().set_parent(parent);
         // Open also takes Microsoft Project files and XML, and CSV, which it imports as a new project.
         dialog = match request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewFrom => dialog
-                .add_filter("ProjectCraft project, Microsoft Project, XML, CSV or text", &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"])
-                .add_filter("ProjectCraft project", &[EXTENSION])
-                .add_filter("Microsoft Project", &["mpp", "mpt"])
-                .add_filter("Microsoft Project XML", &["xml"])
-                .add_filter("CSV", &["csv"])
-                .add_filter("Text", &["txt"]),
+            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewWindow | FileRequest::NewFrom => {
+                dialog
+                    .add_filter("ProjectCraft project, Microsoft Project, XML, CSV or text", &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"])
+                    .add_filter("ProjectCraft project", &[EXTENSION])
+                    .add_filter("Microsoft Project", &["mpp", "mpt"])
+                    .add_filter("Microsoft Project XML", &["xml"])
+                    .add_filter("CSV", &["csv"])
+                    .add_filter("Text", &["txt"])
+            }
             FileRequest::SaveAs => dialog.add_filter("ProjectCraft project", &[EXTENSION]),
             // A copy for another program: only its own kind of file is offered.
             FileRequest::Export(f) => dialog.add_filter(f.name(), &[f.extension()]),
@@ -72,7 +74,7 @@ impl Dialogs {
             dialog = dialog.set_directory(dir);
         }
         let picking: std::pin::Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> = match request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewFrom => {
+            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewWindow | FileRequest::NewFrom => {
                 Box::pin(dialog.pick_file())
             }
             FileRequest::SaveAs => Box::pin(dialog.set_file_name(app.save_as_name()).save_file()),

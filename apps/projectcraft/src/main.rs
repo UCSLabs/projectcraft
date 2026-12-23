@@ -32,6 +32,11 @@ impl eframe::App for Shell {
         {
             self.dialogs.show(request, &self.app, frame, ui.ctx());
         }
+        if let Some(path) = self.app.take_window_request()
+            && let Err(e) = another(path.as_deref())
+        {
+            eprintln!("couldn't start another window: {e}");
+        }
         if let Some(recent) = self.app.take_recent_changed() {
             settings::save_recent(recent);
         }
@@ -71,6 +76,7 @@ fn main() -> eframe::Result {
     let mut app = App::new(session, if sample { None } else { path.clone() });
     // For the Status Date picker and when a baseline is saved; the project never reads the clock.
     app.today = Some(today());
+    app.windows = true;
     app.recent = settings::load_recent();
     // `--sample` keeps nothing: no autosave, no recovery copy.
     if !sample {
@@ -99,6 +105,13 @@ fn main() -> eframe::Result {
             Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now() }))
         }),
     )
+}
+
+/// The program again, in a window of its own, with the plan at `path` or a new one.
+fn another(path: Option<&std::path::Path>) -> std::io::Result<()> {
+    let mut child = std::process::Command::new(std::env::current_exe()?).args(path).stdin(std::process::Stdio::null()).spawn()?;
+    // Waited for, so that it doesn't linger once it closes; it runs on when this one closes first.
+    std::thread::Builder::new().name("window".into()).spawn(move || child.wait()).map(|_| ())
 }
 
 fn today() -> projectcraft_engine::time::Date {

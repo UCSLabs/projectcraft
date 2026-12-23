@@ -39,15 +39,20 @@ pub fn load_recent() -> Vec<PathBuf> {
     projectcraft_ui_egui::parse_recent(&text).into_iter().filter(|p| p.exists()).collect()
 }
 
-/// Writes the recent-files list. A failure only loses the list, so it's reported and otherwise ignored.
+/// Writes the recent-files list, followed by what other windows have put there since.
+/// A failure only loses the list, so it's reported and otherwise ignored.
 pub fn save_recent(list: &[PathBuf]) {
+    let mut list = list.to_vec();
+    let others: Vec<PathBuf> = load_recent().into_iter().filter(|p| !list.contains(p)).collect();
+    list.extend(others);
+    list.truncate(projectcraft_ui_egui::MAX_RECENT);
     let Some(file) = recent_file() else {
         return;
     };
     let result = file
         .parent()
         .map_or(Ok(()), projectcraft_engine::create_private_dir_all)
-        .and_then(|()| projectcraft_engine::write_private(&file, projectcraft_ui_egui::recent_text(list).as_bytes()));
+        .and_then(|()| projectcraft_engine::write_private(&file, projectcraft_ui_egui::recent_text(&list).as_bytes()));
     if let Err(e) = result {
         eprintln!("couldn't save the recent-files list to {}: {e}", file.display());
     }

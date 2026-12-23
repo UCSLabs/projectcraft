@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-23 · **Change:** minor (formulas) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-23 · **Change:** minor (windows) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -178,10 +178,14 @@ saving.
   (`.<name>.<pid>-<n>.craft_tmp`, owner-only) beside the file; it is never read. A test injects a
   disk that fails at the flush and at the rename and checks the old file survives whole.
 - **Never crash** (above) is the main defence: an error is reported and the project stays open.
-- **No autosave or crash recovery yet.** Unsaved changes live only in memory. When autosave and
-  recovery arrive, their files go beside the project or in the settings folder, are written with
-  the same atomic replace, are read back through the same validation as any project file (a
-  recovery file is hostile input too), and are removed once the project is saved.
+- **Autosave and a recovery copy.** Unsaved changes are kept in a recovery copy beside the plan, or
+  in the settings folder for an untitled one, written with the same atomic replace and read back
+  through the same validation as any project file (a recovery file is hostile input too). It is
+  removed once the plan is saved.
+- **One window for a plan.** Each window is a program of its own. A plan open in one can't be opened
+  or saved over in another, and untitled plans keep separate recovery copies: operating system locks
+  on empty files in the settings folder (`crates/ui-egui/src/windows.rs`), let go when the program
+  ends however it ends. They don't reach other users or computers sharing a folder.
 
 ### The control channel and MCP
 
@@ -271,3 +275,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-23 | minor | Excel workbooks and PDFs: free text can't become a formula or a PDF operator |
 | 2026-12-23 | minor | Pasted text read and checked as a file is |
 | 2026-12-23 | minor | Formulas in custom fields: what they can't reach, and their caps |
+| 2026-12-23 | minor | Autosave, the recovery copy and one window for a plan |
