@@ -634,6 +634,29 @@ fn field_param(p: &Project, field: model::CustomField, v: &Value) -> Result<Opti
     Ok(p.parse_field(field, &text)?)
 }
 
+/// One level of a code mask, for a schema.
+fn mask_level() -> Value {
+    object(
+        json!({
+            "type": {"type": "string", "enum": model::CodeKind::NAMES},
+            "length": {"type": "integer", "minimum": 0, "maximum": 255, "description": "its characters; 0, or absent, for any number"},
+            "separator": {"type": "string", "description": "between it and the next level; a full stop unless given"},
+        }),
+        &["type"],
+    )
+}
+
+/// Param `mask`: a code mask's levels.
+fn mask_param(v: &Value) -> Result<Vec<model::MaskLevel>, CmdError> {
+    let list = v.get("mask").and_then(Value::as_array).into_iter().flatten();
+    let level = |x: &Value| {
+        let separator = x.get("separator").and_then(Value::as_str).unwrap_or(".").to_owned();
+        let length = x.get("length").map_or(0, |n| n.as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(u8::MAX));
+        Ok(model::MaskLevel { kind: model::CodeKind::from_name(str_param(x, "type")?)?, length, separator })
+    };
+    list.take(model::MAX_CODE_LEVELS.saturating_add(1)).map(level).collect()
+}
+
 /// A field's list as `project.setFieldList` has it.
 fn lookup_param(p: &Project, field: model::CustomField, v: &Value) -> Result<model::Lookup, CmdError> {
     let list = |k: &str| v.get(k).and_then(Value::as_array).into_iter().flatten();
@@ -645,10 +668,7 @@ fn lookup_param(p: &Project, field: model::CustomField, v: &Value) -> Result<mod
         let description = x.get("description").and_then(Value::as_str).unwrap_or("").trim().to_owned();
         lookup.values.push(model::LookupValue { value, description, level: number(x, "level", 1) });
     }
-    for x in list("mask").take(model::MAX_CODE_LEVELS.saturating_add(1)) {
-        let separator = x.get("separator").and_then(Value::as_str).unwrap_or(".").to_owned();
-        lookup.mask.push(model::MaskLevel { kind: model::CodeKind::from_name(str_param(x, "type")?)?, length: number(x, "length", 0), separator });
-    }
+    lookup.mask = mask_param(v)?;
     Ok(lookup)
 }
 
@@ -1365,7 +1385,9 @@ const COMMANDS: &[CommandSpec] = &[
         run: |p, v| {
             let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
             let value = field_param(p, field, v)?;
-            for id in ids_param(v)? {
+            let ids = ids_param(v)?;
+            p.check_not_rolled_up(&ids, field)?;
+            for id in ids {
                 p.set_task_field(id, field, value.clone())?;
             }
             Ok(())
@@ -1404,6 +1426,27 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "project.setFieldRollup",
+        label: "Summary Tasks",
+        effect: Effect::Edit,
+        schema: || {
+            let names: Vec<&str> = std::iter::once("None").chain(model::Rollup::NAMES).collect();
+            object(
+                json!({
+                    "field": field_name(),
+                    "rollup": {"type": "string", "enum": names, "description": "what summary tasks show: Maximum and Minimum for numbers, costs, durations, dates and flags (any, all); Sum and the averages for the first three; the counts for numbers. None: their own values"},
+                }),
+                &["field", "rollup"],
+            )
+        },
+        run: |p, v| {
+            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let name = str_param(v, "rollup")?;
+            let rollup = if name.trim().eq_ignore_ascii_case("None") { None } else { Some(model::Rollup::from_name(name)?) };
+            Ok(p.set_rollup(field, rollup)?)
+        },
+    },
+    CommandSpec {
         id: "project.setFieldList",
         label: "Lookup Table",
         effect: Effect::Edit,
@@ -1416,14 +1459,6 @@ const COMMANDS: &[CommandSpec] = &[
                 }),
                 &["value"],
             );
-            let level = object(
-                json!({
-                    "type": {"type": "string", "enum": model::CodeKind::NAMES},
-                    "length": {"type": "integer", "minimum": 0, "maximum": 255, "description": "its characters; 0, or absent, for any number"},
-                    "separator": {"type": "string", "description": "between it and the next level; a full stop unless given"},
-                }),
-                &["type"],
-            );
             object(
                 json!({
                     "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
@@ -1431,7 +1466,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "values": {"type": "array", "items": value, "maxItems": model::MAX_LOOKUP, "description": "every value the field can be given, in order; an outline code's as a tree, each value one level's part"},
                     "onlyListed": {"type": "boolean", "description": "the field takes no other value"},
                     "leafOnly": {"type": "boolean", "description": "an outline code must go down to a value with none under it"},
-                    "mask": {"type": "array", "items": level, "maxItems": model::MAX_CODE_LEVELS, "description": "an outline code's levels, from the top"},
+                    "mask": {"type": "array", "items": mask_level(), "maxItems": model::MAX_CODE_LEVELS, "description": "an outline code's levels, from the top"},
                 }),
                 &["field", "values"],
             )
@@ -1451,6 +1486,38 @@ const COMMANDS: &[CommandSpec] = &[
             object(json!({"id": task_id(), "code": {"type": "string", "description": "absent or empty: the outline number (1.2.3)"}}), &["id"])
         },
         run: |p, v| Ok(p.set_wbs(id_param(v)?, v.get("code").and_then(Value::as_str).unwrap_or(""))?),
+    },
+    CommandSpec {
+        id: "project.setWbsCodes",
+        label: "WBS Codes",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "prefix": {"type": "string", "maxLength": model::MAX_WBS_PREFIX, "description": "starts every code"},
+                    "mask": {"type": "array", "items": mask_level(), "maxItems": model::MAX_CODE_LEVELS, "description": "each outline level's part, from the top; numbers after them. Absent, with no prefix: the outline numbers"},
+                    "unique": {"type": "boolean", "description": "a code typed can't be another task's"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let prefix = v.get("prefix").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+            let unique = v.get("unique").and_then(Value::as_bool).unwrap_or(false);
+            Ok(p.set_wbs_codes(model::WbsCodes { prefix, mask: mask_param(v)?, unique })?)
+        },
+    },
+    CommandSpec {
+        id: "task.renumberWbs",
+        label: "Renumber WBS",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"tasks": ids_for("the tasks whose typed codes go back to the ones their places give them; absent, the whole project")}),
+                &[],
+            )
+        },
+        run: |p, v| Ok(p.renumber_wbs(scope_param(v)?.as_deref())?),
     },
     CommandSpec {
         id: "task.setPriority",
@@ -2733,6 +2800,9 @@ mod tests {
             "task.removeSplits" => vec![json!({"ids": [4]})],
             "task.setNotes" => vec![json!({"id": 4, "notes": "Ring first\nAsk for Jo"})],
             "task.setHyperlink" => vec![json!({"id": 4, "address": "https://example.org", "display": "Supplier", "subAddress": "top"})],
+            "project.setWbsCodes" => {
+                vec![json!({"prefix": "P-", "mask": [{"type": "Uppercase Letters", "length": 2, "separator": "-"}], "unique": true})]
+            }
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
             "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],
             "resource.setBaseCalendar" => vec![json!({"id": 2, "calendar": 2})],
@@ -2749,6 +2819,7 @@ mod tests {
                 json!({"ids": [2], "field": "Flag1", "value": true}),
             ],
             "resource.setField" => vec![json!({"id": 1, "field": "Cost1", "value": "12.50"})],
+            "project.setFieldRollup" => vec![json!({"field": "Cost1", "rollup": "Sum"}), json!({"field": "Number3", "rollup": "Count All"})],
             "project.setFieldList" => vec![
                 json!({"field": "Text1", "values": [{"value": "North", "description": "Yard"}, {"value": "South"}], "onlyListed": true}),
                 json!({"table": "Resource", "field": "Outline Code1", "values": [{"value": "CIV"}, {"value": "1", "level": 2}], "leafOnly": true,
@@ -2819,6 +2890,7 @@ mod tests {
         ] {
             assert!(s.run(id, &params).is_ok(), "{id} {params}");
         }
+        s.run("task.setWbs", &json!({"id": 2, "code": "B-2"})).unwrap();
         s
     }
 

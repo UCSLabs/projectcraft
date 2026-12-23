@@ -46,6 +46,10 @@ fn comparable(mut p: Project, like: &Project) -> Project {
         if t.milestone.is_none() && (l.milestone == Some(auto) || outline.is_summary(row)) {
             t.milestone = l.milestone;
         }
+        // A value a roll-up hides isn't written.
+        if outline.is_summary(row) {
+            t.details.custom.extend(l.details.custom.iter().filter(|(f, _)| like.rollup(**f).is_some()).map(|(f, v)| (*f, v.clone())));
+        }
     }
     // The schema has no field for when a baseline was saved.
     p.baselines_saved = like.baselines_saved.clone();

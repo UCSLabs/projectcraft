@@ -94,7 +94,36 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         lines.push(line(Outcome::Dropped, "New tasks have estimated durations", "Project", "the option isn't written; tasks keep their own marks"));
         p.to_mut().options.estimated = false;
     }
+    // lean: where the file says a field is rolled up isn't known.
+    if p.task_fields.values().any(|s| s.rollup.is_some()) {
+        lines.push(line(
+            Outcome::Converted,
+            "Roll-ups",
+            "Project",
+            "summary tasks keep the values they show now; Microsoft Project XML keeps the roll-up",
+        ));
+        let mut rolled = p.rolled_values();
+        let all = p.to_mut();
+        for (row, t) in all.tasks.iter_mut().enumerate() {
+            if let Some(values) = rolled.remove(&row) {
+                t.details.custom = values;
+            }
+        }
+        all.task_fields.values_mut().for_each(|s| s.rollup = None);
+        all.task_fields.retain(|_, s| *s != Default::default());
+    }
     custom_fields(&mut p, &mut lines);
+    // lean: the file's place for the definition isn't known.
+    if !p.wbs.is_default() {
+        lines.push(line(Outcome::Dropped, "WBS code definition", "Project", "not written, but the codes are; Microsoft Project XML keeps it"));
+        let codes = p.wbs_codes();
+        let all = p.to_mut();
+        all.wbs = Default::default();
+        for (t, code) in all.tasks.iter_mut().zip(codes) {
+            t.details.wbs = code;
+        }
+        all.settle_wbs();
+    }
     // lean: how the file holds a break in the work is read but not yet proven for writing.
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.splits.is_empty()).map(|(i, _)| i).collect();
     if !rows.is_empty() {
@@ -374,11 +403,14 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         }
     }
     let outline = Outline::of(p);
-    // A code that is the outline number reads back as none: the same code.
+    // A code that is the one the task's place gives it reads back as none: the same code.
     // A summary is inactive when its subtasks are: its own mark isn't read.
-    for (row, ((u, t), number)) in b.tasks.iter_mut().zip(&p.tasks).zip(outline.numbers()).enumerate() {
+    for (row, ((u, t), number)) in b.tasks.iter_mut().zip(&p.tasks).zip(p.wbs_of_places()).enumerate() {
         if outline.is_summary(row) {
             u.inactive = t.inactive;
+            // What a roll-up hides isn't written.
+            let hidden = |f: &crate::model::CustomField| p.rollup(*f).is_some();
+            u.details.custom.extend(t.details.custom.iter().filter(|(f, _)| hidden(f)).map(|(f, v)| (*f, v.clone())));
         }
         if u.details.wbs.is_empty() && t.details.wbs == number {
             u.details.wbs = number;

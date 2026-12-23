@@ -493,3 +493,29 @@ fn outline_codes_come_in_with_their_table() {
     assert_eq!(i.project.lookup(model::FieldTable::Task, field).unwrap().values.len(), 1);
     assert_eq!(find(&i, "Lookup tables").outcome, Outcome::Dropped);
 }
+
+/// A summary's roll-up is worked out again, not taken from the file; one the field can't have is reported.
+#[test]
+fn roll_ups_come_in_as_roll_ups() {
+    let field = |id: u32, rollup: u32, calculation: u32| {
+        format!(
+            "<ExtendedAttribute><FieldID>{id}</FieldID><RollupType>{rollup}</RollupType><CalculationType>{calculation}</CalculationType></ExtendedAttribute>"
+        )
+    };
+    // Number1 the sum, Number2 with none, Text1 with a sum it can't have.
+    let head =
+        ["<ExtendedAttributes>", &field(188_743_767, 3, 1), &field(188_743_768, 3, 0), &field(188_743_731, 3, 1), "</ExtendedAttributes>"].concat();
+    let value = |v: &str| format!("<ExtendedAttribute><FieldID>188743767</FieldID><Value>{v}</Value></ExtendedAttribute>");
+    let text = plan_with(&head, &[(1, "Build", 8, &value("99")), (2, "Walls", 8, &value("2")), (3, "Roof", 8, &value("3.5"))]);
+    let text = text.replacen("<OutlineLevel>1", "<OutlineLevel>0", 1).replace("<OutlineLevel>1", "<OutlineLevel>2").replacen(
+        "<OutlineLevel>0",
+        "<OutlineLevel>1",
+        1,
+    );
+    let i = mspdi(&text);
+    let n = model::CustomField::from_name("Number1").unwrap();
+    assert_eq!(i.project.rollup(n), Some(model::Rollup::Sum));
+    assert_eq!(i.project.task_fields.len(), 1);
+    assert_eq!(i.project.field_text(&i.project.rolled_values()[&0][&n]), "5.5");
+    assert_eq!(find(&i, "Roll-ups").outcome, Outcome::Dropped);
+}

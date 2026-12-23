@@ -147,7 +147,7 @@ pub fn generated(seed: u64) -> Session {
             p.set_notes(id, &notes).unwrap();
             let part = |rng: &mut Lcg| if rng.chance(60) { text(rng) } else { String::new() };
             p.set_hyperlink(id, &model::Hyperlink { text: part(&mut rng), address: part(&mut rng), sub_address: part(&mut rng) }).unwrap();
-            p.set_wbs(id, if rng.chance(50) { "CIV-1" } else { "1.1.x" }).unwrap();
+            let _ = p.set_wbs(id, if rng.chance(50) { "CIV-1" } else { "1.1.x" });
         }
         if rng.chance(20) {
             for (f, v) in custom(&mut rng, start) {
@@ -195,7 +195,16 @@ pub fn generated(seed: u64) -> Session {
             description: if level == 2 { "A & b".into() } else { String::new() },
             level,
         };
+        for name in ["Number1", "Cost4", "Duration1", "Date1", "Finish1", "Flag1"].iter().filter(|_| rng.chance(40)).collect::<Vec<_>>() {
+            let f = field(name);
+            p.set_rollup(f, Some(*rng.pick(model::Rollup::of(f.kind())))).unwrap();
+        }
         let kind = *rng.pick(&model::CodeKind::ALL);
+        if rng.chance(50) {
+            let level = |kind, length: u64| model::MaskLevel { kind, length: length as u8, separator: "-".into() };
+            let mask = vec![level(kind, rng.below(4)), level(model::CodeKind::Lowercase, rng.below(3))];
+            p.set_wbs_codes(model::WbsCodes { prefix: "Pré <1>".into(), mask, unique: rng.chance(50) }).unwrap();
+        }
         let mask = vec![model::MaskLevel::default(), model::MaskLevel { kind, length: rng.below(4) as u8, separator: "-<".into() }];
         let list = |field: model::CustomField, values, mask| (field, model::Lookup { values, mask, only_listed: false, leaf_only: false });
         for (f, mut l) in [

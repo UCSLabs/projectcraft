@@ -606,7 +606,12 @@ mod tests {
         }];
         p.baselines_saved = [(0, Date::from_ymd(2026, 3, 1).unwrap()), (10, Date::from_ymd(2026, 3, 2).unwrap())].into();
         p.status_date = Some(Date::from_ymd(2026, 3, 20).unwrap());
-        p.task_fields = [(model::CustomField::from_name("Text1").unwrap(), model::FieldSetup { name: "Site".into(), lookup: lookup() })].into();
+        p.wbs = model::WbsCodes { prefix: "P-".into(), mask: vec![model::MaskLevel::default()], unique: true };
+        p.task_fields = [
+            (model::CustomField::from_name("Text1").unwrap(), model::FieldSetup { name: "Site".into(), lookup: lookup(), ..Default::default() }),
+            (model::CustomField::from_name("Cost2").unwrap(), model::FieldSetup { rollup: Some(model::Rollup::Sum), ..Default::default() }),
+        ]
+        .into();
         p.resource_fields =
             [(model::CustomField::from_name("Flag20").unwrap(), model::FieldSetup { name: "Driver".into(), ..Default::default() })].into();
         p

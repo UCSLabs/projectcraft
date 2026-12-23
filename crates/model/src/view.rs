@@ -21,12 +21,13 @@ pub enum Column {
     EffortDriven,
     Priority,
     LevelingDelay,
+    Wbs,
     Custom(CustomField),
 }
 
 impl Column {
     /// Every column but the custom fields, left to right as a new project shows them.
-    pub const ALL: [Column; 13] = [
+    pub const ALL: [Column; 14] = [
         Column::Duration,
         Column::Work,
         Column::Start,
@@ -40,9 +41,10 @@ impl Column {
         Column::EffortDriven,
         Column::Priority,
         Column::LevelingDelay,
+        Column::Wbs,
     ];
 
-    /// The columns a new project shows: all but the levelling ones (Priority, Leveling Delay),
+    /// The columns a new project shows: all but Priority, Leveling Delay and WBS,
     /// which Microsoft Project's Entry table doesn't show either.
     pub const DEFAULT: [Column; 11] = [
         Column::Duration,
@@ -74,6 +76,7 @@ impl Column {
             Column::EffortDriven => "Effort Driven",
             Column::Priority => "Priority",
             Column::LevelingDelay => "Leveling Delay",
+            Column::Wbs => "WBS",
             Column::Custom(f) => f.name(),
         }
     }

@@ -35,6 +35,7 @@ mod field_list;
 mod files;
 mod import_report;
 mod options;
+mod wbs_codes;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
 mod level_options;
 mod recovery;
@@ -69,6 +70,7 @@ enum Field {
     Priority,
     /// Working time its start is put off by; Level All sets it.
     LevelingDelay,
+    Wbs,
     // The Tracking table's ([`tracking::Table`]): typed, each is one `task.setProgress`; a
     // summary's are rolled up, and Actual Cost and Actual Work are always worked out.
     ActualStart,
@@ -92,7 +94,7 @@ enum Field {
 }
 
 /// The columns, left to right: each field, its heading and its width.
-const COLUMNS: [(Field, &str, f32); 29] = [
+const COLUMNS: [(Field, &str, f32); 30] = [
     (Field::Name, "Task Name", NAME_W),
     (Field::Duration, "Duration", 60.0),
     (Field::Work, "Work", 60.0),
@@ -107,6 +109,7 @@ const COLUMNS: [(Field, &str, f32); 29] = [
     (Field::EffortDriven, "Effort Driven", 90.0),
     (Field::Priority, "Priority", 60.0),
     (Field::LevelingDelay, "Leveling Delay", 100.0),
+    (Field::Wbs, "WBS", 90.0),
     (Field::ActualStart, "Actual Start", 90.0),
     (Field::ActualFinish, "Actual Finish", 90.0),
     (Field::PercentComplete, "% Complete", 84.0),
@@ -141,6 +144,7 @@ impl Field {
             Column::EffortDriven => Field::EffortDriven,
             Column::Priority => Field::Priority,
             Column::LevelingDelay => Field::LevelingDelay,
+            Column::Wbs => Field::Wbs,
             Column::Custom(f) => Field::Custom(f),
         }
     }
@@ -368,6 +372,7 @@ pub struct App {
     level_form: level_options::LevelForm,
     resource_info: Option<resource_info::ResourceInfo>,
     field_names: Option<custom_fields::FieldNames>,
+    wbs_codes: Option<wbs_codes::WbsForm>,
     /// Move Project, while open.
     move_project: Option<tracking::MoveForm>,
     /// Split Task, while open.
@@ -437,6 +442,7 @@ impl App {
             level_form: Default::default(),
             resource_info: None,
             field_names: None,
+            wbs_codes: None,
             today: None,
         }
     }
@@ -606,6 +612,10 @@ impl App {
                         self.open_custom_fields();
                         ui.close();
                     }
+                    if ui.button(tl!("WBS Codes…")).on_hover_text(tl!("How tasks are numbered, and numbering them again")).clicked() {
+                        self.open_wbs_codes();
+                        ui.close();
+                    }
                     let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
                     let manual = self.sel.cursor.is_some_and(|id| self.is_manual(id));
                     let (label, tip) = if manual {
@@ -732,6 +742,7 @@ impl App {
         self.move_project_dialog(&ctx);
         self.resource_information(&ctx);
         self.custom_fields_dialog(&ctx);
+        self.wbs_codes_dialog(&ctx);
         self.leveling_options(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
@@ -761,6 +772,7 @@ impl App {
             || self.level_form.open
             || self.resource_info.is_some()
             || self.field_names.is_some()
+            || self.wbs_codes.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -972,6 +984,9 @@ impl App {
                 }
                 Err(_) => self.status = tl!("Type a priority from 0 to 1000.").to_owned(),
             },
+            Field::Wbs => {
+                self.run("task.setWbs", json!({"id": id.0, "code": text}));
+            }
             // As typed, in days when no unit is given; empty clears it.
             Field::LevelingDelay => {
                 let text = if text.trim().is_empty() { "0" } else { text.trim() };

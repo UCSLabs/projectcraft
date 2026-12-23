@@ -147,7 +147,7 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
         .map(|(r, _)| r)
         .collect();
     if !rows.is_empty() {
-        lines.push(line("Notes, hyperlinks and WBS codes", &rows_named(&p.tasks, &rows), "a CSV has no columns for them"));
+        lines.push(line("Notes, hyperlinks and WBS codes", &rows_named(&p.tasks, &rows), "a CSV import reads no columns for them"));
     }
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.details.custom.is_empty()).map(|(r, _)| r).collect();
     if !rows.is_empty() {

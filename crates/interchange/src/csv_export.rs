@@ -54,6 +54,7 @@ pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: 
         for &c in columns {
             cells.push(match c {
                 SheetColumn::Entry(Column::ResourceNames) => guard(sheet.cell(row, Column::ResourceNames)),
+                SheetColumn::Entry(Column::Wbs) => guard(sheet.cell(row, Column::Wbs)),
                 // Free text, which a spreadsheet mustn't take for a formula.
                 SheetColumn::Entry(c @ Column::Custom(f)) if matches!(f.kind(), FieldKind::Text | FieldKind::OutlineCode) => {
                     guard(sheet.cell(row, c))
@@ -173,6 +174,8 @@ mod tests {
             let csv = export_columns(&p, None, &[SheetColumn::Entry(Column::Custom(f))]);
             assert!(csv.contains("Dig,'=1+1"), "{name}: {csv}");
         }
+        p.set_wbs(id, "=2+2").unwrap();
+        assert!(export_columns(&p, None, &[SheetColumn::Entry(Column::Wbs)]).contains("Dig,'=2+2"));
     }
 
     fn quoted(cell: &str) -> String {

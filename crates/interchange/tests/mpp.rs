@@ -354,6 +354,8 @@ fn custom_fields_survive_an_mpp() {
     assert!(says(&container("   112", &plan()), "Flag fields") && !says(&container("   114", &plan()), "Flag fields"));
     p.set_resource_field(ann, CustomField::from_name("Flag1").unwrap(), Some(V::Yes)).unwrap();
     assert!(losses(&p).contains(&"Dropped Resource flags".to_owned()));
+    p.set_rollup(CustomField::from_name("Number1").unwrap(), Some(model::Rollup::Sum)).unwrap();
+    assert!(losses(&p).contains(&"Converted Roll-ups".to_owned()));
     // Outline codes and their tables aren't written.
     p.set_task_field(task, CustomField::from_name("Outline Code1").unwrap(), Some(V::Text("EMEA.UK".into()))).unwrap();
     let lost = losses(&p);

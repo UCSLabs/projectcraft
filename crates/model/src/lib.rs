@@ -24,7 +24,11 @@ mod manual;
 pub use manual::Manual;
 mod level;
 mod lookup;
+mod rollup;
+pub use rollup::Rollup;
+mod wbs;
 pub use lookup::{CodeKind, Lookup, LookupValue, MAX_CODE_LEVELS, MAX_LOOKUP, MAX_SEPARATOR, MaskLevel};
+pub use wbs::{MAX_WBS_PREFIX, WbsCodes};
 mod move_project;
 mod outline;
 mod progress;
@@ -715,6 +719,9 @@ pub struct Project {
     /// reads the clock). A slot saved without a date, or not saved, has none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub baselines_saved: BTreeMap<u8, Date>,
+    /// How WBS codes are made; the default is the outline number.
+    #[serde(default, skip_serializing_if = "WbsCodes::is_default")]
+    pub wbs: WbsCodes,
     /// The custom fields given a name, for tasks and for resources.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub task_fields: BTreeMap<CustomField, FieldSetup>,
@@ -747,6 +754,7 @@ impl Project {
             show_summary: false,
             status_date: None,
             baselines_saved: BTreeMap::new(),
+            wbs: WbsCodes::default(),
             task_fields: BTreeMap::new(),
             resource_fields: BTreeMap::new(),
         }

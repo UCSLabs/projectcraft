@@ -527,10 +527,11 @@ fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
         let used: std::collections::BTreeSet<CustomField> = custom.into_iter().flat_map(|c| c.keys().copied()).chain(named.keys().copied()).collect();
         rows.extend(used.into_iter().map(|f| (table, f, named.get(&f).map_or("", |s| s.name.as_str()))));
     }
+    tables(w, p);
+    wbs_masks(w, p);
     if rows.is_empty() {
         return;
     }
-    tables(w, p);
     w.open("ExtendedAttributes");
     for (table, field, name) in rows {
         w.open("ExtendedAttribute");
@@ -542,9 +543,39 @@ fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
         if p.lookup(table, field).is_some() {
             w.field("Ltuid", list_guid(table, field, 0));
         }
+        if let Some(r) = p.rollup(field).filter(|_| table == FieldTable::Task) {
+            w.field("RollupType", r as u8);
+            w.field("CalculationType", 1);
+        }
         w.close("ExtendedAttribute");
     }
     w.close("ExtendedAttributes");
+}
+
+fn mask(w: &mut Writer, name: &'static str, level: usize, m: &crate::model::MaskLevel) {
+    w.open(name);
+    w.field("Level", level);
+    w.field("Type", m.kind as u8);
+    w.field("Length", m.length);
+    w.field("Separator", text(&m.separator));
+    w.close(name);
+}
+
+/// How WBS codes are made.
+fn wbs_masks(w: &mut Writer, p: &Project) {
+    if p.wbs.is_default() {
+        return;
+    }
+    w.open("WBSMasks");
+    w.flag("VerifyUniqueCodes", p.wbs.unique);
+    w.flag("GenerateCodes", true);
+    if !p.wbs.prefix.is_empty() {
+        w.field("Prefix", text(&p.wbs.prefix));
+    }
+    for (i, m) in p.wbs.mask.iter().enumerate() {
+        mask(w, "WBSMask", i + 1, m);
+    }
+    w.close("WBSMasks");
 }
 
 /// The GUID of a field's list, or of its value at `place` from 1: the same for the same plan.
@@ -573,12 +604,7 @@ fn tables(w: &mut Writer, p: &Project) {
         let levels = l.values.iter().map(|v| usize::from(v.level)).max().unwrap_or(1).max(l.mask.len());
         for i in 0..levels {
             let m = l.mask.get(i).cloned().unwrap_or_default();
-            w.open("Mask");
-            w.field("Level", i + 1);
-            w.field("Type", m.kind as u8);
-            w.field("Length", m.length);
-            w.field("Separator", &m.separator);
-            w.close("Mask");
+            mask(w, "Mask", i + 1, &m);
         }
         w.close("Masks");
         w.open("Values");
@@ -655,6 +681,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
     let outline = Outline::of(p);
     let own_field = own_field(p);
     let places = places(p, FieldTable::Task);
+    let rolled = p.rolled_values();
     let costs = p.cost_by_task(schedule);
     let (codes, numbers, inactive) = (p.wbs_codes(), outline.numbers(), p.inactive_rows());
     w.open("Tasks");
@@ -729,7 +756,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("LagFormat", format_code(l.lag_unit));
             w.close("PredecessorLink");
         }
-        custom_values(w, p, FieldTable::Task, &t.details.custom, &places);
+        custom_values(w, p, FieldTable::Task, rolled.get(&row).unwrap_or(&t.details.custom), &places);
         if let Some((v, field)) = own.get(row).cloned().flatten().zip(own_field) {
             w.open("ExtendedAttribute");
             w.field("FieldID", custom::field_id(FieldTable::Task, field));

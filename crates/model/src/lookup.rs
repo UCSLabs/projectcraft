@@ -112,7 +112,7 @@ impl Lookup {
 
     /// The mask of a level (from 0), or the usual one: any characters, then a full stop.
     fn level(&self, i: usize) -> MaskLevel {
-        self.mask.get(i).cloned().unwrap_or_default()
+        mask_level(&self.mask, i)
     }
 
     /// Every value as a field holds it: an outline code's as its whole path.
@@ -157,11 +157,8 @@ impl Lookup {
         if !code && (!self.mask.is_empty() || self.leaf_only) {
             return bad("only an outline code has a mask");
         }
-        if self.mask.len() > MAX_CODE_LEVELS {
-            return bad(&format!("more than {MAX_CODE_LEVELS} levels"));
-        }
-        if self.mask.iter().any(|m| !(1..=MAX_SEPARATOR).contains(&m.separator.chars().count()) || m.separator.chars().any(char::is_control)) {
-            return bad(&format!("a separator is 1 to {MAX_SEPARATOR} characters"));
+        if let Err(e) = check_levels(&self.mask) {
+            return bad(&e);
         }
         let mut above = 0u8;
         for v in &self.values {
@@ -224,6 +221,21 @@ impl Lookup {
         }
         if rest.is_some() { Err(ModelError::Invalid(format!("{field}: a code has at most {MAX_CODE_LEVELS} levels"))) } else { Ok(()) }
     }
+}
+
+/// A level (from 0) of a mask, or the usual one past its end: any characters, then a full stop.
+pub(crate) fn mask_level(mask: &[MaskLevel], i: usize) -> MaskLevel {
+    mask.get(i).cloned().unwrap_or_default()
+}
+
+pub(crate) fn check_levels(mask: &[MaskLevel]) -> Result<(), String> {
+    if mask.len() > MAX_CODE_LEVELS {
+        return Err(format!("more than {MAX_CODE_LEVELS} levels"));
+    }
+    if mask.iter().any(|m| !(1..=MAX_SEPARATOR).contains(&m.separator.chars().count()) || m.separator.chars().any(char::is_control)) {
+        return Err(format!("a separator is 1 to {MAX_SEPARATOR} characters"));
+    }
+    Ok(())
 }
 
 impl Project {

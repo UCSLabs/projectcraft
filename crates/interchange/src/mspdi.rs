@@ -334,6 +334,9 @@ struct FileDefinition {
     /// Its lookup table: one named by GUID, or a list of its own.
     table: String,
     list: FileTable,
+    /// `RollupType`, and whether summaries show it.
+    rollup: Option<i64>,
+    rolls_up: bool,
 }
 
 const TASK: &[&str] = &["Project", "Tasks", "Task"];
@@ -484,6 +487,8 @@ impl Visitor for FileProject {
                     "Alias" => text.trim().clone_into(&mut d.alias),
                     "Formula" => d.formula = !text.trim().is_empty(),
                     "Ltuid" => d.table = text.trim().to_lowercase(),
+                    "RollupType" => d.rollup = int(text),
+                    "CalculationType" => d.rolls_up = text.trim() == "1",
                     "RestrictValues" => d.list.restrict(text),
                     _ => {}
                 }
@@ -856,8 +861,18 @@ impl FileProject {
 
     /// The names the file gives its custom fields, and what else it says of them.
     fn field_names(&self, p: &mut Project, lines: &mut Vec<ReportLine>) -> Listed {
-        let (mut unnamed, mut cut) = (0usize, 0usize);
+        let (mut unnamed, mut cut, mut unrolled) = (0usize, 0usize, 0usize);
         let mut listed = Listed::default();
+        if p.set_wbs_codes(self.tables.wbs.clone()).is_err() {
+            lines.push(line(
+                Outcome::Dropped,
+                "WBS code definition",
+                "Project",
+                "longer than a code can be, or a blank between levels; the tasks keep their codes",
+            ));
+        } else if self.tables.wbs_by_hand && !self.tables.wbs.mask.is_empty() {
+            lines.push(line(Outcome::Converted, "WBS code definition", "Project", "new tasks are given codes, which the file has off"));
+        }
         // An older file's tables, which name their field.
         for t in self.tables.by_field() {
             if let Some((table, field)) = t.id.and_then(field_of) {
@@ -868,6 +883,13 @@ impl FileProject {
             }
         }
         for d in &self.definitions {
+            if let Some((table, field)) = d.id.and_then(field_of).filter(|_| d.rolls_up) {
+                // A file that says no type means the first.
+                let rollup = usize::try_from(d.rollup.unwrap_or(0)).ok().and_then(|n| model::Rollup::ALL.get(n).copied());
+                if table == FieldTable::Resource || rollup.is_none() || p.set_rollup(field, rollup).is_err() {
+                    unrolled += 1;
+                }
+            }
             let list = self.tables.named(&d.table).or(Some(&d.list).filter(|l| !l.is_empty()));
             if let Some(((table, field), list)) = d.id.and_then(field_of).zip(list) {
                 cut += usize::from(!listed.add(p, table, field, list));
@@ -883,6 +905,7 @@ impl FileProject {
         for (n, outcome, feature, why) in [
             (unnamed, Outcome::Dropped, "Custom field names", "another field's name, or too long; the field keeps its original name"),
             (count(|d| d.formula), Outcome::Converted, "Formulas", "the values they last gave are kept, as if typed"),
+            (unrolled, Outcome::Dropped, "Roll-ups", "of resources in groups, or of a kind the field can't have"),
             (
                 cut,
                 Outcome::Dropped,
@@ -1313,14 +1336,16 @@ fn outline_lines(p: &mut Project) -> Vec<ReportLine> {
             *m |= Note::Outline.bit();
         }
     }
-    // A code that is the outline number is no code of its own.
+    // A code that is the one the task's place gives it is no code of its own.
+    p.settle_wbs();
     // Nor does a summary keep `Active`: it is inactive when its subtasks are.
     let outline = Outline::of(p);
-    for (row, (t, number)) in p.tasks.iter_mut().zip(outline.numbers()).enumerate() {
-        if t.details.wbs == number {
-            t.details.wbs.clear();
+    for (row, t) in p.tasks.iter_mut().enumerate() {
+        if outline.is_summary(row) {
+            t.inactive = false;
+            // Worked out again from the subtasks.
+            t.details.custom.retain(|f, _| p.task_fields.get(f).is_none_or(|s| s.rollup.is_none()));
         }
-        t.inactive &= !outline.is_summary(row);
     }
     task_lines(&p.tasks, &moved)
 }

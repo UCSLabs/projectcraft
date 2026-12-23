@@ -134,12 +134,6 @@ impl Outline {
 }
 
 impl Project {
-    /// Each row's WBS code: the one typed, else its outline number.
-    pub fn wbs_codes(&self) -> Vec<String> {
-        let numbers = Outline::of(self).numbers();
-        self.tasks.iter().zip(numbers).map(|(t, n)| if t.details.wbs.is_empty() { n } else { t.details.wbs.clone() }).collect()
-    }
-
     /// Sets a task's notes; empty clears them.
     pub fn set_notes(&mut self, id: TaskId, text: &str) -> Result<(), ModelError> {
         let text = clean_notes(text);
@@ -155,15 +149,6 @@ impl Project {
             within(t, MAX_DETAIL, what)?;
         }
         self.task_mut(id)?.details.hyperlink = link;
-        Ok(())
-    }
-
-    /// Types a WBS code over a task's outline number; empty, or the number itself, goes back to it.
-    pub fn set_wbs(&mut self, id: TaskId, code: &str) -> Result<(), ModelError> {
-        let code = one_line(code);
-        within(&code, MAX_WBS, "the WBS code")?;
-        let number = self.tasks.iter().position(|t| t.id == id).and_then(|row| Outline::of(self).numbers().into_iter().nth(row));
-        self.task_mut(id)?.details.wbs = if number.as_ref() == Some(&code) { String::new() } else { code };
         Ok(())
     }
 }

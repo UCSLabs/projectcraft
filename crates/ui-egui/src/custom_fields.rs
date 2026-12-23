@@ -2,8 +2,9 @@
 //! Fields dialog (Project ▸ Custom Fields…), where each is given a name.
 
 use egui::RichText;
-use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, FieldValues, Project};
+use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, FieldValues, Project, Rollup};
 use serde_json::json;
+use std::collections::BTreeMap;
 
 use crate::App;
 use crate::field_list::ListForm;
@@ -16,6 +17,8 @@ pub(crate) struct FieldRows {
     table: FieldTable,
     had: Vec<(CustomField, String)>,
     rows: Vec<(CustomField, String)>,
+    /// Those a summary task rolls up, which can't be typed in.
+    rolled: Vec<CustomField>,
 }
 
 /// A value as the tab and the sheet show it: a flag is always Yes or No.
@@ -33,7 +36,19 @@ impl FieldRows {
     pub fn new(p: &Project, table: FieldTable, values: &FieldValues) -> FieldRows {
         let named = |f: &CustomField| p.fields(table).contains_key(f);
         let rows: Vec<_> = CustomField::all().filter(|f| values.contains_key(f) || named(f)).map(|f| (f, text(p, values, f))).collect();
-        FieldRows { table, had: rows.clone(), rows }
+        FieldRows { table, had: rows.clone(), rows, rolled: Vec::new() }
+    }
+
+    /// The fields of the task in a row (0-based), a summary's roll-ups among them.
+    pub fn of_task(p: &Project, row: usize) -> FieldRows {
+        let none = FieldValues::new();
+        let rolled = p.rolled_values();
+        let own = p.tasks.get(row).map_or(&none, |t| &t.details.custom);
+        let mut out = FieldRows::new(p, FieldTable::Task, rolled.get(&row).unwrap_or(own));
+        if rolled.contains_key(&row) {
+            out.rolled = p.task_fields.keys().copied().filter(|f| p.rollup(*f).is_some()).collect();
+        }
+        out
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, p: &Project, dim: crate::theme::Colour) {
@@ -44,7 +59,10 @@ impl FieldRows {
             egui::Grid::new("custom_field_values").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 for (f, value) in &mut self.rows {
                     let l = ui.label(label(p, self.table, *f));
-                    if f.kind() == FieldKind::Flag {
+                    if self.rolled.contains(f) {
+                        let shown = if value.is_empty() { tl!("None") } else { value.as_str() };
+                        ui.label(RichText::new(shown).color(dim)).on_hover_text(tl!("Rolled up from the subtasks"));
+                    } else if f.kind() == FieldKind::Flag {
                         let mut on = value == "Yes";
                         if ui.checkbox(&mut on, NONE).labelled_by(l.id).changed() {
                             *value = if on { "Yes" } else { "No" }.to_owned();
@@ -129,8 +147,25 @@ pub(crate) struct FieldNames {
     table: FieldTable,
     kind: FieldKind,
     names: Vec<(FieldTable, CustomField, String)>,
+    /// What summary tasks show in each task field.
+    rollups: BTreeMap<CustomField, Option<Rollup>>,
     /// The field whose list is being edited.
     pub list: Option<ListForm>,
+}
+
+/// What summary tasks show in a field, to pick.
+fn summary_tasks(ui: &mut egui::Ui, f: CustomField, r: &mut Option<Rollup>) {
+    let name = |r: Option<Rollup>| match r {
+        None => tl!("Own values"),
+        Some(Rollup::Maximum) if f.kind() == FieldKind::Flag => tl!("Yes if any is"),
+        Some(Rollup::Minimum) if f.kind() == FieldKind::Flag => tl!("Yes if all are"),
+        Some(r) => tl!(r.name()),
+    };
+    egui::ComboBox::from_id_salt(("rollup", f.name())).width(160.0).height(300.0).selected_text(name(*r)).show_ui(ui, |ui| {
+        for choice in std::iter::once(None).chain(Rollup::of(f.kind()).iter().copied().map(Some)) {
+            ui.selectable_value(r, choice, name(choice));
+        }
+    });
 }
 
 fn own_name(p: &Project, table: FieldTable, f: CustomField) -> &str {
@@ -143,7 +178,8 @@ impl App {
         let table = if self.view == crate::View::ResourceSheet { FieldTable::Resource } else { FieldTable::Task };
         let all = [FieldTable::Task, FieldTable::Resource].into_iter().flat_map(|t| CustomField::all().map(move |f| (t, f)));
         let names = all.map(|(t, f)| (t, f, own_name(p, t, f).to_owned())).collect();
-        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names, list: None });
+        let rollups = CustomField::all().map(|f| (f, p.rollup(f))).collect();
+        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names, rollups, list: None });
         self.status.clear();
     }
 
@@ -158,7 +194,7 @@ impl App {
         let mut edit = None;
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("custom_fields")).show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(580.0);
             ui.heading(tl!("Custom Fields"));
             ui.label(RichText::new(tl!("Name the spare fields every task and resource has")).color(t.text_dim));
             ui.add_space(6.0);
@@ -182,8 +218,9 @@ impl App {
             ui.separator();
             let (table, kind) = (form.table, form.kind);
             egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
-                egui::Grid::new("field_names").num_columns(3).spacing([16.0, 6.0]).show(ui, |ui| {
-                    for h in ["Field", "Name", ""] {
+                egui::Grid::new("field_names").num_columns(4).spacing([16.0, 6.0]).show(ui, |ui| {
+                    let rolls = table == FieldTable::Task && !Rollup::of(kind).is_empty();
+                    for h in ["Field", "Name", "", if rolls { "Summary tasks" } else { NONE }] {
                         ui.label(RichText::new(tl!(h)).strong());
                     }
                     ui.end_row();
@@ -198,6 +235,11 @@ impl App {
                             if ui.button(b).on_hover_text(tl!("The values it can be given")).clicked() {
                                 edit = Some(*f);
                             }
+                        } else {
+                            ui.label(NONE);
+                        }
+                        if let Some(r) = form.rollups.get_mut(f).filter(|_| rolls) {
+                            summary_tasks(ui, *f, r);
                         }
                         ui.end_row();
                     }
@@ -223,6 +265,11 @@ impl App {
                     self.run("project.setFieldName", json!({"table": whose, "field": f.name(), "name": name}))
                 }
             });
+            let done = done
+                && form.rollups.iter().all(|(f, r)| {
+                    let name = r.map_or("None", Rollup::name);
+                    *r == self.session.project.rollup(*f) || self.run("project.setFieldRollup", json!({"field": f.name(), "rollup": name}))
+                });
             if done {
                 return;
             }

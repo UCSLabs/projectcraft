@@ -183,6 +183,9 @@ pub struct FieldSetup {
     /// The values it can be given.
     #[serde(skip_serializing_if = "crate::Lookup::is_empty")]
     pub lookup: crate::Lookup,
+    /// What summary tasks show; none for their own values. Tasks' fields only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rollup: Option<crate::Rollup>,
 }
 
 /// Whose fields: tasks and resources each have the whole set.
@@ -332,8 +335,12 @@ impl Project {
 
     /// Refuses names no command could have given: for a loaded file.
     pub fn check_fields(&self) -> Result<(), ModelError> {
+        self.wbs.check()?;
         for table in [FieldTable::Task, FieldTable::Resource] {
             check_fields(self.fields(table))?;
+            if table == FieldTable::Resource && self.fields(table).values().any(|s| s.rollup.is_some()) {
+                return Err(ModelError::Invalid("a resource's field can't be rolled up".into()));
+            }
             for f in CustomField::all().filter(|f| f.kind == FieldKind::OutlineCode) {
                 let none = crate::Lookup::default();
                 if self.unlisted(table, f, self.lookup(table, f).unwrap_or(&none)).is_some() {
@@ -362,6 +369,7 @@ fn check_fields(fields: &BTreeMap<CustomField, FieldSetup>) -> Result<(), ModelE
     let mut seen = std::collections::BTreeSet::new();
     for (f, s) in fields {
         s.lookup.check(*f)?;
+        crate::rollup::check_rollup(*f, s.rollup)?;
         check_name(&s.name)?;
         if !s.name.is_empty() && !seen.insert(s.name.to_lowercase()) {
             return Err(ModelError::Invalid(format!("another field is called {:?}", s.name)));

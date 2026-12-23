@@ -19,6 +19,10 @@ pub struct SheetText<'a> {
     /// A summary's Work ([`Project::work_by_task`]).
     work: BTreeMap<TaskId, i64>,
     costs: BTreeMap<TaskId, i64>,
+    /// The WBS codes, worked out when first shown.
+    wbs: std::cell::OnceCell<Vec<String>>,
+    /// The summaries' custom fields ([`Project::rolled_values`]), worked out when first shown.
+    rolled: std::cell::OnceCell<BTreeMap<usize, crate::FieldValues>>,
 }
 
 impl<'a> SheetText<'a> {
@@ -37,6 +41,8 @@ impl<'a> SheetText<'a> {
             assignments,
             work: project.work_by_task(),
             costs: project.cost_by_task(schedule),
+            wbs: std::cell::OnceCell::new(),
+            rolled: std::cell::OnceCell::new(),
         }
     }
 
@@ -70,6 +76,7 @@ impl<'a> SheetText<'a> {
         match column {
             Column::Cost => false,
             Column::Duration | Column::Work | Column::Type | Column::EffortDriven | Column::LevelingDelay => !self.is_summary(row),
+            Column::Custom(f) => !self.is_summary(row) || self.project.rollup(f).is_none(),
             _ => true,
         }
     }
@@ -101,7 +108,8 @@ impl<'a> SheetText<'a> {
             Column::Priority => t.priority.to_string(),
             Column::LevelingDelay if summary => String::new(),
             Column::LevelingDelay => duration_text(t.leveling_delay, DurationUnit::Days, &p.options),
-            Column::Custom(f) => match t.details.custom.get(&f) {
+            Column::Wbs => self.wbs.get_or_init(|| p.wbs_codes()).get(row).cloned().unwrap_or_default(),
+            Column::Custom(f) => match self.rolled.get_or_init(|| p.rolled_values()).get(&row).unwrap_or(&t.details.custom).get(&f) {
                 Some(v) => p.field_text(v),
                 None if f.kind() == crate::FieldKind::Flag => yes_no(false).to_owned(),
                 None => String::new(),

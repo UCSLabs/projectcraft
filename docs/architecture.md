@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-22 · **Change:** minor (assignment details, levelling options)
+> **Status:** current · **Written:** 2026-12-23 · **Change:** minor (custom fields, outline codes and WBS codes)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -62,6 +62,14 @@ An assignment's work, units and duration hold each other through its task's type
 
 A resource's units can change over time (`model::availability`): Max Units is the figure at the project's start, and usage and levelling use each day's own.
 
+## Custom fields
+Tasks and resources each have the same 130 spare fields (`model::custom`): Text, Number, Flag, Cost, Duration, Date, Start, Finish and Outline Code, by number. A task or resource holds only the ones given a value, each of its field's own type; the project holds what a field is set up with: its name, its list and its roll-up. None of it moves a date.
+- **Lists** (`model::lookup`): the values a field can take, as suggestions or the only ones. An outline code's list is a tree, and a code is the path to one of its values. Every code in use is in its list, so one typed that isn't is added.
+- **Roll-ups** (`model::rollup`): what a summary shows in a field, worked out from its subtasks each time and never stored.
+- **WBS codes** (`model::wbs`): the outline number, or a prefix and a part for each level, worked out from the task's place. A code typed over one is kept until it is renumbered.
+
+`interchange::custom` has each field's number in Microsoft Project XML, and `interchange::lookup` its lists.
+
 ## Levelling
 `model::level` delays tasks until no resource has more regular work than room, a round at a time, each round a reschedule; the rounds are capped by the plan's size. `LevelOptions` says how much time to look at together, which task gives way, and what to leave alone. Its default is what Level All does.
 
@@ -93,3 +101,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-22 | minor | Manual, inactive, elapsed and split tasks, scheduling from the finish, the project summary task |
 | 2026-12-22 | minor | Cost rate tables: costs from the schedule when a rate changes on a date |
 | 2026-12-22 | minor | Availability, contours, assignment delays, overtime and levelling options |
+| 2026-12-23 | minor | Custom fields, lists, outline codes, roll-ups and WBS codes |

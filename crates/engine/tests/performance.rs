@@ -900,6 +900,35 @@ fn unlisted_outline_codes_import_in_bounded_time() {
     }
 }
 
+/// The most rolling up every field that can be may take, on a plan of ten thousand tasks: the
+/// sheet does it again whenever it is drawn, for the fields that have one.
+const ROLLUP_GATE: Duration = Duration::from_secs(1);
+
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn rolling_up_every_field_stays_bounded() {
+    let mut p = Project::new("Rolled up", "2026-03-02".parse().unwrap());
+    let fields: Vec<_> = model::CustomField::all().filter(|f| !model::Rollup::of(f.kind()).is_empty()).collect();
+    for i in 0..10_000u32 {
+        let id = p.add_task("T", 480).unwrap();
+        let t = p.task_mut(id).unwrap();
+        t.outline_level = 1 + i % 5;
+        t.details.custom =
+            fields.iter().filter(|f| f.kind() == model::FieldKind::Number).map(|f| (*f, model::FieldValue::Number(i64::from(i)))).collect();
+    }
+    for f in &fields {
+        p.set_rollup(*f, model::Rollup::of(f.kind()).last().copied()).unwrap();
+    }
+    let t0 = Instant::now();
+    let rolled = p.rolled_values();
+    let t = t0.elapsed();
+    println!("perf: rolling up {} fields over 10,000 tasks {t:.2?} (gate: under {ROLLUP_GATE:?})", fields.len());
+    assert_eq!(rolled.len(), 8_000);
+    if !cfg!(debug_assertions) {
+        assert!(t < ROLLUP_GATE, "took {t:.2?}, over the {ROLLUP_GATE:?} gate");
+    }
+}
+
 /// Working out the start of a plan scheduled from its finish, which every edit of one does: many
 /// trial schedules. A plan of an ordinary large size stays quick; the largest a file can hold is
 /// slow but ends.

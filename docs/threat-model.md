@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-22 · **Change:** minor (assignment details) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-23 · **Change:** minor (custom fields) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -50,6 +50,13 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   `MAX_MINUTES`, its overtime below its work, and its notes within `MAX_NOTES`. A file that breaks
   one of these is refused on load, and an import brings it within them and says so. Levelling has a
   cap on its rounds whatever its options, and a speed gate at the most assignments a plan holds.
+- **No custom field surprises.** A field's name holds at most `MAX_FIELD_NAME` characters, a text
+  value `MAX_FIELD_TEXT`, a list `MAX_LOOKUP` values and an outline code `MAX_CODE_LEVELS` levels;
+  numbers and money keep to their caps, and a roll-up's sum is worked out in 128 bits and brought
+  within them. A WBS code is cut at `MAX_WBS`. An import reads at most 200,000 listed values a
+  file, meets a value that is its own ancestor at most once, and stops adding to a field's list
+  after 1,000 codes it can't take. Text, outline codes and WBS codes are written to a CSV so that
+  a spreadsheet doesn't take them for formulas.
 - **No calendar bombs.** A calendar holds at most `MAX_RULES` exceptions and as many work weeks,
   working out their days is bounded (`MAX_RULE_STEPS`), a file whose rules cover more than
   `MAX_RULE_DAYS` days in all is refused before any is worked out, and an edit past that is refused
@@ -246,3 +253,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-22 | minor | Split tasks and timephased periods capped; the search for a start from the finish date bounded |
 | 2026-12-22 | minor | Resources can hold an email address and notes (personal data), kept from imported files |
 | 2026-12-22 | minor | Availability, rates, delays, overtime and assignment notes capped; levelling options bounded |
+| 2026-12-23 | minor | Custom fields, lists, outline codes, roll-ups and WBS codes capped; outline and WBS codes guarded in a CSV |

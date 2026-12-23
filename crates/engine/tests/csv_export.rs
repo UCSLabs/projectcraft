@@ -31,7 +31,7 @@ const ROUND_TRIP: [Column; 9] = [
 
 /// What the import of an exported sheet says, and nothing else: the columns it works out itself,
 /// the project's start and the currency.
-const EXPECTED_LINES: [&str; 6] = ["Project start", "Currency", "Work column", "Start column", "Finish column", "Cost column"];
+const EXPECTED_LINES: [&str; 7] = ["Project start", "Currency", "Work column", "Start column", "Finish column", "Cost column", "WBS column"];
 
 /// `p` with names that a spreadsheet would run as formulas, some already starting with an
 /// apostrophe, on some tasks and resources.

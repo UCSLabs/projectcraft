@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M10: lookup tables and outline codes) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M10 complete) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -123,14 +123,14 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Overtime work: part of the work, outside the working time, at the overtime rate
 - [x] Levelling options: by the day, week or month, the order, a range of dates, only within slack, one resource, proposed resources, and keeping the delays there are
 
-## M10 — Custom fields and outline codes (in progress)
+## M10 — Custom fields and outline codes
 - [x] Custom fields on tasks and resources: Text, Number, Flag, Cost, Duration, Date, Start and Finish, each with a name of its own
 - [x] Kept in Microsoft Project XML and `.mpp` files
 - [x] Custom Fields tabs in Task and Resource Information, the Custom Fields dialog, and custom fields as task sheet columns
 - [x] Lookup tables
 - [x] Outline codes
-- [ ] WBS code definition and renumbering
-- [ ] Roll-ups on summary tasks
+- [x] WBS code definition and renumbering
+- [x] Roll-ups on summary tasks
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -239,6 +239,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | M10: custom fields on tasks and resources (`task.setField`, `resource.setField`, `project.setFieldName`), kept in Microsoft Project XML and `.mpp` files; a resource's flags aren't written in `.mpp`, and assignments' custom fields are now reported |
 | 2026-12-23 | M10: Custom Fields tabs in Task and Resource Information, Project ▸ Custom Fields… to name them, and any custom field as a column of the task sheet and its CSV |
 | 2026-12-23 | M10: lookup tables (`project.setFieldList`) and ten outline codes with code masks on tasks and resources, edited from Project ▸ Custom Fields… and kept in Microsoft Project XML; `.mpp` files don't carry them yet, which the report says |
+| 2026-12-23 | M10: WBS codes from a prefix and a code mask (`project.setWbsCodes`), Renumber (`task.renumberWbs`), Project ▸ WBS Codes… and a WBS column, kept in Microsoft Project XML. A code follows its task's place, where Microsoft Project keeps a masked code until it is renumbered |
+| 2026-12-23 | M10: roll-ups of custom fields on summary tasks (`project.setFieldRollup`): maximum, minimum, sum, averages and counts, set in Project ▸ Custom Fields… and kept in Microsoft Project XML; an `.mpp` keeps the values shown |
 
 ## Revision history
 | Date | Change | Summary |
@@ -324,3 +326,5 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-22 | minor | M10: custom fields in the model and files |
 | 2026-12-23 | minor | M10: custom fields on screen |
 | 2026-12-23 | minor | M10: lookup tables and outline codes |
+| 2026-12-23 | minor | M10: WBS code definition |
+| 2026-12-23 | minor | M10: roll-ups; M10 complete |

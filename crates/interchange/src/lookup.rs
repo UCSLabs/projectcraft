@@ -8,10 +8,11 @@ use std::collections::{HashMap, HashSet};
 use crate::custom::{FileValue, field_of};
 use crate::model::{
     CodeKind, CustomField, FieldKind, FieldTable, FieldValue, FieldValues, Lookup, LookupValue, MAX_CODE_LEVELS, MAX_FIELD_TEXT, MAX_LOOKUP,
-    MAX_SEPARATOR, MaskLevel, Project,
+    MAX_SEPARATOR, MaskLevel, Project, WbsCodes,
 };
 
 const TABLE: [&str; 3] = ["Project", "OutlineCodes", "OutlineCode"];
+const WBS: [&str; 2] = ["Project", "WBSMasks"];
 /// Tables read: more than there are fields.
 const MAX_TABLES: usize = 1_000;
 /// Values of all tables read together, so a file's tables take bounded memory.
@@ -45,6 +46,17 @@ pub(crate) struct FileTable {
 
 fn truthy(text: &str) -> bool {
     matches!(text.trim(), "1" | "true")
+}
+
+fn mask_field(m: &mut MaskLevel, name: &str, text: &str) {
+    match name {
+        "Type" => m.kind = text.trim().parse::<usize>().ok().and_then(|n| CodeKind::ALL.get(n).copied()).unwrap_or_default(),
+        "Length" => m.length = text.trim().parse().unwrap_or(0),
+        "Separator" if (1..=MAX_SEPARATOR).contains(&text.chars().count()) && !text.chars().any(char::is_control) => {
+            text.clone_into(&mut m.separator);
+        }
+        _ => {}
+    }
 }
 
 impl FileTable {
@@ -151,12 +163,21 @@ pub(crate) struct Tables {
     open: Option<FileTable>,
     rows: usize,
     pub enterprise: usize,
+    /// How the file makes WBS codes, and whether it doesn't for new tasks.
+    pub wbs: WbsCodes,
+    pub wbs_by_hand: bool,
 }
 
 impl Tables {
     /// An element opened; whether it was one of these.
     pub fn open(&mut self, path: &[String]) -> bool {
-        let Some(rest) = inside(path) else { return false };
+        if let Some(rest) = within(path, &WBS) {
+            if matches!(rest, [a] if a == "WBSMask") && self.wbs.mask.len() < MAX_CODE_LEVELS {
+                self.wbs.mask.push(MaskLevel::default());
+            }
+            return true;
+        }
+        let Some(rest) = within(path, &TABLE) else { return false };
         match rest {
             [] => self.open = Some(FileTable::default()),
             [a, b] if a == "Values" && b == "Value" => {
@@ -177,7 +198,21 @@ impl Tables {
 
     /// An element closed with its text; whether it was one of these.
     pub fn close(&mut self, path: &[String], text: &str) -> bool {
-        let Some(rest) = inside(path) else { return false };
+        if let Some(rest) = within(path, &WBS) {
+            match rest {
+                [a] if a == "Prefix" => text.trim().clone_into(&mut self.wbs.prefix),
+                [a] if a == "VerifyUniqueCodes" => self.wbs.unique = truthy(text),
+                [a] if a == "GenerateCodes" => self.wbs_by_hand = !truthy(text),
+                [_, name] => {
+                    if let Some(m) = self.wbs.mask.last_mut() {
+                        mask_field(m, name, text);
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
+        let Some(rest) = within(path, &TABLE) else { return false };
         let Some(t) = self.open.as_mut() else { return true };
         match rest {
             [] => {
@@ -201,16 +236,7 @@ impl Tables {
             [_, item, name] if item == "Value" => t.value_field(name, text),
             [_, item, name] if item == "Mask" => {
                 if let Some(m) = t.masks.last_mut() {
-                    match name.as_str() {
-                        "Type" => {
-                            m.kind = text.trim().parse::<usize>().ok().and_then(|n| CodeKind::ALL.get(n).copied()).unwrap_or_default();
-                        }
-                        "Length" => m.length = text.trim().parse().unwrap_or(0),
-                        "Separator" if (1..=MAX_SEPARATOR).contains(&text.chars().count()) && !text.chars().any(char::is_control) => {
-                            text.clone_into(&mut m.separator);
-                        }
-                        _ => {}
-                    }
+                    mask_field(m, name, text);
                 }
             }
             _ => {}
@@ -229,10 +255,10 @@ impl Tables {
     }
 }
 
-/// The path within an `OutlineCode` table, when it is in one.
-fn inside(path: &[String]) -> Option<&[String]> {
-    let (head, rest) = path.split_at_checked(TABLE.len())?;
-    head.iter().zip(TABLE).all(|(a, b)| a == b).then_some(rest)
+/// The rest of `path` when it is `head` or in it.
+fn within<'a>(path: &'a [String], head: &[&str]) -> Option<&'a [String]> {
+    let (start, rest) = path.split_at_checked(head.len())?;
+    start.iter().zip(head).all(|(a, b)| a == b).then_some(rest)
 }
 
 type Of = (FieldTable, CustomField);

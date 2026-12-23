@@ -15,7 +15,7 @@ pub(crate) struct ListForm {
     only_listed: bool,
     leaf_only: bool,
     /// Each level's kind, length (empty for any) and separator.
-    mask: Vec<(CodeKind, String, String)>,
+    mask: MaskForm,
 }
 
 /// What a row's buttons asked for.
@@ -28,14 +28,13 @@ enum Ask {
 impl ListForm {
     pub fn new(p: &Project, table: FieldTable, field: CustomField) -> ListForm {
         let l = p.lookup(table, field).cloned().unwrap_or_default();
-        let length = |m: &MaskLevel| if m.length == 0 { String::new() } else { m.length.to_string() };
         ListForm {
             table,
             field,
             rows: l.values.iter().map(|v| (p.field_text(&v.value), v.description.clone(), v.level)).collect(),
             only_listed: l.only_listed,
             leaf_only: l.leaf_only,
-            mask: l.mask.iter().map(|m| (m.kind, length(m), m.separator.clone())).collect(),
+            mask: MaskForm::new(&l.mask),
         }
     }
 
@@ -80,15 +79,7 @@ impl ListForm {
         v["onlyListed"] = json!(self.only_listed);
         if self.is_code() {
             v["leafOnly"] = json!(self.leaf_only);
-            let mut mask = Vec::new();
-            for (kind, length, separator) in &self.mask {
-                let n: u8 = match length.trim() {
-                    "" => 0,
-                    t => t.parse().map_err(|_| format!("{t}: type a length from 1 to 255, or leave it empty for any"))?,
-                };
-                mask.push(json!({"type": kind.name(), "length": n, "separator": separator}));
-            }
-            v["mask"] = json!(mask);
+            v["mask"] = self.mask.params()?;
         }
         Ok(v)
     }
@@ -96,7 +87,7 @@ impl ListForm {
     pub fn show(&mut self, ui: &mut egui::Ui, dim: Colour) {
         let code = self.is_code();
         if code {
-            self.mask(ui, dim);
+            self.mask.show(ui, tl!("Any characters, with a full stop between levels"), dim);
             ui.add_space(6.0);
         }
         ui.label(RichText::new(tl!("Values")).strong());
@@ -143,19 +134,41 @@ impl ListForm {
             ui.checkbox(&mut self.leaf_only, tl!("Take only whole codes, down to the lowest level"));
         }
     }
+}
+
+/// A code mask as typed: each level's kind, length (empty for any) and separator.
+pub(crate) struct MaskForm(pub Vec<(CodeKind, String, String)>);
+
+impl MaskForm {
+    pub fn new(mask: &[MaskLevel]) -> MaskForm {
+        let length = |m: &MaskLevel| if m.length == 0 { String::new() } else { m.length.to_string() };
+        MaskForm(mask.iter().map(|m| (m.kind, length(m), m.separator.clone())).collect())
+    }
+
+    /// As a command's `mask`.
+    pub fn params(&self) -> Result<Value, String> {
+        let level = |(kind, length, separator): &(CodeKind, String, String)| {
+            let n: u8 = match length.trim() {
+                "" => 0,
+                t => t.parse().map_err(|_| format!("{t}: type a length from 1 to 255, or leave it empty for any"))?,
+            };
+            Ok(json!({"type": kind.name(), "length": n, "separator": separator}))
+        };
+        self.0.iter().map(level).collect()
+    }
 
     /// The code mask: a line a level.
-    fn mask(&mut self, ui: &mut egui::Ui, dim: Colour) {
+    pub fn show(&mut self, ui: &mut egui::Ui, none: &str, dim: Colour) {
         ui.label(RichText::new(tl!("Code mask")).strong());
-        if self.mask.is_empty() {
-            ui.label(RichText::new(tl!("Any characters, with a full stop between levels")).color(dim));
+        if self.0.is_empty() {
+            ui.label(RichText::new(none).color(dim));
         } else {
             egui::Grid::new("code_mask").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
                 for h in ["Level", "Characters", "Length", "Separator"] {
                     ui.label(RichText::new(tl!(h)).color(dim));
                 }
                 ui.end_row();
-                for (i, (kind, length, separator)) in self.mask.iter_mut().enumerate() {
+                for (i, (kind, length, separator)) in self.0.iter_mut().enumerate() {
                     ui.label((i + 1).to_string());
                     egui::ComboBox::from_id_salt(("mask_kind", i)).width(140.0).selected_text(tl!(kind.name())).show_ui(ui, |ui| {
                         for k in CodeKind::ALL {
@@ -169,12 +182,12 @@ impl ListForm {
             });
         }
         ui.horizontal(|ui| {
-            if ui.add_enabled(self.mask.len() < MAX_CODE_LEVELS, egui::Button::new(tl!("Add Level"))).clicked() {
+            if ui.add_enabled(self.0.len() < MAX_CODE_LEVELS, egui::Button::new(tl!("Add Level"))).clicked() {
                 let m = MaskLevel::default();
-                self.mask.push((m.kind, String::new(), m.separator));
+                self.0.push((m.kind, String::new(), m.separator));
             }
-            if ui.add_enabled(!self.mask.is_empty(), egui::Button::new(tl!("Remove Level"))).clicked() {
-                self.mask.pop();
+            if ui.add_enabled(!self.0.is_empty(), egui::Button::new(tl!("Remove Level"))).clicked() {
+                self.0.pop();
             }
         });
     }
@@ -206,7 +219,7 @@ mod tests {
         assert_eq!(l.rows.iter().map(|r| r.2).collect::<Vec<_>>(), [1, 2, 3]);
         l.ask(&Ask::Outdent(1));
         assert_eq!(l.rows.iter().map(|r| r.2).collect::<Vec<_>>(), [1, 1, 2]);
-        l.mask = vec![(CodeKind::Uppercase, "4".into(), "-".into())];
+        l.mask.0 = vec![(CodeKind::Uppercase, "4".into(), "-".into())];
         l.rows.truncate(1);
         let v = l.params().unwrap();
         assert_eq!((&v["mask"][0]["length"], v["values"].as_array().unwrap().len()), (&json!(4), 1));
@@ -214,7 +227,7 @@ mod tests {
         s.run("project.setFieldList", &v).unwrap();
         p = s.project;
         assert_eq!(ListForm::new(&p, FieldTable::Task, code).params().unwrap(), v, "opens as it was saved");
-        l.mask[0].1 = "many".into();
+        l.mask.0[0].1 = "many".into();
         assert!(l.params().is_err());
     }
 }
