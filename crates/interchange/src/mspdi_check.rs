@@ -336,6 +336,13 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             r.details.budget_days.clear();
         }
     }
+    // lean: where the file keeps an assignment's hyperlink isn't known.
+    let linked = p.assignments.iter().filter(|a| !a.hyperlink.is_empty()).map(|a| a.task).collect::<std::collections::BTreeSet<_>>();
+    if !linked.is_empty() {
+        let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| linked.contains(&t.id)).map(|(i, _)| i).collect();
+        lines.push(line(Outcome::Dropped, "Assignment hyperlinks", &rows_named(&p.tasks, &rows), "not written; Microsoft Project XML keeps them"));
+        p.to_mut().assignments.iter_mut().for_each(|a| a.hyperlink = Default::default());
+    }
     budget_baselines(&mut p, &mut lines);
     custom_fields(&mut p, &mut lines);
     // lean: the file's place for the definition isn't known.

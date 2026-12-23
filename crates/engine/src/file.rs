@@ -635,6 +635,7 @@ mod tests {
             leveling_delay: 1,
             overtime: 1,
             notes: "Two\nlines".into(),
+            hyperlink: model::Hyperlink { address: "https://example.org".into(), ..Default::default() },
             actual_cost: Some(77),
             actual_work: None,
             actual_cost_days: Default::default(),

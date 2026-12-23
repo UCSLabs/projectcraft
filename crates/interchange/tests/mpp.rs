@@ -567,6 +567,10 @@ fn a_plan_s_and_a_task_s_details_survive_an_mpp() {
     let id = p.add_resource(Some("Travel budget"), model::ResourceType::Cost, None).unwrap();
     p.set_resource(id, &[model::ResourceField::Budget(true), model::ResourceField::BudgetAmount("500".into())]).unwrap();
     assert_eq!(losses(&p), ["Dropped Budget work and cost"]);
+    p.resources.pop();
+    let a = &mut p.assignments[0];
+    a.hyperlink.address = "https://example.org".into();
+    assert_eq!(losses(&p), ["Dropped Assignment hyperlinks"]);
 }
 
 #[test]

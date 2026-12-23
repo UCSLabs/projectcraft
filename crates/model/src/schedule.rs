@@ -2336,7 +2336,7 @@ mod tests {
                 if let Some(&id) = ids.get(row) {
                     let d = p.task(id).unwrap().duration;
                     if d > 0 && !p.is_summary(id) && !p.assignments.iter().any(|a| a.task == id) {
-                        p.assignments.push(crate::Assignment { task: id, resource: ann, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new(), rate_table: 0, contour: Default::default(), shape: None, delay: 0, leveling_delay: 0, overtime: 0, notes: String::new(), actual_cost: None, actual_work: None, actual_cost_days: Default::default() });
+                        p.assignments.push(crate::Assignment { task: id, resource: ann, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new(), rate_table: 0, contour: Default::default(), shape: None, delay: 0, leveling_delay: 0, overtime: 0, notes: String::new(), hyperlink: Default::default(), actual_cost: None, actual_work: None, actual_cost_days: Default::default() });
                     }
                 }
             }

@@ -121,6 +121,8 @@ pub struct Assignment {
     pub overtime: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    #[serde(default, skip_serializing_if = "crate::Hyperlink::is_empty")]
+    pub hyperlink: crate::Hyperlink,
     /// Its actual cost, typed in place of the one worked out ([`crate::ActualCosts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_cost: Option<i64>,
@@ -410,6 +412,7 @@ impl Project {
                 leveling_delay: 0,
                 overtime: 0,
                 notes: String::new(),
+                hyperlink: Default::default(),
                 actual_cost: None,
                 actual_work: None,
                 actual_cost_days: Default::default(),
@@ -610,6 +613,9 @@ impl Project {
             let kind = kinds.get(&a.resource).ok_or_else(|| ModelError::Invalid(format!("an assignment names missing resource {}", a.resource)))?;
             crate::check_money(a.actual_cost.unwrap_or(0))?;
             crate::actual_cost::check_days(&a.actual_cost_days)?;
+            if a.hyperlink.cleaned()? != a.hyperlink {
+                return Err(ModelError::Invalid("an assignment's hyperlink has control characters or blanks at its ends".into()));
+            }
             if a.units.kind() != *kind {
                 return Err(ModelError::Invalid(format!("resource {}'s assignment has units of another resource type", a.resource)));
             }
@@ -711,6 +717,7 @@ mod tests {
             leveling_delay: 0,
             overtime: 0,
             notes: String::new(),
+            hyperlink: Default::default(),
             actual_cost: None,
             actual_work: None,
             actual_cost_days: Default::default(),
@@ -958,6 +965,7 @@ mod tests {
             leveling_delay: 0,
             overtime: 0,
             notes: String::new(),
+            hyperlink: Default::default(),
             actual_cost: None,
             actual_work: None,
             actual_cost_days: Default::default(),

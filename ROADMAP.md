@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M55: typed days in whole minutes) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M56: links on assignments) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -94,7 +94,7 @@ Moving a plan between ProjectCraft and Microsoft Project never loses anything si
 - [x] A map of every Microsoft Project field and what happens to it each way (`crates/interchange/tests/field_map.rs`), with the gaps listed here until closed
 
 Gaps, each a line in the import report:
-- [ ] A link on an assignment
+- [x] A link on an assignment (M56)
 - [x] Tasks of other plans (M37)
 
 ## M6 — Open Microsoft Project files (.mpp) (in progress)
@@ -538,6 +538,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M53: a baseline of the whole project saves its budgets, by day too, shown beside the budgets as they are now; a new plan made from an old one no longer keeps typed actual costs |
 | 2026-12-23 | M54: leveling by the minute or the hour goes round the work other plans give a shared resource, as leveling by the day does |
 | 2026-12-23 | M55: work typed by day and since stretched is spread in whole minutes everywhere, so its cost over a change of pay rate is the same after Microsoft Project XML |
+| 2026-12-23 | M56: a hyperlink on an assignment, in Assign Resources beside its notes (`assignment.set`), and kept in Microsoft Project XML both ways |
 
 ## Revision history
 | Date | Change | Summary |
@@ -686,3 +687,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M53: baselines of budgets |
 | 2026-12-23 | minor | M54: leveling round other plans |
 | 2026-12-23 | patch | M55: typed days in whole minutes |
+| 2026-12-23 | minor | M56: links on assignments |

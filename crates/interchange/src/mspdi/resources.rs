@@ -127,7 +127,7 @@ struct FileAssignment {
     /// Its overtime work, and whether some is unreadable or said to be done.
     overtime: i64,
     odd_overtime: bool,
-    hyperlink: bool,
+    hyperlink: crate::model::Hyperlink,
     /// It has custom fields.
     custom: bool,
     /// Its `Delay`, and its `LevelingDelay` with the unit it shows in, in tenths of a minute.
@@ -436,7 +436,9 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "LevelingDelay" => a.leveling_delay = kept(text),
         "LevelingDelayFormat" => a.leveling_delay_format = int(text),
         "Notes" => text.clone_into(&mut a.notes),
-        "Hyperlink" | "HyperlinkAddress" | "HyperlinkSubAddress" => a.hyperlink |= !text.trim().is_empty(),
+        "Hyperlink" => text.clone_into(&mut a.hyperlink.text),
+        "HyperlinkAddress" => text.clone_into(&mut a.hyperlink.address),
+        "HyperlinkSubAddress" => text.clone_into(&mut a.hyperlink.sub_address),
         "ActualOvertimeWork" => a.odd_overtime |= nonzero_work(),
         "ActualOvertimeCost" => a.odd_overtime |= nonzero(),
         "ActualWork" => a.actual_work = kept(text),
@@ -613,7 +615,7 @@ impl AsgNote {
                 "a baseline numbered outside 0 to 10 or repeated, an interim plan, one without a start and finish that can be read in order (dropped), timephased values (dropped), or an amount out of range (brought within it)",
             ),
             AsgNote::CustomFields => (Dropped, "Assignment custom fields", "ProjectCraft holds custom fields for tasks and resources only"),
-            AsgNote::Hyperlink => (Dropped, "Assignment hyperlinks", "ProjectCraft holds a hyperlink for a task and a resource only"),
+            AsgNote::Hyperlink => (Converted, "Assignment hyperlinks", "longer than ProjectCraft holds; cut to fit"),
             AsgNote::Timephased => (Dropped, "Assignment timephased data", "ProjectCraft works out each day's work, actual and remaining, itself"),
         };
         (outcome, feature.to_owned(), why)
@@ -1168,7 +1170,7 @@ fn assign(
             (a.custom, AsgNote::CustomFields),
             (noted, AsgNote::Baseline),
             (a.timephased, AsgNote::Timephased),
-            (a.hyperlink, AsgNote::Hyperlink),
+            (a.hyperlink.fit(), AsgNote::Hyperlink),
         ] {
             if flag {
                 note(x);
@@ -1197,6 +1199,7 @@ fn assign(
             delay,
             leveling_delay,
             overtime,
+            hyperlink: a.hyperlink,
             notes: crate::model::clean_notes(&a.notes).chars().take(crate::model::MAX_NOTES).collect(),
             actual_cost: None,
             actual_work: None,

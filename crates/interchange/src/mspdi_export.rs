@@ -1070,6 +1070,7 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         if a.delay != 0 {
             w.field("Delay", a.delay.saturating_mul(10));
         }
+        links(w, &[], &a.hyperlink);
         if a.leveling_delay != 0 {
             w.field("LevelingDelay", a.leveling_delay.saturating_mul(10));
             w.field("LevelingDelayFormat", format_code(DurationUnit::Days));

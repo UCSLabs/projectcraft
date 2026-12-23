@@ -252,6 +252,9 @@ const MAPS: [Map; 4] = [
         kept: &[
             "CostRateTable=1",
             "Delay=4800",
+            "Hyperlink=Site",
+            "HyperlinkAddress=https://example.com",
+            "HyperlinkSubAddress=top",
             "LevelingDelay=4800",
             "Notes=Boots",
             "OvertimeWork=PT2H0M0S",
@@ -259,15 +262,7 @@ const MAPS: [Map; 4] = [
             "Work=PT4H0M0S",
             "WorkContour=1",
         ],
-        reported: &[
-            "ActualCost=40",
-            "ActualOvertimeWork=PT1H0M0S",
-            "ActualWork=PT4H0M0S",
-            "BudgetCost=100",
-            "BudgetWork=PT9H0M0S",
-            "HyperlinkAddress=https://example.com",
-            "Hyperlink=Site",
-        ],
+        reported: &["ActualCost=40", "ActualOvertimeWork=PT1H0M0S", "ActualWork=PT4H0M0S", "BudgetCost=100", "BudgetWork=PT9H0M0S"],
         silent: &[
             (
                 "Worked out from the task",

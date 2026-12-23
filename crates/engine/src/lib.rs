@@ -972,10 +972,15 @@ fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
         out.push(ResourceField::Notes(s.into()));
     }
     if let Some(h) = v.get("hyperlink") {
-        let part = |k: &str| h.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
-        out.push(ResourceField::Hyperlink(model::Hyperlink { text: part("display"), address: part("address"), sub_address: part("subAddress") }));
+        out.push(ResourceField::Hyperlink(link_param(h)));
     }
     Ok(out)
+}
+
+/// A hyperlink given as an object.
+fn link_param(h: &Value) -> model::Hyperlink {
+    let part = |k: &str| h.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    model::Hyperlink { text: part("display"), address: part("address"), sub_address: part("subAddress") }
 }
 
 /// The tasks and resource of an `assignment.*` command: `task` (one Unique ID) or `tasks` (a
@@ -2584,6 +2589,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "levelingDelay": {"type": "string", "description": "the same, added by levelling: Clear Leveling removes it"},
                     "overtime": {"type": ["number", "string"], "minimum": 0, "description": "how much of its work is overtime, less than all of it: hours as a number, or text with a unit (`8h`). The work stays, and the task gets shorter or a Fixed Duration task's units come down"},
                     "notes": {"type": "string", "maxLength": model::MAX_NOTES},
+                    "hyperlink": object(json!({"address": {"type": "string"}, "display": {"type": "string"}, "subAddress": {"type": "string"}}), &["address"]),
                     "actualCost": {"type": ["integer", "null"], "minimum": 0, "maximum": model::MAX_MONEY, "description": "what was really spent on it, in whole minor units of the project currency; null takes it away. For a complete task, or where actual costs are always typed"},
                 }),
                 &["resource"],
@@ -2604,8 +2610,9 @@ const COMMANDS: &[CommandSpec] = &[
                 Some(Value::Null) => Some(None),
                 Some(_) => Some(Some(int_param(v, "actualCost")?)),
             };
-            if delay.is_none() && leveling.is_none() && overtime.is_none() && notes.is_none() && spent.is_none() {
-                return Err(CmdError::Params("give `delay`, `levelingDelay`, `overtime`, `actualCost` or `notes`".into()));
+            let link = v.get("hyperlink").map(link_param);
+            if delay.is_none() && leveling.is_none() && overtime.is_none() && notes.is_none() && link.is_none() && spent.is_none() {
+                return Err(CmdError::Params("give `delay`, `levelingDelay`, `overtime`, `actualCost`, `notes` or `hyperlink`".into()));
             }
             // Refused (as not assigned) only when no task has it.
             let todo = holding(p, &tasks, resource, true);
@@ -2618,6 +2625,9 @@ const COMMANDS: &[CommandSpec] = &[
                 }
                 if let Some(n) = notes {
                     p.set_assignment_notes(task, resource, n)?;
+                }
+                if let Some(link) = &link {
+                    p.set_assignment_hyperlink(task, resource, link)?;
                 }
                 if let Some(c) = spent {
                     p.set_assignment_actual_cost(task, resource, c)?;
@@ -4131,7 +4141,7 @@ mod tests {
                 json!({"id": 1, "table": "A", "rates": [{"standardRate": 4500}, {"from": "2026-11-05", "standardRate": 5000, "costPerUse": 100}]}),
             ],
             "assignment.set" => vec![
-                json!({"task": 1, "resource": 1, "delay": "1d", "notes": "After the fitters"}),
+                json!({"task": 1, "resource": 1, "delay": "1d", "notes": "After the fitters", "hyperlink": {"address": "https://example.org/fit"}}),
                 json!({"tasks": [2, 5], "resource": 2, "levelingDelay": "4h", "overtime": 1}),
             ],
             "assignment.setContour" => {

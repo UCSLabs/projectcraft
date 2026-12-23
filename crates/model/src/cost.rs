@@ -479,6 +479,7 @@ mod tests {
                 leveling_delay: 0,
                 overtime: 0,
                 notes: String::new(),
+                hyperlink: Default::default(),
                 actual_cost: None,
                 actual_work: None,
                 actual_cost_days: Default::default(),

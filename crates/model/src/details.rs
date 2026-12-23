@@ -141,6 +141,23 @@ impl Hyperlink {
         *self == Hyperlink::default()
     }
 
+    /// Each part as one line; refused when one is too long.
+    pub(crate) fn cleaned(&self) -> Result<Hyperlink, ModelError> {
+        let link = Hyperlink { text: one_line(&self.text), address: one_line(&self.address), sub_address: one_line(&self.sub_address) };
+        for (t, what) in [(&link.text, "the text"), (&link.address, "the address"), (&link.sub_address, "the sub-address")] {
+            within(t, MAX_DETAIL, what)?;
+        }
+        Ok(link)
+    }
+
+    /// One from a file: cleaned, and cut to what is held. Whether anything was cut.
+    pub fn fit(&mut self) -> bool {
+        let mut d = Details { hyperlink: std::mem::take(self), ..Details::default() };
+        let cut = d.fit();
+        *self = d.hyperlink;
+        cut
+    }
+
     /// The address to open, if it is one that is safe to: a web page or an e-mail address, never
     /// a program or a file.
     pub fn url(&self) -> Option<String> {
@@ -255,10 +272,7 @@ impl Project {
 
     /// Sets a task's hyperlink; an empty one clears it.
     pub fn set_hyperlink(&mut self, id: TaskId, link: &Hyperlink) -> Result<(), ModelError> {
-        let link = Hyperlink { text: one_line(&link.text), address: one_line(&link.address), sub_address: one_line(&link.sub_address) };
-        for (t, what) in [(&link.text, "the text"), (&link.address, "the address"), (&link.sub_address, "the sub-address")] {
-            within(t, MAX_DETAIL, what)?;
-        }
+        let link = link.cleaned()?;
         self.task_mut(id)?.details.hyperlink = link;
         Ok(())
     }

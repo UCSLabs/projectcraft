@@ -39,6 +39,14 @@ impl Project {
         Ok(())
     }
 
+    /// Sets an assignment's hyperlink; an empty one clears it.
+    pub fn set_assignment_hyperlink(&mut self, task: TaskId, resource: ResourceId, link: &crate::Hyperlink) -> Result<(), ModelError> {
+        let link = link.cleaned()?;
+        let a = self.assignments.iter_mut().find(|a| a.task == task && a.resource == resource);
+        a.ok_or_else(|| ModelError::Invalid(format!("resource {resource} is not assigned to task {task}")))?.hyperlink = link;
+        Ok(())
+    }
+
     /// Takes away what levelling added to assignments; the tasks end as early as that lets them.
     pub(crate) fn clear_assignment_leveling(&mut self) {
         let mut tasks = std::collections::BTreeSet::new();

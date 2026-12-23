@@ -112,7 +112,7 @@ pub(crate) struct AssignForm {
     pub tasks: Vec<TaskId>,
     pub units: BTreeMap<ResourceId, String>,
     /// The assignment whose details are open, with its delay, overtime, notes and actual cost as typed.
-    pub details: Option<(ResourceId, String, String, String, String)>,
+    pub details: Option<(ResourceId, String, String, String, String, projectcraft_engine::model::Hyperlink)>,
 }
 
 impl AssignForm {
@@ -148,6 +148,7 @@ fn default_hint(project: &Project, id: ResourceId) -> String {
         leveling_delay: 0,
         overtime: 0,
         notes: String::new(),
+        hyperlink: Default::default(),
         actual_cost: None,
         actual_work: None,
         actual_cost_days: Default::default(),
@@ -321,7 +322,8 @@ impl App {
                                 let open = form.details.as_ref().is_some_and(|(r, ..)| r == id);
                                 if ui.selectable_label(open, tl!("Details")).clicked() {
                                     let delay = projectcraft_engine::model::duration_text(a.delay, DurationUnit::Days, &p.options);
-                                    form.details = (!open).then(|| (*id, delay, work_text(a.overtime, &p), a.notes.clone(), spent(a.resource)));
+                                    form.details = (!open)
+                                        .then(|| (*id, delay, work_text(a.overtime, &p), a.notes.clone(), spent(a.resource), a.hyperlink.clone()));
                                 }
                             }
                             // On none or some: Assign gives it to the rest, Remove (when some
@@ -346,7 +348,7 @@ impl App {
             let open = form.details.as_ref().and_then(|(r, ..)| assigned.iter().find(|a| a.resource == *r));
             if let (Some(a), Ok(r)) = (open, open.map_or(Err(()), |a| p.resource(a.resource).map_err(|_| ()))) {
                 let target = form.target(a.resource);
-                if let Some((_, delay, overtime, notes, cost)) = &mut form.details {
+                if let Some((_, delay, overtime, notes, cost, link)) = &mut form.details {
                     ui.separator();
                     ui.label(RichText::new(crate::i18n::fmt(tl!("{name} on this task"), &[("name", &r.name)])).strong());
                     egui::Grid::new("assignment_details").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -369,6 +371,7 @@ impl App {
                         ui.add(egui::TextEdit::multiline(notes).desired_rows(2).desired_width(420.0)).labelled_by(l.id);
                         ui.end_row();
                     });
+                    crate::tracking::link_fields(ui, link, t.text_dim);
                     if ui.button(tl!("Apply")).clicked() {
                         let mut params = target;
                         if r.kind == ResourceType::Work {
@@ -376,6 +379,7 @@ impl App {
                             params["overtime"] = json!(overtime.trim());
                         }
                         params["notes"] = json!(notes.as_str());
+                        params["hyperlink"] = json!({"address": link.address, "display": link.text, "subAddress": link.sub_address});
                         match p.currency.parse(cost.trim()) {
                             Ok(n) if can_spend && *cost != spent(a.resource) => params["actualCost"] = json!(n),
                             Err(_) if can_spend && cost.trim().is_empty() => params["actualCost"] = Value::Null,
