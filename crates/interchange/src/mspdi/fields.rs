@@ -294,6 +294,9 @@ pub(super) struct ProjectDefaults {
     earned_physical: bool,
     critical_slack: u32,
     multiple_critical: bool,
+    soft_constraints: bool,
+    autolink: bool,
+    new_on_today: bool,
     periods: crate::model::Periods,
 }
 
@@ -306,6 +309,9 @@ impl ProjectDefaults {
                 self.earned_baseline = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| *n < crate::model::BASELINE_SLOTS).unwrap_or(0);
             }
             "MultipleCriticalPaths" => self.multiple_critical = matches!(text.trim(), "1" | "true"),
+            "HonorConstraints" => self.soft_constraints = matches!(text.trim(), "0" | "false"),
+            "Autolink" => self.autolink = matches!(text.trim(), "1" | "true"),
+            "NewTaskStartDate" => self.new_on_today = int(text) == Some(1),
             "FYStartDate" => {
                 let month = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=12).contains(n));
                 self.periods.fiscal_month = month.unwrap_or(1);
@@ -350,6 +356,7 @@ impl ProjectDefaults {
         o.earned_physical = self.earned_physical;
         o.critical_slack = self.critical_slack;
         o.multiple_critical = self.multiple_critical;
+        (o.soft_constraints, o.autolink, o.new_on_today) = (self.soft_constraints, self.autolink, self.new_on_today);
         o.periods = self.periods;
         o.effort_driven = self.effort_driven.unwrap_or(false);
     }

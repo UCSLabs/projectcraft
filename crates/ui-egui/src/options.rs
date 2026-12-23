@@ -116,6 +116,9 @@ pub(crate) struct OptionsForm {
     earned_baseline: u8,
     earned_physical: bool,
     multiple_critical: bool,
+    soft_constraints: bool,
+    autolink: bool,
+    new_on_today: bool,
     periods: Periods,
 }
 
@@ -133,6 +136,9 @@ impl OptionsForm {
             earned_baseline: project.options.earned_baseline,
             earned_physical: project.options.earned_physical,
             multiple_critical: project.options.multiple_critical,
+            soft_constraints: project.options.soft_constraints,
+            autolink: project.options.autolink,
+            new_on_today: project.options.new_on_today,
             periods: project.options.periods,
         }
     }
@@ -170,6 +176,16 @@ impl OptionsForm {
         }
         if self.multiple_critical != project.options.multiple_critical {
             params.insert("multipleCriticalPaths".to_owned(), json!(self.multiple_critical));
+        }
+        let o = &project.options;
+        for (key, on, was) in [
+            ("honourConstraints", !self.soft_constraints, !o.soft_constraints),
+            ("autolink", self.autolink, o.autolink),
+            ("newTasksStartToday", self.new_on_today, o.new_on_today),
+        ] {
+            if on != was {
+                params.insert(key.to_owned(), json!(on));
+            }
         }
         let had = project.options.periods;
         if self.periods.week_start != had.week_start {
@@ -245,6 +261,14 @@ impl App {
                 }
                 ui.checkbox(&mut form.manual, tl!("New tasks are manually scheduled"));
                 ui.checkbox(&mut form.estimated, tl!("New tasks have estimated durations"));
+                ui.checkbox(&mut form.new_on_today, tl!("New tasks start today, not at the project's start"));
+                ui.checkbox(&mut form.autolink, tl!("Link tasks inserted or moved into a chain"))
+                    .on_hover_text(tl!("Between two tasks linked Finish-to-Start; one moved or deleted leaves the chain joined up"));
+                let mut honour = !form.soft_constraints;
+                let why = tl!("Off: links win, and a constraint date missed shows as negative slack");
+                if ui.checkbox(&mut honour, tl!("Tasks always honour their constraint dates")).on_hover_text(why).changed() {
+                    form.soft_constraints = !honour;
+                }
                 let ui = right;
                 ui.label(RichText::new(tl!("Assignment units")).strong());
                 ui.add_space(4.0);

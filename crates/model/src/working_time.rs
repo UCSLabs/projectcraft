@@ -154,6 +154,16 @@ pub struct Options {
     /// Every chain of tasks has a critical path of its own, not only the one to the project's finish.
     #[serde(skip_serializing_if = "is_false")]
     pub multiple_critical: bool,
+    /// Links win over constraint dates: Project's "Tasks will always honor their constraint
+    /// dates" turned off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub soft_constraints: bool,
+    /// Inserted, moved and deleted tasks join and leave a Finish-to-Start chain (Autolink).
+    #[serde(skip_serializing_if = "is_false")]
+    pub autolink: bool,
+    /// New tasks start no earlier than the day they are made on, not the project's start.
+    #[serde(skip_serializing_if = "is_false")]
+    pub new_on_today: bool,
     /// Where weeks and fiscal years start, for the views and the timescale: no date depends on it.
     #[serde(skip_serializing_if = "Periods::is_default")]
     pub periods: Periods,
@@ -286,6 +296,9 @@ impl Default for Options {
             earned_physical: false,
             critical_slack: 0,
             multiple_critical: false,
+            soft_constraints: false,
+            autolink: false,
+            new_on_today: false,
             periods: Periods::default(),
         }
     }

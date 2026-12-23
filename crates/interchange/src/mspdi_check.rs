@@ -87,40 +87,7 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
     let names: Vec<String> = { all }.flat_map(|r| r.exceptions()).filter(|e| skips(e)).map(|e| e.name.clone()).collect();
     let mut lines = Vec::new();
     let mut p = std::borrow::Cow::Borrowed(p);
-    unused_fields(&mut p, &mut lines);
-    midnights(&mut p, &mut lines);
-    // lean: the file's place for this option isn't known.
-    if p.options.estimated {
-        lines.push(line(Outcome::Dropped, "New tasks have estimated durations", "Project", "the option isn't written; tasks keep their own marks"));
-        p.to_mut().options.estimated = false;
-    }
-    // lean: the file's place for the fiscal year isn't known.
-    let calendar_year = crate::model::Periods { week_start: p.options.periods.week_start, ..Default::default() };
-    if p.options.periods != calendar_year {
-        lines.push(line(Outcome::Dropped, "Fiscal year", "Project", "when it starts isn't written; Microsoft Project XML keeps it"));
-        p.to_mut().options.periods = calendar_year;
-    }
-    if p.options.multiple_critical {
-        lines.push(line(Outcome::Dropped, "Multiple critical paths", "Project", "the option isn't written; Microsoft Project XML keeps it"));
-        p.to_mut().options.multiple_critical = false;
-    }
-    if p.options.critical_slack != 0 {
-        lines.push(line(Outcome::Dropped, "Critical slack limit", "Project", "isn't written; Microsoft Project XML keeps it"));
-        p.to_mut().options.critical_slack = 0;
-    }
-    // lean: the file's places for the method and the options aren't known, nor proven for the %.
-    let by = |t: &Task| t.details.earned_by != Default::default();
-    if p.options.earned_baseline != 0 || p.options.earned_physical || p.tasks.iter().any(by) {
-        lines.push(line(
-            Outcome::Dropped,
-            "Earned value settings",
-            "Project",
-            "physical % complete, the method and the baseline used aren't written; Microsoft Project XML keeps them",
-        ));
-        let all = p.to_mut();
-        (all.options.earned_baseline, all.options.earned_physical) = (0, false);
-        all.tasks.iter_mut().for_each(|t| t.details.earned_by = Default::default());
-    }
+    // First, while every option its values can depend on is as the owner has it.
     // lean: where the file says a field is rolled up or has a formula isn't known.
     let (rollups, formulas) = (p.task_fields.values().any(|s| s.rollup.is_some()), p.task_fields.values().any(|s| !s.formula.is_empty()));
     if rollups {
@@ -153,6 +120,51 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
             (s.rollup, s.formula, s.formula_on_summaries) = (None, String::new(), false);
         }
         all.task_fields.retain(|_, s| *s != Default::default());
+    }
+    unused_fields(&mut p, &mut lines);
+    midnights(&mut p, &mut lines);
+    // lean: the file's place for this option isn't known.
+    if p.options.estimated {
+        lines.push(line(Outcome::Dropped, "New tasks have estimated durations", "Project", "the option isn't written; tasks keep their own marks"));
+        p.to_mut().options.estimated = false;
+    }
+    // lean: the file's place for the fiscal year isn't known.
+    let calendar_year = crate::model::Periods { week_start: p.options.periods.week_start, ..Default::default() };
+    if p.options.periods != calendar_year {
+        lines.push(line(Outcome::Dropped, "Fiscal year", "Project", "when it starts isn't written; Microsoft Project XML keeps it"));
+        p.to_mut().options.periods = calendar_year;
+    }
+    if p.options.multiple_critical {
+        lines.push(line(Outcome::Dropped, "Multiple critical paths", "Project", "the option isn't written; Microsoft Project XML keeps it"));
+        p.to_mut().options.multiple_critical = false;
+    }
+    if p.options.soft_constraints {
+        let why = "the option isn't written, so a constraint may move a task its links place here; Microsoft Project XML keeps it";
+        lines.push(line(Outcome::Dropped, "Links win over constraints", "Project", why));
+        p.to_mut().options.soft_constraints = false;
+    }
+    if p.options.autolink || p.options.new_on_today {
+        let why = "autolinking and starting new tasks today aren't written; Microsoft Project XML keeps them";
+        lines.push(line(Outcome::Dropped, "Options for new tasks", "Project", why));
+        let o = &mut p.to_mut().options;
+        (o.autolink, o.new_on_today) = (false, false);
+    }
+    if p.options.critical_slack != 0 {
+        lines.push(line(Outcome::Dropped, "Critical slack limit", "Project", "isn't written; Microsoft Project XML keeps it"));
+        p.to_mut().options.critical_slack = 0;
+    }
+    // lean: the file's places for the method and the options aren't known, nor proven for the %.
+    let by = |t: &Task| t.details.earned_by != Default::default();
+    if p.options.earned_baseline != 0 || p.options.earned_physical || p.tasks.iter().any(by) {
+        lines.push(line(
+            Outcome::Dropped,
+            "Earned value settings",
+            "Project",
+            "physical % complete, the method and the baseline used aren't written; Microsoft Project XML keeps them",
+        ));
+        let all = p.to_mut();
+        (all.options.earned_baseline, all.options.earned_physical) = (0, false);
+        all.tasks.iter_mut().for_each(|t| t.details.earned_by = Default::default());
     }
     custom_fields(&mut p, &mut lines);
     // lean: the file's place for the definition isn't known.
@@ -639,6 +651,26 @@ mod tests {
         rules(p, &mut b, &mut lines);
         compare(p, &b, &mut lines);
         lines.iter().map(|l| format!("{} | {} | {}", l.outcome.label(), l.feature, l.place)).collect()
+    }
+
+    /// Formulas read the plan as it is, before the options an `.mpp` can't hold are left out.
+    #[test]
+    fn an_mpp_keeps_the_formula_values_the_plan_shows() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        p.options.critical_slack = 5;
+        p.options.soft_constraints = true;
+        let (_, b) = (p.add_task("A", 5 * 480).unwrap(), p.add_task("B", 480).unwrap());
+        p.task_mut(b).unwrap().preds = p.parse_preds_rows("1").unwrap();
+        p.task_mut(b).unwrap().constraint = crate::model::Constraint::MustStartOn("2026-01-07".parse().unwrap());
+        let field = crate::model::CustomField::from_name("Text1").unwrap();
+        p.task_fields.entry(field).or_default().formula = "[Start] & [Critical]".into();
+        let shown = p.shown_fields(crate::model::schedule(&p).ok().as_ref()).rows;
+        let written = for_mpp(&p).0.into_owned();
+        assert!(!written.options.soft_constraints);
+        for (row, t) in written.tasks.iter().enumerate() {
+            assert_eq!(t.details.custom.get(&field), shown[&row].get(&field));
+        }
+        assert!(format!("{:?}", written.tasks[1].details.custom).contains("2026-01-12"));
     }
 
     #[test]

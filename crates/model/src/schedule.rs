@@ -507,10 +507,14 @@ fn link_start(t: &Task, o: &Days, index: &HashMap<TaskId, usize>, es: &[i64], ef
 /// A levelling delay (`delay`, working minutes of the project calendar) puts the start off from
 /// there, before a No Later Than date caps it; Must Start/Finish On ignore it.
 ///
+/// With `soft`, links win: a No Later Than date holds nothing, and a Must date only until the
+/// links put the task after it.
+///
 /// `late` is an As Late As Possible task's late start, once the first passes have worked it out:
 /// it is held there, or where its links put it if that is later, and that is its early start too.
 fn constrain(
     o: &Days,
+    soft: bool,
     c: Constraint,
     start: i64,
     why: Driver,
@@ -530,6 +534,9 @@ fn constrain(
     let natural = if delay > 0 { o.lags.after(natural, Lag { minutes: delay.min(MAX_MINUTES), elapsed: false }, false) } else { natural };
     let must = matches!(c, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_));
     let held = match c {
+        Constraint::StartNoLaterThan(_) | Constraint::FinishNoLaterThan(_) if soft => natural,
+        Constraint::MustStartOn(cd) if soft => natural.max(start_offset(o, cd)),
+        Constraint::MustFinishOn(cd) if soft => natural.max(back(finish_offset(o, cd))),
         Constraint::StartNoLaterThan(cd) => natural.min(start_offset(o, cd)),
         Constraint::FinishNoLaterThan(cd) => natural.min(back(finish_offset(o, cd))),
         Constraint::MustStartOn(cd) => start_offset(o, cd),
@@ -537,7 +544,7 @@ fn constrain(
         _ => natural,
     }
     .max(0);
-    let why = if held != natural || must {
+    let why = if held != natural || (must && !soft) {
         Driver::Constraint
     } else if natural > undelayed {
         Driver::LevelingDelay
@@ -696,7 +703,7 @@ impl Pass<'_> {
             // pin before it gives negative slack and the conflict warning.
             // A manually scheduled task's constraint isn't read.
             let (constraint, driver) = if pin.manual { (Constraint::Asap, Driver::Manual) } else { (t.constraint, Driver::ActualStart) };
-            let (_, wanted, _, _) = constrain(self.o, constraint, start, why, &back, 0, None);
+            let (_, wanted, _, _) = constrain(self.o, p.options.soft_constraints, constraint, start, why, &back, 0, None);
             let (es, ef) = match pin.finish {
                 Some(f) => (pin.start, f),
                 None => crews.fwd(i, pin.start).unwrap_or((pin.start, pin.start + d)),
@@ -705,7 +712,8 @@ impl Pass<'_> {
             return;
         }
         let late = self.alap.get(i).copied().flatten();
-        let (held, soft_early, why, conflict) = constrain(self.o, t.constraint, start, why, &back, t.leveling_delay, late);
+        let (held, soft_early, why, conflict) =
+            constrain(self.o, p.options.soft_constraints, t.constraint, start, why, &back, t.leveling_delay, late);
         let held = self.opening(t, held, why);
         // On its resources' calendars it may start later than it is held (one on leave).
         let (es, ef) = crews.fwd(i, held).unwrap_or((held, held + d));
@@ -805,7 +813,11 @@ impl Pass<'_> {
             _ => start,
         };
         let must = matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_));
+        let soft = p.options.soft_constraints;
         let held = match t.constraint {
+            Constraint::StartNoLaterThan(_) | Constraint::FinishNoLaterThan(_) if soft => natural,
+            Constraint::MustStartOn(cd) if soft => natural.max(start_offset(o, cd)),
+            Constraint::MustFinishOn(cd) if soft => self.earliest_hold(s, natural, finish_offset(o, cd), depth).max(natural),
             Constraint::StartNoLaterThan(cd) => natural.min(start_offset(o, cd)),
             // The latest hold that finishes by the date: one before the earliest that finishes after it.
             Constraint::FinishNoLaterThan(cd) => {
@@ -816,7 +828,7 @@ impl Pass<'_> {
             _ => natural,
         }
         .max(0);
-        let why = if natural > start || held != natural || must { Driver::Constraint } else { why };
+        let why = if natural > start || held != natural || (must && !soft) { Driver::Constraint } else { why };
         let conflict = start > held;
         if why == Driver::ProjectStart {
             src = None;
@@ -1648,6 +1660,9 @@ fn backward(
             _ if pin.is_some_and(|x| x.manual) => end,
             Constraint::StartNoLaterThan(cd) => start_offset(o, cd) + d(i),
             Constraint::FinishNoLaterThan(cd) => finish_offset(o, cd),
+            // Pushed past its date by a link: late, and so negative slack.
+            Constraint::MustStartOn(cd) if p.options.soft_constraints => start_offset(o, cd) + d(i),
+            Constraint::MustFinishOn(cd) if p.options.soft_constraints => finish_offset(o, cd),
             Constraint::MustStartOn(_) | Constraint::MustFinishOn(_) => ef.get(i).copied().unwrap_or(end),
             _ => end,
         };
@@ -1851,6 +1866,29 @@ mod tests {
 
     fn date(s: &str) -> Date {
         s.parse().unwrap()
+    }
+
+    /// Monday 5 January: A is five days, B follows it and should have been on Wednesday.
+    #[test]
+    fn links_win_when_constraints_are_not_honoured() {
+        let at = |constraint: Constraint, soft: bool| {
+            let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+            p.options.soft_constraints = soft;
+            let (a, b) = (p.add_task("A", 5 * 480).unwrap(), p.add_task("B", 480).unwrap());
+            p.task_mut(b).unwrap().preds = parse_preds("1", &p.options).unwrap();
+            p.task_mut(b).unwrap().constraint = constraint;
+            let s = schedule(&p).unwrap();
+            let (d, a) = (s.tasks[&b], s.tasks[&a]);
+            (d.start.to_string(), d.constraint_conflict, d.slack < 0, a.slack < 0, matches!(d.driver, Driver::Link(_)))
+        };
+        let (wed, next) = ("2026-01-07".parse().unwrap(), "2026-01-14".parse().unwrap());
+        for c in [Constraint::MustStartOn(wed), Constraint::MustFinishOn(wed), Constraint::StartNoLaterThan(wed), Constraint::FinishNoLaterThan(wed)]
+        {
+            assert_eq!((at(c, false).0.as_str(), at(c, false).1), ("2026-01-07", true), "{c:?}");
+            assert_eq!(at(c, true), ("2026-01-12".to_owned(), false, true, true, true), "{c:?}");
+        }
+        // One the links leave room for is kept.
+        assert_eq!(at(Constraint::MustStartOn(next), true).0, "2026-01-14");
     }
 
     #[test]

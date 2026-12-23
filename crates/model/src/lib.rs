@@ -998,6 +998,9 @@ mod tests {
         earned_physical: false,
         critical_slack: 0,
         multiple_critical: false,
+        soft_constraints: false,
+        autolink: false,
+        new_on_today: false,
         periods: Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
 

@@ -218,7 +218,16 @@ impl Session {
             "edit.paste" => return self.paste_command(params),
             _ => {}
         }
-        self.apply(id, |p| (spec.run)(p, params))
+        let today = self.today.filter(|_| matches!(id, "task.add" | "task.insert"));
+        self.apply(id, |p| {
+            // Unique IDs only count up.
+            let first = p.next_id;
+            (spec.run)(p, params)?;
+            if let Some(day) = today.filter(|d| p.options.new_on_today && *d > p.start) {
+                p.tasks.iter_mut().filter(|t| t.id.0 >= first).for_each(|t| t.constraint = model::Constraint::StartNoEarlierThan(day));
+            }
+            Ok(())
+        })
     }
 
     /// What command `id` would do to this project with `params`: its registry effect, except
@@ -1084,6 +1093,9 @@ const COMMANDS: &[CommandSpec] = &[
                     "earnedValueBaseline": {"type": "integer", "minimum": 0, "maximum": 10, "description": "the baseline earned value is measured against; default 0"},
                     "criticalSlack": {"type": "integer", "minimum": 0, "maximum": model::MAX_CRITICAL_SLACK, "description": "tasks with this many days of total slack or fewer are critical; default 0"},
                     "multipleCriticalPaths": {"type": "boolean", "description": "every chain of tasks has a critical path of its own; default false, only the one to the project's finish"},
+                    "honourConstraints": {"type": "boolean", "description": "a task's constraint date wins over its links; default true. False: links win, and a date missed shows as negative slack"},
+                    "autolink": {"type": "boolean", "description": "a task inserted or moved between two tasks linked Finish-to-Start joins the chain, and one moved or deleted leaves it joined up; default false"},
+                    "newTasksStartToday": {"type": "boolean", "description": "new tasks start no earlier than today, where the program knows the date, not at the project's start; default false"},
                     "weekStartsOn": {"type": "string", "enum": WEEKDAYS, "description": "the first day of the week in the views; default Mon"},
                     "fiscalYearStarts": {"type": "integer", "minimum": 1, "maximum": 12, "description": "the fiscal year's first month; default 1, January"},
                     "fiscalYearByStart": {"type": "boolean", "description": "a fiscal year is named after the year it starts in, not the one it ends in; default false"},
@@ -1128,6 +1140,10 @@ const COMMANDS: &[CommandSpec] = &[
             if let Some(b) = v.get("multipleCriticalPaths").and_then(Value::as_bool) {
                 o.multiple_critical = b;
             }
+            let on = |key: &str, was: bool| v.get(key).and_then(Value::as_bool).unwrap_or(was);
+            o.soft_constraints = !on("honourConstraints", !o.soft_constraints);
+            o.autolink = on("autolink", o.autolink);
+            o.new_on_today = on("newTasksStartToday", o.new_on_today);
             if v.get("weekStartsOn").is_some() {
                 let day = str_param(v, "weekStartsOn")?;
                 let at = WEEKDAYS.iter().position(|d| *d == day).and_then(|i| u8::try_from(i).ok());
@@ -3031,6 +3047,17 @@ pub fn sample() -> Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_tasks_start_today_when_asked_and_today_is_known() {
+        let mut s = Session::new(Project::new("t", "2026-01-05".parse().unwrap()));
+        s.run("project.setOptions", &json!({"newTasksStartToday": true})).unwrap();
+        s.run("task.add", &json!({"name": "No clock"})).unwrap();
+        s.set_today("2026-01-14".parse().ok());
+        s.run("task.add", &json!({"name": "Today"})).unwrap();
+        let starts: Vec<_> = s.project.tasks.iter().map(|t| s.schedule.as_ref().unwrap().tasks[&t.id].start.to_string()).collect();
+        assert_eq!(starts, ["2026-01-05", "2026-01-14"]);
+    }
 
     #[test]
     fn commands_undo_and_failed_commands_change_nothing() {

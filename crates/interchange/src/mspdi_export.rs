@@ -261,6 +261,13 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.flag("FiscalYearStart", true);
     }
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
+    w.flag("HonorConstraints", !p.options.soft_constraints);
+    if p.options.autolink {
+        w.flag("Autolink", true);
+    }
+    if p.options.new_on_today {
+        w.field("NewTaskStartDate", 1);
+    }
     if p.options.multiple_critical {
         w.flag("MultipleCriticalPaths", true);
     }
