@@ -12,6 +12,7 @@ mod calendars;
 mod export;
 mod file;
 mod import;
+mod templates;
 
 use std::cell::OnceCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -24,6 +25,7 @@ pub use projectcraft_time as time;
 
 pub use export::check_export_path;
 pub use file::{FORMAT_VERSION, TempSweep, create_private_dir_all, sweep_stale_temps, write_private};
+pub use templates::{TEMPLATES, Template};
 
 use model::{CalendarOf, Date, FieldTable, ModelError, Project, ResourceField, ResourceId, Schedule, TaskId, Usage};
 

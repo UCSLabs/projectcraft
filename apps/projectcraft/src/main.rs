@@ -43,6 +43,9 @@ impl eframe::App for Shell {
         if let Some(on) = self.app.take_autosave_changed() {
             settings::save_autosave(on);
         }
+        if let Some(on) = self.app.take_start_screen_changed() {
+            settings::save_start_screen(on);
+        }
     }
 
     /// Runs before `ui`, and also while the window is minimized or hidden, when `ui` does not:
@@ -78,6 +81,10 @@ fn main() -> eframe::Result {
     app.today = Some(today());
     app.windows = true;
     app.recent = settings::load_recent();
+    app.show_start_screen(settings::load_start_screen());
+    if sample || path.is_some() || import.is_some() {
+        app.close_start_screen();
+    }
     // `--sample` keeps nothing: no autosave, no recovery copy.
     if !sample {
         app.keep_recovery(settings::recovery_dir(), settings::load_autosave());

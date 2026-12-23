@@ -60,6 +60,8 @@ pub(crate) enum Then {
     /// Start an empty project, or one from the file picked.
     New,
     NewFrom,
+    /// Start one from the template at this place in the list.
+    Template(usize),
 }
 
 /// `path` moved to the front of `list`, without duplicates, at most [`MAX_RECENT`] long.
@@ -446,6 +448,7 @@ impl App {
             Then::Open(Some(p)) => self.open_path(&p),
             Then::Open(None) => self.file_request = Some(FileRequest::Open),
             Then::NewFrom => self.file_request = Some(FileRequest::NewFrom),
+            Then::Template(i) => self.new_from_template(i),
             Then::New => {
                 let start = self.today.unwrap_or(self.session.project.start);
                 self.start_new(Session::new(projectcraft_engine::model::Project::new(tl!("New project"), start)));
@@ -537,6 +540,10 @@ impl App {
             if ui.add(egui::Button::new(tl!("New")).shortcut_text(ui.ctx().format_shortcut(&NEW))).clicked() {
                 self.request(Then::New);
             }
+            if ui.button(tl!("New from a Template…")).on_hover_text(tl!("Plans to start from, and those opened lately")).clicked() {
+                self.start.open = true;
+                ui.close();
+            }
             let why = tl!("A new project with another's tasks and resources, or a template's: no progress, starting today");
             if ui.button(tl!("New from Existing…")).on_hover_text(why).clicked() {
                 self.request(Then::NewFrom);
@@ -593,7 +600,14 @@ impl App {
 
     /// Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S (Cmd on macOS). Ignored while the prompt is open.
     pub(crate) fn file_keys(&mut self, ctx: &egui::Context) {
-        if self.prompt.is_some() || self.recovery_offered() || self.browser.is_some() || self.report_dialog.is_some() || self.print_dialog.is_some() {
+        if self.start.open
+            || self.external.is_some()
+            || self.prompt.is_some()
+            || self.recovery_offered()
+            || self.browser.is_some()
+            || self.report_dialog.is_some()
+            || self.print_dialog.is_some()
+        {
             return;
         }
         if ctx.input_mut(|i| i.consume_shortcut(&PRINT)) {

@@ -51,6 +51,7 @@ mod network;
 mod options;
 mod print;
 mod recurring;
+mod start;
 mod team_planner;
 mod timeline;
 mod wbs_codes;
@@ -472,6 +473,7 @@ pub struct App {
     find: Option<find::FindForm>,
     comparison: Option<compare::Comparison>,
     external: Option<external::ExternalForm>,
+    start: start::StartScreen,
     recurring: Option<recurring::RecurringForm>,
     interim: Option<recurring::InterimForm>,
     go_to: Option<find::GoTo>,
@@ -574,6 +576,7 @@ impl App {
             find: None,
             comparison: None,
             external: None,
+            start: Default::default(),
             recurring: None,
             interim: None,
             go_to: None,
@@ -962,6 +965,7 @@ impl App {
         self.go_to_dialog(&ctx);
         self.comparison_dialog(&ctx);
         self.external_dialog(&ctx);
+        self.start_screen(&ctx);
         self.recurring_dialog(&ctx);
         self.interim_dialog(&ctx);
         self.leveling_options(&ctx);
@@ -1001,6 +1005,8 @@ impl App {
             || self.print_dialog.is_some()
             || self.go_to.is_some()
             || self.comparison.is_some()
+            || self.external.is_some()
+            || self.start.open
             || self.recurring.is_some()
             || self.interim.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
@@ -2833,6 +2839,30 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(h.query_by_label("the same").is_some());
         assert_eq!(h.state().session.project.task(ghost).unwrap().duration, 9 * 480);
+    }
+
+    /// Keys meant for the start screen don't reach the sheet, and unsaved work is asked about.
+    #[test]
+    fn the_start_screen_starts_a_plan_from_a_template() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().windows = true;
+        h.state_mut().show_start_screen(true);
+        h.run_steps(3);
+        h.key_press(Key::Delete);
+        h.run_steps(2);
+        assert_eq!(h.state().session.project.tasks.len(), 8);
+        click(&mut h, "Show this when ProjectCraft starts", Modifiers::NONE);
+        assert_eq!(h.state_mut().take_start_screen_changed(), Some(false));
+        assert_eq!(h.state_mut().take_start_screen_changed(), None);
+        click(&mut h, "House Extension", Modifiers::NONE);
+        assert!(h.state().session.project.tasks.iter().any(|t| t.name == "Put on the roof"));
+        assert!(h.state().is_dirty() && h.state().path.is_none());
+        for label in ["File", "New from a Template…", "Conference"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.query_by_label("Save changes?").is_some());
+        click(&mut h, "Don't Save", Modifiers::NONE);
+        assert_eq!(h.state().session.project.name, "Conference");
     }
 
     #[test]

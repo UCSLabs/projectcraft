@@ -58,27 +58,27 @@ pub fn save_recent(list: &[PathBuf]) {
     }
 }
 
-fn autosave_file() -> Option<PathBuf> {
-    settings_dir().map(|d| d.join("autosave.txt"))
-}
-
 /// The folder for an untitled project's recovery copy.
 pub fn recovery_dir() -> Option<PathBuf> {
     settings_dir().map(|d| d.join("recovery"))
 }
 
-/// Whether autosave is on: on unless `autosave.txt` says `off`.
-pub fn load_autosave() -> bool {
+/// The files of the on/off settings.
+const AUTOSAVE: &str = "autosave.txt";
+const START_SCREEN: &str = "start-screen.txt";
+
+/// Whether a setting is on: on unless its file says `off`.
+fn is_on(name: &str) -> bool {
     let mut bytes = Vec::new();
-    if let Some(Ok(f)) = autosave_file().map(std::fs::File::open) {
+    if let Some(Ok(f)) = settings_dir().map(|d| std::fs::File::open(d.join(name))) {
         let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, 64), &mut bytes);
     }
     String::from_utf8_lossy(&bytes).trim() != "off"
 }
 
-/// Writes the autosave switch. A failure only loses the setting, so it's reported and otherwise ignored.
-pub fn save_autosave(on: bool) {
-    let Some(file) = autosave_file() else {
+/// Writes a setting. A failure only loses it, so it's reported and otherwise ignored.
+fn keep(name: &str, on: bool) {
+    let Some(file) = settings_dir().map(|d| d.join(name)) else {
         return;
     };
     let result = file
@@ -86,6 +86,23 @@ pub fn save_autosave(on: bool) {
         .map_or(Ok(()), projectcraft_engine::create_private_dir_all)
         .and_then(|()| projectcraft_engine::write_private(&file, if on { "on\n" } else { "off\n" }.as_bytes()));
     if let Err(e) = result {
-        eprintln!("couldn't save the autosave setting to {}: {e}", file.display());
+        eprintln!("couldn't save the setting to {}: {e}", file.display());
     }
+}
+
+pub fn load_autosave() -> bool {
+    is_on(AUTOSAVE)
+}
+
+pub fn save_autosave(on: bool) {
+    keep(AUTOSAVE, on);
+}
+
+/// Whether the start screen shows when the program starts with no file.
+pub fn load_start_screen() -> bool {
+    is_on(START_SCREEN)
+}
+
+pub fn save_start_screen(on: bool) {
+    keep(START_SCREEN, on);
 }

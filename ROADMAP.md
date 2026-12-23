@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M37: links between projects) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M38: a start screen) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -271,6 +271,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Kept in Microsoft Project XML both ways
 - [ ] The other plan showing the link too; kept in `.mpp`
 
+## M38 — A start screen
+- [x] The program opens on a start screen: a blank project, one from another plan, a template or a recent file; it can be turned off
+- [x] Five templates of our own, done by roles rather than people
+- [ ] Templates in other languages
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -423,6 +428,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M35: Task Usage and Resource Usage can show costs and work done in each day, not only the work |
 | 2026-12-23 | M36: Leveling Options look minute by minute or hour by hour too, and can move manually scheduled tasks |
 | 2026-12-23 | M37: a task can follow one of another plan, brought up to date when asked |
+| 2026-12-23 | M38: a start screen with five templates and the recent files |
 
 ## Revision history
 | Date | Change | Summary |
@@ -553,3 +559,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M35: costs day by day |
 | 2026-12-23 | minor | M36: leveling by the hour |
 | 2026-12-23 | minor | M37: links between projects |
+| 2026-12-23 | minor | M38: a start screen |
