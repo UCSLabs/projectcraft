@@ -577,9 +577,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Dropped, "Work in other plans", "Project", "the work counted from other plans isn't in the file"));
         b.other_plans.clone_from(&p.other_plans);
     }
-    if p.page != b.page {
+    if p.page != b.page || p.page_text != b.page_text {
         lines.push(line(Outcome::Dropped, "Page Setup", "Project", "how the plan prints isn't in the file"));
         b.page = p.page;
+        b.page_text.clone_from(&p.page_text);
     }
     if p.resource_columns != b.resource_columns {
         lines.push(line(

@@ -21,6 +21,8 @@ pub(crate) struct PrintDialog {
     from: String,
     to: String,
     error: String,
+    /// The headers and footers as typed, in the order of [`PARTS`].
+    texts: Vec<String>,
 }
 
 impl App {
@@ -45,7 +47,10 @@ impl App {
         }
         let page = self.session.project.page;
         let day = |d: Option<projectcraft_engine::time::Date>| d.map_or_else(String::new, |d| d.to_string());
-        let mut dialog = PrintDialog { pages: Vec::new(), left_off: Vec::new(), at: 0, from: day(page.from), to: day(page.to), error: String::new() };
+        let text = &self.session.project.page_text;
+        let texts = text.header.iter().chain(&text.footer).cloned().collect();
+        let mut dialog =
+            PrintDialog { pages: Vec::new(), left_off: Vec::new(), at: 0, from: day(page.from), to: day(page.to), error: String::new(), texts };
         self.lay_out(&mut dialog);
         self.print_dialog = Some(dialog);
     }
@@ -61,7 +66,7 @@ impl App {
         let Some(mut d) = self.print_dialog.take() else { return };
         let t = Tokens::get(ctx);
         let page = self.session.project.page;
-        let (mut change, mut save, mut what) = (None, false, self.printout);
+        let (mut change, mut texts, mut save, mut what) = (None, None, false, self.printout);
         let room = ctx.content_rect().size();
         let modal = egui::Modal::new(egui::Id::unique("print")).show(ctx, |ui| {
             ui.set_width((room.x - 80.0).clamp(420.0, 1100.0));
@@ -83,6 +88,7 @@ impl App {
                             .labelled_by(label.id);
                     });
                     change = setup(ui, &page, what, &mut d);
+                    texts = page_texts(ui, &mut d);
                     if !d.error.is_empty() {
                         ui.label(RichText::new(&d.error).color(t.warning));
                     }
@@ -119,8 +125,9 @@ impl App {
             self.printout = what;
             self.lay_out(&mut d);
         }
-        if let Some(params) = change {
-            let ok = self.run("file.setPage", params);
+        let change = change.map(|c| ("file.setPage", c)).or(texts.map(|t| ("file.setPageText", t)));
+        if let Some((command, params)) = change {
+            let ok = self.run(command, params);
             d.error = if ok { String::new() } else { std::mem::take(&mut self.status) };
             if ok {
                 self.lay_out(&mut d);
@@ -132,6 +139,34 @@ impl App {
             self.print_dialog = Some(d);
         }
     }
+}
+
+/// `file.setPageText`'s parameters and what each part is called.
+const PARTS: [(&str, &str); 6] = [
+    ("headerLeft", "Header, left"),
+    ("headerCentre", "Header, centre"),
+    ("headerRight", "Header, right"),
+    ("footerLeft", "Footer, left"),
+    ("footerCentre", "Footer, centre"),
+    ("footerRight", "Footer, right"),
+];
+
+/// The headers and footers: what changed, as `file.setPageText` takes it.
+fn page_texts(ui: &mut egui::Ui, d: &mut PrintDialog) -> Option<serde_json::Value> {
+    let mut change = None;
+    ui.collapsing(tl!("Headers and Footers"), |ui| {
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            for ((key, name), text) in PARTS.into_iter().zip(&mut d.texts) {
+                let label = ui.label(tl!(name));
+                if ui.add(egui::TextEdit::singleline(text).desired_width(165.0)).labelled_by(label.id).lost_focus() {
+                    change = Some(json!({key: text.trim()}));
+                }
+            }
+        });
+        let codes = projectcraft_engine::model::PageText::CODES.join(" ");
+        ui.label(RichText::new(i18n::fmt(tl!("Filled in on each page: {codes}"), &[("codes", &codes)])).small());
+    });
+    change
 }
 
 /// The page setup's controls: what changed, as `file.setPage` takes it.
@@ -162,6 +197,26 @@ fn setup(ui: &mut egui::Ui, page: &PageSetup, what: Printout, d: &mut PrintDialo
         let drag = egui::DragValue::new(&mut margin).range(0..=PageSetup::MAX_MARGIN).suffix(" mm").update_while_editing(false);
         if ui.add(drag).labelled_by(label.id).changed() {
             change = Some(json!({"margin": margin}));
+        }
+    });
+    ui.horizontal(|ui| {
+        let label = ui.label(tl!("Scale"));
+        let mut scale = page.scale;
+        let range = PageSetup::MIN_SCALE..=PageSetup::MAX_SCALE;
+        let drag = egui::DragValue::new(&mut scale).range(range).suffix("%").update_while_editing(false);
+        if ui.add_enabled(page.fit.is_none(), drag).labelled_by(label.id).changed() {
+            change = Some(json!({"scale": scale}));
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut on = page.fit.is_some();
+        let r = ui.checkbox(&mut on, tl!("Fit to"));
+        let mut pages = page.fit.unwrap_or(1);
+        let drag = egui::DragValue::new(&mut pages).range(1..=PageSetup::MAX_FIT).update_while_editing(false);
+        let typed = ui.add_enabled(on, drag);
+        let label = ui.label(tl!("pages"));
+        if typed.labelled_by(label.id).changed() || r.changed() {
+            change = Some(json!({"fitPages": if on { pages } else { 0 }}));
         }
     });
     if what.is_report() || matches!(what, Printout::Resources | Printout::NetworkDiagram) {

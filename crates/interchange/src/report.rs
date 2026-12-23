@@ -81,8 +81,57 @@ impl Printout {
     }
 }
 
-/// The pages of `what`; the task sheet's with `columns`.
+/// The pages of `what`, scaled or fitted as the page setup says; the task sheet's with `columns`.
 pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn]) -> Printed {
+    let mut p = std::borrow::Cow::Borrowed(p);
+    let dates = schedule.and_then(|s| s.project.as_ref()).map_or((p.start, p.start), |d| (d.start, d.finish));
+    let dated = |t: &String| t.contains("[Start]") || t.contains("[Finish]");
+    if p.page_text.header.iter().chain(&p.page_text.footer).any(dated) {
+        // The same on every page, so once.
+        let text = &mut p.to_mut().page_text;
+        for t in text.header.iter_mut().chain(&mut text.footer) {
+            *t = t.replace("[Start]", &dates.0.to_string()).replace("[Finish]", &dates.1.to_string());
+        }
+    }
+    let Some(most) = p.page.fit.map(usize::from) else { return scaled(&p, schedule, what, columns) };
+    let mut p = p.into_owned();
+    p.page.fit = None;
+    p.page.scale = 100;
+    let whole = scaled(&p, schedule, what, columns);
+    if whole.pages.len() <= most {
+        return whole;
+    }
+    // The largest that does it, halving what is left to try.
+    let (mut low, mut high) = (crate::model::PageSetup::MIN_SCALE, 100u8);
+    p.page.scale = low;
+    let mut best = scaled(&p, schedule, what, columns);
+    if best.pages.len() > most {
+        best.left_off.push(format!("everything on {most} pages"));
+        return best;
+    }
+    while high.saturating_sub(low) > 1 {
+        let middle = low.saturating_add(high.saturating_sub(low) / 2);
+        p.page.scale = middle;
+        let next = scaled(&p, schedule, what, columns);
+        if next.pages.len() <= most {
+            (low, best) = (middle, next);
+        } else {
+            high = middle;
+        }
+    }
+    best
+}
+
+fn scaled(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn]) -> Printed {
+    let mut out = laid_out(p, schedule, what, columns);
+    let k = p.page.factor();
+    if p.page.scale != 100 {
+        out.pages.iter_mut().for_each(|page| page.scale(k));
+    }
+    out
+}
+
+fn laid_out(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn]) -> Printed {
     let blocks = match (what, schedule) {
         (Printout::Tasks, _) => return sheet(p, schedule, columns),
         (Printout::Resources, _) => {
@@ -468,14 +517,58 @@ fn columns(headings: &[String], rights: &[usize], rows: &[Vec<String>], left: f3
 pub(crate) fn frame(page: &mut Page, p: &Project, title: &str, number: usize, count: usize) {
     let (_, _, margin) = p.page.points();
     let (left, right) = (margin, page.width - margin);
-    page.text((left, margin + 10.0), (right - left) * 0.65, 11.0, true, INK, &p.name);
-    page.text((right - text_width(title, 11.0, false), margin + 10.0), (right - left) * 0.35, 11.0, false, DIM, title);
-    let foot = format!("Page {number} of {count}");
     let y = page.height - margin;
-    page.text((right - text_width(&foot, SIZE, false), y), 200.0, SIZE, false, DIM, &foot);
-    if let Some(d) = p.status_date {
-        page.text((left, y), 200.0, SIZE, false, DIM, &format!("Status date {d}"));
+    for (parts, y, size) in [(&p.page_text.header, margin + 10.0, 11.0), (&p.page_text.footer, y, SIZE)] {
+        for (i, part) in parts.iter().enumerate() {
+            let text = filled(p, part, title, number, count);
+            let (bold, size, colour) = if i == 0 && size > SIZE { (true, size, INK) } else { (false, size.min(9.0), DIM) };
+            // Each has a third of the page, or all that is left by the others that are empty.
+            let alone = parts.iter().enumerate().all(|(k, t)| k == i || t.is_empty());
+            let room = (right - left)
+                * if alone {
+                    1.0
+                } else if parts.get(1).is_some_and(String::is_empty) {
+                    0.5
+                } else {
+                    0.33
+                };
+            let wide = text_width(&text, size, bold).min(room);
+            let x = match i {
+                0 => left,
+                1 => (left + right - wide) / 2.0,
+                _ => right - wide,
+            };
+            page.text((x, y), room, size, bold, colour, &text);
+        }
     }
+}
+
+/// A header's or footer's text with its codes filled in; brackets around anything else stay.
+fn filled(p: &Project, text: &str, title: &str, number: usize, count: usize) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('[') {
+        out.push_str(before);
+        let Some((code, next)) = after.split_once(']') else {
+            out.push('[');
+            rest = after;
+            continue;
+        };
+        match code {
+            "Project" => out.push_str(&p.name),
+            "View" => out.push_str(title),
+            "Page" => out.push_str(&number.to_string()),
+            "Pages" => out.push_str(&count.to_string()),
+            "Status Date" => out.push_str(&p.status_date.map_or_else(String::new, |d| format!("Status date {d}"))),
+            _ => {
+                out.push('[');
+                rest = after;
+                continue;
+            }
+        }
+        rest = next;
+    }
+    out + rest
 }
 
 /// A task's bar in one week: which task, its line, and its first and last day (0 is Monday).

@@ -2713,6 +2713,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "margin": {"type": "integer", "minimum": 0, "maximum": model::PageSetup::MAX_MARGIN, "description": "every margin, in millimetres; absent: as it is"},
                     "chart": {"type": "boolean", "description": "Gantt bars beside the sheet; absent: as it is"},
                     "legend": {"type": "boolean", "description": "what the bars mean, at the foot of each page; absent: as it is"},
+                    "scale": {"type": "integer", "minimum": model::PageSetup::MIN_SCALE, "maximum": model::PageSetup::MAX_SCALE, "description": "how large everything is, in percent; absent: as it is"},
+                    "fitPages": {"type": "integer", "minimum": 0, "maximum": model::PageSetup::MAX_FIT, "description": "shrink to at most this many pages, whatever the scale; 0: don't; absent: as it is"},
                     "firstDay": {"type": "string", "description": "the first day the bars show (YYYY-MM-DD), empty for the plan's; absent: as it is"},
                     "lastDay": {"type": "string", "description": "the last day the bars show (YYYY-MM-DD), empty for the plan's; absent: as it is"},
                 }),
@@ -2730,6 +2732,12 @@ const COMMANDS: &[CommandSpec] = &[
             if v.get("margin").is_some() {
                 page.margin = u8::try_from(int_param(v, "margin")?).unwrap_or(u8::MAX);
             }
+            if v.get("scale").is_some() {
+                page.scale = u8::try_from(int_param(v, "scale")?).unwrap_or(0);
+            }
+            if v.get("fitPages").is_some() {
+                page.fit = Some(u16::try_from(int_param(v, "fitPages")?).unwrap_or(u16::MAX)).filter(|n| *n > 0);
+            }
             for (key, day) in [("firstDay", &mut page.from), ("lastDay", &mut page.to)] {
                 if v.get(key).is_some() {
                     *day = if str_param(v, key)?.trim().is_empty() { None } else { Some(date_param(v, key)?) };
@@ -2737,6 +2745,37 @@ const COMMANDS: &[CommandSpec] = &[
             }
             page.check()?;
             p.page = page;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "file.setPageText",
+        label: "Headers and Footers",
+        effect: Effect::Edit,
+        schema: || {
+            let part = |where_: &str| json!({"type": "string", "maxLength": model::MAX_PAGE_TEXT, "description": format!("{where_}, with {} for what differs; absent: as it is", model::PageText::CODES.join(", "))});
+            object(
+                json!({
+                    "headerLeft": part("the head of each page, on the left"),
+                    "headerCentre": part("in the middle"),
+                    "headerRight": part("on the right"),
+                    "footerLeft": part("the foot of each page, on the left"),
+                    "footerCentre": part("in the middle"),
+                    "footerRight": part("on the right"),
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut text = p.page_text.clone();
+            let keys = ["headerLeft", "headerCentre", "headerRight", "footerLeft", "footerCentre", "footerRight"];
+            for (key, part) in keys.into_iter().zip(text.header.iter_mut().chain(&mut text.footer)) {
+                if v.get(key).is_some() {
+                    *part = str_param(v, key)?.trim().to_owned();
+                }
+            }
+            text.check()?;
+            p.page_text = text;
             Ok(())
         },
     },
@@ -3631,10 +3670,12 @@ mod tests {
             "edit.copy" => vec![json!({"ids": [2]})],
             "edit.cut" => vec![json!({"ids": [2]}), json!({"ids": [4], "table": "Cost"})],
             "edit.paste" => vec![json!({"rows": "Task Name\tDuration\nPaint\t2d"}), json!({"rows": "Dig\nPour", "before": 2})],
+            "file.setPageText" => vec![json!({"headerCentre": "Draft", "footerRight": "[Page]"})],
             "file.setPage" => {
                 vec![
                     json!({"paper": "A3", "landscape": false, "margin": 20}),
                     json!({"chart": false, "firstDay": "2026-11-02", "lastDay": "2026-11-30"}),
+                    json!({"scale": 80, "fitPages": 2}),
                 ]
             }
             "view.setFilter" => vec![

@@ -30,6 +30,21 @@ impl Page {
         Page { width, height, marks: Vec::new() }
     }
 
+    /// Everything on it, and it, `k` times as large.
+    pub fn scale(&mut self, k: f32) {
+        (self.width, self.height) = (self.width * k, self.height * k);
+        for mark in &mut self.marks {
+            match mark {
+                Mark::Fill { points, .. } => points.iter_mut().for_each(|p| *p = (p.0 * k, p.1 * k)),
+                Mark::Line { points, width, .. } => {
+                    points.iter_mut().for_each(|p| *p = (p.0 * k, p.1 * k));
+                    *width *= k;
+                }
+                Mark::Text { x, y, size, .. } => (*x, *y, *size) = (*x * k, *y * k, *size * k),
+            }
+        }
+    }
+
     pub fn rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, colour: Rgb) {
         self.marks.push(Mark::Fill { points: vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)], colour });
     }

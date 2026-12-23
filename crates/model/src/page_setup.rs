@@ -54,17 +54,25 @@ pub struct PageSetup {
     pub from: Option<Date>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<Date>,
+    /// How large everything is, in percent.
+    pub scale: u8,
+    /// Shrunk to at most this many pages, instead of `scale`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit: Option<u16>,
 }
 
 impl Default for PageSetup {
     fn default() -> Self {
-        PageSetup { paper: Paper::A4, landscape: true, margin: 12, chart: true, legend: true, from: None, to: None }
+        PageSetup { paper: Paper::A4, landscape: true, margin: 12, chart: true, legend: true, from: None, to: None, scale: 100, fit: None }
     }
 }
 
 impl PageSetup {
     /// The widest margin: every paper keeps room to print on.
     pub const MAX_MARGIN: u8 = 50;
+    pub const MIN_SCALE: u8 = 25;
+    pub const MAX_SCALE: u8 = 200;
+    pub const MAX_FIT: u16 = 300;
 
     pub fn is_default(&self) -> bool {
         *self == PageSetup::default()
@@ -74,16 +82,66 @@ impl PageSetup {
         if self.margin > PageSetup::MAX_MARGIN {
             return Err(ModelError::Invalid(format!("a margin is at most {} mm", PageSetup::MAX_MARGIN)));
         }
+        if !(PageSetup::MIN_SCALE..=PageSetup::MAX_SCALE).contains(&self.scale) {
+            return Err(ModelError::Invalid(format!("the scale is from {} to {}%", PageSetup::MIN_SCALE, PageSetup::MAX_SCALE)));
+        }
+        if self.fit.is_some_and(|n| !(1..=PageSetup::MAX_FIT).contains(&n)) {
+            return Err(ModelError::Invalid(format!("a plan is fitted to 1 to {} pages", PageSetup::MAX_FIT)));
+        }
         if self.from.zip(self.to).is_some_and(|(a, b)| b < a) {
             return Err(ModelError::Invalid("the last day printed is before the first".into()));
         }
         Ok(())
     }
 
-    /// The page's width and height, and its margin, in points.
+    /// What everything laid out is multiplied by.
+    pub fn factor(&self) -> f32 {
+        f32::from(self.scale.clamp(PageSetup::MIN_SCALE, PageSetup::MAX_SCALE)) / 100.0
+    }
+
+    /// The page's width and height, and its margin, in points before it is scaled.
     pub fn points(&self) -> (f32, f32, f32) {
+        let k = self.factor();
         let (w, h) = self.paper.points();
-        let margin = f32::from(self.margin.min(PageSetup::MAX_MARGIN)) * 72.0 / 25.4;
+        let (w, h) = (w / k, h / k);
+        let margin = f32::from(self.margin.min(PageSetup::MAX_MARGIN)) * 72.0 / 25.4 / k;
         if self.landscape { (h, w, margin) } else { (w, h, margin) }
+    }
+}
+
+/// Longest text one part of a header or footer holds, in characters.
+pub const MAX_PAGE_TEXT: usize = 200;
+
+/// What the head and the foot of each printed page say, on the left, in the middle and on the
+/// right, with [`PageText::CODES`] in them for what differs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageText {
+    pub header: [String; 3],
+    pub footer: [String; 3],
+}
+
+impl Default for PageText {
+    fn default() -> Self {
+        let own = |t: [&str; 3]| t.map(str::to_owned);
+        PageText { header: own(["[Project]", "", "[View]"]), footer: own(["[Status Date]", "", "Page [Page] of [Pages]"]) }
+    }
+}
+
+impl PageText {
+    /// The project's name, what is printed (or the task sheet's dates), the page's number, how
+    /// many there are, the project's start and finish, and its status date.
+    pub const CODES: [&'static str; 7] = ["[Project]", "[View]", "[Page]", "[Pages]", "[Start]", "[Finish]", "[Status Date]"];
+
+    pub fn is_default(&self) -> bool {
+        *self == PageText::default()
+    }
+
+    pub fn check(&self) -> Result<(), ModelError> {
+        let long = |t: &String| t.chars().count() > MAX_PAGE_TEXT || t.chars().any(char::is_control);
+        if self.header.iter().chain(&self.footer).any(long) {
+            return Err(ModelError::Invalid(format!("a header or footer is one line of at most {MAX_PAGE_TEXT} characters")));
+        }
+        Ok(())
     }
 }

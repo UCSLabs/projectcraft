@@ -49,7 +49,15 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
         for paper in model::Paper::ALL {
             for margin in [0, 50] {
                 let day = |d: Option<&str>| d.map(|d| d.parse().unwrap());
-                p.page = model::PageSetup { paper, margin, landscape: margin == 0, chart: true, legend: true, from: day(from), to: day(to) };
+                p.page = model::PageSetup {
+                    paper,
+                    margin,
+                    landscape: margin == 0,
+                    from: day(from),
+                    to: day(to),
+                    scale: if margin == 0 { 60 } else { 130 },
+                    ..Default::default()
+                };
                 let s = model::schedule(&p).unwrap();
                 for what in Printout::ALL {
                     for page in pages(&p, Some(&s), what, &Table::Cost.columns(&p)).pages {
@@ -68,6 +76,35 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_plan_is_scaled_or_fitted_and_carries_its_own_headers() {
+    let mut p = plan(200);
+    let s = model::schedule(&p).unwrap();
+    let print = |p: &model::Project| pages(p, Some(&s), Printout::Tasks, &Table::Entry.columns(p));
+    let whole = print(&p).pages.len();
+    assert!(whole > 4);
+    for fit in [1, 3, 300] {
+        p.page.fit = Some(fit);
+        let got = print(&p);
+        let paper = (got.pages[0].width - 841.89).abs() < 0.1;
+        // 200 rows are too many for one page however small.
+        let (fits, said) = (got.pages.len() <= usize::from(fit), got.left_off.iter().any(|t| t == "everything on 1 pages"));
+        assert!(paper && fits != said && (fit == 1) == said, "{fit}: {}", got.pages.len());
+        let rows = got.pages.iter().flat_map(texts).filter(|t| t.starts_with("Task number")).count();
+        assert_eq!(rows, 200);
+    }
+    (p.page.fit, p.page.scale) = (None, 200);
+    assert!(print(&p).pages.len() > whole);
+    p.page.scale = 100;
+    p.status_date = Some("2026-01-14".parse().unwrap());
+    p.page_text.header = ["Issue 2 [draft]", "[Page]/[Pages]", "[Start] to [Finish"].map(str::to_owned);
+    let first = print(&p).pages.remove(0);
+    let t = texts(&first);
+    for want in ["Issue 2 [draft]".to_owned(), format!("1/{whole}"), "2026-01-05 to [Finish".to_owned(), "Status date 2026-01-14".to_owned()] {
+        assert!(t.contains(&want.as_str()), "{want}: {t:?}");
     }
 }
 

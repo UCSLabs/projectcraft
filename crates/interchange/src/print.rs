@@ -127,14 +127,11 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
     let count = lines.len().div_ceil(per_page).max(1);
     let mut chunks = lines.chunks(per_page);
     let mut pages = Vec::with_capacity(count);
+    let dates = schedule.and_then(|s| s.project.as_ref()).map_or_else(String::new, |d| format!("{} – {}", d.start, d.finish));
     for number in 1..=count {
         let lines = chunks.next().unwrap_or_default();
         let mut page = Page::new(width, height);
-        page.text((left, margin + 10.0), (right - left) * 0.7, 11.0, true, INK, &p.name);
-        if let Some(d) = schedule.and_then(|s| s.project.as_ref()) {
-            let dates = format!("{} – {}", d.start, d.finish);
-            page.text((right - text_width(&dates, SIZE, false), margin + 10.0), 200.0, SIZE, false, DIM, &dates);
-        }
+        crate::report::frame(&mut page, p, &dates, number, count);
         let end = first + row_h * lines.len() as f32;
         page.rect(left, top, right, first, HEADING);
         if let Some(b) = &bars {
@@ -166,11 +163,6 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
         }
         for (i, line) in signs.iter().enumerate() {
             legend(&mut page, line, left, bottom + 4.0 + SIGN_H * i as f32);
-        }
-        let foot = format!("Page {number} of {count}");
-        page.text((right - text_width(&foot, SIZE, false), height - margin), 200.0, SIZE, false, DIM, &foot);
-        if let Some(d) = p.status_date {
-            page.text((left, height - margin), 200.0, SIZE, false, DIM, &format!("Status date {d}"));
         }
         pages.push(page);
     }

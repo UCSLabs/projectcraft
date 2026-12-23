@@ -40,7 +40,7 @@ pub use find::{find_text, replace_text};
 pub use formula::{FORMULA_ERROR, FUNCTIONS, MAX_FORMULA, ShownFields, formula_fields};
 pub use gantt::{BarColours, BarText, GanttFormat};
 pub use indicator::{Indicator, MAX_INDICATORS, Mark, MarkColour};
-pub use page_setup::{PageSetup, Paper};
+pub use page_setup::{MAX_PAGE_TEXT, PageSetup, PageText, Paper};
 pub use pool::{MAX_OTHER_DAYS, MAX_OTHER_PLANS, OtherPlan};
 pub use recurring::InterimFrom;
 mod earned;
@@ -761,6 +761,9 @@ pub struct Project {
     /// How the plan prints.
     #[serde(default, skip_serializing_if = "PageSetup::is_default")]
     pub page: PageSetup,
+    /// The head and foot of each printed page.
+    #[serde(default, skip_serializing_if = "PageText::is_default")]
+    pub page_text: PageText,
     /// The work other plans give this one's resources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_plans: Vec<OtherPlan>,
@@ -808,6 +811,7 @@ impl Project {
             gantt: GanttFormat::default(),
             other_plans: Vec::new(),
             page: PageSetup::default(),
+            page_text: PageText::default(),
             resource_columns: BTreeSet::new(),
             arrangement: Arrangement::default(),
             wbs: WbsCodes::default(),

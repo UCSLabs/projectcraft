@@ -185,6 +185,8 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
     p.check_calendars().map_err(|e| bad(e.to_string()))?;
     p.check_fields().map_err(|e| bad(e.to_string()))?;
     p.check_other_plans().map_err(|e| bad(e.to_string()))?;
+    p.page.check().map_err(|e| bad(e.to_string()))?;
+    p.page_text.check().map_err(|e| bad(e.to_string()))?;
     let mut ids = HashSet::with_capacity(p.tasks.len());
     for t in &p.tasks {
         if t.id.0 == 0 || !ids.insert(t.id) {
@@ -647,7 +649,10 @@ mod tests {
             chart: false,
             from: Date::from_ymd(2026, 3, 1),
             to: Date::from_ymd(2026, 4, 1),
+            scale: 70,
+            fit: Some(3),
         };
+        p.page_text = model::PageText { header: ["Draft", "", "[View]"].map(str::to_owned), ..Default::default() };
         p.resource_columns = [model::CustomField::all().next().unwrap()].into();
         p.arrangement = model::Arrangement {
             filter: model::Filter::built_in().into_iter().nth(3),

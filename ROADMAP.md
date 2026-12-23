@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M22: usage views on paper) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M23: page setup) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -194,6 +194,10 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Resource Usage, Task Usage and the Resource Graph, printed and as PDF
 - [x] An export to Microsoft Project XML says which dates Project can't hold
 
+## M23 — Page setup
+- [x] Your own headers and footers
+- [x] A scale, or fitting to a number of pages
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -330,6 +334,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M20 complete: another plan's work counted (`project.countPlan`), in overallocation, levelling, Resource Usage and Resource Graph |
 | 2026-12-23 | M21: one assignment's work (`assignment.setWork`), typed in both forms |
 | 2026-12-23 | M22: Resource Usage, Task Usage and Resource Graph on paper; dates outside 1984 to 2149 reported on export |
+| 2026-12-23 | M23: headers and footers (`file.setPageText`), scale and fit to pages (`file.setPage`) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -444,3 +449,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M20 complete |
 | 2026-12-23 | minor | M21: assignment work |
 | 2026-12-23 | minor | M22: usage views on paper |
+| 2026-12-23 | minor | M23: page setup |

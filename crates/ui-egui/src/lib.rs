@@ -2793,6 +2793,18 @@ mod tests {
         h.get_by_label("Gantt bars").click();
         h.run();
         assert!(!h.state().session.project.page.chart);
+        h.get_by_label("Fit to").click();
+        h.run();
+        assert_eq!(h.state().session.project.page.fit, Some(1), "{}", h.state().status());
+        h.get_by_label("Headers and Footers").click();
+        h.run();
+        h.get_by_label("Footer, centre").focus();
+        h.run();
+        h.get_by_label("Footer, centre").type_text("Draft [Page]");
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert_eq!(h.state().session.project.page_text.footer[1], "Draft [Page]");
         h.get_by_label("Save as PDF…").click();
         h.run();
         assert!(h.query_by_label("Portrait").is_none(), "the file dialog takes over");
