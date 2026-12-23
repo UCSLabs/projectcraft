@@ -427,7 +427,9 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
     span(&mut r.fixed, [start, finish], [0, length, length], [NA; 2]);
     r.fixed.u16(0x8C, 1);
     r.fixed.u16(0xA4, 7);
-    r.meta.bit((0x0C, 3), true);
+    for flag in [(0x0C, 3), (0x10, 1), (0x10, 2)] {
+        r.meta.bit(flag, true);
+    }
     finish_task(&mut table, r, 0, 0, None, None, true, None);
     table.text(0, TASK | 0x0E, root.text("Title"));
 
@@ -472,6 +474,9 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
         ] {
             r.meta.bit(flag, t.yes(name));
         }
+        // Leveling may split it and move its assignments one by one, unless it says not.
+        r.meta.bit((0x10, 1), t.text("LevelingCanSplit") != Some("0"));
+        r.meta.bit((0x10, 2), t.text("LevelAssignments") != Some("0"));
         let level = u32::from(level);
         while open.last().is_some_and(|(l, _)| *l >= level) {
             open.pop();
@@ -646,9 +651,6 @@ fn finish_task(
     // The project itself is under nothing.
     r.fixed.u32(0x8E, if uid == 0 { u32::MAX } else { parent.unwrap_or(0) });
     r.second.put(0x2E, &NA);
-    // Levelling may split it and move its assignments one by one.
-    r.meta.bit((0x10, 1), true);
-    r.meta.bit((0x10, 2), true);
     r.meta2.bit((0x08, 6), active);
     r.second.put(0, &guid(TASK, uid));
     r.second.f64(0x10, f64::from(id) + 1.0);

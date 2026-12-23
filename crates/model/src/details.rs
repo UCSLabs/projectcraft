@@ -35,6 +35,12 @@ pub struct Details {
     /// Its bar isn't drawn, in the Gantt Chart or the Calendar.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub hide_bar: bool,
+    /// Microsoft Project's leveling may not split it, or not move its assignments one by one.
+    /// Kept for Project: leveling here delays whole tasks whatever these say.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub no_level_split: bool,
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub no_level_assignments: bool,
     /// When its fixed cost is spent; it moves the actual cost, never the cost.
     #[serde(skip_serializing_if = "crate::AccrueAt::is_prorated")]
     pub fixed_cost_accrual: crate::AccrueAt,

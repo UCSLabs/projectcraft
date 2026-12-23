@@ -97,6 +97,29 @@ impl Project {
         Ok(())
     }
 
+    /// Moves the done part of each of `ids` to end at the status date, or (`completed` false) the
+    /// rest to start there, whichever way that is. A task not started has only a rest.
+    pub fn move_to_status(&mut self, ids: &[TaskId], completed: bool) -> Result<(), ModelError> {
+        let status = self.status_date.ok_or_else(|| ModelError::Invalid("there is no status date to move work to: set one first".into()))?;
+        let next = status.add_days(1).ok_or_else(|| ModelError::Invalid("no day comes after that".into()))?;
+        let chosen = self.chosen_rows(Some(ids))?;
+        let mut started = Vec::new();
+        for (t, _) in self.tasks.iter_mut().zip(chosen).filter(|(t, chosen)| *chosen && t.manual.is_none()) {
+            if t.actual_duration > 0 {
+                started.push(t.id);
+            } else if !completed && t.actual_start.is_none() && matches!(t.constraint, Constraint::Asap | Constraint::StartNoEarlierThan(_)) {
+                t.constraint = Constraint::StartNoEarlierThan(next);
+            }
+        }
+        for id in started {
+            self.move_parts(id, end_of(status), |now, was| match completed {
+                true => Parts { stop: now, resume: was.resume.max(now) },
+                false => Parts { stop: was.stop, resume: now },
+            })?;
+        }
+        Ok(())
+    }
+
     /// Moves the done part of a task in progress and the rest of it to where `to` says, given
     /// where `now` is and where they are. Without [`crate::Options::whole_in_progress`] a split
     /// comes between them; with it the rest stays joined to the done part.
@@ -189,6 +212,29 @@ mod tests {
         let start = Moment { date: d("2026-01-08"), minute: 480 };
         p.set_progress(id, &Progress { percent: Some(50), actual_start: Some(start), ..Progress::default() }).unwrap();
         assert_eq!(p.task(id).unwrap().actual_start, Some(start));
+    }
+
+    #[test]
+    fn parts_move_to_the_status_date_by_hand() {
+        for (start, completed, want) in [
+            ("2026-01-12", true, ["2026-01-06", "2026-01-14", "2026-01-15"]),
+            ("2026-01-12", false, ["2026-01-12", "joined", "2026-01-15"]),
+            ("2026-01-01", true, ["2026-01-06", "joined", "2026-01-09"]),
+            ("2026-01-01", false, ["2026-01-01", "2026-01-08", "2026-01-09"]),
+        ] {
+            let mut p = Project::new("t", d("2026-01-01"));
+            let (id, idle) = (p.add_task("Dig", 4 * 480).unwrap(), p.add_task("Idle", 480).unwrap());
+            p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(d(start));
+            p.set_progress(id, &Progress { percent: Some(50), ..Progress::default() }).unwrap();
+            assert!(p.move_to_status(&[id], completed).is_err(), "no status date");
+            p.status_date = Some(d("2026-01-07"));
+            p.move_to_status(&[id, idle], completed).unwrap();
+            let s = schedule(&p).unwrap();
+            let rest = s.segments.get(&id).map_or("joined".into(), |parts| parts[1].0.date.to_string());
+            let t = &s.tasks[&id];
+            assert_eq!([t.start_at.date.to_string(), rest, t.finish_at.date.to_string()], want, "{start} {completed}");
+            assert_eq!(s.tasks[&idle].start_at.date, d(if completed { "2026-01-01" } else { "2026-01-08" }));
+        }
     }
 
     #[test]

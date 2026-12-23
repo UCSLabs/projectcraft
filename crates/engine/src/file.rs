@@ -536,6 +536,8 @@ mod tests {
                     on_timeline: true,
                     contact: "Cy".into(),
                     hide_bar: true,
+                    no_level_split: true,
+                    no_level_assignments: true,
                     fixed_cost_accrual: AccrueAt::End,
                     text_colour: Some(model::MarkColour::Blue),
                     bar_colour: Some(model::MarkColour::Amber),

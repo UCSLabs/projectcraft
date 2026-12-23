@@ -101,6 +101,8 @@ const MAPS: [Map; 4] = [
     Map {
         at: "task",
         kept: &[
+            "LevelingCanSplit=0",
+            "LevelAssignments=0",
             "FixedCostAccrual=1",
             "HideBar=1",
             "Contact=Cy",
@@ -129,16 +131,7 @@ const MAPS: [Map; 4] = [
             "Active=0",
             "Manual=1",
         ],
-        reported: &[
-            "ActualOvertimeCost=1",
-            "ActualWork=1",
-            "ActualCost=50",
-            "ExternalTask=1",
-            "IsSubproject=1",
-            "LevelAssignments=0",
-            "LevelingCanSplit=0",
-            "Recurring=1",
-        ],
+        reported: &["ActualOvertimeCost=1", "ActualWork=1", "ActualCost=50", "ExternalTask=1", "IsSubproject=1", "Recurring=1"],
         silent: &[
             (
                 "Said with something else: DurationFormat, CalendarUID, IsSubproject, ExternalTask",

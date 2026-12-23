@@ -771,6 +771,15 @@ impl FileProject {
                 text.clone_into(&mut t.details.contact);
                 None
             }
+            // On unless the file says otherwise.
+            "LevelingCanSplit" => {
+                t.details.no_level_split = !truthy(text);
+                None
+            }
+            "LevelAssignments" => {
+                t.details.no_level_assignments = !truthy(text);
+                None
+            }
             "HideBar" => {
                 t.details.hide_bar = truthy(text);
                 None

@@ -755,6 +755,17 @@ impl App {
                         self.run("project.update", json!({"tasks": ids}));
                         ui.close();
                     }
+                    for (label, part, tip) in [
+                        ("Incomplete Parts to Status Date", "Incomplete", "Start the selected tasks' remaining work after the status date"),
+                        ("Completed Parts to Status Date", "Completed", "End the selected tasks' completed work at the status date"),
+                    ] {
+                        let item = ui.add_enabled(ready, egui::Button::new(tl!(label)));
+                        if item.on_hover_text(tl!(tip)).on_disabled_hover_text(tl!("Set a status date and select tasks first")).clicked() {
+                            let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
+                            self.run("task.moveToStatusDate", json!({"ids": ids, "part": part}));
+                            ui.close();
+                        }
+                    }
                     if ui.button(tl!("Set Baseline…")).on_hover_text(tl!("Save the current schedule to compare against")).clicked() {
                         self.open_baseline(false);
                         ui.close();
@@ -3828,6 +3839,20 @@ mod tests {
         click(&mut h, "OK", Modifiers::NONE);
         assert_eq!(h.state().session.project.resource(id).unwrap().details.budget_amount, 120_000, "{}", h.state().status());
         assert!(h.query_by_label("Budget Cost").is_some());
+    }
+
+    /// Project ▸ Incomplete Parts to Status Date moves the selected task's remaining work.
+    #[test]
+    fn incomplete_parts_move_to_the_status_date() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("project.setStatusDate", json!({"date": "2026-11-06"})));
+        h.state_mut().sel.select_only(TaskId(1));
+        h.run();
+        for label in ["Project", "Incomplete Parts to Status Date"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let s = h.state().session.schedule.as_ref().unwrap();
+        assert_eq!(s.tasks[&TaskId(1)].start_at.date, Date::from_ymd(2026, 11, 9).unwrap());
     }
 
     /// Update Project can start unfinished work after the status date instead.

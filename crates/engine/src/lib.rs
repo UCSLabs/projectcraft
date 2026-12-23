@@ -1865,6 +1865,21 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.moveToStatusDate",
+        label: "Move Parts to Status Date",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to move (a summary stands for its subtasks)"),
+                    "part": {"type": "string", "enum": ["Completed", "Incomplete"], "description": "Completed: the part done ends at the status date, and the rest never starts before it. Incomplete: the rest starts after it; a task not started gets a Start No Earlier Than of the next day, unless it has another kind of constraint"},
+                }),
+                &["ids", "part"],
+            )
+        },
+        run: |p, v| Ok(p.move_to_status(&ids_param(v)?, str_param(v, "part")? == "Completed")?),
+    },
+    CommandSpec {
         id: "task.setDetails",
         label: "Task Details",
         effect: Effect::Edit,
@@ -1874,6 +1889,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "ids": ids_for("the tasks to set"),
                     "contact": {"type": "string", "maxLength": model::MAX_PROPERTY, "description": "who to ask about the task; empty clears it"},
                     "hideBar": {"type": "boolean", "description": "leaves its bar out of the Gantt Chart and the Calendar"},
+                    "levelingCanSplit": {"type": "boolean", "description": "kept for Microsoft Project, whose leveling may split the task; leveling here never does. Default true"},
+                    "levelAssignments": {"type": "boolean", "description": "kept for Microsoft Project, whose leveling may delay its assignments one by one; leveling here delays the whole task. Default true"},
                     "fixedCostAccrual": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when its fixed cost is spent: when it starts, when it ends, or with the share of it done (Prorated)"},
                 }),
                 &["ids"],
@@ -1888,6 +1905,9 @@ const COMMANDS: &[CommandSpec] = &[
                 let d = &mut p.task_mut(id)?.details;
                 d.hide_bar = v.get("hideBar").and_then(Value::as_bool).unwrap_or(d.hide_bar);
                 d.fixed_cost_accrual = accrual.unwrap_or(d.fixed_cost_accrual);
+                let off = |k: &str, was: bool| v.get(k).and_then(Value::as_bool).map_or(was, |on| !on);
+                d.no_level_split = off("levelingCanSplit", d.no_level_split);
+                d.no_level_assignments = off("levelAssignments", d.no_level_assignments);
             }
             Ok(())
         },
@@ -3849,6 +3869,7 @@ mod tests {
             }
             "task.setEarnedValue" => vec![json!({"ids": [2, 4], "physicalPercent": 40, "byPhysicalPercent": true})],
             "task.setColours" => vec![json!({"ids": [2, 4], "colour": "Blue"}), json!({"ids": [2], "bar": "Amber"})],
+            "task.moveToStatusDate" => vec![json!({"ids": [4], "part": "Incomplete"})],
             "task.setDetails" => vec![json!({"ids": [2, 4], "contact": "Cy", "hideBar": true, "fixedCostAccrual": "End"})],
             "project.setProperties" => vec![json!({"author": "Ann", "company": "Sheds Ltd"})],
             "task.setOnTimeline" => vec![json!({"ids": [2, 4], "show": true})],

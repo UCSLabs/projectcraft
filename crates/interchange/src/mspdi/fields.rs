@@ -63,8 +63,6 @@ impl TaskFields {
             "Stop" => self.stop = kept(text),
             "Resume" => self.resume = kept(text),
             "FixedCost" => self.fixed_cost = kept(text),
-            // On unless the file says otherwise.
-            "LevelAssignments" | "LevelingCanSplit" if !truthy(text) => self.unheld |= Note::Leveling.bit(),
             "ExternalTask" if truthy(text) => self.unheld |= Note::External.bit(),
             _ => return false,
         }
@@ -92,12 +90,11 @@ enum Note {
     FixedWorkEffortDriven,
     FixedCost,
     FixedCostRounded,
-    Leveling,
     External,
 }
 
 impl Note {
-    const ALL: [Note; 12] = [
+    const ALL: [Note; 11] = [
         Note::UnknownConstraint,
         Note::NoConstraintDate,
         Note::FarConstraintDate,
@@ -108,7 +105,6 @@ impl Note {
         Note::FixedWorkEffortDriven,
         Note::FixedCost,
         Note::FixedCostRounded,
-        Note::Leveling,
         Note::External,
     ];
 
@@ -142,11 +138,6 @@ impl Note {
             Note::FixedCostRounded => {
                 (Converted, "Amounts finer than the currency", "rounded half to even to the currency's smallest unit (the penny for pounds)")
             }
-            Note::Leveling => (
-                Dropped,
-                "Leveling a task's assignments or splitting it",
-                "turned off for the task; ProjectCraft's leveling delays whole tasks and never splits one, whatever this says",
-            ),
             Note::External => (Dropped, "Task of another plan", "kept as an ordinary task, without its link to the other plan"),
         }
     }

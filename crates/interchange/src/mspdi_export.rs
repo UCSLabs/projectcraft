@@ -844,6 +844,12 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         if t.details.hide_bar {
             w.flag("HideBar", true);
         }
+        if t.details.no_level_assignments {
+            w.flag("LevelAssignments", false);
+        }
+        if t.details.no_level_split {
+            w.flag("LevelingCanSplit", false);
+        }
         w.field("PhysicalPercentComplete", t.details.earned_by.percent);
         w.field("EarnedValueMethod", u8::from(t.details.earned_by.physical));
         for l in &t.preds {
