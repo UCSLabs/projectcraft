@@ -18,6 +18,11 @@ use crate::theme::{self, Tokens};
 /// Weekday names for the working-times picker, Monday first.
 const DAY_NAMES: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// Month 1 to 12 by name.
+pub(crate) fn month_name(m: u32) -> &'static str {
+    tl!(usize::try_from(m).ok().and_then(|m| MONTHS.get(m.checked_sub(1)?)).copied().unwrap_or(""))
+}
 /// As the `calendar.addException` command takes them, and as shown.
 const NTHS: [(&str, &str, Nth); 5] = [
     ("first", "First", Nth::First),
@@ -259,7 +264,7 @@ fn recurrence_text(e: &CalendarException) -> String {
         let (n, i) = (NTHS.iter().find(|x| x.2 == n).map_or("", |x| x.1), ITEMS.iter().find(|x| x.2 == i).map_or("", |x| x.1));
         format!("{} {}", tl!(n).to_lowercase(), tl!(i))
     };
-    let month = |m: u32| tl!(usize::try_from(m).ok().and_then(|m| MONTHS.get(m.checked_sub(1)?)).copied().unwrap_or(""));
+    let month = month_name;
     match e.recurrence {
         Recurrence::Daily { every: 1 } => String::new(),
         Recurrence::Daily { every: n } => every(n, "", "every {n} days"),

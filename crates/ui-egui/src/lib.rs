@@ -32,10 +32,12 @@ use theme::Tokens;
 mod arrange;
 mod assign;
 mod browser;
+mod calendar_view;
 mod custom_fields;
 mod field_list;
 mod files;
 mod import_report;
+mod network;
 mod options;
 mod wbs_codes;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
@@ -298,12 +300,26 @@ pub enum View {
     TaskUsage,
     /// One resource's units on the timescale.
     ResourceGraph,
+    /// Tasks on a month of weeks.
+    Calendar,
+    /// Tasks as boxes joined by their links.
+    Network,
 }
 
 impl View {
     /// The Gantt Chart or the Tracking Gantt: the task sheet with its bars.
     pub fn is_gantt(self) -> bool {
         matches!(self, View::GanttChart | View::TrackingGantt)
+    }
+
+    /// Whether it shows tasks as the task sheet arranges them.
+    pub(crate) fn shows_tasks(self) -> bool {
+        self.is_gantt() || matches!(self, View::TaskUsage | View::Calendar | View::Network)
+    }
+
+    /// Whether it has a timescale to zoom.
+    fn is_timed(self) -> bool {
+        self.is_gantt() || self.is_usage()
     }
 
     /// Work over time: it has a timescale of its own, and nothing to type in.
@@ -419,6 +435,8 @@ pub struct App {
     arrange: Option<arrange::ArrangeForm>,
     /// The resource the Resource Graph shows; none for the first.
     graph_of: Option<projectcraft_engine::model::ResourceId>,
+    /// The month the Calendar shows, by its first day; none for the project's first.
+    calendar_month: Option<Date>,
     /// Move Project, while open.
     move_project: Option<tracking::MoveForm>,
     /// Split Task, while open.
@@ -491,6 +509,7 @@ impl App {
             wbs_codes: None,
             arrange: None,
             graph_of: None,
+            calendar_month: None,
             today: None,
         }
     }
@@ -739,7 +758,7 @@ impl App {
                     self.save();
                 }
                 // Zoom belongs to a view with a timescale.
-                if self.view != View::ResourceSheet {
+                if self.view.is_timed() {
                     ui.separator();
                     self.zoom_control(ui);
                 }
@@ -777,6 +796,8 @@ impl App {
                 View::ResourceUsage => self.usage_view(ui, false),
                 View::TaskUsage => self.usage_view(ui, true),
                 View::ResourceGraph => self.resource_graph(ui),
+                View::Calendar => self.calendar_view(ui),
+                View::Network => self.network_diagram(ui),
             });
         });
         self.change_working_time(&ctx);
@@ -838,7 +859,8 @@ impl App {
             self.resource_keys(k);
             return;
         }
-        if self.view.is_usage() {
+        // Only the task sheet has cells to move in and type into.
+        if !self.view.is_gantt() {
             return;
         }
         let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
@@ -1093,6 +1115,8 @@ impl App {
             for (view, label) in [
                 (View::GanttChart, "Gantt Chart"),
                 (View::TrackingGantt, "Tracking Gantt"),
+                (View::Calendar, "Calendar"),
+                (View::Network, "Network Diagram"),
                 (View::TaskUsage, "Task Usage"),
                 (View::ResourceSheet, "Resource Sheet"),
                 (View::ResourceUsage, "Resource Usage"),
@@ -1104,8 +1128,9 @@ impl App {
                 }
             }
             ui.separator();
-            ui.label(RichText::new(tl!("Table")).color(Tokens::get(ui.ctx()).text_dim));
-            self.table_menu(ui);
+            ui.add_enabled_ui(self.view.is_gantt() || self.view == View::ResourceSheet, |ui| {
+                ui.menu_button(tl!("Table"), |ui| self.table_menu(ui));
+            });
             let columns = egui::Button::new(tl!("Columns…"));
             let entry = self.view.is_gantt() && self.table == tracking::Table::Entry;
             if ui.add_enabled(entry, columns).on_hover_text(tl!("Show or hide the Entry table's columns")).clicked() {
@@ -1118,7 +1143,7 @@ impl App {
                 self.run("view.setProjectSummary", json!({"show": show}));
                 ui.close();
             }
-            if self.view.is_gantt() || self.view == View::TaskUsage {
+            if self.view.shows_tasks() {
                 ui.separator();
                 self.arrange_menus(ui);
             }
@@ -1126,7 +1151,7 @@ impl App {
             ui.label(RichText::new(tl!("Timescale")).color(Tokens::get(ui.ctx()).text_dim));
             let current = timescale::Preset::of(self.timescale_w());
             for preset in timescale::Preset::ALL {
-                if ui.radio(current == preset, tl!(preset.label())).clicked() {
+                if ui.add_enabled(self.view.is_timed(), egui::RadioButton::new(current == preset, tl!(preset.label()))).clicked() {
                     self.set_timescale(preset);
                     ui.close();
                 }
@@ -1137,7 +1162,7 @@ impl App {
                 ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key)).replace(key.name(), sign)
             };
             let (in_keys, out_keys) = (shortcut(Key::Equals, "="), shortcut(Key::Minus, "-"));
-            let (w, timed) = (self.timescale_w(), self.view != View::ResourceSheet);
+            let (w, timed) = (self.timescale_w(), self.view.is_timed());
             if ui.add_enabled(timed && w < timescale::MAX_DAY_W, egui::Button::new(tl!("Zoom In")).shortcut_text(in_keys)).clicked() {
                 self.zoom(true);
             }
@@ -2241,6 +2266,35 @@ mod tests {
     }
 
     #[test]
+    fn the_calendar_and_network_diagram_select_and_open_tasks() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let before = h.state().session.project.clone();
+        for view in [View::Calendar, View::Network] {
+            h.state_mut().set_view(view);
+            h.run_steps(3);
+            click(&mut h, "Network cabling", Modifiers::NONE);
+            assert_eq!(picked(&h), [5], "{view:?}");
+            // Nothing to type into: a stray key edits no hidden cell.
+            key(&mut h, Modifiers::NONE, Key::Delete);
+            assert_eq!(h.state().session.project, before);
+        }
+        h.state_mut().set_view(View::Calendar);
+        h.run_steps(2);
+        h.get_by_label("November 2026");
+        click(&mut h, "Next Month", Modifiers::NONE);
+        h.get_by_label("December 2026");
+        click(&mut h, "Next Month", Modifiers::NONE);
+        h.get_by_label("January 2027");
+        click(&mut h, "Project Start", Modifiers::NONE);
+        h.get_by_label("November 2026");
+        // The very last month there is stays put.
+        h.state_mut().calendar_month = Date::from_ymd(9999, 12, 1);
+        h.state_mut().step_month(1);
+        h.run_steps(2);
+        h.get_by_label("December 9999");
+    }
+
+    #[test]
     fn task_usage_and_the_resource_graph_show_the_work_and_change_nothing() {
         let mut h = sheet(projectcraft_engine::sample());
         let before = h.state().session.project.clone();
@@ -2781,6 +2835,7 @@ mod tests {
         let mut h = sheet(projectcraft_engine::sample());
         assert!(h.query_by_label("Predecessors").is_some() && h.query_by_label("Actual Start").is_none());
         click(&mut h, "View", Modifiers::NONE);
+        click(&mut h, "Table", Modifiers::NONE);
         click(&mut h, "Tracking", Modifiers::NONE);
         assert_eq!(h.state().table(), tracking::Table::Tracking);
         for heading in
@@ -2797,6 +2852,7 @@ mod tests {
             use egui_kittest::kittest::NodeT;
             assert!(h.get_by_label("Columns…").accesskit_node().is_disabled(), "Columns… is the Entry table's");
         }
+        click(&mut h, "Table", Modifiers::NONE);
         click(&mut h, "Variance", Modifiers::NONE);
         for heading in [
             "Start",
@@ -2822,6 +2878,7 @@ mod tests {
         assert_eq!(shown(&h, 2, Field::DurationVariance), "2d");
         assert_eq!(shown(&h, 2, Field::WorkVariance), "16h");
         click(&mut h, "View", Modifiers::NONE);
+        click(&mut h, "Table", Modifiers::NONE);
         click(&mut h, "Entry", Modifiers::NONE);
         assert!(h.query_by_label("Predecessors").is_some());
     }
