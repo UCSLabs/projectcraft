@@ -915,23 +915,17 @@ impl FileProject {
             }
         }
         // Once every field they read has its name.
-        // lean: tasks' formulas only, for resources' when anyone has them.
         let mut kept = 0usize;
         for d in self.definitions.iter().filter(|d| !d.formula.is_empty()) {
             let set = match d.id.and_then(field_of) {
-                Some((FieldTable::Task, field)) => p.set_formula(field, &d.formula, d.formula_on_summaries).is_ok(),
-                _ => false,
+                Some((table, field)) => p.set_formula_in(table, field, &d.formula, d.formula_on_summaries).is_ok(),
+                None => false,
             };
             kept += usize::from(!set);
         }
         for (n, outcome, feature, why) in [
             (unnamed, Outcome::Dropped, "Custom field names", "another field's name, or too long; the field keeps its original name"),
-            (
-                kept,
-                Outcome::Converted,
-                "Formulas",
-                "of resources, or with something ProjectCraft doesn't have: the values they last gave are kept, as if typed",
-            ),
+            (kept, Outcome::Converted, "Formulas", "with something ProjectCraft doesn't have: the values they last gave are kept, as if typed"),
             (unrolled, Outcome::Dropped, "Roll-ups", "of resources in groups, or of a kind the field can't have"),
             (
                 cut,

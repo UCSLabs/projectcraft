@@ -275,9 +275,13 @@ fn resource_custom_fields_come_in_and_assignment_ones_are_reported() {
         .iter()
         .map(|(f, v)| format!("{}={}", p.field_name(projectcraft_interchange::model::FieldTable::Resource, *f), p.field_text(v)))
         .collect();
-    assert_eq!(shown, ["Team=North", "Cost1=£2.50"]);
+    assert_eq!(shown, ["Cost1=£2.50"], "what a formula works out isn't kept as typed");
+    let (table, team) =
+        (projectcraft_interchange::model::FieldTable::Resource, projectcraft_interchange::model::CustomField::from_name("Text1").unwrap());
+    assert_eq!((p.field_name(table, team).as_str(), p.formula_in(table, team)), ("Team", Some("[Name]")));
+    assert_eq!(p.field_text(&p.shown_resource_fields(None).rows[&0][&team]), "Ann");
     find(&i, "Assignment custom fields");
-    find(&i, "Formulas");
+    assert!(lines(&i, "Formulas").is_empty());
 }
 
 #[test]

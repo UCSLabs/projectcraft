@@ -85,11 +85,32 @@ pub(crate) fn check_indicators(list: &[Indicator]) -> Result<(), ModelError> {
 impl Project {
     /// The marks of a task field, the first whose test a value passes being the one it gets.
     pub fn set_indicators(&mut self, field: CustomField, list: Vec<Indicator>) -> Result<(), ModelError> {
+        self.set_indicators_in(FieldTable::Task, field, list)
+    }
+
+    /// Each resource's marks, over its fields as shown in `values`.
+    pub(crate) fn resource_marks(&self, values: &[crate::FieldValues]) -> std::collections::BTreeMap<(usize, CustomField), (Mark, MarkColour)> {
+        let mut marks = std::collections::BTreeMap::new();
+        for (field, s) in &self.resource_fields {
+            let tests: Vec<RowTest> = s.indicators.iter().map(|i| test_of(*field, i)).collect();
+            // One a damaged file has wrong marks nothing.
+            let ready: Vec<_> = tests.iter().zip(&s.indicators).filter_map(|(t, i)| Some((Ready::of(self, t).ok()?, i))).collect();
+            for (row, v) in values.iter().enumerate() {
+                if let Some((_, i)) = ready.iter().find(|(r, _)| r.passes_value(self, *field, v.get(field))) {
+                    marks.insert((row, *field), (i.mark, i.colour));
+                }
+            }
+        }
+        marks
+    }
+
+    /// [`Project::set_indicators`], of a task's or a resource's field.
+    pub fn set_indicators_in(&mut self, table: FieldTable, field: CustomField, list: Vec<Indicator>) -> Result<(), ModelError> {
         check_indicators(&list)?;
         for i in &list {
             Ready::of(self, &test_of(field, i))?;
         }
-        self.setup(FieldTable::Task, field, |s| s.indicators = list);
+        self.setup(table, field, |s| s.indicators = list);
         Ok(())
     }
 
@@ -145,6 +166,11 @@ mod tests {
         assert_eq!(marks(&p), want);
         assert!(p.set_indicators(f, vec![i(Compare::Equals, "lots", Mark::Tick, MarkColour::Blue)]).is_err());
         assert!(p.set_indicators(f, vec![list[1].clone(); MAX_INDICATORS + 1]).is_err());
+        // A resource's, by what it shows.
+        let ann = p.add_resource(Some("Ann"), crate::ResourceType::Work, None).unwrap();
+        p.set_resource_field(ann, f, Some(FieldValue::Number(200_000))).unwrap();
+        p.set_indicators_in(FieldTable::Resource, f, list).unwrap();
+        assert_eq!(p.shown_resource_fields(None).marks.get(&(0, f)), Some(&(Mark::Up, MarkColour::Amber)));
         p.set_indicators(f, Vec::new()).unwrap();
         assert!(p.shown_fields(None).marks.is_empty());
     }

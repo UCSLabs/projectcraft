@@ -138,7 +138,8 @@ impl App {
         let Some(r) = self.resources.sel.cursor.and_then(|id| self.session.project.resource(id).ok()) else { return };
         let rates = rate_texts(r, &self.session.project.currency);
         let periods = period_texts(r, self.session.project.options.units_format);
-        let custom = crate::custom_fields::FieldRows::new(&self.session.project, projectcraft_engine::model::FieldTable::Resource, &r.details.custom);
+        let row = self.session.project.resources.iter().position(|x| x.id == r.id).unwrap_or(usize::MAX);
+        let custom = crate::custom_fields::FieldRows::of_resource(&self.session.project, self.session.schedule.as_ref().ok(), row);
         self.resource_info = Some(ResourceInfo { resource: r.id, tab: Tab::General, details: r.details.clone(), table: 0, rates, periods, custom });
         self.status.clear();
     }

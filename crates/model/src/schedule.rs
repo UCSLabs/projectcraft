@@ -219,6 +219,8 @@ pub struct Schedule {
     pub today: Option<Date>,
     /// The custom fields worked out over this schedule, when the session has.
     pub fields: Option<crate::ShownFields>,
+    /// The same for resources.
+    pub resource_fields: Option<crate::ShownFields>,
 }
 
 /// The outline as the scheduler uses it: each row's direct subtasks, its summary, and where its
@@ -1546,6 +1548,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     Ok(Schedule {
         today: None,
         fields: None,
+        resource_fields: None,
         tasks,
         finish: finish_all,
         project: None,

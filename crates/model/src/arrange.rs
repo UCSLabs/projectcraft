@@ -250,18 +250,24 @@ impl<'a> Ready<'a> {
     }
 
     pub(crate) fn passes(&self, sheet: &SheetText, row: usize) -> bool {
-        let part = |has: bool| {
-            let shown = sheet.row_text(row, self.test.field).to_lowercase();
-            shown.contains(&self.part) == has
-        };
-        let order = |want: &[Ordering]| match (sheet.row_value(row, self.test.field), &self.value) {
+        self.check(|| sheet.row_value(row, self.test.field), || sheet.row_text(row, self.test.field))
+    }
+
+    /// Whether a custom field's value on its own passes: a resource's.
+    pub(crate) fn passes_value(&self, p: &Project, field: CustomField, value: Option<&FieldValue>) -> bool {
+        self.check(|| custom_value(field, value), || value.map(|v| p.field_text(v)).unwrap_or_default())
+    }
+
+    fn check(&self, value: impl Fn() -> Option<RowValue>, text: impl Fn() -> String) -> bool {
+        let part = |has: bool| text().to_lowercase().contains(&self.part) == has;
+        let order = |want: &[Ordering]| match (value(), &self.value) {
             (Some(a), Some(b)) => want.contains(&a.cmp(b)),
             // No value is neither more nor less than any.
             _ => false,
         };
         match self.test.compare {
-            Compare::Equals => sheet.row_value(row, self.test.field) == self.value,
-            Compare::DoesNotEqual => sheet.row_value(row, self.test.field) != self.value,
+            Compare::Equals => value() == self.value,
+            Compare::DoesNotEqual => value() != self.value,
             Compare::IsGreaterThan => order(&[Ordering::Greater]),
             Compare::IsAtLeast => order(&[Ordering::Greater, Ordering::Equal]),
             Compare::IsLessThan => order(&[Ordering::Less]),

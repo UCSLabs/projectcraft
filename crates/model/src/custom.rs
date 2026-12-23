@@ -186,13 +186,13 @@ pub struct FieldSetup {
     /// What summary tasks show; none for their own values. Tasks' fields only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rollup: Option<crate::Rollup>,
-    /// What works out every task's value ([`Project::set_formula`]); empty for typed values.
+    /// What works out every task's or resource's value ([`Project::set_formula_in`]); empty for typed values.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub formula: String,
     /// Summary tasks use the formula too, in place of a roll-up.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub formula_on_summaries: bool,
-    /// The marks its values are given ([`Project::set_indicators`]). Tasks' fields only.
+    /// The marks its values are given ([`Project::set_indicators_in`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub indicators: Vec<crate::Indicator>,
 }
@@ -351,14 +351,13 @@ impl Project {
             if table == FieldTable::Resource && self.fields(table).values().any(|s| s.rollup.is_some()) {
                 return Err(ModelError::Invalid("a resource's field can't be rolled up".into()));
             }
-            if table == FieldTable::Resource && self.fields(table).values().any(|s| !s.formula.is_empty() || !s.indicators.is_empty()) {
-                return Err(ModelError::Invalid("a resource's field can't have a formula or indicators".into()));
-            }
-            if table == FieldTable::Task {
-                let worked: Vec<CustomField> = self.task_fields.iter().filter(|(_, s)| !s.formula.is_empty()).map(|(f, _)| *f).collect();
-                if let Some(f) = worked.iter().find(|f| self.tasks.iter().any(|t| t.details.custom.contains_key(f))) {
-                    return Err(ModelError::Invalid(format!("{f} has a formula and typed values")));
-                }
+            let values: Vec<&FieldValues> = match table {
+                FieldTable::Task => self.tasks.iter().map(|t| &t.details.custom).collect(),
+                FieldTable::Resource => self.resources.iter().map(|r| &r.details.custom).collect(),
+            };
+            let mut worked = self.fields(table).iter().filter(|(_, s)| !s.formula.is_empty()).map(|(f, _)| *f);
+            if let Some(f) = worked.find(|f| values.iter().any(|v| v.contains_key(f))) {
+                return Err(ModelError::Invalid(format!("{f} has a formula and typed values")));
             }
             for f in CustomField::all().filter(|f| f.kind == FieldKind::OutlineCode) {
                 let none = crate::Lookup::default();

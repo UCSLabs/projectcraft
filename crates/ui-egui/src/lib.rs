@@ -3512,6 +3512,23 @@ mod tests {
     }
 
     #[test]
+    fn a_resource_field_s_formula_and_mark_show_in_the_resource_sheet() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let app = h.state_mut();
+        assert!(app.run("project.setFieldFormula", json!({"table": "Resource", "field": "Cost1", "formula": "[Standard Rate] * 2"})));
+        let tests = json!([{"test": "is greater than", "value": "100", "mark": "Flag", "colour": "Red"}]);
+        assert!(app.run("project.setFieldIndicators", json!({"table": "Resource", "field": "Cost1", "tests": tests})));
+        assert!(app.run("view.setResourceColumns", json!({"columns": ["Cost1"]})));
+        for label in ["View", "Resource Sheet"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        // Priya's £45 an hour, and Tom's £52.50, which is marked.
+        h.get_by_label("£90.00");
+        h.get_by_label("£105.00");
+        h.get_by_label("Red Flag");
+    }
+
+    #[test]
     fn next_overallocation_goes_through_them_and_round_again() {
         let mut h = sheet(projectcraft_engine::sample());
         let mut seen = Vec::new();

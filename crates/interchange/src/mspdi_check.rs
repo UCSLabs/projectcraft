@@ -89,7 +89,8 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
     let mut p = std::borrow::Cow::Borrowed(p);
     // First, while every option its values can depend on is as the owner has it.
     // lean: where the file says a field is rolled up or has a formula isn't known.
-    let (rollups, formulas) = (p.task_fields.values().any(|s| s.rollup.is_some()), p.task_fields.values().any(|s| !s.formula.is_empty()));
+    let (rollups, formulas) =
+        (p.task_fields.values().any(|s| s.rollup.is_some()), p.task_fields.values().chain(p.resource_fields.values()).any(|s| !s.formula.is_empty()));
     if rollups {
         lines.push(line(
             Outcome::Converted,
@@ -103,23 +104,31 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
             Outcome::Converted,
             "Formulas",
             "Project",
-            "tasks keep the values they show now, but a negative duration; Microsoft Project XML keeps the formula",
+            "tasks and resources keep the values they show now, but a negative duration; Microsoft Project XML keeps the formula",
         ));
     }
     if rollups || formulas {
         let schedule = crate::model::schedule(&p).ok();
         let mut rolled = p.shown_fields(schedule.as_ref()).rows;
+        let mut worked = p.shown_resource_fields(schedule.as_ref()).rows;
         let all = p.to_mut();
+        for (row, r) in all.resources.iter_mut().enumerate() {
+            if let Some(mut values) = worked.remove(&row) {
+                values.retain(|f, v| v.check(*f).is_ok());
+                r.details.custom = values;
+            }
+        }
         for (row, t) in all.tasks.iter_mut().enumerate() {
             if let Some(mut values) = rolled.remove(&row) {
                 values.retain(|f, v| v.check(*f).is_ok());
                 t.details.custom = values;
             }
         }
-        for s in all.task_fields.values_mut() {
+        for s in all.task_fields.values_mut().chain(all.resource_fields.values_mut()) {
             (s.rollup, s.formula, s.formula_on_summaries) = (None, String::new(), false);
         }
         all.task_fields.retain(|_, s| *s != Default::default());
+        all.resource_fields.retain(|_, s| *s != Default::default());
     }
     unused_fields(&mut p, &mut lines);
     midnights(&mut p, &mut lines);
@@ -492,16 +501,17 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         ));
         b.options.periods.week_start = p.options.periods.week_start;
     }
-    let marked: Vec<_> = p.task_fields.iter().filter(|(_, s)| !s.indicators.is_empty()).collect();
-    if !marked.is_empty() {
+    if p.task_fields.values().chain(p.resource_fields.values()).any(|s| !s.indicators.is_empty()) {
         lines.push(line(
             Outcome::Dropped,
             "Graphical indicators",
             "Project",
             "the marks beside a field's values have no place in the file; the values are in it",
         ));
-        for (f, s) in marked {
-            b.task_fields.entry(*f).or_default().indicators.clone_from(&s.indicators);
+        for (all, own) in [(&mut b.task_fields, &p.task_fields), (&mut b.resource_fields, &p.resource_fields)] {
+            for (f, s) in own.iter().filter(|(_, s)| !s.indicators.is_empty()) {
+                all.entry(*f).or_default().indicators.clone_from(&s.indicators);
+            }
         }
     }
     let mut summaries = Vec::new();

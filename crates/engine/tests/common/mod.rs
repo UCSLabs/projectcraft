@@ -205,6 +205,7 @@ pub fn generated(seed: u64) -> Session {
             p.set_formula(field("Text7"), "[Predecessors] & \" <\" & [Cost4] & \"&\" & ProjDateDiff([Start], [Finish])", rng.chance(50)).unwrap();
             p.set_formula(field("Number8"), "[Duration] / [Minutes Per Day]", false).unwrap();
             p.set_rollup(field("Number8"), Some(model::Rollup::Sum)).unwrap();
+            p.set_formula_in(model::FieldTable::Resource, field("Text7"), "[Name] & \" <\" & [Cost] & [Work]", false).unwrap();
         }
         let kind = *rng.pick(&model::CodeKind::ALL);
         p.options.earned_baseline = rng.below(11) as u8;
@@ -260,7 +261,7 @@ pub fn generated(seed: u64) -> Session {
         }
         if rng.chance(30) {
             let values = custom(&mut rng, start);
-            for (f, v) in values {
+            for (f, v) in values.into_iter().filter(|(f, _)| p.formula_in(model::FieldTable::Resource, *f).is_none()).collect::<Vec<_>>() {
                 p.set_resource_field(id, f, Some(v)).unwrap();
             }
         }

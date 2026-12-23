@@ -73,7 +73,7 @@ pub(crate) fn export(p: &Project, schedule: Option<&Schedule>) -> String {
     definitions(&mut w, p, &own);
     calendars(&mut w, p);
     tasks(&mut w, p, schedule, &own);
-    resources(&mut w, p);
+    resources(&mut w, p, schedule);
     assignments(&mut w, p, schedule);
     w.out.push_str("</Project>\n");
     w.out
@@ -865,10 +865,12 @@ fn links(w: &mut Writer, first: &[(&str, &String)], link: &crate::model::Hyperli
     }
 }
 
-fn resources(w: &mut Writer, p: &Project) {
+fn resources(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     if p.resources.is_empty() {
         return;
     }
+    let worked = schedule.and_then(|s| s.resource_fields.clone());
+    let shown = worked.unwrap_or_else(|| p.shown_resource_fields(schedule));
     let calendars: std::collections::HashMap<_, _> = resource_calendars(p).into_iter().map(|(r, uid)| (r.id, uid)).collect();
     let digits = p.currency.digits;
     let places = places(p, FieldTable::Resource);
@@ -910,7 +912,7 @@ fn resources(w: &mut Writer, p: &Project) {
         }
         w.flag("IsCostResource", r.kind == ResourceType::Cost);
         w.flag("IsBudget", d.budget);
-        custom_values(w, p, FieldTable::Resource, &d.custom, &places);
+        custom_values(w, p, FieldTable::Resource, shown.rows.get(&row).unwrap_or(&d.custom), &places);
         if !r.availability.is_empty() {
             w.open("AvailabilityPeriods");
             for a in &r.availability {

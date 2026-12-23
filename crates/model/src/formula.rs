@@ -1,7 +1,7 @@
 //! Formulas in custom fields, as Microsoft Project's: Visual Basic's operators and the functions
-//! Project documents, over the task's own fields (`[Finish Variance] / [Minutes Per Day]`).
+//! Project documents, over the task's or the resource's own fields (`[Finish Variance] / [Minutes Per Day]`).
 //! Worked out from the schedule and never read by it, so no formula moves a date. A formula that
-//! can't be worked out for a task shows `#ERROR` there.
+//! can't be worked out for one shows `#ERROR` there.
 //!
 //! Dates are Visual Basic's: days since 30 December 1899, the time as a fraction. Durations and
 //! work are minutes, money is in whole units. Text compares without case.
@@ -9,11 +9,14 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 
+use std::collections::BTreeMap;
+
 use crate::custom::MAX_FIELD_NUMBER;
 use crate::details::one_line;
 use crate::{
-    Calendar, Column, CustomField, Date, DurationUnit, FieldKind, FieldTable, FieldValue, FieldValues, MAX_FIELD_TEXT, MAX_MINUTES, MAX_MONEY,
-    ModelError, Moment, Project, RowField, SheetText, duration_text, parse_duration,
+    Calendar, Column, CustomField, Date, DurationUnit, FULL_TIME, FieldKind, FieldTable, FieldValue, FieldValues, MAX_FIELD_TEXT, MAX_MINUTES,
+    MAX_MONEY, ModelError, Moment, Project, ResourceFigure, ResourceId, ResourceTotals, ResourceType, RowField, SheetText, duration_text,
+    parse_duration,
 };
 
 /// Most characters of a formula.
@@ -45,6 +48,8 @@ enum Ref {
     Row(RowField),
     Custom(CustomField),
     Own(Own),
+    /// Of a resource.
+    Resource(Res),
     /// Of a baseline slot.
     Baseline(u8, Part),
     Variance(Part),
@@ -111,8 +116,73 @@ const OWN: [(&str, Own); 21] = [
     ("Days Per Month", Own::DaysPerMonth),
 ];
 
-/// Every field a formula can read but the custom ones, by name.
-pub fn formula_fields() -> Vec<String> {
+/// Something of a resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Res {
+    Id,
+    Name,
+    UniqueId,
+    Initials,
+    Group,
+    Type,
+    MaterialLabel,
+    Notes,
+    MaxUnits,
+    StandardRate,
+    OvertimeRate,
+    CostPerUse,
+    Figure(ResourceFigure),
+}
+
+const RES: [(&str, Res); 24] = [
+    ("ID", Res::Id),
+    ("Name", Res::Name),
+    ("Unique ID", Res::UniqueId),
+    ("Initials", Res::Initials),
+    ("Group", Res::Group),
+    ("Type", Res::Type),
+    ("Material Label", Res::MaterialLabel),
+    ("Notes", Res::Notes),
+    ("Max Units", Res::MaxUnits),
+    ("Standard Rate", Res::StandardRate),
+    ("Overtime Rate", Res::OvertimeRate),
+    ("Cost Per Use", Res::CostPerUse),
+    ("% Work Complete", Res::Figure(ResourceFigure::PercentWorkComplete)),
+    ("Work", Res::Figure(ResourceFigure::Work)),
+    ("Overtime Work", Res::Figure(ResourceFigure::OvertimeWork)),
+    ("Baseline Work", Res::Figure(ResourceFigure::BaselineWork)),
+    ("Work Variance", Res::Figure(ResourceFigure::WorkVariance)),
+    ("Actual Work", Res::Figure(ResourceFigure::ActualWork)),
+    ("Remaining Work", Res::Figure(ResourceFigure::RemainingWork)),
+    ("Cost", Res::Figure(ResourceFigure::Cost)),
+    ("Baseline Cost", Res::Figure(ResourceFigure::BaselineCost)),
+    ("Cost Variance", Res::Figure(ResourceFigure::CostVariance)),
+    ("Actual Cost", Res::Figure(ResourceFigure::ActualCost)),
+    ("Remaining Cost", Res::Figure(ResourceFigure::RemainingCost)),
+];
+
+impl Own {
+    /// Whether it is the project's, the same for a task and a resource.
+    fn of_project(self) -> bool {
+        matches!(
+            self,
+            Own::CurrentDate
+                | Own::StatusDate
+                | Own::ProjectStart
+                | Own::ProjectFinish
+                | Own::MinutesPerDay
+                | Own::MinutesPerWeek
+                | Own::DaysPerMonth
+        )
+    }
+}
+
+/// Every field a formula of `table`'s can read but the custom ones, by name.
+pub fn formula_fields(table: FieldTable) -> Vec<String> {
+    if table == FieldTable::Resource {
+        let own = OWN.iter().filter(|(_, o)| o.of_project()).map(|(n, _)| (*n).to_owned());
+        return RES.iter().map(|(n, _)| (*n).to_owned()).chain(own).collect();
+    }
     let own = OWN.iter().map(|(n, _)| (*n).to_owned());
     let rows = RowField::all().filter(|f| *f != RowField::Name).map(|f| f.name().to_owned());
     let slots = (0..crate::BASELINE_SLOTS).flat_map(|s| {
@@ -344,6 +414,7 @@ fn tokens(text: &str) -> Result<Vec<(usize, Token)>, ModelError> {
 
 struct Parser<'a> {
     p: &'a Project,
+    table: FieldTable,
     tokens: std::iter::Peekable<std::vec::IntoIter<(usize, Token)>>,
     nested: usize,
 }
@@ -383,7 +454,7 @@ impl Parser<'_> {
         Ok(match self.next() {
             Some(Token::Value(v)) => (Expr::Value(v), 0),
             Some(Token::Field(name)) => {
-                (Expr::Field(self.p.formula_ref(&name).ok_or_else(|| bad(format!("reads a field there isn't: [{}]", short(&name))))?), 0)
+                (Expr::Field(self.p.formula_ref(self.table, &name).ok_or_else(|| bad(format!("reads a field there isn't: [{}]", short(&name))))?), 0)
             }
             Some(Token::Op(Op::Sub)) => {
                 let (e, d) = self.expr(POWER)?;
@@ -561,6 +632,8 @@ struct Row<'a> {
     sheet: &'a SheetText<'a>,
     values: &'a [FieldValues],
     row: usize,
+    /// Every resource's totals, when the rows are resources.
+    totals: Option<&'a BTreeMap<ResourceId, ResourceTotals>>,
     steps: &'a Cell<u64>,
 }
 
@@ -872,11 +945,57 @@ impl Row<'_> {
         }
     }
 
-    fn field(&self, r: Ref) -> Option<V> {
+    /// A resource's own field.
+    fn resource_field(&self, r: Res) -> Option<V> {
+        let p = self.sheet.project();
+        let x = p.resources.get(self.row)?;
+        let whole = |n: i64| Some(V::Num(n as f64));
+        let money = |n: i64| finite(n as f64 / 10f64.powi(i32::try_from(p.currency.digits).ok()?));
+        let text = |s: &str| Some(V::Text(s.to_owned()));
+        let totals = self.totals.and_then(|t| t.get(&x.id)).copied().unwrap_or_default();
+        let (a, base) = (totals.amounts, totals.baseline.unwrap_or_default());
+        // Minutes, or how much of a material.
+        let work = |n: i64| match x.kind {
+            ResourceType::Work => whole(n),
+            ResourceType::Material => finite(n as f64 / 100.0),
+            ResourceType::Cost => whole(0),
+        };
+        match r {
+            Res::Id => whole(i64::try_from(self.row).ok()?.checked_add(1)?),
+            Res::Name => text(&x.name),
+            Res::UniqueId => whole(i64::from(x.id.0)),
+            Res::Initials => text(&x.initials),
+            Res::Group => text(&x.group),
+            Res::Type => text(x.kind.name()),
+            Res::MaterialLabel => text(&x.material_label),
+            Res::Notes => text(&x.details.notes),
+            // 1 is 100%.
+            Res::MaxUnits if x.kind == ResourceType::Work => finite(f64::from(p.max_units(x)) / f64::from(FULL_TIME)),
+            Res::MaxUnits => whole(0),
+            Res::StandardRate => money(x.standard_rate),
+            Res::OvertimeRate => money(x.overtime_rate),
+            Res::CostPerUse => money(x.cost_per_use),
+            Res::Figure(f) => match f {
+                ResourceFigure::PercentWorkComplete => whole(a.actual_work.saturating_mul(100).checked_div(a.work).unwrap_or(0)),
+                ResourceFigure::Work => work(a.work),
+                ResourceFigure::OvertimeWork => work(totals.overtime),
+                ResourceFigure::BaselineWork => work(base.0),
+                ResourceFigure::WorkVariance => work(totals.baseline.map_or(0, |b| a.work.saturating_sub(b.0))),
+                ResourceFigure::ActualWork => work(a.actual_work),
+                ResourceFigure::RemainingWork => work(a.remaining_work),
+                ResourceFigure::Cost => money(a.cost),
+                ResourceFigure::BaselineCost => money(base.1),
+                ResourceFigure::CostVariance => money(totals.baseline.map_or(0, |b| a.cost.saturating_sub(b.1))),
+                ResourceFigure::ActualCost => money(a.actual_cost),
+                ResourceFigure::RemainingCost => money(a.remaining_cost),
+            },
+        }
+    }
+
+    /// What is the same whatever the row: a custom field's value so far, or the project's own.
+    fn shared_field(&self, r: Ref) -> Option<V> {
         let sheet = self.sheet;
         let p = sheet.project();
-        let t = p.tasks.get(self.row)?;
-        let d = sheet.dates(t.id);
         let whole = |n: i64| Some(V::Num(n as f64));
         let money = |n: i64| finite(n as f64 / 10f64.powi(i32::try_from(p.currency.digits).ok()?));
         let text = |s: &str| Some(V::Text(s.to_owned()));
@@ -897,6 +1016,37 @@ impl Row<'_> {
                     FieldKind::Date | FieldKind::Start | FieldKind::Finish => when(None),
                 },
             },
+            Ref::Own(o) => match o {
+                Own::CurrentDate => Some(V::Date(serial(p.edge_of(sheet.today()?, false)))),
+                Own::StatusDate => on(p.status_date, true),
+                Own::ProjectStart => on(Some(p.start), false),
+                Own::ProjectFinish => when(Some(sheet.whole()?.finish_at)),
+                Own::MinutesPerDay => whole(p.options.day()),
+                Own::MinutesPerWeek => whole(i64::from(p.options.minutes_per_week)),
+                Own::DaysPerMonth => whole(i64::from(p.options.days_per_month)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn field(&self, r: Ref) -> Option<V> {
+        let sheet = self.sheet;
+        let p = sheet.project();
+        let t = match r {
+            Ref::Resource(r) => return self.resource_field(r),
+            Ref::Own(o) if o.of_project() => return self.shared_field(r),
+            Ref::Custom(_) => return self.shared_field(r),
+            _ => p.tasks.get(self.row)?,
+        };
+        let d = sheet.dates(t.id);
+        let whole = |n: i64| Some(V::Num(n as f64));
+        let money = |n: i64| finite(n as f64 / 10f64.powi(i32::try_from(p.currency.digits).ok()?));
+        let text = |s: &str| Some(V::Text(s.to_owned()));
+        let when = |m: Option<Moment>| Some(V::Date(m.map_or(NA, serial)));
+        let on = |d: Option<Date>, end: bool| when(d.map(|d| p.edge_of(d, end)));
+        match r {
+            Ref::Custom(_) | Ref::Resource(_) => None,
             Ref::Row(f) => match f {
                 RowField::Id => whole(i64::try_from(self.row).ok()?.checked_add(1)?),
                 RowField::Name => text(&t.name),
@@ -962,13 +1112,7 @@ impl Row<'_> {
                     let a = d?.amounts;
                     whole(a.actual_work.saturating_mul(100).checked_div(a.work).unwrap_or(0))
                 }
-                Own::CurrentDate => Some(V::Date(serial(p.edge_of(sheet.today()?, false)))),
-                Own::StatusDate => on(p.status_date, true),
-                Own::ProjectStart => on(Some(p.start), false),
-                Own::ProjectFinish => when(Some(sheet.whole()?.finish_at)),
-                Own::MinutesPerDay => whole(p.options.day()),
-                Own::MinutesPerWeek => whole(i64::from(p.options.minutes_per_week)),
-                Own::DaysPerMonth => whole(i64::from(p.options.days_per_month)),
+                _ => None,
             },
         }
     }
@@ -1111,10 +1255,15 @@ impl Project {
         Moment { date, minute }
     }
 
-    fn formula_ref(&self, name: &str) -> Option<Ref> {
+    fn formula_ref(&self, table: FieldTable, name: &str) -> Option<Ref> {
         let name = one_line(name);
-        if let Ok(f) = self.field_named(FieldTable::Task, &name) {
+        if let Ok(f) = self.field_named(table, &name) {
             return Some(Ref::Custom(f));
+        }
+        if table == FieldTable::Resource {
+            let own = RES.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(_, r)| Ref::Resource(*r));
+            let shared = || OWN.iter().find(|(n, o)| o.of_project() && n.eq_ignore_ascii_case(&name)).map(|(_, o)| Ref::Own(*o));
+            return own.or_else(shared);
         }
         if let Some((_, o)) = OWN.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
             return Some(Ref::Own(*o));
@@ -1133,8 +1282,8 @@ impl Project {
         RowField::from_name(&name).map(Ref::Row)
     }
 
-    fn parse_formula(&self, text: &str) -> Result<Expr, ModelError> {
-        let mut parser = Parser { p: self, tokens: tokens(text)?.into_iter().peekable(), nested: 0 };
+    fn parse_formula(&self, table: FieldTable, text: &str) -> Result<Expr, ModelError> {
+        let mut parser = Parser { p: self, table, tokens: tokens(text)?.into_iter().peekable(), nested: 0 };
         let (e, _) = parser.expr(0)?;
         if parser.next().is_some() {
             return Err(bad("has something after its end"));
@@ -1142,18 +1291,29 @@ impl Project {
         Ok(e)
     }
 
+    /// A task field's formula.
     pub fn formula(&self, field: CustomField) -> Option<&str> {
-        self.task_fields.get(&field).map(|s| s.formula.as_str()).filter(|f| !f.is_empty())
+        self.formula_in(FieldTable::Task, field)
+    }
+
+    pub fn formula_in(&self, table: FieldTable, field: CustomField) -> Option<&str> {
+        self.fields(table).get(&field).map(|s| s.formula.as_str()).filter(|f| !f.is_empty())
     }
 
     /// Has every task's `field` worked out by `formula` (empty for none), and with `summaries`
     /// the summary tasks' too, which otherwise show their roll-up or nothing. What was typed in the
     /// field and its list of values go, as in Microsoft Project.
     pub fn set_formula(&mut self, field: CustomField, formula: &str, summaries: bool) -> Result<(), ModelError> {
+        self.set_formula_in(FieldTable::Task, field, formula, summaries)
+    }
+
+    /// [`Project::set_formula`], of a task's or a resource's field.
+    pub fn set_formula_in(&mut self, table: FieldTable, field: CustomField, formula: &str, summaries: bool) -> Result<(), ModelError> {
+        let summaries = summaries && table == FieldTable::Task;
         let text = one_line(formula);
         let text = text.strip_prefix('=').unwrap_or(&text).trim();
         if text.is_empty() {
-            self.setup(FieldTable::Task, field, |s| (s.formula, s.formula_on_summaries) = (String::new(), false));
+            self.setup(table, field, |s| (s.formula, s.formula_on_summaries) = (String::new(), false));
             return Ok(());
         }
         if field.kind() == FieldKind::OutlineCode {
@@ -1164,7 +1324,7 @@ impl Project {
         let mut from = 0;
         for (at, token) in tokens(text)? {
             if let Token::Field(name) = token
-                && let Some(Ref::Custom(f)) = self.formula_ref(&name)
+                && let Some(Ref::Custom(f)) = self.formula_ref(table, &name)
             {
                 kept += text.get(from..at).unwrap_or("");
                 kept += &format!("[{f}]");
@@ -1172,13 +1332,13 @@ impl Project {
             }
         }
         kept += text.get(from..).unwrap_or("");
-        self.parse_formula(&kept)?;
+        self.parse_formula(table, &kept)?;
         let mut then = self.clone_fields();
-        then.setup(FieldTable::Task, field, |s| s.formula.clone_from(&kept));
-        if then.formula_order().1.iter().any(|r| r.field == field) {
-            return Err(bad(format!("reads {}, which it works out", self.field_name(FieldTable::Task, field))));
+        then.setup(table, field, |s| s.formula.clone_from(&kept));
+        if then.formula_order(table).1.iter().any(|r| r.field == field) {
+            return Err(bad(format!("reads {}, which it works out", self.field_name(table, field))));
         }
-        self.setup(FieldTable::Task, field, |s| {
+        self.setup(table, field, |s| {
             s.formula = kept;
             s.formula_on_summaries = summaries;
             s.lookup = Default::default();
@@ -1186,7 +1346,10 @@ impl Project {
                 s.rollup = None;
             }
         });
-        self.tasks.iter_mut().for_each(|t| drop(t.details.custom.remove(&field)));
+        match table {
+            FieldTable::Task => self.tasks.iter_mut().for_each(|t| drop(t.details.custom.remove(&field))),
+            FieldTable::Resource => self.resources.iter_mut().for_each(|r| drop(r.details.custom.remove(&field))),
+        }
         Ok(())
     }
 
@@ -1194,20 +1357,21 @@ impl Project {
     fn clone_fields(&self) -> Project {
         let mut p = Project::new("", self.start);
         p.task_fields.clone_from(&self.task_fields);
+        p.resource_fields.clone_from(&self.resource_fields);
         p
     }
 
     /// The formulas, each after those it reads; then those that go round in a loop.
-    fn formula_order(&self) -> (Vec<Ready>, Vec<Ready>) {
+    fn formula_order(&self, table: FieldTable) -> (Vec<Ready>, Vec<Ready>) {
         let ready = |(field, s): (&CustomField, &crate::FieldSetup)| {
-            let expr = self.parse_formula(&s.formula).ok();
+            let expr = self.parse_formula(table, &s.formula).ok();
             let mut list = Vec::new();
             if let Some(e) = &expr {
                 reads(e, &mut list);
             }
             Ready { field: *field, expr, reads: list, summaries: s.formula_on_summaries }
         };
-        let mut left: Vec<Ready> = self.task_fields.iter().filter(|(_, s)| !s.formula.is_empty()).map(ready).collect();
+        let mut left: Vec<Ready> = self.fields(table).iter().filter(|(_, s)| !s.formula.is_empty()).map(ready).collect();
         let mut done = Vec::new();
         loop {
             let waiting: Vec<CustomField> = left.iter().map(|r| r.field).collect();
@@ -1226,6 +1390,41 @@ impl Project {
         self.mark_fields(schedule, self.worked_fields(schedule))
     }
 
+    /// The same for each resource, by its row in the Resource Sheet.
+    pub fn shown_resource_fields(&self, schedule: Option<&crate::Schedule>) -> ShownFields {
+        let mut out = ShownFields::default();
+        if self.resource_fields.values().all(|s| s.formula.is_empty() && s.indicators.is_empty()) {
+            return out;
+        }
+        let sheet = SheetText::new(self, schedule);
+        let totals = schedule.map(|s| self.resource_totals(s)).unwrap_or_default();
+        let steps = Cell::new(MAX_STEPS);
+        let mut values: Vec<FieldValues> = self.resources.iter().map(|r| r.details.custom.clone()).collect();
+        let (order, looped) = self.formula_order(FieldTable::Resource);
+        for r in &order {
+            for row in 0..self.resources.len() {
+                let worked = r.expr.as_ref().and_then(|e| Row { sheet: &sheet, values: &values, row, totals: Some(&totals), steps: &steps }.work(e));
+                match worked.and_then(|v| self.field_of(r.field, &v)) {
+                    Some(Some(v)) => {
+                        if let Some(x) = values.get_mut(row) {
+                            x.insert(r.field, v);
+                        }
+                    }
+                    Some(None) => {}
+                    None => {
+                        out.errors.insert((row, r.field));
+                    }
+                }
+            }
+        }
+        for r in looped {
+            out.errors.extend((0..self.resources.len()).map(|row| (row, r.field)));
+        }
+        out.marks = self.resource_marks(&values);
+        out.rows = values.into_iter().enumerate().collect();
+        out
+    }
+
     fn worked_fields(&self, schedule: Option<&crate::Schedule>) -> ShownFields {
         let mut out = ShownFields::default();
         let formulas = self.task_fields.values().any(|s| !s.formula.is_empty());
@@ -1242,13 +1441,13 @@ impl Project {
         if formulas {
             let sheet = SheetText::new(self, schedule);
             let steps = Cell::new(MAX_STEPS);
-            let (order, looped) = self.formula_order();
+            let (order, looped) = self.formula_order(FieldTable::Task);
             for r in &order {
                 for row in 0..self.tasks.len() {
                     if summary(row) && !r.summaries {
                         continue;
                     }
-                    let worked = r.expr.as_ref().and_then(|e| Row { sheet: &sheet, values: &values, row, steps: &steps }.work(e));
+                    let worked = r.expr.as_ref().and_then(|e| Row { sheet: &sheet, values: &values, row, totals: None, steps: &steps }.work(e));
                     match worked.and_then(|v| self.field_of(r.field, &v)) {
                         Some(Some(v)) => {
                             if let Some(x) = values.get_mut(row) {
@@ -1302,6 +1501,43 @@ impl Project {
 mod tests {
     use super::*;
     use crate::{Rollup, schedule};
+
+    #[test]
+    fn a_resource_s_formula_reads_the_resource() {
+        let mut p = plan();
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        let sand = p.add_resource(Some("Sand"), ResourceType::Material, None).unwrap();
+        p.resource_mut(ann).unwrap().standard_rate = 4_550;
+        let task = p.tasks[1].id;
+        p.assign(task, ann, None).unwrap();
+        p.set_field_name(FieldTable::Resource, f("Number3"), "Grade").unwrap();
+        p.set_resource_field(sand, f("Number3"), Some(FieldValue::Number(20_000))).unwrap();
+        let s = schedule(&p).unwrap();
+        for (field, formula, want) in [
+            ("Text1", "[Name] & [ID]", ["Ann1", "Sand2"]),
+            ("Cost1", "[Standard Rate] * [Max Units]", ["45.50", "0.00"]),
+            ("Number1", "[Work] / [Minutes Per Day]", ["2", "0"]),
+            ("Number2", "[Grade] + 1", ["1", "3"]),
+            ("Cost2", "[Cost] - [Actual Cost]", ["728.00", "0.00"]),
+        ] {
+            p.set_formula_in(FieldTable::Resource, f(field), formula, true).unwrap_or_else(|e| panic!("{formula}: {e}"));
+            let shown = p.shown_resource_fields(Some(&s));
+            let got = [0, 1].map(|row| p.field_text(&shown.rows[&row][&f(field)]).trim_start_matches('£').to_owned());
+            assert_eq!(got, want, "{formula}");
+        }
+        // A task's fields aren't a resource's, a loop is refused, and nothing can be typed over it.
+        for bad in ["[Duration]", "[Baseline1 Work]", "[Critical]"] {
+            assert!(p.set_formula_in(FieldTable::Resource, f("Number4"), bad, false).is_err(), "{bad}");
+        }
+        assert!(p.set_formula_in(FieldTable::Resource, f("Number3"), "[Number2]", false).is_err());
+        assert!(p.set_resource_field(ann, f("Text1"), Some(FieldValue::Text("x".into()))).is_err());
+        assert!(p.check_fields().is_ok() && p.shown_fields(Some(&s)).rows.is_empty());
+        for name in formula_fields(FieldTable::Resource) {
+            p.set_formula_in(FieldTable::Resource, f("Text9"), &format!("[{name}]"), false).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let errors = p.shown_resource_fields(Some(&s)).errors;
+            assert!(errors.is_empty() || name == "Current Date", "{name}");
+        }
+    }
 
     fn f(name: &str) -> CustomField {
         CustomField::from_name(name).unwrap()

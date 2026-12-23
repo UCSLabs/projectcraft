@@ -162,6 +162,7 @@ impl Session {
         if let Ok(s) = &mut self.schedule {
             (s.today, s.fields) = (self.today, None);
             s.fields = Some(self.project.shown_fields(Some(s)));
+            s.resource_fields = Some(self.project.shown_resource_fields(Some(s)));
         }
     }
 
@@ -747,6 +748,11 @@ fn resource_ids_param(v: &Value) -> Result<Vec<ResourceId>, CmdError> {
                 .ok_or_else(|| CmdError::Params("`ids` must be Unique IDs (whole numbers)".into()))
         })
         .collect()
+}
+
+/// Whose field a command is about: `table`, Task unless given.
+fn table_param(v: &Value) -> Result<FieldTable, CmdError> {
+    Ok(v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task))
 }
 
 fn field_name() -> Value {
@@ -1653,8 +1659,7 @@ const COMMANDS: &[CommandSpec] = &[
             )
         },
         run: |p, v| {
-            let table =
-                v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task);
+            let table = table_param(v)?;
             let field = p.field_named(table, str_param(v, "field")?)?;
             Ok(p.set_field_name(table, field, v.get("name").and_then(Value::as_str).unwrap_or(""))?)
         },
@@ -1687,17 +1692,19 @@ const COMMANDS: &[CommandSpec] = &[
         schema: || {
             object(
                 json!({
+                    "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
                     "field": field_name(),
-                    "formula": {"type": "string", "maxLength": model::MAX_FORMULA, "description": "works out every task's value, as in Microsoft Project: [Field] names, Visual Basic's operators and functions, ProjDateDiff and the like. Durations and work are minutes. Replaces what was typed in the field and its list; absent or empty takes the formula away"},
+                    "formula": {"type": "string", "maxLength": model::MAX_FORMULA, "description": "works out every task's or resource's value, as in Microsoft Project: [Field] names, Visual Basic's operators and functions, ProjDateDiff and the like. Durations and work are minutes. Replaces what was typed in the field and its list; absent or empty takes the formula away"},
                     "onSummaries": {"type": "boolean", "description": "summary tasks use it too, in place of a roll-up; default false"},
                 }),
                 &["field"],
             )
         },
         run: |p, v| {
-            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let table = table_param(v)?;
+            let field = p.field_named(table, str_param(v, "field")?)?;
             let on = v.get("onSummaries").and_then(Value::as_bool).unwrap_or(false);
-            Ok(p.set_formula(field, v.get("formula").and_then(Value::as_str).unwrap_or(""), on)?)
+            Ok(p.set_formula_in(table, field, v.get("formula").and_then(Value::as_str).unwrap_or(""), on)?)
         },
     },
     CommandSpec {
@@ -1716,6 +1723,7 @@ const COMMANDS: &[CommandSpec] = &[
             );
             object(
                 json!({
+                    "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
                     "field": field_name(),
                     "tests": {"type": "array", "items": rule, "maxItems": model::MAX_INDICATORS, "description": "a value gets the mark of the first test it passes; absent or empty for no marks"},
                 }),
@@ -1723,7 +1731,8 @@ const COMMANDS: &[CommandSpec] = &[
             )
         },
         run: |p, v| {
-            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let table = table_param(v)?;
+            let field = p.field_named(table, str_param(v, "field")?)?;
             let list = v.get("tests").and_then(Value::as_array).into_iter().flatten().take(model::MAX_INDICATORS.saturating_add(1));
             let rule = |x: &Value| {
                 Ok::<_, CmdError>(model::Indicator {
@@ -1733,7 +1742,7 @@ const COMMANDS: &[CommandSpec] = &[
                     colour: model::MarkColour::from_name(str_param(x, "colour")?)?,
                 })
             };
-            Ok(p.set_indicators(field, list.map(rule).collect::<Result<_, _>>()?)?)
+            Ok(p.set_indicators_in(table, field, list.map(rule).collect::<Result<_, _>>()?)?)
         },
     },
     CommandSpec {
@@ -3602,11 +3611,15 @@ mod tests {
             ],
             "resource.setField" => vec![json!({"id": 1, "field": "Cost1", "value": "12.50"})],
             "project.setFieldIndicators" => {
-                vec![json!({"field": "Number7", "tests": [{"test": "is greater than", "value": "3", "mark": "Flag", "colour": "Red"}]})]
+                vec![
+                    json!({"field": "Number7", "tests": [{"test": "is greater than", "value": "3", "mark": "Flag", "colour": "Red"}]}),
+                    json!({"table": "Resource", "field": "Number7", "tests": [{"test": "equals", "mark": "Circle", "colour": "Blue"}]}),
+                ]
             }
             "project.setFieldFormula" => vec![
                 json!({"field": "Number7", "formula": "[Duration] / [Minutes Per Day]", "onSummaries": true}),
                 json!({"field": "Text9", "formula": "IIf([Critical], \"!\", \"\")"}),
+                json!({"table": "Resource", "field": "Cost9", "formula": "[Standard Rate] * 2"}),
             ],
             "project.setFieldRollup" => vec![json!({"field": "Cost1", "rollup": "Sum"}), json!({"field": "Number3", "rollup": "Count All"})],
             "project.setFieldList" => vec![

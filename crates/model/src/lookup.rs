@@ -300,7 +300,7 @@ impl Project {
     /// outline code not yet listed is.
     pub fn admit(&mut self, table: FieldTable, field: CustomField, value: &FieldValue) -> Result<(), ModelError> {
         value.check(field)?;
-        if table == FieldTable::Task && self.formula(field).is_some() {
+        if self.formula_in(table, field).is_some() {
             return Err(ModelError::Invalid(format!("{} is worked out by its formula", self.field_name(table, field))));
         }
         let had = self.lookup(table, field);

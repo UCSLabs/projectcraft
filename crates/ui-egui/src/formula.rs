@@ -1,4 +1,4 @@
-//! The Formula dialog, over Project ▸ Custom Fields…: what works out a task field's values.
+//! The Formula dialog, over Project ▸ Custom Fields…: what works out a field's values.
 
 use egui::RichText;
 use projectcraft_engine::model::{CustomField, FUNCTIONS, FieldTable, MAX_FORMULA, Project, formula_fields};
@@ -8,15 +8,21 @@ use crate::App;
 use crate::theme::Tokens;
 
 pub(crate) struct FormulaForm {
+    table: FieldTable,
     field: CustomField,
     text: String,
     summaries: bool,
 }
 
 impl FormulaForm {
-    pub fn new(p: &Project, field: CustomField) -> FormulaForm {
-        let setup = p.fields(FieldTable::Task).get(&field);
-        FormulaForm { field, text: setup.map_or_else(String::new, |s| s.formula.clone()), summaries: setup.is_some_and(|s| s.formula_on_summaries) }
+    pub fn new(p: &Project, table: FieldTable, field: CustomField) -> FormulaForm {
+        let setup = p.fields(table).get(&field);
+        FormulaForm {
+            table,
+            field,
+            text: setup.map_or_else(String::new, |s| s.formula.clone()),
+            summaries: setup.is_some_and(|s| s.formula_on_summaries),
+        }
     }
 }
 
@@ -46,14 +52,18 @@ impl App {
             ui.set_width(560.0);
             let p = &self.session.project;
             ui.heading(tl!("Formula"));
-            let name = p.field_name(FieldTable::Task, form.field);
+            let name = p.field_name(form.table, form.field);
             let l = ui.label(RichText::new(format!("{name} =")).strong());
             ui.add_space(4.0);
+            let hint = match form.table {
+                FieldTable::Task => "IIf([Finish Variance] > 0, \"Late\", \"On time\")",
+                FieldTable::Resource => "[Standard Rate] * [Max Units]",
+            };
             let edit = egui::TextEdit::multiline(&mut form.text).desired_rows(5).char_limit(MAX_FORMULA).desired_width(f32::INFINITY);
-            ui.add(edit.hint_text("IIf([Finish Variance] > 0, \"Late\", \"On time\")")).labelled_by(l.id);
+            ui.add(edit.hint_text(hint)).labelled_by(l.id);
             ui.horizontal(|ui| {
-                let custom = p.task_fields.iter().filter(|(f, s)| **f != form.field && !s.name.is_empty()).map(|(_, s)| s.name.clone());
-                let fields = custom.chain(formula_fields()).chain(CustomField::all().map(|f| f.name().to_owned()));
+                let custom = p.fields(form.table).iter().filter(|(f, s)| **f != form.field && !s.name.is_empty()).map(|(_, s)| s.name.clone());
+                let fields = custom.chain(formula_fields(form.table)).chain(CustomField::all().map(|f| f.name().to_owned()));
                 let field = names(ui, tl!("Insert Field"), fields.map(|f| (f.clone(), format!("[{f}]"))));
                 let functions = FUNCTIONS.iter().map(|(n, _, _, args)| (format!("{n}({args})"), format!("{n}({args})")));
                 let function = names(ui, tl!("Insert Function"), functions);
@@ -61,7 +71,9 @@ impl App {
                 form.text.extend(field.or(function));
             });
             ui.add_space(4.0);
-            ui.checkbox(&mut form.summaries, tl!("Summary tasks use it too"));
+            if form.table == FieldTable::Task {
+                ui.checkbox(&mut form.summaries, tl!("Summary tasks use it too"));
+            }
             ui.label(
                 RichText::new(tl!("Durations and work are in minutes. A formula replaces the values typed in the field, and its list."))
                     .color(t.text_dim),
@@ -79,7 +91,7 @@ impl App {
             self.status.clear();
             return None;
         }
-        let params = json!({"field": form.field.name(), "formula": form.text, "onSummaries": form.summaries});
+        let params = json!({"table": crate::custom_fields::whose(form.table), "field": form.field.name(), "formula": form.text, "onSummaries": form.summaries});
         if ok && self.run("project.setFieldFormula", params) { None } else { Some(form) }
     }
 }

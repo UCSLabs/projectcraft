@@ -59,13 +59,14 @@ pub(crate) fn mark(ui: &mut egui::Ui, mark: Mark, colour: MarkColour) {
 }
 
 pub(crate) struct MarkForm {
+    table: FieldTable,
     field: CustomField,
     list: Vec<Indicator>,
 }
 
 impl MarkForm {
-    pub fn new(p: &Project, field: CustomField) -> MarkForm {
-        MarkForm { field, list: p.task_fields.get(&field).map_or_else(Vec::new, |s| s.indicators.clone()) }
+    pub fn new(p: &Project, table: FieldTable, field: CustomField) -> MarkForm {
+        MarkForm { table, field, list: p.fields(table).get(&field).map_or_else(Vec::new, |s| s.indicators.clone()) }
     }
 }
 
@@ -96,9 +97,9 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("marks_dialog")).show(ctx, |ui| {
             ui.set_width(660.0);
             ui.heading(tl!("Graphical Indicators"));
-            ui.label(RichText::new(self.session.project.field_name(FieldTable::Task, form.field)).strong());
+            ui.label(RichText::new(self.session.project.field_name(form.table, form.field)).strong());
             ui.label(
-                RichText::new(tl!("A value gets the mark of the first test it passes; leave a value empty for a task with none")).color(t.text_dim),
+                RichText::new(tl!("A value gets the mark of the first test it passes; leave a value empty for one with none")).color(t.text_dim),
             );
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
@@ -137,6 +138,15 @@ impl App {
         }
         let tests: Vec<_> =
             form.list.iter().map(|x| json!({"test": x.compare.name(), "value": x.value, "mark": x.mark.name(), "colour": x.colour.name()})).collect();
-        if ok && self.run("project.setFieldIndicators", json!({"field": form.field.name(), "tests": tests})) { None } else { Some(form) }
+        if ok
+            && self.run(
+                "project.setFieldIndicators",
+                json!({"table": crate::custom_fields::whose(form.table), "field": form.field.name(), "tests": tests}),
+            )
+        {
+            None
+        } else {
+            Some(form)
+        }
     }
 }

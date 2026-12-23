@@ -296,6 +296,12 @@ impl App {
     fn begin_resource_edit(&mut self, typed: Option<String>) {
         let rs = &mut self.resources;
         let Some(id) = rs.sel.cursor else { return };
+        if let RField::Custom(f) = rs.field
+            && self.session.project.formula_in(FieldTable::Resource, f).is_some()
+        {
+            self.status = tl!("Worked out by the field's formula").to_owned();
+            return;
+        }
         let Some(text) = self.session.project.resource(id).ok().and_then(|r| cell_text(r, rs.field, &self.session.project)) else { return };
         rs.editing = Some((id, rs.field, typed.unwrap_or(text)));
         rs.focus_editor = true;
@@ -438,6 +444,10 @@ impl App {
             return;
         }
         let columns = self.resource_columns();
+        let fields = match self.session.schedule.as_ref().ok().and_then(|s| s.resource_fields.clone()) {
+            Some(f) => f,
+            None => self.session.project.shown_resource_fields(None),
+        };
         let totals = self.session.schedule.as_ref().map(|s| self.session.project.resource_totals(s)).unwrap_or_default();
         let mut edits: Vec<(ResourceId, RField, String)> = Vec::new();
         // Overallocated resources show red, their whole row, as in Microsoft Project.
@@ -481,9 +491,15 @@ impl App {
                             u.map(|u| crate::resource_graph::units_text(&self.session.project, u.peak()))
                         }
                         RField::Figure(f) => totals.get(&id).map(|t| t.text(&self.session.project, id, f)),
+                        RField::Custom(f) if fields.errors.contains(&(i, f)) => Some(model::FORMULA_ERROR.to_owned()),
+                        RField::Custom(f) => {
+                            let values = fields.rows.get(&i).unwrap_or(&r.details.custom);
+                            Some(values.get(&f).map(|v| self.session.project.field_text(v)).unwrap_or_default())
+                        }
                         f => cell_text(&r, f, &self.session.project),
                     };
-                    if let Some(text) = self.resource_cell(ui, &r, c, value, over.contains(&id)) {
+                    let mark = if let RField::Custom(f) = c.field { fields.marks.get(&(i, f)).copied() } else { None };
+                    if let Some(text) = self.resource_cell(ui, &r, c, value, mark, over.contains(&id)) {
                         edits.push((id, c.field, text));
                     }
                 }
@@ -522,7 +538,15 @@ impl App {
 
     /// One cell: its text, outlined when focused; an editor while being edited, returning the new
     /// text once when editing ends (Escape cancels).
-    fn resource_cell(&mut self, ui: &mut egui::Ui, r: &Resource, column: &Shown, value: Option<String>, over: bool) -> Option<String> {
+    fn resource_cell(
+        &mut self,
+        ui: &mut egui::Ui,
+        r: &Resource,
+        column: &Shown,
+        value: Option<String>,
+        mark: Option<(model::Mark, model::MarkColour)>,
+        over: bool,
+    ) -> Option<String> {
         let Shown { field, width, right, .. } = *column;
         if let Some((_, _, text)) = self.resources.editing.as_mut().filter(|(i, f, _)| *i == r.id && *f == field) {
             let edit = egui::TextEdit::singleline(text).desired_width(width).min_size(Vec2::new(width, 0.0));
@@ -543,7 +567,16 @@ impl App {
             return None;
         }
         let shown = value.clone().unwrap_or_default();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
+        let lead = mark.map_or(0.0, |_| crate::indicator::MARK_W);
+        let (rect, resp) = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if let Some((m, colour)) = mark {
+                    crate::indicator::mark(ui, m, colour);
+                }
+                ui.allocate_exact_size(Vec2::new(width - lead, ROW_H), Sense::click())
+            })
+            .inner;
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &shown));
         let t = Tokens::get(ui.ctx());
         let font = egui::TextStyle::Body.resolve(ui.style());

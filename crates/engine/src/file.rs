@@ -671,8 +671,12 @@ mod tests {
             ),
         ]
         .into();
-        p.resource_fields =
-            [(model::CustomField::from_name("Flag20").unwrap(), model::FieldSetup { name: "Driver".into(), ..Default::default() })].into();
+        let field = |name: &str| model::CustomField::from_name(name).unwrap();
+        p.resource_fields = [
+            (field("Flag20"), model::FieldSetup { name: "Driver".into(), ..Default::default() }),
+            (field("Flag19"), model::FieldSetup { formula: "[Cost] > 100".into(), ..Default::default() }),
+        ]
+        .into();
         p
     }
 

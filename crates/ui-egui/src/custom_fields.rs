@@ -28,6 +28,11 @@ fn text(p: &Project, values: &FieldValues, f: CustomField) -> String {
     values.get(&f).map_or_else(|| if f.kind() == FieldKind::Flag { "No" } else { NONE }.to_owned(), |v| p.field_text(v))
 }
 
+/// A table's name, as commands take it.
+pub(crate) fn whose(table: FieldTable) -> &'static str {
+    if table == FieldTable::Task { "Task" } else { "Resource" }
+}
+
 /// A field's name, with its original one after it when it has another.
 fn label(p: &Project, table: FieldTable, f: CustomField) -> String {
     let name = p.field_name(table, f);
@@ -57,6 +62,21 @@ impl FieldRows {
         out
     }
 
+    /// The fields of a resource, what formulas work out among them.
+    pub fn of_resource(p: &Project, schedule: Option<&Schedule>, row: usize) -> FieldRows {
+        let none = FieldValues::new();
+        let ready = schedule.and_then(|s| s.resource_fields.clone());
+        let shown = ready.unwrap_or_else(|| p.shown_resource_fields(schedule));
+        let own = p.resources.get(row).map_or(&none, |r| &r.details.custom);
+        let mut out = FieldRows::new(p, FieldTable::Resource, shown.rows.get(&row).unwrap_or(own));
+        out.rolled = p.resource_fields.keys().copied().filter(|f| p.formula_in(FieldTable::Resource, *f).is_some()).collect();
+        for (_, text) in out.rows.iter_mut().filter(|(f, _)| shown.errors.contains(&(row, *f))) {
+            FORMULA_ERROR.clone_into(text);
+        }
+        out.had.clone_from(&out.rows);
+        out
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, p: &Project, dim: crate::theme::Colour) {
         if self.rows.is_empty() {
             ui.label(RichText::new(tl!("No custom field has a name or a value here yet")).color(dim));
@@ -67,7 +87,7 @@ impl FieldRows {
                     let l = ui.label(label(p, self.table, *f));
                     if self.rolled.contains(f) {
                         let shown = if value.is_empty() { tl!("None") } else { value.as_str() };
-                        ui.label(RichText::new(shown).color(dim)).on_hover_text(if p.formula(*f).is_some() {
+                        ui.label(RichText::new(shown).color(dim)).on_hover_text(if p.formula_in(self.table, *f).is_some() {
                             tl!("Worked out by the field's formula")
                         } else {
                             tl!("Rolled up from the subtasks")
@@ -278,8 +298,8 @@ impl App {
                         } else {
                             ui.label(NONE);
                         }
-                        if table == FieldTable::Task && kind != FieldKind::OutlineCode {
-                            let has = self.session.project.formula(*f);
+                        if kind != FieldKind::OutlineCode {
+                            let has = self.session.project.formula_in(table, *f);
                             let b = if has.is_some() { format!("{} (1)", tl!("Formula…")) } else { tl!("Formula…").to_owned() };
                             if ui.button(b).on_hover_text(has.unwrap_or(tl!("What works out its values"))).clicked() {
                                 formula = Some(*f);
@@ -287,14 +307,10 @@ impl App {
                         } else {
                             ui.label(NONE);
                         }
-                        if table == FieldTable::Task {
-                            let has = self.session.project.task_fields.get(f).map_or(0, |s| s.indicators.len());
-                            let b = if has == 0 { tl!("Indicators…").to_owned() } else { format!("{} ({has})", tl!("Indicators…")) };
-                            if ui.button(b).on_hover_text(tl!("Marks shown beside its values")).clicked() {
-                                marks = Some(*f);
-                            }
-                        } else {
-                            ui.label(NONE);
+                        let has = self.session.project.fields(table).get(f).map_or(0, |s| s.indicators.len());
+                        let b = if has == 0 { tl!("Indicators…").to_owned() } else { format!("{} ({has})", tl!("Indicators…")) };
+                        if ui.button(b).on_hover_text(tl!("Marks shown beside its values")).clicked() {
+                            marks = Some(*f);
                         }
                         if let Some(r) = form.rollups.get_mut(f).filter(|_| rolls) {
                             summary_tasks(ui, *f, l.id, r);
@@ -319,8 +335,7 @@ impl App {
             self.status.clear();
             let done = form.names.iter().all(|(table, f, name)| {
                 name.trim() == own_name(&self.session.project, *table, *f) || {
-                    let whose = if *table == FieldTable::Task { "Task" } else { "Resource" };
-                    self.run("project.setFieldName", json!({"table": whose, "field": f.name(), "name": name}))
+                    self.run("project.setFieldName", json!({"table": whose(*table), "field": f.name(), "name": name}))
                 }
             });
             let done = done
@@ -338,11 +353,11 @@ impl App {
         }
         if let Some(f) = marks {
             self.status.clear();
-            form.marks = Some(MarkForm::new(&self.session.project, f));
+            form.marks = Some(MarkForm::new(&self.session.project, form.table, f));
         }
         if let Some(f) = formula {
             self.status.clear();
-            form.formula = Some(FormulaForm::new(&self.session.project, f));
+            form.formula = Some(FormulaForm::new(&self.session.project, form.table, f));
         }
         self.field_names = Some(form);
     }

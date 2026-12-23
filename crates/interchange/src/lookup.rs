@@ -298,7 +298,7 @@ impl Listed {
     pub fn keep(&mut self, p: &mut Project, table: FieldTable, v: &FileValue, values: &mut FieldValues) -> bool {
         let Some((_, field)) = v.id.and_then(field_of).filter(|(t, _)| *t == table) else { return false };
         // Worked out again, not read.
-        if table == FieldTable::Task && p.formula(field).is_some() {
+        if p.formula_in(table, field).is_some() {
             return true;
         }
         let code = field.kind() == FieldKind::OutlineCode;
