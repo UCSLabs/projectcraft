@@ -110,12 +110,13 @@
 //! is held at the project start. An actual date before the project start pins the task at the
 //! project start (its shown dates stay as entered).
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::base_calendar::Worked;
 use crate::resource_calendar::{Counted, OnProject, ResView, Work, count_to, counts_to, moment_at, moment_from, plan_time};
-use crate::{Amounts, Constraint, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Project, ResourceId, Task, TaskId, Units, Variance};
+use crate::{Amounts, Calendar, Constraint, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Project, ResourceId, Task, TaskId, Units, Variance};
 
 /// A point in time on the calendar: a date and a minute of that day (0 is midnight, 1440 the
 /// midnight after). A task starts at the start of a working minute and finishes at the end of one.
@@ -1295,19 +1296,24 @@ fn off_calendar(p: &Project, r: ResourceId) -> ModelError {
 }
 
 pub fn schedule(p: &Project) -> Result<Schedule, ModelError> {
-    let mut out = schedule_dates(p)?;
-    let held = p.with_waits(&out);
-    crate::tracking::track(&held, &crate::Outline::of(p), &mut out);
+    let (mut out, held) = dates_and_waits(p)?;
+    crate::tracking::track(held.as_ref().unwrap_or(p), &crate::Outline::of(p), &mut out);
     Ok(out)
 }
 
 /// [`schedule`] without the tracking values (amounts, variance, summary progress): the dates
 /// alone, for levelling's rounds, which read only dates and assignments.
 pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
-    let (mut out, mut waits) = dates_once(p)?;
-    if waits.is_empty() {
-        return Ok(out);
-    }
+    dates_and_waits(p).map(|(out, _)| out)
+}
+
+/// The dates, and the plan with the breaks its tasks in progress get ([`Project::with_waits`]) if
+/// any do.
+fn dates_and_waits(p: &Project) -> Result<(Schedule, Option<Project>), ModelError> {
+    let (mut waits, mut same) = match dates_once(p, None, false)? {
+        Once::Dates(out) => return Ok((*out, None)),
+        Once::Waits(w, same) => (w, same),
+    };
     // Once more with the breaks as splits; and, on resources' calendars, for each such task in
     // turn that waits on another.
     // lean: at most 50 of those in a row, fewer on a very large plan; the forward pass can walk a
@@ -1316,34 +1322,59 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     let rounds = (WAIT_BUDGET / size).clamp(3, 50);
     let mut held = p.clone();
     let mut splits = BTreeMap::new();
-    for _ in 0..rounds {
-        if waits.is_empty() {
-            break;
-        }
+    let mut round = 1;
+    loop {
         for (row, gap) in waits {
             if let Some(t) = held.tasks.get_mut(row) {
                 t.rest_after(gap);
                 splits.insert(t.id, t.splits.clone());
             }
         }
-        (out, waits) = dates_once(&held)?;
+        match dates_once(&held, Some(same), round >= rounds)? {
+            Once::Dates(mut out) => {
+                out.waits = splits;
+                return Ok((*out, Some(held)));
+            }
+            Once::Waits(w, s) => (waits, same) = (w, s),
+        }
+        round += 1;
     }
-    out.waits = splits;
-    Ok(out)
 }
 
 /// Tasks and assignments scheduled again, in all, for tasks in progress that wait.
 const WAIT_BUDGET: usize = 2_000_000;
 
-/// The dates, and the rows of tasks in progress whose remaining work a late predecessor holds
-/// longer than their splits do, with how long the break has to be.
-fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> {
-    let tree = Tree::of(p);
+/// What scheduling once comes to.
+enum Once {
+    Dates(Box<Schedule>),
+    /// No dates yet: the rows of tasks in progress whose remaining work a late predecessor holds
+    /// longer than their splits do, with how long the break has to be.
+    Waits(Vec<(usize, i64)>, Box<Same>),
+}
+
+/// What a break in a task in progress doesn't change, for scheduling again.
+struct Same {
+    tree: Tree,
+    order: Vec<usize>,
+    index: HashMap<TaskId, usize>,
+    pins: Vec<Option<Pin>>,
+}
+
+/// The dates, or as soon as they are known the waits that would change them. `last`: the dates
+/// whatever waits. `same`: from scheduling the plan before, with other breaks.
+fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, ModelError> {
+    let (tree, known) = match same {
+        Some(s) => (s.tree, Some((s.order, s.index, s.pins))),
+        None => (Tree::of(p), None),
+    };
     let marked = p.inactive_rows();
     // An inactive task drives no active one; it still follows its own links.
     let view = p.without_inactive_links(&tree.inactive);
     let p = view.as_ref();
-    let order = order_with(p, &tree)?;
+    let (order, index, known) = match known {
+        Some((order, index, pins)) => (order, index, Some(pins)),
+        None => (order_with(p, &tree)?, p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect(), None),
+    };
     let base = Counted::new(&p.calendar);
     let worked = Worked::of(p, |i| tree.summary(i).is_none())?;
     // The plan's working time: the project calendar, unless a resource or a task works outside it.
@@ -1355,32 +1386,34 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
     let o = Days::of(p, &tree, lags);
     let o = &o;
     let n = p.tasks.len();
-    let index: HashMap<TaskId, usize> = p.tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let summary = |i: usize| tree.summary(i);
     // Actual dates pin the tasks that have them (a summary's own are not read): offsets on the
     // plan's working time, never before the project start nor past the longest duration.
-    let pins: Vec<Option<Pin>> = p
-        .tasks
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            let leaf = summary(i).is_none();
-            let Some(a) = t.actual_start.filter(|_| leaf) else {
-                let m = t.manual?;
-                let at = |m: Moment| count_to(line, p.start, m).clamp(0, MAX_MINUTES);
-                let finish = m.finish.map(at);
-                return match (m.start.map(at), finish) {
-                    (Some(start), Some(f)) => Some(Pin { start, finish: Some(f.max(start)), manual: true }),
-                    (Some(start), None) if leaf => Some(Pin { start, finish: None, manual: true }),
-                    (None, Some(f)) if leaf => Some(Pin { start: f.saturating_sub(t.with_splits(t.duration)).max(0), finish: None, manual: true }),
-                    _ => None,
+    let pins: Vec<Option<Pin>> = known.unwrap_or_else(|| {
+        p.tasks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let leaf = summary(i).is_none();
+                let Some(a) = t.actual_start.filter(|_| leaf) else {
+                    let m = t.manual?;
+                    let at = |m: Moment| count_to(line, p.start, m).clamp(0, MAX_MINUTES);
+                    let finish = m.finish.map(at);
+                    return match (m.start.map(at), finish) {
+                        (Some(start), Some(f)) => Some(Pin { start, finish: Some(f.max(start)), manual: true }),
+                        (Some(start), None) if leaf => Some(Pin { start, finish: None, manual: true }),
+                        (None, Some(f)) if leaf => {
+                            Some(Pin { start: f.saturating_sub(t.with_splits(t.duration)).max(0), finish: None, manual: true })
+                        }
+                        _ => None,
+                    };
                 };
-            };
-            let start = count_to(line, p.start, a).clamp(0, MAX_MINUTES);
-            let finish = t.actual_finish.map(|f| count_to(line, p.start, f).clamp(start, MAX_MINUTES));
-            Some(Pin { start, finish, manual: false })
-        })
-        .collect();
+                let start = count_to(line, p.start, a).clamp(0, MAX_MINUTES);
+                let finish = t.actual_finish.map(|f| count_to(line, p.start, f).clamp(start, MAX_MINUTES));
+                Some(Pin { start, finish, manual: false })
+            })
+            .collect()
+    });
     // The longest work assignment of each task, the first of equals; only wanted for tasks with a
     // break, or that may get one.
     let mut longest: HashMap<TaskId, (i64, ResourceId)> = HashMap::new();
@@ -1394,12 +1427,19 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
     }
     // The working time a task's breaks are counted in.
     let breaks_on = |t: &Task| p.working_time_for(t, longest.get(&t.id).and_then(|(_, r)| p.resource(*r).ok()));
+    // The project calendar's is counted already.
+    let counted = |time: &Cow<'_, Calendar>, f: &dyn Fn(&dyn Work) -> Option<i64>| match time {
+        Cow::Borrowed(c) if std::ptr::eq(*c, &p.calendar) => f(&base),
+        c => f(c.as_ref()),
+    };
     // Where the remaining work of each task in progress starts, when it may wait for a predecessor.
     let resumes = |i: usize, t: &Task| -> Option<i64> {
         let a = t.actual_start.filter(|_| t.can_wait() && !p.options.whole_in_progress && summary(i).is_none() && !tree.inactive(i))?;
         let time = breaks_on(t);
-        let k = count_to(time.as_ref(), a.date, a).saturating_add(t.resumes_after(t.actual_duration));
-        Some(count_to(line, p.start, moment_at(time.as_ref(), a.date, k, true)?).clamp(0, MAX_MINUTES))
+        counted(&time, &|time| {
+            let k = count_to(time, a.date, a).saturating_add(t.resumes_after(t.actual_duration));
+            Some(count_to(line, p.start, moment_at(time, a.date, k, true)?).clamp(0, MAX_MINUTES))
+        })
     };
     let rests: Vec<Option<i64>> = p.tasks.iter().enumerate().map(|(i, t)| resumes(i, t)).collect();
     let done: Vec<bool> = pins.iter().map(|x| x.is_some_and(|x| x.finish.is_some() && !x.manual)).collect();
@@ -1432,9 +1472,33 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
     // Forward and backward passes; again with each As Late As Possible task held at its late
     // start, if there are any (see the module notes).
     let mut fw = forward(p, o, &tree, &order, &dur, &crews, &[], &pins, &rests);
+    let any_alap = p.tasks.iter().enumerate().any(|(i, t)| t.constraint == Constraint::AsLateAsPossible && summary(i).is_none());
+    // A break up to where the links let the rest start.
+    let waits_in = |fw: &Forward| -> Vec<(usize, i64)> {
+        let wait = |(i, t): (usize, &Task)| {
+            let (rest, a) = (rests.get(i).copied().flatten()?, t.actual_start?);
+            let (from, _) = link_start(t, o, &index, &fw.es, &fw.ef, &|f| f, Links::Starts);
+            if from <= rest {
+                return None;
+            }
+            let time = breaks_on(t);
+            let gap = counted(&time, &|time| {
+                let at = |m: Moment| count_to(time, a.date, m);
+                let stop = at(a).saturating_add(t.with_splits(t.actual_duration));
+                Some(moment_at(line, p.start, from, true).map_or(0, |m| at(m).saturating_sub(stop)).min(MAX_MINUTES))
+            })?;
+            (gap > t.rests_for()).then_some((i, gap))
+        };
+        p.tasks.iter().enumerate().filter_map(wait).collect()
+    };
+    if !any_alap && !last {
+        let waits = waits_in(&fw);
+        if !waits.is_empty() {
+            return Ok(Once::Waits(waits, Box::new(Same { tree, order, index, pins })));
+        }
+    }
     let mut end = end_of(&fw);
     let mut late = backward(p, o, &tree, &order, &index, &crews, &dur, &fw, end, false, &pins, &rests);
-    let any_alap = p.tasks.iter().enumerate().any(|(i, t)| t.constraint == Constraint::AsLateAsPossible && summary(i).is_none());
     // Where each As Late As Possible task is held: its late start, held by its summaries' start-type
     // successors too.
     let holds = |fw: &Forward, end: i64| -> Vec<Option<i64>> {
@@ -1476,20 +1540,10 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
         }
         late = backward(p, o, &tree, &order, &index, &crews, &dur, &fw, end, false, &pins, &rests);
     }
-    // A break up to where the links let the rest start.
-    let mut waits = Vec::new();
-    for (i, t) in p.tasks.iter().enumerate() {
-        let (Some(rest), Some(a)) = (rests.get(i).copied().flatten(), t.actual_start) else { continue };
-        let (from, _) = link_start(t, o, &index, &fw.es, &fw.ef, &|f| f, Links::Starts);
-        if from <= rest {
-            continue;
-        }
-        let time = breaks_on(t);
-        let at = |m: Moment| count_to(time.as_ref(), a.date, m);
-        let stop = at(a).saturating_add(t.with_splits(t.actual_duration));
-        let gap = moment_at(line, p.start, from, true).map_or(0, |m| at(m).saturating_sub(stop)).min(MAX_MINUTES);
-        if gap > t.rests_for() {
-            waits.push((i, gap));
+    if any_alap && !last {
+        let waits = waits_in(&fw);
+        if !waits.is_empty() {
+            return Ok(Once::Waits(waits, Box::new(Same { tree, order, index, pins })));
         }
     }
     // Every offset shown, a complete task's finish included.
@@ -1675,7 +1729,7 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
         own_remaining_costs: BTreeMap::new(),
         totals: Amounts::default(),
     };
-    Ok((out, waits))
+    Ok(Once::Dates(Box::new(out)))
 }
 
 /// The late dates from one backward pass, by row (summaries rolled up), and each row's duration
