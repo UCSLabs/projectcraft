@@ -1196,6 +1196,11 @@ impl App {
                 self.open_resource_information();
                 ui.close();
             }
+            let hint = tl!("Add another plan's resources, and make those both have the same as there");
+            if ui.button(tl!("Take from a Pool…")).on_hover_text(hint).clicked() {
+                self.file_request = Some(files::FileRequest::Pool);
+                ui.close();
+            }
             ui.separator();
             if ui.button(tl!("Level All")).on_hover_text(tl!("Delay tasks until no resource is overallocated, day by day")).clicked() {
                 self.level_all();
@@ -2632,6 +2637,28 @@ mod tests {
         assert!(h.query_by_label("0d").is_some() && h.state().session.can_undo(), "and the plan stays open");
         h.state_mut().file_picked(files::FileRequest::Compare, Some("/no/such/plan.projectcraft".into()));
         assert!(h.state().status.starts_with("Couldn't compare"));
+    }
+
+    #[test]
+    fn a_pool_s_resources_are_taken_in_one_step() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let before = h.state().session.project.clone();
+        let mut pool = Session::new(before.clone());
+        pool.run("resource.rename", &json!({"id": 3, "name": "Forklift"})).unwrap();
+        let path = std::env::temp_dir().join(format!("projectcraft-pool-{}.projectcraft", std::process::id()));
+        std::fs::write(&path, pool.save_json().unwrap()).unwrap();
+        for label in ["Resource", "Take from a Pool…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Pool));
+        h.state_mut().file_picked(files::FileRequest::Pool, Some(path.clone()));
+        std::fs::remove_file(path).unwrap();
+        assert!(h.state().status.starts_with("Resources taken from"), "{}", h.state().status);
+        assert_eq!(h.state().session.project.resources.last().unwrap().name, "Forklift");
+        h.state_mut().run("edit.undo", json!({}));
+        assert_eq!(h.state().session.project, before);
+        h.state_mut().file_picked(files::FileRequest::Pool, Some("/no/such/plan.projectcraft".into()));
+        assert!(h.state().status.starts_with("Couldn't take the resources"));
     }
 
     #[test]

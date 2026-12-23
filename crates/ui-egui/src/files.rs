@@ -36,6 +36,8 @@ pub enum FileRequest {
     NewFrom,
     /// Project › Compare: an earlier version, only read.
     Compare,
+    /// Resource › Take from a Pool: a plan whose resources to take, only read.
+    Pool,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
 }
@@ -131,9 +133,20 @@ impl App {
             }
             (FileRequest::NewFrom, Some(p)) => self.new_from(&p),
             (FileRequest::Compare, Some(p)) => self.compare_with(&p),
+            (FileRequest::Pool, Some(p)) => self.take_from_pool(&p),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,
         }
+    }
+
+    /// Takes a pool's resources; those both have become the pool's.
+    fn take_from_pool(&mut self, path: &Path) {
+        let file = crate::import_report::file_name(path);
+        self.status = if self.run("project.takeResources", serde_json::json!({"path": path.display().to_string()})) {
+            i18n::fmt(tl!("Resources taken from {file}"), &[("file", &file)])
+        } else {
+            i18n::fmt(tl!("Couldn't take the resources: {error}"), &[("error", &self.status)])
+        };
     }
 
     /// The name File › Export suggests: the project's file name (or name) with the format's

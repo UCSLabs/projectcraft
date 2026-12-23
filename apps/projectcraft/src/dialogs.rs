@@ -57,7 +57,7 @@ impl Dialogs {
         let mut dialog = rfd::AsyncFileDialog::new().set_parent(parent);
         // Open also takes Microsoft Project files and XML, and CSV, which it imports as a new project.
         dialog = match request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::NewFrom => dialog
+            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::NewFrom => dialog
                 .add_filter("ProjectCraft project, Microsoft Project, XML, CSV or text", &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"])
                 .add_filter("ProjectCraft project", &[EXTENSION])
                 .add_filter("Microsoft Project", &["mpp", "mpt"])
@@ -72,7 +72,7 @@ impl Dialogs {
             dialog = dialog.set_directory(dir);
         }
         let picking: std::pin::Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> = match request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::NewFrom => Box::pin(dialog.pick_file()),
+            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::NewFrom => Box::pin(dialog.pick_file()),
             FileRequest::SaveAs => Box::pin(dialog.set_file_name(app.save_as_name()).save_file()),
             FileRequest::Export(f) => Box::pin(dialog.set_file_name(app.export_name(f)).save_file()),
         };

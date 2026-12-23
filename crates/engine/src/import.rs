@@ -58,6 +58,17 @@ impl Session {
         if own { Session::open(path) } else { Session::import_file(path, None) }
     }
 
+    /// `project.takeResources`: one undo step; the pool's file is only read.
+    pub(crate) fn take_resources_command(&mut self, params: &Value) -> Result<(), CmdError> {
+        let pool = Session::open_any(Path::new(crate::str_param(params, "path")?))?.project;
+        let plan_wins = params.get("planWins").and_then(Value::as_bool).unwrap_or(false);
+        self.apply("project.takeResources", |p| {
+            p.take_resources(&pool, plan_wins)?;
+            // Held to what a file is, or the plan saved with it wouldn't open.
+            crate::file::validate(p)
+        })
+    }
+
     /// `file.compare`: how the open plan differs from the one at `path`.
     pub(crate) fn compare_command(&mut self, params: &Value) -> Result<(), CmdError> {
         let old = Session::open_any(Path::new(crate::str_param(params, "path")?))?;

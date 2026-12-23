@@ -213,6 +213,7 @@ impl Session {
                 return Ok(());
             }
             "file.compare" => return self.compare_command(params),
+            "project.takeResources" => return self.take_resources_command(params),
             "file.export" => return self.export_command(params, true),
             "file.exportCheck" => return self.export_command(params, false),
             "edit.copy" | "edit.cut" => return self.copy_command(id, params),
@@ -3000,6 +3001,21 @@ const COMMANDS: &[CommandSpec] = &[
         run: |_, _| Ok(()),
     },
     CommandSpec {
+        id: "project.takeResources",
+        label: "Take Resources from a Pool",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "the plan whose resources to take: a .projectcraft file, or one file.import takes; it is only read"},
+                    "planWins": {"type": "boolean", "description": "a resource both have stays this plan's; absent: it becomes the pool's"},
+                }),
+                &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
         id: "file.compare",
         label: "Compare Projects",
         effect: Effect::Read,
@@ -3692,6 +3708,10 @@ mod tests {
             "assignment.move" => vec![json!({"task": 1, "resource": 1, "to": 2})],
             "assignment.remove" => vec![json!({"task": 1, "resource": 1}), json!({"tasks": [1, 2, 3], "resource": 1})],
             "task.setResourceNames" => vec![json!({"id": 4, "text": "Priya Shah[50%], Packing boxes[2 boxes/d], Travel[£20], New person"})],
+            "project.takeResources" => {
+                let pool = concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml");
+                vec![json!({"path": pool}), json!({"path": pool, "planWins": true})]
+            }
             "file.compare" => vec![json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")})],
             "file.import" => {
                 vec![

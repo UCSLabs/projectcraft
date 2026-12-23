@@ -31,6 +31,7 @@ mod formula;
 mod gantt;
 mod indicator;
 mod page_setup;
+mod pool;
 mod recurring;
 pub use clipboard::Clip;
 pub use compare::{Change, Difference, compare, compare_text};

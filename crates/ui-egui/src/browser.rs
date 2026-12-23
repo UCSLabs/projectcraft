@@ -47,7 +47,7 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 /// The files a request lists: projects, and for Open also the files ProjectCraft imports.
 pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str] {
     match request {
-        FileRequest::Open | FileRequest::Compare | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"],
+        FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"],
         FileRequest::SaveAs => &[EXTENSION],
         FileRequest::Export(f) => match f {
             Format::Mspdi => &["xml"],
@@ -197,7 +197,7 @@ impl FileBrowser {
             return Step::Stay;
         }
         match self.request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::NewFrom => {
+            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::NewFrom => {
                 if path.is_file() {
                     return Step::Pick(path);
                 }
@@ -255,7 +255,7 @@ impl App {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"));
         let name = match request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::NewFrom => String::new(),
+            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::NewFrom => String::new(),
             FileRequest::SaveAs => self.save_as_name(),
             FileRequest::Export(f) => self.export_name(f),
         };
@@ -290,6 +290,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
     ui.heading(match b.request {
         FileRequest::Open => tl!("Open").to_owned(),
         FileRequest::Compare => tl!("Compare Projects").to_owned(),
+        FileRequest::Pool => tl!("Take Resources from a Pool").to_owned(),
         FileRequest::NewFrom => tl!("New from Existing").to_owned(),
         FileRequest::SaveAs => tl!("Save As").to_owned(),
         FileRequest::Export(f) => i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]),
@@ -403,6 +404,9 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             )
         }
         FileRequest::NewFrom => tl!("A plan or a template to start from, in any format ProjectCraft opens; it is only read"),
+        FileRequest::Pool => {
+            tl!("A plan whose resources to take, in any format ProjectCraft opens; it is only read. Resources both have become the pool's")
+        }
         FileRequest::Compare => tl!("An earlier version of the open plan, in any format ProjectCraft opens; it is only read"),
         FileRequest::SaveAs => tl!("ProjectCraft projects (*.projectcraft)"),
         FileRequest::Export(Format::Mspdi) => tl!("Microsoft Project XML (*.xml): a copy; the project stays as it is"),
@@ -421,6 +425,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         let ok = match b.request {
             FileRequest::Open => tl!("Open"),
             FileRequest::Compare => tl!("Compare"),
+            FileRequest::Pool => tl!("Take"),
             FileRequest::NewFrom => tl!("New"),
             FileRequest::SaveAs => tl!("Save"),
             FileRequest::Export(_) => tl!("Export"),
