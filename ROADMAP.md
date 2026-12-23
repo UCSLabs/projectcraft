@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M11: Timeline and Team Planner) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M11 complete) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -132,14 +132,14 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] WBS code definition and renumbering
 - [x] Roll-ups on summary tasks
 
-## M11 — Views, tables, filters and earned value (in progress)
+## M11 — Views, tables, filters and earned value
 - [x] Earned value: planned and earned value, actual cost, variances, indices and the forecast at completion
 - [x] Sort, filter, group and highlight, and hiding a summary's subtasks
 - [x] Tables for tasks and resources, and custom fields on the Resource Sheet
 - [x] Task Usage and Resource Graph
 - [x] Calendar and Network Diagram
 - [x] Timeline and Team Planner
-- [ ] Details split, Gantt formatting and project statistics
+- [x] Details split, Gantt formatting and project statistics
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -256,6 +256,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M11: the Task Usage view, following the sheet's filter, sort and group, and the Resource Graph view of a resource's peak units against its Max Units |
 | 2026-12-23 | M11: the Calendar view, a month of weeks with tasks as bars, and the Network Diagram view, tasks as boxes placed by their links; tables move to View ▸ Table |
 | 2026-12-23 | M11: the Timeline, a band above any view with the tasks chosen for it (`task.setOnTimeline`), and the Team Planner view, where dragging a bar moves a task's start or gives its work to someone else (`assignment.move`) |
+| 2026-12-23 | M11: link lines on the Gantt Chart; slack, late tasks, Baseline and the text beside bars on or off (`view.setGanttFormat`); a details pane to edit the selected task under any view; Project Statistics. M11 complete |
 
 ## Revision history
 | Date | Change | Summary |
@@ -349,3 +350,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M11: Task Usage and Resource Graph |
 | 2026-12-23 | minor | M11: Calendar and Network Diagram |
 | 2026-12-23 | minor | M11: Timeline and Team Planner |
+| 2026-12-23 | minor | M11 complete |

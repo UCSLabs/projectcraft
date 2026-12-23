@@ -2302,6 +2302,42 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.setGanttFormat",
+        label: "Gantt Bars",
+        effect: Effect::Edit,
+        schema: || {
+            let on = |what: &str| json!({"type": "boolean", "description": format!("{what}; absent: as it is")});
+            object(
+                json!({
+                    "critical": on("critical tasks in their own colour"),
+                    "slack": on("a line after each bar for its total slack"),
+                    "late": on("tasks behind at the status date in their own colour"),
+                    "baseline": on("Baseline under each bar"),
+                    "links": on("lines for the links"),
+                    "barText": {"type": "string", "enum": model::BarText::NAMES, "description": "what to write beside each bar; absent: as it is"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut g = p.gantt;
+            for (key, part) in [
+                ("critical", &mut g.critical),
+                ("slack", &mut g.slack),
+                ("late", &mut g.late),
+                ("baseline", &mut g.baseline),
+                ("links", &mut g.links),
+            ] {
+                *part = v.get(key).and_then(Value::as_bool).unwrap_or(*part);
+            }
+            if v.get("barText").is_some() {
+                g.text = model::BarText::from_name(str_param(v, "barText")?)?;
+            }
+            p.gantt = g;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "view.setFilter",
         label: "Filter",
         effect: Effect::Edit,
@@ -2999,6 +3035,7 @@ mod tests {
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
+            "view.setGanttFormat" => vec![json!({"critical": false, "slack": true, "barText": "Task Name"}), json!({"links": false})],
             "view.setFilter" => vec![
                 json!({"name": "Critical", "highlight": true}),
                 json!({"any": [[{"field": "Task Name", "test": "contains", "value": "move"}, {"field": "Duration", "test": "is less than", "value": "2d"}]], "summaries": false}),

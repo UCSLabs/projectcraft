@@ -11,7 +11,9 @@
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::interchange::{SheetColumn, TrackingColumn};
-use projectcraft_engine::model::{Column, Columns, EarnedColumn, Moment, Outline, Project, Schedule, SheetText, ShownRow, TaskId, TaskType};
+use projectcraft_engine::model::{
+    BarText, Column, Columns, EarnedColumn, GanttFormat, LinkKind, Moment, Outline, Project, Schedule, SheetText, ShownRow, TaskId, TaskType,
+};
 use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, Figure};
 use projectcraft_engine::{Session, time::Date};
 use serde_json::{Value, json};
@@ -34,6 +36,7 @@ mod assign;
 mod browser;
 mod calendar_view;
 mod custom_fields;
+mod details;
 mod field_list;
 mod files;
 mod import_report;
@@ -443,6 +446,10 @@ pub struct App {
     calendar_month: Option<Date>,
     /// Whether the Timeline shows above the view.
     timeline_open: bool,
+    /// Whether the details pane shows under the view, and the box of it being typed in.
+    details_open: bool,
+    detail: Option<(TaskId, Field, String)>,
+    statistics_open: bool,
     /// How far the Team Planner's bar being dragged has come.
     team_pull: Vec2,
     /// Move Project, while open.
@@ -519,6 +526,9 @@ impl App {
             graph_of: None,
             calendar_month: None,
             timeline_open: false,
+            details_open: false,
+            detail: None,
+            statistics_open: false,
             team_pull: Vec2::ZERO,
             today: None,
         }
@@ -637,6 +647,14 @@ impl App {
                 ui.menu_button(tl!("Project"), |ui| {
                     if ui.button(tl!("Project Information…")).on_hover_text(tl!("The date the project is scheduled from")).clicked() {
                         self.open_project_dates();
+                        ui.close();
+                    }
+                    if ui
+                        .button(tl!("Project Statistics…"))
+                        .on_hover_text(tl!("Dates, duration, work and cost in all, against the baseline"))
+                        .clicked()
+                    {
+                        self.statistics_open = true;
                         ui.close();
                     }
                     if ui.button(tl!("Move Project…")).on_hover_text(tl!("Move the plan and the dates typed on its tasks")).clicked() {
@@ -799,6 +817,9 @@ impl App {
                 }
             });
         });
+        if self.details_open {
+            egui::Panel::bottom("details").resizable(true).default_size(190.0).min_size(80.0).show(ui, |ui| self.details_pane(ui));
+        }
         if self.timeline_open {
             egui::Panel::top("timeline").show(ui, |ui| self.timeline(ui));
         }
@@ -833,6 +854,7 @@ impl App {
         self.custom_fields_dialog(&ctx);
         self.wbs_codes_dialog(&ctx);
         self.arrange_dialog(&ctx);
+        self.statistics_dialog(&ctx);
         self.leveling_options(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
@@ -864,6 +886,7 @@ impl App {
             || self.field_names.is_some()
             || self.wbs_codes.is_some()
             || self.arrange.is_some()
+            || self.statistics_open
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -1147,6 +1170,12 @@ impl App {
                 ui.menu_button(tl!("Table"), |ui| self.table_menu(ui));
             });
             ui.menu_button(tl!("Timeline"), |ui| self.timeline_menu(ui));
+            if ui.checkbox(&mut self.details_open, tl!("Details")).on_hover_text(tl!("The selected task or resource, under the view")).changed() {
+                ui.close();
+            }
+            ui.add_enabled_ui(self.view.is_gantt(), |ui| {
+                ui.menu_button(tl!("Gantt Bars"), |ui| self.gantt_menu(ui));
+            });
             let columns = egui::Button::new(tl!("Columns…"));
             let entry = self.view.is_gantt() && self.table == tracking::Table::Entry;
             if ui.add_enabled(entry, columns).on_hover_text(tl!("Show or hide the Entry table's columns")).clicked() {
@@ -1164,15 +1193,17 @@ impl App {
                 self.arrange_menus(ui);
             }
             ui.separator();
-            ui.label(RichText::new(tl!("Timescale")).color(Tokens::get(ui.ctx()).text_dim));
-            let current = timescale::Preset::of(self.timescale_w());
-            for preset in timescale::Preset::ALL {
-                if ui.add_enabled(self.view.is_timed(), egui::RadioButton::new(current == preset, tl!(preset.label()))).clicked() {
-                    self.set_timescale(preset);
-                    ui.close();
-                }
-            }
-            ui.separator();
+            ui.add_enabled_ui(self.view.is_timed(), |ui| {
+                ui.menu_button(tl!("Timescale"), |ui| {
+                    let current = timescale::Preset::of(self.timescale_w());
+                    for preset in timescale::Preset::ALL {
+                        if ui.radio(current == preset, tl!(preset.label())).clicked() {
+                            self.set_timescale(preset);
+                            ui.close();
+                        }
+                    }
+                });
+            });
             // "Ctrl+=" rather than egui's "Ctrl+Equals".
             let shortcut = |key: Key, sign: &str| {
                 ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key)).replace(key.name(), sign)
@@ -1186,6 +1217,33 @@ impl App {
                 self.zoom(false);
             }
         });
+    }
+
+    /// View ▸ Gantt Bars: what the bars show.
+    fn gantt_menu(&mut self, ui: &mut egui::Ui) {
+        let g = self.session.project.gantt;
+        let mut run = None;
+        for (key, label, mut on) in [
+            ("critical", "Critical Tasks", g.critical),
+            ("slack", "Slack", g.slack),
+            ("late", "Late Tasks", g.late),
+            ("baseline", "Baseline", g.baseline),
+            ("links", "Links", g.links),
+        ] {
+            if ui.checkbox(&mut on, tl!(label)).changed() {
+                run = Some(json!({key: on}));
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new(tl!("Text beside bars")).color(Tokens::get(ui.ctx()).text_dim));
+        for text in projectcraft_engine::model::BarText::ALL {
+            if ui.radio(g.text == text, tl!(text.name())).clicked() {
+                run = Some(json!({"barText": text.name()}));
+            }
+        }
+        if let Some(v) = run {
+            self.run("view.setGanttFormat", v);
+        }
     }
 
     /// Opens the Columns dialog. An edit in progress is committed first, as its column may go.
@@ -1300,6 +1358,8 @@ impl App {
             calendar: &calendar,
             status_x: status.and_then(|d| timescale::end_of_day_x(scale, d, chart_w)),
             tracking: self.view == View::TrackingGantt,
+            format: self.session.project.gantt,
+            status,
         };
         let baselines: Vec<Option<(Moment, Moment)>> =
             self.session.project.tasks.iter().map(|t| t.baselines.iter().find(|b| b.slot == 0).map(|b| (b.start, b.finish))).collect();
@@ -1385,6 +1445,7 @@ impl App {
             let collapsed = self.session.project.arrangement.collapsed.clone();
             let grouped = !self.session.project.arrangement.group.is_empty();
             let mut cells = cells.into_iter();
+            let mut ends: std::collections::HashMap<TaskId, Ends> = std::collections::HashMap::new();
             for r in &shown.rows {
                 let i = match r {
                     ShownRow::Task(i) => *i,
@@ -1437,19 +1498,36 @@ impl App {
                     _ => Bar::Task,
                 };
                 let names = self.session.project.resource_names(id);
-                gantt_bar(
+                let drawn = gantt_bar(
                     ui,
                     &chart,
                     &RowBar {
                         dates,
                         shape,
                         deadline,
+                        name: self.session.project.task(id).map_or("", |t| t.name.as_str()),
                         names: &names,
                         baseline: baselines.get(i).copied().flatten(),
                         parts: parts.get(&id).map_or(&[], Vec::as_slice),
                     },
                 );
+                if let Some(e) = drawn {
+                    ends.insert(id, e);
+                }
                 ui.end_row();
+            }
+            // The links last, when every bar has its place.
+            if chart.format.links {
+                let (clip, line) = (ui.clip_rect().y_range(), Tokens::get(ui.ctx()).text_dim);
+                for (task, to) in self.session.project.tasks.iter().filter_map(|t| Some((t, *ends.get(&t.id)?))) {
+                    for l in &task.preds {
+                        let Some(from) = ends.get(&l.pred).copied() else { continue };
+                        // Both ends above the view, or both below it: nothing to see.
+                        if from.y.max(to.y) >= clip.min && from.y.min(to.y) <= clip.max {
+                            link_line(ui.painter(), from, to, l.kind, line);
+                        }
+                    }
+                }
             }
         });
         for (id, field, text) in edits {
@@ -1611,7 +1689,7 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
         let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
         label(f.column().1, &text, align);
     }
-    let bar = RowBar { dates: Some(*d), shape: Bar::Summary, deadline: None, names: "", baseline: None, parts: &[] };
+    let bar = RowBar { dates: Some(*d), shape: Bar::Summary, deadline: None, name: &p.name, names: "", baseline: None, parts: &[] };
     gantt_bar(ui, chart, &bar);
 }
 
@@ -1690,6 +1768,16 @@ struct Chart<'a> {
     status_x: Option<f32>,
     /// The Tracking Gantt: each bar over its Baseline, progress filled, % complete beside it.
     tracking: bool,
+    format: GanttFormat,
+    status: Option<Date>,
+}
+
+/// Where a row's bar is drawn, for the links to and from it.
+#[derive(Clone, Copy)]
+struct Ends {
+    x0: f32,
+    x1: f32,
+    y: f32,
 }
 
 /// One row's bar: its dates, shape, deadline, resource names and Baseline (start, finish).
@@ -1697,6 +1785,7 @@ struct RowBar<'a> {
     dates: Option<projectcraft_engine::model::TaskDates>,
     shape: Bar,
     deadline: Option<Date>,
+    name: &'a str,
     names: &'a str,
     baseline: Option<(Moment, Moment)>,
     /// A split task's stretches; empty for a task worked straight through.
@@ -1727,7 +1816,7 @@ fn summary_bar(p: &egui::Painter, left: f32, right: f32, top: f32, h: f32, colou
 /// The Gantt Chart draws a thin progress fill through a task bar. The Tracking Gantt draws the
 /// bar in the top half of the row, done part filled and the rest outlined, over its Baseline
 /// (bar, summary bar or diamond) in the bottom half; a task without a Baseline shows only its bar.
-fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
+fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(chart.w, ROW_H), Sense::hover());
     // Through the gaps between rows too, so the shading and the status line run top to bottom unbroken.
     let full = rect.expand2(Vec2::new(0.0, ui.spacing().item_spacing.y / 2.0));
@@ -1738,7 +1827,7 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
     if let Some(x) = chart.status_x {
         p.vline(rect.left() + x, full.y_range(), Stroke::new(1.5, t.status_date));
     }
-    let Some(d) = row.dates else { return };
+    let d = row.dates?;
     // Calendar days, so weekends show as gaps; within a day, at the moment's share of its working
     // time (see `timescale::moment_x`). Kept within the chart, whatever a file's dates.
     let x = |m: Moment| rect.left() + timescale::moment_x(chart.scale, chart.calendar, m).clamp(0.0, chart.w);
@@ -1748,12 +1837,26 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
     // Progress fills to the complete-through moment, so a done part crossing a weekend ends
     // where the work really got to.
     let done = d.complete_through.map_or(x0, |m| x(m).clamp(x0, x1));
-    let colour = if d.critical { t.bar_critical } else { t.bar };
+    let late = chart.format.late && row.shape == Bar::Task && chart.status.is_some_and(|s| d.is_late(s));
+    let colour = match () {
+        () if late => t.warning,
+        () if d.critical && chart.format.critical => t.bar_critical,
+        () => t.bar,
+    };
     // A split task's bar in pieces; any other's whole.
     let parts: Vec<(f32, f32)> =
         if row.parts.is_empty() { vec![(x0, x1)] } else { row.parts.iter().map(|(a, b)| (x(*a), x(*b).max(x(*a) + 1.0))).collect() };
     let base = row.baseline.map(|(s, f)| (x(s), x(f).max(x(s) + 2.0)));
     let top = rect.top();
+    if chart.format.slack && !d.inactive && d.slack > 0 && row.shape != Bar::Summary {
+        let end = (rect.left() + timescale::end_of_day_x(chart.scale, d.late_finish, chart.w).unwrap_or(chart.w)).max(x1);
+        let y = if chart.tracking { top + 7.0 } else { rect.center().y };
+        p.hline(x1..=end, y, Stroke::new(1.5, t.text_dim));
+        p.vline(end, egui::Rangef::new(y - 3.0, y + 3.0), Stroke::new(1.5, t.text_dim));
+    }
+    if let Some((b0, b1)) = base.filter(|_| chart.format.baseline && !chart.tracking) {
+        p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, rect.bottom() - 4.0..=rect.bottom() - 1.0), 0.0, t.bar_baseline);
+    }
     match (row.shape, chart.tracking) {
         // An inactive task: an outline, no progress.
         (Bar::Summary, _) if d.inactive => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, t.text_dim),
@@ -1814,7 +1917,14 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
             }
         }
     }
-    let label = if chart.tracking { format!("{}%", d.percent_complete) } else { row.names.to_owned() };
+    let label = match chart.format.text {
+        BarText::ResourceNames | BarText::PercentComplete if chart.tracking => format!("{}%", d.percent_complete),
+        BarText::ResourceNames => row.names.to_owned(),
+        BarText::PercentComplete => format!("{}%", d.percent_complete),
+        BarText::Name => row.name.to_owned(),
+        BarText::Dates => format!("{} – {}", d.start, d.finish),
+        BarText::None => String::new(),
+    };
     if !label.is_empty() {
         let right = base.filter(|_| chart.tracking).map_or(x1, |(_, b1)| x1.max(b1));
         let gap = if row.shape == Bar::Milestone { ROW_H * 0.3 + 4.0 } else { 6.0 };
@@ -1826,6 +1936,35 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
         // (a hostile one in year 9999) isn't drawn.
         deadline_marker(p, egui::pos2(rect.left() + dx, rect.top()), &t, d.deadline_missed);
     }
+    Some(Ends { x0, x1, y: if chart.tracking { top + 7.0 } else { rect.center().y } })
+}
+
+/// A link's line between two bars, from the end of the first its kind leaves by to the end of the
+/// second it arrives at, with an arrow head there: straight down on to the bar when there is
+/// room, else round by the gap between the rows.
+fn link_line(p: &egui::Painter, from: Ends, to: Ends, kind: LinkKind, colour: theme::Colour) {
+    let (leaves_finish, reaches_start) = (matches!(kind, LinkKind::FS | LinkKind::FF), matches!(kind, LinkKind::FS | LinkKind::SS));
+    let (ax, out) = if leaves_finish { (from.x1, 1.0) } else { (from.x0, -1.0) };
+    let (bx, side) = if reaches_start { (to.x0, -1.0) } else { (to.x1, 1.0) };
+    let down = if to.y >= from.y { 1.0 } else { -1.0 };
+    let (points, tip, head) = if kind == LinkKind::FS && bx >= ax - 0.5 {
+        let (x, y) = (bx + 3.0, to.y - down * 6.0);
+        let path = if x <= ax + 6.0 {
+            vec![(ax, from.y), (x, from.y), (x, y)]
+        } else {
+            // Down first, then across between the rows: clear of the text beside the first bar.
+            let gap = to.y - down * ROW_H * 0.55;
+            vec![(ax, from.y), (ax + 4.0, from.y), (ax + 4.0, gap), (x, gap), (x, y)]
+        };
+        (path.into_iter().map(|(x, y)| egui::pos2(x, y)).collect(), egui::pos2(x, y), Vec2::new(0.0, down))
+    } else {
+        let (step, turn, gap) = (ax + out * 6.0, bx + side * 9.0, to.y - down * ROW_H * 0.55);
+        let round = [(ax, from.y), (step, from.y), (step, gap), (turn, gap), (turn, to.y), (bx, to.y)];
+        (round.map(|(x, y)| egui::pos2(x, y)).to_vec(), egui::pos2(bx, to.y), Vec2::new(-side, 0.0))
+    };
+    p.add(egui::Shape::line(points, Stroke::new(1.0, colour)));
+    let across = Vec2::new(-head.y, head.x) * 3.0;
+    p.add(egui::Shape::convex_polygon(vec![tip, tip - head * 5.0 + across, tip - head * 5.0 - across], colour, Stroke::NONE));
 }
 
 /// A dotted line across each gap between a split task's pieces.
@@ -2152,6 +2291,8 @@ mod tests {
         assert_eq!(h.state().day_w, timescale::Preset::Days.day_w(), "the Gantt Chart's zoom is its own");
         h.get_by_label("View").click();
         h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Timescale").click();
+        h.run_steps(3);
         h.get_by_label("Weeks").click();
         h.run_steps(3);
         assert_eq!(timescale::Preset::of(h.state().usage_day_w), timescale::Preset::Weeks);
@@ -2175,6 +2316,8 @@ mod tests {
         assert_eq!(h.state().day_w, timescale::zoom_out(timescale::Preset::Days.day_w()));
         h.get_by_label("View").click();
         h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Timescale").click();
+        h.run_steps(3);
         h.get_by_label("Months").click();
         h.run_steps(2);
         assert_eq!(timescale::Preset::of(h.state().day_w), timescale::Preset::Months);
@@ -2317,6 +2460,59 @@ mod tests {
         h.run_steps(2);
         h.get_by_label("Tom Okafor: Network cabling");
         assert_eq!(start(&h), "2026-11-09", "each drag is one undo step");
+    }
+
+    #[test]
+    fn the_details_pane_edits_the_selected_task_and_shows_a_resources_work() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["View", "Details"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        click(&mut h, "Network cabling", Modifiers::NONE);
+        let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Duration");
+        field.click();
+        h.run_steps(2);
+        key(&mut h, Modifiers::COMMAND, Key::A);
+        typed(&mut h, "8d");
+        key(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(h.state().session.project.tasks[4].duration, 8 * 480);
+        // Picking another task commits what was being typed in the one before.
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Duration").click();
+        h.run_steps(2);
+        key(&mut h, Modifiers::COMMAND, Key::A);
+        typed(&mut h, "6d");
+        click(&mut h, "Move day", Modifiers::NONE);
+        h.run_steps(2);
+        assert_eq!(h.state().session.project.tasks[4].duration, 6 * 480);
+        assert_eq!(h.state().session.project.tasks[6].duration, 480, "and not on the task picked");
+        h.state_mut().set_view(View::ResourceSheet);
+        h.run_steps(2);
+        click(&mut h, "Tom Okafor", Modifiers::NONE);
+        h.get_by_label("Network cabling");
+    }
+
+    #[test]
+    fn project_statistics_and_every_bar_option_show() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["Project", "Project Statistics…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        h.get_by_label("Current");
+        click(&mut h, "Close", Modifiers::NONE);
+        assert!(h.state_mut().run("baseline.set", json!({"slot": 0})));
+        assert!(h.state_mut().run("project.setStatusDate", json!({"date": "2026-11-10"})));
+        assert!(h.state_mut().run("view.setGanttFormat", json!({"slack": true, "late": true, "baseline": true})));
+        for text in BarText::ALL {
+            assert!(h.state_mut().run("view.setGanttFormat", json!({"barText": text.name()})));
+            for view in [View::GanttChart, View::TrackingGantt] {
+                h.state_mut().set_view(view);
+                h.run_steps(2);
+            }
+        }
+        for label in ["View", "Gantt Bars", "Links"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(!h.state().session.project.gantt.links);
     }
 
     #[test]

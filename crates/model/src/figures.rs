@@ -206,6 +206,81 @@ impl Project {
     }
 }
 
+/// The project as a whole, as Microsoft Project's Project Statistics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Statistics {
+    /// Start, Finish, Duration, Work and Cost, each with its Current, Baseline, Variance, Actual and
+    /// Remaining as shown; empty where there is none.
+    pub rows: Vec<(&'static str, [String; 5])>,
+    pub duration_percent: u8,
+    pub work_percent: i64,
+}
+
+impl Project {
+    /// The project's figures over `s`, its schedule; `None` with no tasks that count.
+    pub fn statistics(&self, s: &Schedule) -> Option<Statistics> {
+        let d = s.project?;
+        let duration = d.actual_duration.saturating_add(d.remaining_duration);
+        // Baseline (slot 0): the topmost task of each branch that has one, as its work and cost take
+        // in its subtasks'.
+        let outline = crate::Outline::of(self);
+        let mut skip = 0usize;
+        let mut base: Option<(crate::Moment, crate::Moment, i64, i64)> = None;
+        for (row, t) in self.tasks.iter().enumerate() {
+            let Some(b) = t.baselines.iter().find(|b| b.slot == 0).filter(|_| row >= skip) else { continue };
+            skip = outline.subtree_end(row);
+            let (from, to, work, cost) = base.unwrap_or((b.start, b.finish, 0, 0));
+            base = Some((from.min(b.start), to.max(b.finish), work.saturating_add(b.work), cost.saturating_add(b.cost)));
+        }
+        let span = |from: crate::Moment, to: crate::Moment| {
+            let count = |m| crate::resource_calendar::count_to(&self.calendar, from.date.min(to.date), m);
+            count(to).saturating_sub(count(from))
+        };
+        let days = |n: i64| duration_text(n, DurationUnit::Days, &self.options);
+        let hours = |n: i64| duration_text(n, DurationUnit::Hours, &self.options);
+        let money = |n: i64| self.currency.format(n);
+        let date = |m: Option<crate::Moment>| m.map_or_else(String::new, |m| m.date.to_string());
+        let a = &d.amounts;
+        let planned = |f: &dyn Fn((crate::Moment, crate::Moment, i64, i64)) -> String| base.map_or_else(String::new, f);
+        let none = String::new;
+        let rows = vec![
+            ("Start", [d.start.to_string(), date(base.map(|b| b.0)), planned(&|b| days(span(b.0, d.start_at))), date(d.actual_start), none()]),
+            ("Finish", [d.finish.to_string(), date(base.map(|b| b.1)), planned(&|b| days(span(b.1, d.finish_at))), date(d.actual_finish), none()]),
+            (
+                "Duration",
+                [
+                    days(duration),
+                    planned(&|b| days(span(b.0, b.1))),
+                    planned(&|b| days(duration.saturating_sub(span(b.0, b.1)))),
+                    days(d.actual_duration),
+                    days(d.remaining_duration),
+                ],
+            ),
+            (
+                "Work",
+                [
+                    hours(a.work),
+                    planned(&|b| hours(b.2)),
+                    planned(&|b| hours(a.work.saturating_sub(b.2))),
+                    hours(a.actual_work),
+                    hours(a.remaining_work),
+                ],
+            ),
+            (
+                "Cost",
+                [
+                    money(a.cost),
+                    planned(&|b| money(b.3)),
+                    planned(&|b| money(a.cost.saturating_sub(b.3))),
+                    money(a.actual_cost),
+                    money(a.remaining_cost),
+                ],
+            ),
+        ];
+        Some(Statistics { rows, duration_percent: d.percent_complete, work_percent: percent(a.actual_work, a.work) })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +332,25 @@ mod tests {
         link(&mut p, t[0], t[3], LinkKind::FS, 0);
         // T1 (2d) and T2 (1d) sit in T0, which T3 follows.
         assert_eq!((free(&p, t[1]).0, free(&p, t[2]).0, free(&p, t[0]).0), (0, 1, 0));
+    }
+
+    #[test]
+    fn project_statistics_compare_the_plan_with_its_baseline() {
+        let (mut p, t) = plan(&[2, 3]);
+        assert_eq!(
+            Project::new("t", "2026-01-05".parse().unwrap()).statistics(&crate::schedule(&Project::new("t", "2026-01-05".parse().unwrap())).unwrap()),
+            None
+        );
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        p.assign(t[1], ann, Some(Units::Work(10_000))).unwrap();
+        let s = crate::schedule(&p).unwrap();
+        assert_eq!(p.statistics(&s).unwrap().rows[2].1, ["3d", "", "", "0d", "3d"].map(String::from));
+        p.set_baseline(&s, 0, None, None).unwrap();
+        p.set_duration(t[1], 5 * D, DurationUnit::Days).unwrap();
+        let st = p.statistics(&crate::schedule(&p).unwrap()).unwrap();
+        assert_eq!(st.rows[1].1, ["2026-01-09", "2026-01-07", "2d", "", ""].map(String::from));
+        assert_eq!(st.rows[2].1, ["5d", "3d", "2d", "0d", "5d"].map(String::from));
+        assert_eq!(st.rows[3].1, ["40h", "24h", "16h", "0h", "40h"].map(String::from));
     }
 
     #[test]

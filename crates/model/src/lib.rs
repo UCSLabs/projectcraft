@@ -24,7 +24,9 @@ mod manual;
 pub use manual::Manual;
 mod arrange;
 mod figures;
-pub use figures::{Figure, ResourceFigure, ResourceTotals};
+mod gantt;
+pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics};
+pub use gantt::{BarText, GanttFormat};
 mod earned;
 pub use arrange::{Arrangement, Compare, Filter, MAX_KEYS, MAX_TESTS, RowField, RowKey, RowTest, ShownRow, ShownRows};
 mod level;
@@ -725,6 +727,9 @@ pub struct Project {
     /// reads the clock). A slot saved without a date, or not saved, has none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub baselines_saved: BTreeMap<u8, Date>,
+    /// What the Gantt Chart's bars show.
+    #[serde(default, skip_serializing_if = "GanttFormat::is_default")]
+    pub gantt: GanttFormat,
     /// The custom fields the Resource Sheet shows after its own columns.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub resource_columns: BTreeSet<CustomField>,
@@ -766,6 +771,7 @@ impl Project {
             show_summary: false,
             status_date: None,
             baselines_saved: BTreeMap::new(),
+            gantt: GanttFormat::default(),
             resource_columns: BTreeSet::new(),
             arrangement: Arrangement::default(),
             wbs: WbsCodes::default(),

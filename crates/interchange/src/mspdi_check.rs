@@ -472,6 +472,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Dropped, "Project summary task", "Project", "whether the sheet shows it isn't in the file"));
         b.show_summary = true;
     }
+    if p.gantt != b.gantt {
+        lines.push(line(Outcome::Dropped, "Gantt Chart format", "Project", "what the bars show isn't in the file"));
+        b.gantt = p.gantt;
+    }
     if p.resource_columns != b.resource_columns {
         lines.push(line(
             Outcome::Dropped,
