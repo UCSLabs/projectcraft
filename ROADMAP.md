@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M13 complete) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M14: Compare Projects and text files) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -154,6 +154,12 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Recurring tasks
 - [x] Interim plans and the critical slack limit
 
+## M14 — The smaller gaps (in progress)
+- [x] Compare Projects, tab-separated text files, `.mpt` templates opened
+- [ ] Formulas in custom fields
+- [ ] Graphical indicators
+- [ ] Week start, fiscal year and default times
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -276,6 +282,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M13: an Edit menu: cut, copy and paste tasks with their subtasks, links and assignments (`edit.cut`, `edit.copy`, `edit.paste`), as text for spreadsheets and from them; Fill Down |
 | 2026-12-23 | M13: Find and Replace (Ctrl+F, `edit.replace`) and Go To a task or a date (Ctrl+G); the sheet scrolls with the arrow keys |
 | 2026-12-23 | M13: recurring tasks (`task.insertRecurring`), interim plans in Start1–10 and Finish1–10 (`baseline.setInterim`), and how much slack still counts as critical, kept in Microsoft Project XML. M13 complete |
+| 2026-12-23 | M14: Compare Projects with an earlier version (`file.compare`, `projectcraft-cli compare`); tab-separated text files in and out; Microsoft Project templates (`.mpt`) open |
 
 ## Revision history
 | Date | Change | Summary |
@@ -376,3 +383,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M13: copy and paste |
 | 2026-12-23 | minor | M13: Find and Replace, Go To |
 | 2026-12-23 | minor | M13 complete |
+| 2026-12-23 | minor | M14: Compare Projects and text files |

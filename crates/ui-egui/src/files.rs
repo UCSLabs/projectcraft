@@ -20,7 +20,7 @@ pub const MAX_RECENT: usize = 10;
 /// The extension of a ProjectCraft project.
 pub const EXTENSION: &str = "projectcraft";
 /// The extensions of Microsoft Project XML and CSV, which Open imports.
-pub const IMPORT_EXTENSIONS: &[&str] = &["xml", "csv", "mpp"];
+pub const IMPORT_EXTENSIONS: &[&str] = &["xml", "csv", "txt", "mpp", "mpt"];
 
 /// Whether Open imports `path` (Microsoft Project XML or CSV) rather than opening it as a project.
 pub fn is_import(path: &Path) -> bool {
@@ -32,6 +32,8 @@ pub fn is_import(path: &Path) -> bool {
 pub enum FileRequest {
     Open,
     SaveAs,
+    /// Project › Compare: an earlier version, only read.
+    Compare,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
 }
@@ -122,6 +124,7 @@ impl App {
                     }
                 }
             }
+            (FileRequest::Compare, Some(p)) => self.compare_with(&p),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,
         }

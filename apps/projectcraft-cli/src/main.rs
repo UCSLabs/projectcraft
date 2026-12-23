@@ -13,6 +13,7 @@ usage:
   projectcraft-cli commands [--json]                         list every command, its effect and params
   projectcraft-cli run SOURCE [--cmd ID[=JSON]]... [--save OUT]
   projectcraft-cli schedule SOURCE                           print the task sheet with its dates and % complete
+  projectcraft-cli compare OLD SOURCE                        list the tasks added, removed and changed since OLD, a file
   projectcraft-cli export SOURCE --format mspdi OUT.xml      write a copy as Microsoft Project XML
   projectcraft-cli export SOURCE --format csv OUT.csv        write the task sheet's shown columns as CSV
   projectcraft-cli export SOURCE --format mpp OUT.mpp        write a Microsoft Project file (experimental)
@@ -107,7 +108,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     "--save" => {
                         let path = std::path::Path::new(v);
                         // A project is never written over (or as) a Microsoft Project file, its XML or a CSV.
-                        if path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["xml", "csv", "mpp"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+                        if path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| ["xml", "csv", "txt", "mpp", "mpt"].iter().any(|x| e.eq_ignore_ascii_case(x)))
                         {
                             return Err(format!("--save {v}: ProjectCraft saves .projectcraft files, not Microsoft Project files, XML or CSV"));
                         }
@@ -119,6 +123,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
             }
             Ok(())
         }
+        Some("compare") => {
+            let old = args.get(1).ok_or_else(|| format!("compare needs an earlier file\n\n{USAGE}"))?;
+            let old = Session::open_any(std::path::Path::new(old)).map_err(|e| e.to_string())?;
+            let (new, _) = open(args.get(2..).unwrap_or_default())?;
+            print!("{}", projectcraft_engine::model::compare_text(&new.differences_from(&old)));
+            Ok(())
+        }
         Some("export") => {
             let (mut s, used) = open(args.get(1..).unwrap_or_default())?;
             let rest = args.get(1 + used..).unwrap_or_default();
@@ -126,11 +137,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let rest: Vec<&String> = rest.iter().filter(|a| *a != "--no-loss").collect();
             let (format, out) = match rest.as_slice() {
                 [flag, code, out] if *flag == "--format" => (code.as_str(), out.as_str()),
-                _ => return Err(format!("export needs --format mspdi, csv, xlsx, pdf or mpp and a file to write\n\n{USAGE}")),
+                _ => return Err(format!("export needs --format mspdi, csv, txt, xlsx, pdf or mpp and a file to write\n\n{USAGE}")),
             };
             let format = projectcraft_engine::interchange::Format::from_code(format)
                 .filter(|f| f.exports())
-                .ok_or_else(|| format!("--format {format}: ProjectCraft exports mspdi (Microsoft Project XML), csv (the task sheet), xlsx (an Excel workbook), pdf (pages to print) or mpp (a Microsoft Project file, experimental)"))?;
+                .ok_or_else(|| format!("--format {format}: ProjectCraft exports mspdi (Microsoft Project XML), csv or txt (the task sheet), xlsx (an Excel workbook), pdf (pages to print) or mpp (a Microsoft Project file, experimental)"))?;
             let params = serde_json::json!({"format": format.code(), "path": out});
             if no_loss {
                 s.run("file.exportCheck", &params).map_err(|e| e.to_string())?;

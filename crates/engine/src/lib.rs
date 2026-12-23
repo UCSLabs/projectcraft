@@ -91,6 +91,8 @@ pub struct Session {
     level_report: Option<model::LevelReport>,
     /// What the last export or export check found the file loses ([`Session::export_report`]).
     export_report: Option<interchange::Report>,
+    /// What the last comparison found ([`Session::comparison`]).
+    comparison: Option<Vec<model::Difference>>,
     /// The tasks last copied or cut, and the text they were given to the system's clipboard as.
     clipboard: Option<(String, model::Clip)>,
     undo: Vec<Project>,
@@ -119,6 +121,7 @@ impl Session {
             import_report: None,
             level_report: None,
             export_report: None,
+            comparison: None,
             clipboard: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -186,6 +189,7 @@ impl Session {
                 self.level_report = report;
                 return Ok(());
             }
+            "file.compare" => return self.compare_command(params),
             "file.export" => return self.export_command(params, true),
             "file.exportCheck" => return self.export_command(params, false),
             "edit.copy" | "edit.cut" => return self.copy_command(id, params),
@@ -2770,10 +2774,22 @@ const COMMANDS: &[CommandSpec] = &[
             let formats: Vec<&str> = interchange::Format::IMPORTS.iter().map(|f| f.code()).collect();
             object(
                 json!({
-                    "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML; csv: comma- or semicolon-separated values, UTF-8, whose first row names the columns (Task Name required; Duration, Predecessors by row, Resource Names, Outline Level, Constraint Type, Constraint Date and Deadline read); mpp: a Microsoft Project file, Project 2007 and later"},
+                    "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML; csv: comma- or semicolon-separated values, UTF-8, whose first row names the columns (Task Name required; Duration, Predecessors by row, Resource Names, Outline Level, Constraint Type, Constraint Date and Deadline read); txt: the same with tabs between the cells; mpp: a Microsoft Project file, Project 2007 and later"},
                     "path": {"type": "string", "description": "the file to import; it becomes a new, untitled project in place of the open one (never merged into it), with an import report"},
                 }),
                 &["format", "path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "file.compare",
+        label: "Compare Projects",
+        effect: Effect::Read,
+        schema: || {
+            object(
+                json!({"path": {"type": "string", "description": "an earlier version of the open plan: a .projectcraft file, or one file.import takes; it is only read"}}),
+                &["path"],
             )
         },
         run: |_, _| Ok(()),
@@ -2788,10 +2804,10 @@ fn export_schema() -> Value {
     let formats: Vec<&str> = interchange::Format::EXPORTS.iter().map(|f| f.code()).collect();
     object(
         json!({
-            "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends; xlsx: an Excel workbook of the tasks, resources and assignments, with dates, money, hours and percentages as numbers; pdf: the task sheet and its Gantt bars as pages, laid out as file.setPage has them"},
-            "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml, .csv, .xlsx or .pdf); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
+            "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends; txt: the same with tabs between the cells; xlsx: an Excel workbook of the tasks, resources and assignments, with dates, money, hours and percentages as numbers; pdf: the task sheet and its Gantt bars as pages, laid out as file.setPage has them"},
+            "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml, .csv, .txt, .xlsx or .pdf); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
             "print": {"type": "string", "enum": interchange::Printout::NAMES, "description": "pdf only: what to print; absent: the Task Sheet with its bars"},
-            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
+            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv, txt, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
         }),
         &["format", "path"],
     )
@@ -3430,6 +3446,7 @@ mod tests {
             "assignment.move" => vec![json!({"task": 1, "resource": 1, "to": 2})],
             "assignment.remove" => vec![json!({"task": 1, "resource": 1}), json!({"tasks": [1, 2, 3], "resource": 1})],
             "task.setResourceNames" => vec![json!({"id": 4, "text": "Priya Shah[50%], Packing boxes[2 boxes/d], Travel[£20], New person"})],
+            "file.compare" => vec![json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")})],
             "file.import" => {
                 vec![
                     json!({"format": "mspdi", "path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")}),
@@ -3567,6 +3584,12 @@ mod tests {
                         let written = std::fs::read(hostile_export_path(format)).unwrap_or_default();
                         if s.project != before || written != s.exported(format, None).unwrap().bytes {
                             shallow.push(format!("{} {valid} didn't write the export, or changed the project", c.id));
+                        }
+                    }
+                    // Nor does a comparison: it leaves what it found.
+                    Ok(()) if c.id == "file.compare" => {
+                        if s.project != before || s.comparison().is_none_or(<[_]>::is_empty) {
+                            shallow.push(format!("{} {valid} found nothing, or changed the project", c.id));
                         }
                     }
                     // The check changes nothing either: it leaves its report.

@@ -103,6 +103,9 @@ fn run() -> Result<(), String> {
             let format = if path.ends_with(".csv") { Format::Csv } else { Format::Mspdi };
             harness.state_mut().file_picked(FileRequest::Export(format), Some(path.into()));
             harness.run_steps(6);
+        } else if let Some(path) = l.get("compare").and_then(Value::as_str) {
+            harness.state_mut().file_picked(FileRequest::Compare, Some(path.into()));
+            harness.run_steps(6);
         } else if let Some(dir) = l.get("recover").and_then(Value::as_str) {
             harness.state_mut().keep_recovery(Some(dir.into()), true);
             harness.run_steps(4);

@@ -77,6 +77,20 @@ mod tests {
     }
 
     #[test]
+    fn text_files_round_trip_and_unicode_text_reads() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        p.add_task("Dig, \"deep\"; naïve", 960).unwrap();
+        let text = crate::export(crate::Format::Txt, &p, None).unwrap().text();
+        assert!(text.contains("\tTask Name\tDuration"));
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.trim_start_matches('\u{FEFF}').encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for bytes in [text.as_bytes(), &wide] {
+            let back = crate::import(crate::Format::Txt, bytes).unwrap().project;
+            assert_eq!((back.tasks[0].name.as_str(), back.tasks[0].duration), ("Dig, \"deep\"; naïve", 960));
+        }
+        assert!(crate::import(crate::Format::Txt, &[0xFF, 0xFE, 0x00, 0xD8]).is_err());
+    }
+
+    #[test]
     fn plain_lines_and_a_spreadsheets_table_become_tasks() {
         let names = |t: &str| rows_from_text(t).unwrap().tasks.iter().map(|t| (t.name.clone(), t.preds.len())).collect::<Vec<_>>();
         let of = |list: &[(&str, usize)]| list.iter().map(|(n, k)| ((*n).to_owned(), *k)).collect::<Vec<_>>();

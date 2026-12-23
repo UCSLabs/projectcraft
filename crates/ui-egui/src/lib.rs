@@ -35,6 +35,7 @@ mod arrange;
 mod assign;
 mod browser;
 mod calendar_view;
+mod compare;
 mod custom_fields;
 mod details;
 mod edit;
@@ -456,6 +457,7 @@ pub struct App {
     statistics_open: bool,
     print_dialog: Option<print::PrintDialog>,
     find: Option<find::FindForm>,
+    comparison: Option<compare::Comparison>,
     recurring: Option<recurring::RecurringForm>,
     interim: Option<recurring::InterimForm>,
     go_to: Option<find::GoTo>,
@@ -545,6 +547,7 @@ impl App {
             statistics_open: false,
             print_dialog: None,
             find: None,
+            comparison: None,
             recurring: None,
             interim: None,
             go_to: None,
@@ -688,6 +691,10 @@ impl App {
                             }
                         }
                     });
+                    if ui.button(tl!("Compare Projects…")).on_hover_text(tl!("How this plan differs from an earlier version of it")).clicked() {
+                        self.file_request = Some(files::FileRequest::Compare);
+                        ui.close();
+                    }
                     if ui.button(tl!("Move Project…")).on_hover_text(tl!("Move the plan and the dates typed on its tasks")).clicked() {
                         self.open_move_project();
                         ui.close();
@@ -894,6 +901,7 @@ impl App {
         self.print_dialog(&ctx);
         self.find_window(&ctx);
         self.go_to_dialog(&ctx);
+        self.comparison_dialog(&ctx);
         self.recurring_dialog(&ctx);
         self.interim_dialog(&ctx);
         self.leveling_options(&ctx);
@@ -930,6 +938,7 @@ impl App {
             || self.statistics_open
             || self.print_dialog.is_some()
             || self.go_to.is_some()
+            || self.comparison.is_some()
             || self.recurring.is_some()
             || self.interim.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
@@ -2531,6 +2540,25 @@ mod tests {
         h.run_steps(2);
         click(&mut h, "Tom Okafor", Modifiers::NONE);
         h.get_by_label("Network cabling");
+    }
+
+    #[test]
+    fn a_plan_is_compared_with_an_earlier_file_of_it() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let path = std::env::temp_dir().join(format!("projectcraft-compare-{}.projectcraft", std::process::id()));
+        std::fs::write(&path, h.state().session.save_json().unwrap()).unwrap();
+        h.state_mut().run("task.setDuration", json!({"id": 8, "duration": 1}));
+        for label in ["Project", "Compare Projects…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Compare));
+        h.state_mut().file_picked(files::FileRequest::Compare, Some(path.clone()));
+        std::fs::remove_file(path).unwrap();
+        h.run();
+        assert!(h.query_by_label_contains("0 added, 0 removed, 1 changed").is_some());
+        assert!(h.query_by_label("0d").is_some() && h.state().session.can_undo(), "and the plan stays open");
+        h.state_mut().file_picked(files::FileRequest::Compare, Some("/no/such/plan.projectcraft".into()));
+        assert!(h.state().status.starts_with("Couldn't compare"));
     }
 
     #[test]

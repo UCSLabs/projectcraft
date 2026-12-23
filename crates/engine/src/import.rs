@@ -32,14 +32,16 @@ impl Session {
         let by_name = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
             Some("xml") => Some(Format::Mspdi),
             Some("csv") => Some(Format::Csv),
-            Some("mpp") => Some(Format::Mpp),
+            Some("txt") => Some(Format::Txt),
+            // A template is a Microsoft Project file by another name.
+            Some("mpp" | "mpt") => Some(Format::Mpp),
             _ => None,
         };
         let format = format.or_else(|| interchange::detect(&bytes)).or(by_name).ok_or_else(|| {
-            CmdError::Io(format!("{}: not a file ProjectCraft can import (it imports Microsoft Project files and XML, and CSV)", path.display()))
+            CmdError::Io(format!("{}: not a file ProjectCraft can import (it imports Microsoft Project files and XML, CSV and text)", path.display()))
         })?;
         let mut s = Session::import(format, &bytes).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))?;
-        if format == Format::Csv
+        if matches!(format, Format::Csv | Format::Txt)
             && let Some(stem) = path
                 .file_stem()
                 .map(|n| n.to_string_lossy().chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned())
@@ -48,6 +50,29 @@ impl Session {
             s.project.name = stem;
         }
         Ok(s)
+    }
+
+    /// Opens the file at `path`, a project or one to import, whichever it is.
+    pub fn open_any(path: &Path) -> Result<Session, CmdError> {
+        let own = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(crate::file::EXTENSION));
+        if own { Session::open(path) } else { Session::import_file(path, None) }
+    }
+
+    /// `file.compare`: how the open plan differs from the one at `path`.
+    pub(crate) fn compare_command(&mut self, params: &Value) -> Result<(), CmdError> {
+        let old = Session::open_any(Path::new(crate::str_param(params, "path")?))?;
+        self.comparison = Some(self.differences_from(&old));
+        Ok(())
+    }
+
+    /// How this plan differs from `old`, an earlier version of it.
+    pub fn differences_from(&self, old: &Session) -> Vec<crate::model::Difference> {
+        crate::model::compare((&old.project, old.schedule.as_ref().ok()), (&self.project, self.schedule.as_ref().ok()))
+    }
+
+    /// What the last `file.compare` found.
+    pub fn comparison(&self) -> Option<&[crate::model::Difference]> {
+        self.comparison.as_deref()
     }
 
     /// The report of the import that made this session's project, if one did.
@@ -154,7 +179,7 @@ mod tests {
     fn import_file_detects_mspdi_and_refuses_other_files() {
         let xml = tmp("shed-no-ext", FILE);
         assert_eq!(Session::import_file(&xml, None).unwrap().project.tasks.len(), 3);
-        let other = tmp("notes.txt", "hello");
+        let other = tmp("notes.doc", "hello");
         assert!(Session::import_file(&other, None).err().unwrap().to_string().contains("not a file ProjectCraft can import"));
         // A .xml that isn't MSPDI says why.
         let html = tmp("page.xml", "<html/>");

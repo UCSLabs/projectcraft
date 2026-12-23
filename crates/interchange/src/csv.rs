@@ -42,6 +42,23 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
     import_separated(bytes, None)
 }
 
+/// A tab-separated text file, in UTF-8 or a spreadsheet's "Unicode Text" (UTF-16 with its mark).
+pub(crate) fn import_text(bytes: &[u8]) -> Result<Import, ImportError> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(ImportError::TooLarge);
+    }
+    let units = |b: &[u8], f: fn([u8; 2]) -> u16| b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect::<Vec<u16>>();
+    let wide = match bytes {
+        [0xFF, 0xFE, rest @ ..] => Some(units(rest, u16::from_le_bytes)),
+        [0xFE, 0xFF, rest @ ..] => Some(units(rest, u16::from_be_bytes)),
+        _ => None,
+    };
+    let text = wide.map(|w| String::from_utf16(&w).map_err(|_| ImportError::CsvNotUtf8)).transpose()?;
+    let mut i = import_separated(text.as_deref().map_or(bytes, str::as_bytes), Some(b'\t'))?;
+    i.report.format = Format::Txt;
+    Ok(i)
+}
+
 /// [`import`], with the separator known.
 pub(crate) fn import_separated(bytes: &[u8], sep: Option<u8>) -> Result<Import, ImportError> {
     if bytes.len() > MAX_IMPORT_BYTES {

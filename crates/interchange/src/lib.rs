@@ -63,6 +63,8 @@ pub enum Format {
     Mspdi,
     /// Comma- or semicolon-separated values with a `Task Name` column.
     Csv,
+    /// Tab-separated text with a `Task Name` column.
+    Txt,
     /// Microsoft Project's own file (`.mpp`), Project 2007 and later.
     Mpp,
     /// An Excel workbook: written, not read.
@@ -72,16 +74,17 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 5] = [Format::Mspdi, Format::Csv, Format::Mpp, Format::Xlsx, Format::Pdf];
+    pub const ALL: [Format; 6] = [Format::Mspdi, Format::Csv, Format::Txt, Format::Mpp, Format::Xlsx, Format::Pdf];
 
     /// The formats ProjectCraft imports.
-    pub const IMPORTS: [Format; 3] = [Format::Mspdi, Format::Csv, Format::Mpp];
+    pub const IMPORTS: [Format; 4] = [Format::Mspdi, Format::Csv, Format::Txt, Format::Mpp];
 
     /// Its short name, as the `file.import` command's `format` param takes it.
     pub fn code(self) -> &'static str {
         match self {
             Format::Mspdi => "mspdi",
             Format::Csv => "csv",
+            Format::Txt => "txt",
             Format::Mpp => "mpp",
             Format::Xlsx => "xlsx",
             Format::Pdf => "pdf",
@@ -93,6 +96,7 @@ impl Format {
         match self {
             Format::Mspdi => "Microsoft Project XML",
             Format::Csv => "CSV",
+            Format::Txt => "Text",
             Format::Mpp => "Microsoft Project",
             Format::Xlsx => "Excel Workbook",
             Format::Pdf => "PDF",
@@ -104,7 +108,7 @@ impl Format {
     }
 
     /// The formats ProjectCraft exports to so far.
-    pub const EXPORTS: [Format; 5] = [Format::Pdf, Format::Xlsx, Format::Csv, Format::Mspdi, Format::Mpp];
+    pub const EXPORTS: [Format; 6] = [Format::Pdf, Format::Xlsx, Format::Csv, Format::Txt, Format::Mspdi, Format::Mpp];
 
     /// Whether the project can be exported in this format yet.
     pub fn exports(self) -> bool {
@@ -116,6 +120,7 @@ impl Format {
         match self {
             Format::Mspdi => "xml",
             Format::Csv => "csv",
+            Format::Txt => "txt",
             Format::Mpp => "mpp",
             Format::Xlsx => "xlsx",
             Format::Pdf => "pdf",
@@ -164,6 +169,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
             Ok(Export::new(format, project, text, lines))
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
+        Format::Txt => Ok(export_txt(project, schedule, &Table::Entry.columns(project))),
         Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.columns(project)),
         Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project))),
         Format::Mpp => {
@@ -182,11 +188,20 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
 /// with `schedule`'s dates and tracking values where there is one. [`export`] as CSV writes the
 /// Entry table's.
 pub fn export_csv(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
-    let text = csv_export::export_columns(project, schedule, columns);
-    // The check imports the CSV back: a written column counts only where its value returns.
-    let back = import(Format::Csv, text.as_bytes()).ok();
+    separated(Format::Csv, ',', project, schedule, columns)
+}
+
+/// [`export_csv`], with tabs between the cells.
+pub fn export_txt(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
+    separated(Format::Txt, '\t', project, schedule, columns)
+}
+
+fn separated(format: Format, sep: char, project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
+    let text = csv_export::export_columns(project, schedule, columns, sep);
+    // The check imports the file back: a written column counts only where its value returns.
+    let back = import(format, text.as_bytes()).ok();
     let losses = csv_loss::losses(project, columns, back.as_ref().map(|i| &i.project));
-    Export::new(Format::Csv, project, text, losses)
+    Export::new(format, project, text, losses)
 }
 
 /// The plan as an Excel workbook: the tasks with `columns` after ID and Task Name, the resources
@@ -357,6 +372,7 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Import, ImportError> {
     match format {
         Format::Mspdi => mspdi::import(bytes),
         Format::Csv => csv::import(bytes),
+        Format::Txt => csv::import_text(bytes),
         Format::Mpp => mpp::import(bytes),
         Format::Xlsx => Err(ImportError::Workbook),
         Format::Pdf => Err(ImportError::Pages),

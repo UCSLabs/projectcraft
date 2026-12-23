@@ -35,7 +35,7 @@ const BOM: char = '\u{FEFF}';
 const FORMULA_START: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
 
 /// The sheet as a CSV of `columns` after ID and Task Name.
-pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> String {
+pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn], sep: char) -> String {
     let cells_of = Cells::new(p, schedule);
     let sheet = &cells_of.sheet;
     let outline = (0..sheet.len()).any(|row| sheet.level(row) > 1);
@@ -46,7 +46,7 @@ pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: 
     if outline {
         headings.push("Outline Level");
     }
-    record(&mut out, headings.into_iter().map(Cow::Borrowed));
+    record(&mut out, sep, headings.into_iter().map(Cow::Borrowed));
     for row in 0..sheet.len() {
         let mut cells: Vec<Cow<str>> = Vec::with_capacity(columns.len() + 3);
         cells.push(Cow::Owned(row.saturating_add(1).to_string()));
@@ -58,7 +58,7 @@ pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: 
         if outline {
             cells.push(Cow::Owned(sheet.level(row).to_string()));
         }
-        record(&mut out, cells.into_iter());
+        record(&mut out, sep, cells.into_iter());
     }
     out
 }
@@ -140,10 +140,10 @@ impl Tracking<'_> {
 }
 
 /// One record: the cells, quoted where they need it, separated by commas, ending with CRLF.
-fn record<'a>(out: &mut String, cells: impl Iterator<Item = Cow<'a, str>>) {
+fn record<'a>(out: &mut String, sep: char, cells: impl Iterator<Item = Cow<'a, str>>) {
     for (i, cell) in cells.enumerate() {
         if i > 0 {
-            out.push(',');
+            out.push(sep);
         }
         quote_into(out, &cell);
     }
@@ -154,7 +154,7 @@ fn record<'a>(out: &mut String, cells: impl Iterator<Item = Cow<'a, str>>) {
 /// one, for spreadsheets set to semicolons), a quote or a line break, or has spaces at its ends.
 fn quote_into(out: &mut String, cell: &str) {
     let edge = |c: Option<char>| c.is_some_and(char::is_whitespace);
-    if cell.contains([',', ';', '"', '\n', '\r']) || edge(cell.chars().next()) || edge(cell.chars().next_back()) {
+    if cell.contains([',', ';', '\t', '"', '\n', '\r']) || edge(cell.chars().next()) || edge(cell.chars().next_back()) {
         out.push('"');
         out.push_str(&cell.replace('"', "\"\""));
         out.push('"');
@@ -196,11 +196,11 @@ mod tests {
         for name in ["Text1", "Outline Code1"] {
             let f = CustomField::from_name(name).unwrap();
             p.set_task_field(id, f, Some(FieldValue::Text("=1+1".into()))).unwrap();
-            let csv = export_columns(&p, None, &[SheetColumn::Entry(Column::Custom(f))]);
+            let csv = export_columns(&p, None, &[SheetColumn::Entry(Column::Custom(f))], ',');
             assert!(csv.contains("Dig,'=1+1"), "{name}: {csv}");
         }
         p.set_wbs(id, "=2+2").unwrap();
-        assert!(export_columns(&p, None, &[SheetColumn::Entry(Column::Wbs)]).contains("Dig,'=2+2"));
+        assert!(export_columns(&p, None, &[SheetColumn::Entry(Column::Wbs)], ',').contains("Dig,'=2+2"));
     }
 
     fn quoted(cell: &str) -> String {
