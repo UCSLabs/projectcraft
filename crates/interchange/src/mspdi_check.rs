@@ -741,12 +741,18 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Dropped, "Timeline", &rows_named(&p.tasks, &on), "which tasks the Timeline shows isn't in the file"));
         b.tasks.iter_mut().zip(&p.tasks).for_each(|(u, t)| u.details.on_timeline = t.details.on_timeline);
     }
-    let coloured: Vec<usize> =
-        p.tasks.iter().enumerate().filter(|(_, t)| t.details.text_colour.is_some() || t.details.bar_colour.is_some()).map(|(row, _)| row).collect();
+    let coloured: Vec<usize> = p
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.details.text_colour.is_some() || t.details.bar_colour.is_some() || t.details.text_font.is_some())
+        .map(|(row, _)| row)
+        .collect();
     if !coloured.is_empty() {
-        lines.push(line(Outcome::Dropped, "Task colours", &rows_named(&p.tasks, &coloured), "a task's own colours aren't in the file"));
+        lines.push(line(Outcome::Dropped, "Task colours", &rows_named(&p.tasks, &coloured), "a task's own colours and font aren't in the file"));
         for (u, t) in b.tasks.iter_mut().zip(&p.tasks) {
             (u.details.text_colour, u.details.bar_colour) = (t.details.text_colour, t.details.bar_colour);
+            u.details.text_font = t.details.text_font;
         }
     }
     let others: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external()).map(|(row, _)| row).collect();

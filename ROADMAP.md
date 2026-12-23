@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M65: unit labels) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M66: text fonts) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -383,7 +383,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The units durations and work are typed in (M63)
 - [x] How dates are shown and typed (M64)
 - [x] The labels of units (M65)
-- [ ] Bold, italic and underlined text
+- [x] Bold, italic and underlined text (M66)
+- [ ] A colour behind a task's text
 
 ## Later
 - Milestone trend chart
@@ -565,6 +566,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M63: Project Options sets the unit durations and work are typed in, and work is shown in; kept in Microsoft Project XML and `.mpp` |
 | 2026-12-23 | M64: dates are shown, typed and printed in one of 13 formats, chosen in File ▸ Dates Shown As; files and commands keep `YYYY-MM-DD` |
 | 2026-12-23 | M65: Project Options labels each unit one of three ways (`5d`, `5 dys`, `5 days`), with or without a space |
+| 2026-12-23 | M66: text in bold, italics or underlined, for each kind of task and for tasks of one's choice (Ctrl+B, Ctrl+I, Ctrl+U), on screen and on paper |
 
 ## Revision history
 | Date | Change | Summary |
@@ -723,3 +725,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M63: units typed in |
 | 2026-12-23 | minor | M64: date formats |
 | 2026-12-23 | minor | M65: unit labels |
+| 2026-12-23 | minor | M66: text fonts |

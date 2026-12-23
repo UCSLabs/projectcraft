@@ -132,6 +132,11 @@ impl DateFormat {
             _ => text,
         }
     }
+
+    /// [`DateFormat::restyle`] for the value of a group's heading, `Finish: 2026-11-04`.
+    pub fn heading(self, title: &str) -> String {
+        title.rsplit_once(": ").map_or_else(|| title.to_owned(), |(field, value)| format!("{field}: {}", self.restyle(value.to_owned())))
+    }
 }
 
 fn cut(name: &str) -> &str {

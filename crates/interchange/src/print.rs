@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::csv_export::Cells;
-use crate::model::{BarText, Column, Date, DateFormat, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
+use crate::model::{BarText, Column, Date, DateFormat, Font, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
 use crate::page::{Page, Rgb, link_path, text_width};
 use crate::table::{SheetColumn, TrackingColumn};
 
@@ -38,7 +38,7 @@ pub struct Printed {
 /// One line of the sheet.
 struct Line {
     cells: Vec<String>,
-    bold: bool,
+    font: Font,
     indent: f32,
     task: Option<usize>,
     /// The whole project's own row.
@@ -69,6 +69,7 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
     let cells = Cells::dated(p, schedule, format);
     let shown = cells.sheet.rows();
     let grouped = shown.rows.iter().any(|r| matches!(r, ShownRow::Group { .. }));
+    let bold = Font { bold: true, ..Font::default() };
     let mut lines: Vec<Line> = shown
         .rows
         .iter()
@@ -77,18 +78,25 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
                 let mut line = vec![row.saturating_add(1).to_string(), cells.sheet.name(*row).to_owned()];
                 line.extend(columns.iter().map(|c| cells.text(*row, *c)));
                 let level = if grouped { 0 } else { cells.sheet.level(*row).saturating_sub(1).min(12) };
-                Line { cells: line, bold: cells.sheet.is_summary(*row), indent: level as f32 * 8.0, task: Some(*row), whole: false }
+                let summary = cells.sheet.is_summary(*row);
+                let own = p.tasks.get(*row).map(|t| p.text_font(t, schedule.and_then(|s| s.tasks.get(&t.id)), summary)).unwrap_or_default();
+                let font = Font { bold: summary || own.bold, ..own };
+                Line { cells: line, font, indent: level as f32 * 8.0, task: Some(*row), whole: false }
             }
-            ShownRow::Group { level, title, .. } => {
-                Line { cells: vec![String::new(), title.clone()], bold: true, indent: (*level).min(12) as f32 * 8.0, task: None, whole: false }
-            }
+            ShownRow::Group { level, title, .. } => Line {
+                cells: vec![String::new(), format.heading(title)],
+                font: bold,
+                indent: (*level).min(12) as f32 * 8.0,
+                task: None,
+                whole: false,
+            },
         })
         .collect();
 
     if p.show_summary && schedule.is_some_and(|s| s.project.is_some()) {
         let mut line = vec!["0".to_owned(), p.name.clone()];
         line.extend(columns.iter().map(|c| cells.project_text(*c)));
-        lines.insert(0, Line { cells: line, bold: true, indent: 0.0, task: None, whole: true });
+        lines.insert(0, Line { cells: line, font: bold, indent: 0.0, task: None, whole: true });
     }
 
     // Each column as wide as its widest cell, within reason.
@@ -98,7 +106,7 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
         .iter()
         .enumerate()
         .map(|(i, h)| {
-            let cell = |l: &Line| l.cells.get(i).map_or(0.0, |c| text_width(c, SIZE, l.bold) + if i == 1 { l.indent } else { 0.0 });
+            let cell = |l: &Line| l.cells.get(i).map_or(0.0, |c| text_width(c, SIZE, l.font.bold) + if i == 1 { l.indent } else { 0.0 });
             let widest = lines.iter().map(cell).fold(text_width(h, SIZE, true), f32::max);
             (widest + 8.0).min(if i == 1 { 220.0 } else { 130.0 })
         })
@@ -149,7 +157,7 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
             let task = line.task.and_then(|r| Some((p.tasks.get(r)?, cells.sheet.is_summary(r))));
             let colour = task.and_then(|(t, summary)| p.text_colour(t, schedule.and_then(|s| s.tasks.get(&t.id)), summary)).map_or(INK, own);
             for (k, (text, at)) in line.cells.iter().zip(&places).enumerate() {
-                cell_in(&mut page, at, (base, size), line.bold, if k == 1 { line.indent * scale } else { 0.0 }, colour, text);
+                cell_in(&mut page, at, (base, size), line.font, if k == 1 { line.indent * scale } else { 0.0 }, colour, text);
             }
             page.line(vec![(left, y + row_h), (right, y + row_h)], 0.4, RULE);
             let drawn = bars.as_ref().zip(line.task).and_then(|(b, row)| Some((p.tasks.get(row)?.id, b.bar(&mut page, &cells, row, y)?)));
@@ -173,13 +181,13 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
 }
 
 pub(crate) fn cell(page: &mut Page, at: &Place, y: f32, size: f32, bold: bool, indent: f32, text: &str) {
-    cell_in(page, at, (y, size), bold, indent, INK, text);
+    cell_in(page, at, (y, size), Font { bold, ..Font::default() }, indent, INK, text);
 }
 
-fn cell_in(page: &mut Page, at: &Place, (y, size): (f32, f32), bold: bool, indent: f32, colour: Rgb, text: &str) {
+fn cell_in(page: &mut Page, at: &Place, (y, size): (f32, f32), font: Font, indent: f32, colour: Rgb, text: &str) {
     let room = at.width - 6.0 - indent;
-    let x = if at.right { at.x + (at.width - 3.0 - text_width(text, size, bold)).max(3.0) } else { at.x + 3.0 + indent };
-    page.text((x, y), room, size, bold, colour, text);
+    let x = if at.right { at.x + (at.width - 3.0 - text_width(text, size, font.bold)).max(3.0) } else { at.x + 3.0 + indent };
+    page.written((x, y), room, size, font, colour, text);
 }
 
 /// A task's own colour on paper.

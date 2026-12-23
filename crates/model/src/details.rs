@@ -57,6 +57,9 @@ pub struct Details {
     /// The colour of its text in the sheet; none: the usual one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_colour: Option<crate::MarkColour>,
+    /// How its text is written in the sheet, whatever its kind's is; none: as its kind's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_font: Option<crate::Font>,
     /// The colour of its bar, whatever else would colour it; none: the usual one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bar_colour: Option<crate::MarkColour>,

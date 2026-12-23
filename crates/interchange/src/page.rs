@@ -2,7 +2,7 @@
 //! the two can't differ. Points (1/72 inch), from the top left corner, y down. Text is in
 //! Helvetica, which every PDF reader has, in the characters of Windows-1252.
 
-use crate::model::LinkKind;
+use crate::model::{Font, LinkKind};
 
 /// A colour as red, green and blue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +15,7 @@ pub enum Mark {
     /// A line through its points.
     Line { points: Vec<(f32, f32)>, width: f32, dashed: bool, colour: Rgb },
     /// One line of text starting at `x`, standing on `y`.
-    Text { x: f32, y: f32, size: f32, bold: bool, colour: Rgb, text: String },
+    Text { x: f32, y: f32, size: f32, bold: bool, italic: bool, colour: Rgb, text: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,10 +54,19 @@ impl Page {
     }
 
     /// Text cut to `width`, with dots where it was.
-    pub fn text(&mut self, (x, y): (f32, f32), width: f32, size: f32, bold: bool, colour: Rgb, text: &str) {
+    pub fn text(&mut self, at: (f32, f32), width: f32, size: f32, bold: bool, colour: Rgb, text: &str) {
+        self.written(at, width, size, Font { bold, ..Font::default() }, colour, text);
+    }
+
+    /// [`Page::text`] in a font.
+    pub fn written(&mut self, (x, y): (f32, f32), width: f32, size: f32, font: Font, colour: Rgb, text: &str) {
+        let Font { bold, italic, underline } = font;
         let text = fit(text, size, bold, width);
+        if underline && !text.is_empty() {
+            self.line(vec![(x, y + size * 0.12), (x + text_width(&text, size, bold), y + size * 0.12)], size * 0.06, colour);
+        }
         if !text.is_empty() {
-            self.marks.push(Mark::Text { x, y, size, bold, colour, text });
+            self.marks.push(Mark::Text { x, y, size, bold, italic, colour, text });
         }
     }
 }

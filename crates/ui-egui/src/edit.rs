@@ -1,10 +1,11 @@
 //! The Edit menu: cut, copy and paste tasks, here or to and from another program, and Fill Down.
 
-use projectcraft_engine::model::{MarkColour, TaskId};
+use projectcraft_engine::model::{Font, MarkColour, TaskId};
 use serde_json::json;
 use std::collections::BTreeSet;
 
 use crate::App;
+use crate::bar_styles::PARTS;
 use crate::find::{FIND, GO_TO};
 
 const FILL_DOWN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::D);
@@ -44,6 +45,7 @@ impl App {
             ui.add_enabled_ui(some, |ui| {
                 ui.menu_button(tl!("Text Colour"), |ui| self.colour_menu(ui, "colour"));
                 ui.menu_button(tl!("Bar Colour"), |ui| self.colour_menu(ui, "bar"));
+                ui.menu_button(tl!("Font"), |ui| self.font_menu(ui));
             });
             ui.separator();
             let why = tl!("A summary with a task for each day it falls on");
@@ -51,6 +53,43 @@ impl App {
                 self.open_recurring();
             }
         });
+    }
+
+    /// How the first selected task's text is written; the menu and the keys change that for all of them.
+    fn font_shown(&self) -> Option<Font> {
+        let (id, p) = (*self.selected().first()?, &self.session.project);
+        let dates = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id));
+        Some(p.text_font(p.task(id).ok()?, dates, p.is_summary(id)))
+    }
+
+    fn set_font(&mut self, font: serde_json::Value) {
+        let ids: Vec<u32> = self.selected().iter().map(|id| id.0).collect();
+        self.run("task.setColours", json!({"ids": ids, "font": font}));
+    }
+
+    fn font_menu(&mut self, ui: &mut egui::Ui) {
+        let Some(mut font) = self.font_shown() else { return };
+        if ui.button(tl!("Automatic")).on_hover_text(tl!("As this kind of task is written")).clicked() {
+            self.set_font(serde_json::Value::Null);
+            ui.close();
+        }
+        for ((part, on), (_, name, key)) in font.parts().into_iter().zip(PARTS) {
+            let keys = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key));
+            if ui.checkbox(on, tl!(name)).on_hover_text(keys).changed() {
+                self.set_font(json!({part: *on}));
+                ui.close();
+            }
+        }
+    }
+
+    /// Ctrl+B, Ctrl+I and Ctrl+U.
+    fn font_keys(&mut self, ctx: &egui::Context) {
+        let Some(mut font) = self.font_shown() else { return };
+        for ((part, on), (_, _, key)) in font.parts().into_iter().zip(PARTS) {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) {
+                self.set_font(json!({part: !*on}));
+            }
+        }
     }
 
     /// The selected tasks' colour, of their text or their bars.
@@ -71,6 +110,7 @@ impl App {
 
     /// Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D on the task sheet, with no cell being typed in.
     pub(crate) fn clipboard_keys(&mut self, ctx: &egui::Context) {
+        self.font_keys(ctx);
         let (mut copy, mut cut, mut paste) = (false, false, None);
         let fill = ctx.input_mut(|i| {
             i.events.retain(|e| {

@@ -76,6 +76,49 @@ impl TextColours {
     }
 }
 
+/// How text is written, apart from its colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Font {
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub italic: bool,
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub underline: bool,
+}
+
+impl Font {
+    pub fn is_plain(&self) -> bool {
+        *self == Font::default()
+    }
+
+    /// Each part's name, and whether it is on.
+    pub fn parts(&mut self) -> [(&'static str, &mut bool); 3] {
+        [("bold", &mut self.bold), ("italic", &mut self.italic), ("underline", &mut self.underline)]
+    }
+}
+
+/// How the text of each kind of row is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextFonts {
+    #[serde(skip_serializing_if = "Font::is_plain")]
+    pub critical: Font,
+    #[serde(skip_serializing_if = "Font::is_plain")]
+    pub late: Font,
+    #[serde(skip_serializing_if = "Font::is_plain")]
+    pub milestone: Font,
+    #[serde(skip_serializing_if = "Font::is_plain")]
+    pub summary: Font,
+}
+
+impl TextFonts {
+    pub fn is_default(&self) -> bool {
+        *self == TextFonts::default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GanttFormat {
@@ -100,6 +143,8 @@ pub struct GanttFormat {
     pub colours: BarColours,
     #[serde(skip_serializing_if = "TextColours::is_default")]
     pub text_colours: TextColours,
+    #[serde(skip_serializing_if = "TextFonts::is_default")]
+    pub text_fonts: TextFonts,
     /// A line under each row of the chart.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub row_lines: bool,
@@ -119,6 +164,7 @@ impl Default for GanttFormat {
             text: BarText::ResourceNames,
             colours: BarColours::default(),
             text_colours: TextColours::default(),
+            text_fonts: TextFonts::default(),
             row_lines: false,
             shade_days_off: true,
         }
@@ -135,17 +181,27 @@ impl crate::Project {
     /// The colour of a task's text: its own, else its kind's, as the bars choose theirs.
     pub fn text_colour(&self, t: &crate::Task, dates: Option<&TaskDates>, summary: bool) -> Option<MarkColour> {
         let c = &self.gantt.text_colours;
-        let kind = || {
-            let d = dates?;
-            match () {
-                () if summary => c.summary,
-                () if d.milestone && c.milestone.is_some() => c.milestone,
-                () if c.late.is_some() && self.status_date.is_some_and(|s| d.is_late(s)) => c.late,
-                () if d.critical => c.critical,
-                () => None,
-            }
-        };
-        t.details.text_colour.or_else(kind)
+        t.details.text_colour.or_else(|| self.of_kind(dates?, summary, [c.summary, c.milestone, c.late, c.critical]))
+    }
+
+    /// How a task's text is written: its own way, else its kind's.
+    pub fn text_font(&self, t: &crate::Task, dates: Option<&TaskDates>, summary: bool) -> Font {
+        let f = &self.gantt.text_fonts;
+        let kind = || Some(self.of_kind(dates?, summary, [f.summary, f.milestone, f.late, f.critical]));
+        t.details.text_font.or_else(kind).unwrap_or_default()
+    }
+
+    /// Of what summaries, milestones, late and critical tasks have, this one's: a summary's own, else
+    /// the first of the others that it is and that has any.
+    fn of_kind<T: Copy + Default + PartialEq>(&self, d: &TaskDates, is_summary: bool, [summary, milestone, late, critical]: [T; 4]) -> T {
+        let any = |v: T| v != T::default();
+        match () {
+            () if is_summary => summary,
+            () if d.milestone && any(milestone) => milestone,
+            () if any(late) && self.status_date.is_some_and(|s| d.is_late(s)) => late,
+            () if d.critical => critical,
+            () => T::default(),
+        }
     }
 }
 
@@ -180,6 +236,15 @@ mod tests {
         p.status_date = Some("2026-01-05".parse().unwrap());
         p.task_mut(ids[1]).unwrap().details.text_colour = Some(Green);
         assert_eq!(colours(&p), [Some(Grey), Some(Green), Some(Amber), Some(Blue)]);
+        // Fonts likewise; a task's own is instead of its kind's, not as well.
+        let bold = Font { bold: true, ..Font::default() };
+        let italic = Font { italic: true, ..Font::default() };
+        p.gantt.text_fonts = TextFonts { summary: bold, critical: italic, ..TextFonts::default() };
+        p.task_mut(ids[0]).unwrap().details.text_font = Some(italic);
+        p.task_mut(ids[3]).unwrap().details.text_font = Some(Font::default());
+        let s = crate::schedule(&p).unwrap();
+        let fonts = p.tasks.iter().enumerate().map(|(i, t)| p.text_font(t, s.tasks.get(&t.id), i == 0)).collect::<Vec<_>>();
+        assert_eq!(fonts, [italic, italic, Font::default(), Font::default()]);
     }
 
     #[test]

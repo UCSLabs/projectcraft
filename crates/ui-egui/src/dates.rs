@@ -43,7 +43,7 @@ pub(crate) fn row_field(f: RowField, text: String) -> String {
 
 /// A group's heading, `Finish: 2026-11-04`.
 pub(crate) fn heading(title: &str) -> String {
-    title.rsplit_once(": ").map_or_else(|| title.to_owned(), |(field, value)| format!("{field}: {}", restyle(value.to_owned())))
+    current().heading(title)
 }
 
 pub(crate) fn read(text: &str) -> Option<Date> {

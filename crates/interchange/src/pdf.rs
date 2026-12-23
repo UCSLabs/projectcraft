@@ -49,9 +49,9 @@ fn content(page: &Page, replaced: &mut usize) -> String {
                 path(&mut out, points, page.height);
                 out.push_str("S\n");
             }
-            Mark::Text { x, y, size, bold, colour: c, text } => {
+            Mark::Text { x, y, size, bold, italic, colour: c, text } => {
                 out.push_str(&colour(*c, "rg"));
-                let _ = write!(out, "BT /F{} {} Tf {} {} Td <", if *bold { 2 } else { 1 }, n(*size), n(*x), n(page.height - y));
+                let _ = write!(out, "BT /F{} {} Tf {} {} Td <", 1 + u8::from(*bold) + 2 * u8::from(*italic), n(*size), n(*x), n(page.height - y));
                 for c in text.chars() {
                     let byte = code(c).unwrap_or_else(|| {
                         *replaced = replaced.saturating_add(1);
@@ -68,12 +68,12 @@ fn content(page: &Page, replaced: &mut usize) -> String {
 
 /// The pages as a PDF named `title`. The same pages give the same bytes: no date is written.
 pub fn write(pages: &[Page], title: &str) -> Pdf {
-    // 1 catalogue, 2 page tree, 3 and 4 fonts, 5 information; then each page and its content.
-    let mut objects: Vec<String> = Vec::with_capacity(pages.len().saturating_mul(2).saturating_add(5));
-    let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 6 + 2 * i)).collect();
+    // 1 catalogue, 2 page tree, 3 to 6 fonts, 7 information; then each page and its content.
+    let mut objects: Vec<String> = Vec::with_capacity(pages.len().saturating_mul(2).saturating_add(7));
+    let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 8 + 2 * i)).collect();
     objects.push("<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /DisplayDocTitle true >> >>".to_owned());
     objects.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()));
-    for font in ["Helvetica", "Helvetica-Bold"] {
+    for font in ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"] {
         objects.push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} /Encoding /WinAnsiEncoding >>"));
     }
     let mut name = String::from("FEFF");
@@ -84,10 +84,10 @@ pub fn write(pages: &[Page], title: &str) -> Pdf {
     let mut replaced = 0;
     for (i, page) in pages.iter().enumerate() {
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents {} 0 R >>",
             n(page.width),
             n(page.height),
-            7 + 2 * i
+            9 + 2 * i
         ));
         let stream = content(page, &mut replaced);
         objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
@@ -101,7 +101,7 @@ pub fn write(pages: &[Page], title: &str) -> Pdf {
     }
     let start = bytes.len();
     bytes.extend(table.into_bytes());
-    bytes.extend(format!("trailer\n<< /Size {} /Root 1 0 R /Info 5 0 R >>\nstartxref\n{start}\n%%EOF\n", objects.len() + 1).into_bytes());
+    bytes.extend(format!("trailer\n<< /Size {} /Root 1 0 R /Info 7 0 R >>\nstartxref\n{start}\n%%EOF\n", objects.len() + 1).into_bytes());
     Pdf { bytes, replaced }
 }
 
@@ -126,12 +126,12 @@ mod tests {
         assert_eq!(pdf.replaced, 2);
         let text = String::from_utf8_lossy(&pdf.bytes[15..]).into_owned();
         let table = text.split("xref\n").nth(1).unwrap();
-        let offsets: Vec<usize> = table.lines().skip(2).take(9).map(|l| l[..10].parse().unwrap()).collect();
+        let offsets: Vec<usize> = table.lines().skip(2).take(11).map(|l| l[..10].parse().unwrap()).collect();
         for (i, at) in offsets.iter().enumerate() {
             assert!(pdf.bytes[*at..].starts_with(format!("{} 0 obj\n", i + 1).as_bytes()), "object {}", i + 1);
         }
         let start: usize = text.split("startxref\n").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
-        assert!(pdf.bytes[start..].starts_with(b"xref\n0 10\n"));
+        assert!(pdf.bytes[start..].starts_with(b"xref\n0 12\n"));
         assert!(!text.contains("Fit-out"), "text is written in hexadecimal, so it can't end its string");
         assert_eq!(pdf, write(&sample(), "Office move 任务"));
         if let Ok(path) = std::env::var("PROJECTCRAFT_PDF_OUT") {

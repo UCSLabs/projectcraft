@@ -1909,9 +1909,10 @@ impl App {
         let inactive = self.is_inactive(id);
         let p = &self.session.project;
         // Looked up only when a kind has a colour: this is done for every cell.
-        let summary = p.gantt.text_colours != Default::default() && p.is_summary(id);
+        let summary = (p.gantt.text_colours != Default::default() || !p.gantt.text_fonts.is_default()) && p.is_summary(id);
         let dates = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id));
         let own = p.task(id).ok().and_then(|task| p.text_colour(task, dates, summary));
+        let style = p.task(id).map(|task| p.text_font(task, dates, summary)).unwrap_or_default();
         let other = p.task(id).ok().and_then(|task| task.details.external.as_ref()).map(|x| x.plan.clone());
         let colour = match own {
             _ if inactive || other.is_some() => t.text_dim,
@@ -1925,9 +1926,9 @@ impl App {
         // Amounts sit on the right, so their digits line up.
         let painter = ui.painter().with_clip_rect(rect);
         let drawn = if field.amount() {
-            painter.text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, value, font, colour)
+            bar_styles::write(&painter, rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, value, font, colour, style)
         } else {
-            painter.text(rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, value, font, colour)
+            bar_styles::write(&painter, rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, value, font, colour, style)
         };
         if inactive && !value.is_empty() {
             painter.hline(drawn.x_range(), drawn.center().y, Stroke::new(1.0, colour));
@@ -4084,6 +4085,28 @@ mod tests {
             click(&mut h, label, Modifiers::NONE);
         }
         assert_eq!(h.state().session.project.task(TaskId(2)).unwrap().details.bar_colour, None);
+    }
+
+    /// Ctrl+B, Ctrl+I and Ctrl+U on the selected tasks, on and off, over their kind's font.
+    #[test]
+    fn selected_tasks_are_written_in_bold_italics_or_underlined() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().run("view.setBarStyles", json!({"criticalFont": {"italic": true}}));
+        h.state_mut().sel.select_only(TaskId(1));
+        h.run_steps(2);
+        let own = |h: &Harness<'static, App>, id| {
+            h.state().session.project.task(TaskId(id)).unwrap().details.text_font.map(|f| (f.bold, f.italic, f.underline))
+        };
+        key(&mut h, Modifiers::COMMAND, Key::B);
+        assert_eq!((own(&h, 1), own(&h, 2)), (Some((true, true, false)), None), "critical, so in italics already");
+        key(&mut h, Modifiers::COMMAND, Key::I);
+        key(&mut h, Modifiers::COMMAND, Key::U);
+        key(&mut h, Modifiers::COMMAND, Key::B);
+        assert_eq!(own(&h, 1), Some((false, false, true)));
+        for label in ["Edit", "Font", "Automatic"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(own(&h, 1), None);
     }
 
     #[test]

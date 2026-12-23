@@ -4,7 +4,7 @@
 use egui::{RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::interchange::page::{Mark, Page};
 use projectcraft_engine::interchange::{Format, Printout, report};
-use projectcraft_engine::model::{PageSetup, Paper};
+use projectcraft_engine::model::{Font, PageSetup, Paper};
 use serde_json::json;
 
 use crate::files::FileRequest;
@@ -269,10 +269,11 @@ fn preview(ui: &mut egui::Ui, page: Option<&Page>, room: Vec2) {
                     p.add(egui::Shape::line(points, stroke));
                 }
             }
-            Mark::Text { x, y, size, colour, text, .. } => {
+            Mark::Text { x, y, size, bold, italic, colour, text } => {
                 // The app's own font stands in for Helvetica, a little wider than it.
                 let font = egui::FontId::proportional(size * scale * 0.92);
-                p.text(at((*x, y + size * 0.22)), egui::Align2::LEFT_BOTTOM, text, font, theme::page_colour(*colour));
+                let style = Font { bold: *bold, italic: *italic, underline: false };
+                crate::bar_styles::write(&p, at((*x, y + size * 0.22)), egui::Align2::LEFT_BOTTOM, text, font, theme::page_colour(*colour), style);
             }
         }
     }

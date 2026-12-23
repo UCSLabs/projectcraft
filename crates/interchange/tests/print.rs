@@ -231,3 +231,30 @@ fn usage_prints_the_figures_chosen() {
     let running = print(Printout::ResourceUsage, &[DayFigure::CumulativeCost]);
     assert_eq!((count(&running, &money(8_000)), count(&running, &money(16_000))), (2, 4), "Ann, and her one task");
 }
+
+/// A task's font prints: the PDF has a face for each, and an underline is a line under the text.
+#[test]
+fn text_prints_in_bold_italics_and_underlined() {
+    let mut p = plan(3);
+    let font = model::Font { bold: true, italic: true, underline: true };
+    let id = p.tasks[1].id;
+    let s = model::schedule(&p).unwrap();
+    let lines = |p: &model::Project| {
+        let page = pages(p, Some(&s), Printout::Tasks, &[]).pages.remove(0);
+        // Long names are cut to their column.
+        let name: String = p.tasks[1].name.chars().take(13).collect();
+        let faces = page.marks.iter().filter_map(|m| match m {
+            Mark::Text { text, bold, italic, .. } if text.starts_with(&name) => Some((*bold, *italic)),
+            _ => None,
+        });
+        (faces.collect::<Vec<_>>(), page.marks.iter().filter(|m| matches!(m, Mark::Line { .. })).count())
+    };
+    let (_, before) = lines(&p);
+    p.task_mut(id).unwrap().details.text_font = Some(font);
+    let (faces, after) = lines(&p);
+    assert_eq!(faces.first(), Some(&(true, true)));
+    assert!(after > before);
+    let pdf = projectcraft_interchange::export_pdf(&p, Some(&s), Printout::Tasks, &[], &[], model::DateFormat::Iso);
+    let text = String::from_utf8_lossy(&pdf.bytes).into_owned();
+    assert!(text.contains("/BaseFont /Helvetica-BoldOblique") && text.contains("BT /F4 "));
+}

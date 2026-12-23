@@ -549,6 +549,7 @@ mod tests {
                     fixed_cost_accrual: AccrueAt::End,
                     actual_fixed_cost: Some(5),
                     text_colour: Some(model::MarkColour::Blue),
+                    text_font: Some(model::Font { italic: true, ..Default::default() }),
                     bar_colour: Some(model::MarkColour::Amber),
                     ..Default::default()
                 },
@@ -671,6 +672,7 @@ mod tests {
             text: model::BarText::Dates,
             colours: model::BarColours { task: Some(model::MarkColour::Green), summary: Some(model::MarkColour::Blue), ..Default::default() },
             text_colours: model::TextColours { late: Some(model::MarkColour::Amber), ..Default::default() },
+            text_fonts: model::TextFonts { late: model::Font { bold: true, underline: true, ..Default::default() }, ..Default::default() },
             row_lines: true,
             shade_days_off: false,
         };

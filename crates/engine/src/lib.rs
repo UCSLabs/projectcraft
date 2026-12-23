@@ -2054,16 +2054,29 @@ const COMMANDS: &[CommandSpec] = &[
                     "ids": ids_for("the tasks"),
                     "colour": colour_schema("the colour of their text in the sheet"),
                     "bar": colour_schema("the colour of their bars, over the critical and late ones"),
+                    "font": font_schema("how their text is written in the sheet, instead of their kind's way (view.setBarStyles); null: as their kind"),
                 }),
                 &["ids"],
             )
         },
         run: |p, v| {
             let (text, bar) = (colour_param(v, "colour")?, colour_param(v, "bar")?);
+            let font = v.get("font").filter(|f| f.is_object());
+            // What a font leaves out stays as it shows, which its kind may decide.
+            let schedule = font.filter(|_| !p.gantt.text_fonts.is_default()).and_then(|_| model::schedule(p).ok());
+            let outline = model::Outline::of(p);
             for id in ids_param(v)? {
+                let row = p.row_of(id).and_then(|r| r.checked_sub(1)).unwrap_or(usize::MAX);
+                let mut shown = p.text_font(p.task(id)?, schedule.as_ref().and_then(|s| s.tasks.get(&id)), outline.is_summary(row));
                 let d = &mut p.task_mut(id)?.details;
                 d.text_colour = text.unwrap_or(d.text_colour);
                 d.bar_colour = bar.unwrap_or(d.bar_colour);
+                if let Some(font) = font {
+                    set_font(&mut shown, font);
+                    d.text_font = Some(shown);
+                } else if v.get("font").is_some_and(Value::is_null) {
+                    d.text_font = None;
+                }
             }
             Ok(())
         },
@@ -3022,6 +3035,10 @@ const COMMANDS: &[CommandSpec] = &[
                     "lateText": colour_schema("the text of tasks behind at the status date"),
                     "milestoneText": colour_schema("the text of milestones"),
                     "summaryText": colour_schema("the text of summary tasks"),
+                    "criticalFont": font_schema("how the text of critical tasks is written"),
+                    "lateFont": font_schema("of tasks behind at the status date"),
+                    "milestoneFont": font_schema("of milestones"),
+                    "summaryFont": font_schema("of summary tasks"),
                     "rowLines": {"type": "boolean", "description": "a line under each row of the chart; absent: as it is"},
                     "shadeDaysOff": {"type": "boolean", "description": "days off shaded; absent: as it is"},
                 }),
@@ -3044,6 +3061,12 @@ const COMMANDS: &[CommandSpec] = &[
                 ("summaryText", &mut text.summary),
             ] {
                 *part = colour_param(v, key)?.unwrap_or(*part);
+            }
+            let f = &mut g.text_fonts;
+            let fonts =
+                [("criticalFont", &mut f.critical), ("lateFont", &mut f.late), ("milestoneFont", &mut f.milestone), ("summaryFont", &mut f.summary)];
+            for (key, font) in fonts {
+                set_font(font, v.get(key).unwrap_or(&Value::Null));
             }
             g.row_lines = v.get("rowLines").and_then(Value::as_bool).unwrap_or(g.row_lines);
             g.shade_days_off = v.get("shadeDaysOff").and_then(Value::as_bool).unwrap_or(g.shade_days_off);
@@ -3515,6 +3538,18 @@ fn day_of(v: &Value) -> Result<(TaskId, ResourceId), CmdError> {
         id.ok_or_else(|| CmdError::Params(format!("`{k}` is a Unique ID")))
     };
     Ok((TaskId(id("task")?), ResourceId(id("resource")?)))
+}
+
+/// Text's font: what is left out stays as it is.
+fn font_schema(what: &str) -> Value {
+    let on = json!({"type": "boolean"});
+    json!({"type": ["object", "null"], "properties": {"bold": on, "italic": on, "underline": on}, "description": format!("{what}; what is left out stays as it is")})
+}
+
+fn set_font(font: &mut model::Font, v: &Value) {
+    for (key, part) in font.parts() {
+        *part = v.get(key).and_then(Value::as_bool).unwrap_or(*part);
+    }
 }
 
 /// `project.setOptions`'s `unitLabels`: a label for each unit by its name, and `Space`.
@@ -4157,7 +4192,9 @@ mod tests {
                 vec![json!({"prefix": "P-", "mask": [{"type": "Uppercase Letters", "length": 2, "separator": "-"}], "unique": true})]
             }
             "task.setEarnedValue" => vec![json!({"ids": [2, 4], "physicalPercent": 40, "byPhysicalPercent": true})],
-            "task.setColours" => vec![json!({"ids": [2, 4], "colour": "Blue"}), json!({"ids": [2], "bar": "Amber"})],
+            "task.setColours" => {
+                vec![json!({"ids": [2, 4], "colour": "Blue"}), json!({"ids": [2], "bar": "Amber"}), json!({"ids": [2], "font": {"bold": true}})]
+            }
             "task.moveToStatusDate" => vec![json!({"ids": [4], "part": "Incomplete"})],
             "task.setDetails" => vec![json!({"ids": [2, 4], "contact": "Cy", "hideBar": true, "fixedCostAccrual": "End"})],
             "project.setProperties" => vec![json!({"author": "Ann", "company": "Sheds Ltd"})],
