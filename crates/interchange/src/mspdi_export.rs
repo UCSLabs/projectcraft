@@ -725,8 +725,12 @@ fn own_values(p: &Project) -> Vec<Option<String>> {
     own::values(&marks, own::project_entries(&saved, &p.columns, p.options.units_format))
 }
 
+fn has_budget(p: &Project) -> bool {
+    p.resources.iter().any(|r| r.details.budget_amount > 0)
+}
+
 fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option<String>]) {
-    if p.tasks.is_empty() {
+    if p.tasks.is_empty() && !has_budget(p) {
         return;
     }
     let outline = Outline::of(p);
@@ -743,6 +747,21 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
     let costs = p.cost_by_task(schedule);
     let (codes, numbers, inactive) = (p.wbs_codes(), outline.numbers(), p.inactive_rows());
     w.open("Tasks");
+    if has_budget(p) {
+        // The project itself, which the budgets are on.
+        w.open("Task");
+        w.field("UID", 0);
+        w.field("ID", 0);
+        w.field("Name", text(&p.name));
+        w.field("OutlineNumber", 0);
+        w.field("OutlineLevel", 0);
+        if let Some(d) = schedule.and_then(|s| s.project) {
+            w.field("Start", date_time(d.start_at));
+            w.field("Finish", date_time(d.finish_at));
+        }
+        w.flag("Summary", true);
+        w.close("Task");
+    }
     for (row, t) in p.tasks.iter().enumerate() {
         let dates = schedule.and_then(|s| s.tasks.get(&t.id));
         let summary = outline.is_summary(row);
@@ -996,10 +1015,10 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         p.assignments.iter().filter(|a| matches!(a.units, Units::Work(_))).map(|a| a.task).collect();
     let split = |t: &&crate::model::Task| !t.splits.is_empty() && !staffed.contains(&t.id);
     let alone: Vec<&crate::model::Task> = p.tasks.iter().filter(split).collect();
-    if p.assignments.is_empty() && alone.is_empty() {
+    if p.assignments.is_empty() && alone.is_empty() && !has_budget(p) {
         return;
     }
-    let digits = p.currency.digits;
+    let (digits, split_alone) = (p.currency.digits, alone.len());
     w.open("Assignments");
     for (n, a) in p.assignments.iter().enumerate() {
         let duration = p.task(a.task).map_or(0, |t| t.duration);
@@ -1073,6 +1092,20 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.field("ResourceUID", UNASSIGNED);
         if let Some(s) = schedule {
             stretches(w, s, t.id, uid, t.duration);
+        }
+        w.close("Assignment");
+    }
+    let budgets = p.resources.iter().filter(|r| r.details.budget_amount > 0);
+    for (r, uid) in budgets.zip(p.assignments.len().saturating_add(split_alone).saturating_add(1)..) {
+        w.open("Assignment");
+        w.field("UID", uid);
+        w.field("TaskUID", 0);
+        w.field("ResourceUID", r.id.0);
+        let n = r.details.budget_amount;
+        match r.kind {
+            ResourceType::Work => w.field("BudgetWork", self::duration(n)),
+            ResourceType::Material => w.field("BudgetWork", quantity_duration(n)),
+            ResourceType::Cost => w.field("BudgetCost", cost(n, digits)),
         }
         w.close("Assignment");
     }

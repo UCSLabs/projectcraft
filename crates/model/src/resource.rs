@@ -205,6 +205,8 @@ pub enum ResourceField {
     Generic(bool),
     Inactive(bool),
     Budget(bool),
+    /// A budget resource's amount as typed: work, a quantity or money, by its type; empty is none.
+    BudgetAmount(String),
     /// Whether leveling may delay its work.
     CanLevel(bool),
     Notes(String),
@@ -230,6 +232,7 @@ impl ResourceField {
             ResourceField::Generic(_) => "Generic",
             ResourceField::Inactive(_) => "Inactive",
             ResourceField::Budget(_) => "Budget",
+            ResourceField::BudgetAmount(_) => "Budget Amount",
             ResourceField::CanLevel(_) => "Can Level",
             ResourceField::Notes(_) => "Notes",
             ResourceField::Hyperlink(_) => "Hyperlink",
@@ -288,6 +291,10 @@ impl Resource {
             }
         }
         self.details.check()?;
+        let most = if self.details.budget { crate::max_budget(self.kind) } else { 0 };
+        if !(0..=most).contains(&self.details.budget_amount) {
+            return Err(ModelError::Invalid(format!("resource {}: its budget is out of range", self.id)));
+        }
         self.check_rates()?;
         self.check_availability()?;
         check_units(self.max_units)?;
@@ -485,6 +492,21 @@ impl Project {
         self.resources.iter_mut().find(|r| r.id == id).ok_or_else(|| ModelError::Invalid(format!("no resource {id}")))
     }
 
+    /// A budget as typed, in what a resource of `kind` counts; empty is 0.
+    fn budget_of(&self, kind: ResourceType, text: &str) -> Result<i64, ModelError> {
+        if text.trim().is_empty() {
+            return Ok(0);
+        }
+        let n = match kind {
+            ResourceType::Work => crate::parse_work(text, &self.options)?,
+            _ => match crate::parse_assignment_units(kind, text, &self.currency, self.options.units_format)? {
+                crate::Units::Fixed(n) | crate::Units::Cost(n) => n,
+                _ => return Err(ModelError::Invalid("a material's budget is a quantity, such as 5 tons".into())),
+            },
+        };
+        Ok(n.min(crate::max_budget(kind)))
+    }
+
     /// The 1-based row a resource is on in the Resource Sheet: its ID, which renumbers.
     pub fn resource_row_of(&self, id: ResourceId) -> Option<usize> {
         self.resources.iter().position(|r| r.id == id).map(|i| i.saturating_add(1))
@@ -587,7 +609,18 @@ impl Project {
                 ResourceField::Proposed(b) => r.details.proposed = *b,
                 ResourceField::Generic(b) => r.details.generic = *b,
                 ResourceField::Inactive(b) => r.details.inactive = *b,
-                ResourceField::Budget(b) => r.details.budget = *b,
+                ResourceField::Budget(b) => {
+                    // A new type drops its assignments anyway.
+                    let stays = self.resource(id)?.kind == r.kind;
+                    if *b && !r.details.budget && stays && self.assignments.iter().any(|a| a.resource == id) {
+                        return Err(ModelError::Invalid(format!("{} works on tasks: a budget resource is only on the whole project", r.name)));
+                    }
+                    r.details.budget = *b;
+                }
+                ResourceField::BudgetAmount(_) if !r.details.budget => {
+                    return Err(ModelError::Invalid(format!("{} isn't a budget resource", r.name)));
+                }
+                ResourceField::BudgetAmount(s) => r.details.budget_amount = self.budget_of(r.kind, s)?,
                 ResourceField::CanLevel(b) => r.details.no_leveling = !*b,
                 ResourceField::Notes(s) => r.details.notes.clone_from(s),
                 ResourceField::Hyperlink(h) => r.details.hyperlink = h.clone(),
@@ -596,7 +629,12 @@ impl Project {
         if r.details.fit() {
             return Err(ModelError::Invalid(format!("{}: the text is longer than a resource holds", r.name)));
         }
-        let retyped = self.resource(id)?.kind != r.kind;
+        let had = self.resource(id)?;
+        let retyped = had.kind != r.kind;
+        // The old type's amount means nothing to the new one.
+        if !r.details.budget || (retyped && r.details.budget_amount == had.details.budget_amount) {
+            r.details.budget_amount = 0;
+        }
         *self.resource_mut(id)? = r;
         if retyped {
             // Only a work resource has a calendar.
@@ -685,6 +723,41 @@ mod tests {
 
     fn project() -> Project {
         Project::new("t", Date::from_ymd(2026, 1, 5).unwrap())
+    }
+
+    #[test]
+    fn a_budget_resource_has_an_amount_for_the_whole_project() {
+        use crate::{Figure, SheetText};
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let task = p.add_task("Dig", 480).unwrap();
+        for (name, kind, typed, amount) in [
+            ("Labour", ResourceType::Work, "100", 6_000),
+            ("Sand", ResourceType::Material, "5 tons", 500),
+            ("Travel", ResourceType::Cost, "£1,200.50", 120_050),
+        ] {
+            let id = p.add_resource(Some(name), kind, None).unwrap();
+            let amount_of = |s: &str| ResourceField::BudgetAmount(s.into());
+            assert!(p.set_resource(id, &[amount_of(typed)]).is_err(), "not a budget resource yet");
+            p.set_resource(id, &[ResourceField::Budget(true), amount_of(typed)]).unwrap();
+            assert_eq!(p.resource(id).unwrap().details.budget_amount, amount, "{name}");
+            assert!(p.set_resource(id, &[amount_of("lots")]).is_err());
+            assert!(p.assign(task, id, None).is_err(), "only on the whole project");
+            assert!(p.resource(id).unwrap().check().is_ok());
+        }
+        let s = crate::schedule(&p).unwrap();
+        let sheet = SheetText::new(&p, Some(&s));
+        assert_eq!([sheet.figure(None, Figure::BudgetWork), sheet.figure(None, Figure::BudgetCost)], ["100h", "£1,200.50"]);
+        assert_eq!(sheet.figure(Some(0), Figure::BudgetCost), "");
+        // Another type, or no longer a budget resource: the amount goes.
+        let ids: Vec<ResourceId> = p.resources.iter().map(|r| r.id).collect();
+        p.set_resource(ids[0], &[ResourceField::Type(ResourceType::Cost)]).unwrap();
+        p.set_resource(ids[1], &[ResourceField::Budget(false)]).unwrap();
+        assert_eq!(p.resources.iter().map(|r| r.details.budget_amount).collect::<Vec<_>>(), [0, 0, 120_050]);
+        // One at work on a task can't become one.
+        p.assign(task, ids[1], None).unwrap();
+        assert!(p.set_resource(ids[1], &[ResourceField::Budget(true)]).is_err());
+        p.resources[2].details.budget_amount = -1;
+        assert!(p.resources[2].check().is_err());
     }
 
     #[test]

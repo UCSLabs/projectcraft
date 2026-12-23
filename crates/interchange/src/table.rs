@@ -7,7 +7,7 @@
 //! Start, Baseline Finish, Start Variance and Finish Variance, with Duration Variance, Work
 //! Variance and Cost Variance. Milestone (the mark) is a column of neither, written when asked for.
 
-use crate::model::{Column, EarnedColumn, Figure, Project};
+use crate::model::{Column, EarnedColumn, Figure, Project, ResourceType};
 
 /// A column of the Tracking or Variance table, or the Milestone column: the ones the Entry
 /// table's columns ([`Column`]) don't have.
@@ -171,12 +171,15 @@ impl Table {
         let entry = |list: &[Column]| list.iter().map(|c| SheetColumn::Entry(*c)).collect::<Vec<_>>();
         let more = |list: &[TrackingColumn]| list.iter().map(|c| SheetColumn::Tracking(*c)).collect::<Vec<_>>();
         let figures = |list: &[Figure]| list.iter().map(|f| SheetColumn::Tracking(TrackingColumn::Figure(*f))).collect::<Vec<_>>();
+        // Only in a plan with one.
+        let budget = |kind, f| if p.budget(kind).is_some() { figures(&[f]) } else { Vec::new() };
         match self {
             Table::Cost => [
                 entry(&[Column::FixedCost, Column::Cost]),
                 figures(&[Figure::BaselineCost]),
                 more(&[CostVariance, ActualCost]),
                 figures(&[Figure::RemainingCost]),
+                budget(ResourceType::Cost, Figure::BudgetCost),
             ]
             .concat(),
             Table::Schedule => {
@@ -192,6 +195,7 @@ impl Table {
                 figures(&[Figure::BaselineWork]),
                 more(&[WorkVariance, ActualWork]),
                 figures(&[Figure::RemainingWork, Figure::PercentWorkComplete]),
+                budget(ResourceType::Work, Figure::BudgetWork),
             ]
             .concat(),
             Table::Baseline => {

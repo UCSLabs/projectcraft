@@ -483,6 +483,10 @@ fn a_plan_s_and_a_task_s_details_survive_an_mpp() {
     // Where it keeps this isn't known, so it is said.
     p.resources[0].details.no_leveling = true;
     assert_eq!(losses(&p), ["Dropped Can't be leveled"]);
+    p.resources[0].details.no_leveling = false;
+    let id = p.add_resource(Some("Travel budget"), model::ResourceType::Cost, None).unwrap();
+    p.set_resource(id, &[model::ResourceField::Budget(true), model::ResourceField::BudgetAmount("500".into())]).unwrap();
+    assert_eq!(losses(&p), ["Dropped Budget work and cost"]);
 }
 
 #[test]

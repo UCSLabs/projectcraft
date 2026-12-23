@@ -23,9 +23,13 @@ pub struct ResourceDetails {
     /// Keeps its assignments and can't be given new ones.
     #[serde(skip_serializing_if = "is_false")]
     pub inactive: bool,
-    /// Marked as a budget resource; its budget work and cost aren't held yet.
+    /// A budget resource: it is on no task, only on the project as a whole, with one amount.
     #[serde(skip_serializing_if = "is_false")]
     pub budget: bool,
+    /// The project's budget for it: working minutes, hundredths of a material's label, or minor
+    /// units of a cost. 0 unless it is a budget resource.
+    #[serde(skip_serializing_if = "is_nothing")]
+    pub budget_amount: i64,
     /// Leveling leaves its work where it is.
     #[serde(skip_serializing_if = "is_false")]
     pub no_leveling: bool,
@@ -37,6 +41,20 @@ pub struct ResourceDetails {
     /// Its custom fields that have a value.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub custom: crate::FieldValues,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_nothing(n: &i64) -> bool {
+    *n == 0
+}
+
+/// The largest budget of a resource of `kind`.
+pub fn max_budget(kind: crate::ResourceType) -> i64 {
+    match kind {
+        crate::ResourceType::Work => crate::MAX_WORK,
+        crate::ResourceType::Material => crate::MAX_QUANTITY,
+        crate::ResourceType::Cost => crate::MAX_MONEY,
+    }
 }
 
 impl ResourceDetails {

@@ -452,6 +452,31 @@ fn fixed_costs_are_imported_and_hostile_ones_clamped() {
     assert_eq!(i.project.tasks[1].details.fixed_cost_accrual, projectcraft_model::AccrueAt::Start);
 }
 
+/// Budgets are on the project as a whole: they go out with its summary task, and come back.
+#[test]
+fn budgets_survive_xml() {
+    use projectcraft_model::{Project, ResourceField, ResourceType, schedule};
+    let mut p = Project::new("Move", "2026-01-05".parse().unwrap());
+    p.add_task("Dig", 480).unwrap();
+    for (name, kind, amount) in
+        [("Labour", ResourceType::Work, "100h"), ("Sand", ResourceType::Material, "5.25"), ("Travel", ResourceType::Cost, "1200.50")]
+    {
+        let id = p.add_resource(Some(name), kind, None).unwrap();
+        p.set_resource(id, &[ResourceField::Budget(true), ResourceField::BudgetAmount(amount.into())]).unwrap();
+    }
+    let out = projectcraft_interchange::export(projectcraft_interchange::Format::Mspdi, &p, schedule(&p).ok().as_ref()).unwrap();
+    let text = String::from_utf8(out.bytes).unwrap();
+    let back = mspdi(&text);
+    let amounts = |p: &Project| p.resources.iter().map(|r| r.details.budget_amount).collect::<Vec<_>>();
+    assert_eq!(amounts(&p), [6_000, 525, 120_050]);
+    assert_eq!((amounts(&back.project), back.project.tasks.len()), (amounts(&p), 1));
+    assert!(back.report.lines.iter().all(|l| !l.feature.contains("udget") && !l.feature.contains("ssignment")), "{:?}", back.report.lines);
+    // On one that isn't a budget resource there is nowhere to hold it.
+    let i = mspdi(&text.replace("<IsBudget>1</IsBudget>", ""));
+    assert_eq!(amounts(&i.project), [0; 3]);
+    assert_eq!(find(&i, "Budget work and cost").outcome, Outcome::Dropped);
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
 

@@ -16,6 +16,8 @@ pub(crate) struct ResourceInfo {
     resource: ResourceId,
     tab: Tab,
     details: ResourceDetails,
+    /// A budget resource's amount, as typed.
+    budget: String,
     /// The rate table showing, and each table's rows as typed.
     table: usize,
     rates: Vec<Vec<RateText>>,
@@ -141,13 +143,23 @@ impl App {
         let periods = period_texts(r, self.session.project.options.units_format);
         let row = self.session.project.resources.iter().position(|x| x.id == r.id).unwrap_or(usize::MAX);
         let custom = crate::custom_fields::FieldRows::of_resource(&self.session.project, self.session.schedule.as_ref().ok(), row);
-        self.resource_info = Some(ResourceInfo { resource: r.id, tab: Tab::General, details: r.details.clone(), table: 0, rates, periods, custom });
+        self.resource_info = Some(ResourceInfo {
+            resource: r.id,
+            tab: Tab::General,
+            details: r.details.clone(),
+            budget: self.session.project.budget_text(r),
+            table: 0,
+            rates,
+            periods,
+            custom,
+        });
         self.status.clear();
     }
 
     pub(crate) fn resource_information(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.resource_info.take() else { return };
         let Ok(r) = self.session.project.resource(form.resource) else { return };
+        let had_budget = self.session.project.budget_text(r);
         let (name, kind, had) = (r.name.clone(), r.kind, r.details.clone());
         let currency = self.session.project.currency.clone();
         let had_rates = rate_texts(r, &currency);
@@ -194,7 +206,19 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui.checkbox(&mut d.generic, tl!("Generic")).on_hover_text(tl!("A role, not a person"));
-                ui.checkbox(&mut d.budget, tl!("Budget"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut d.budget, tl!("Budget")).on_hover_text(tl!("For the whole project, never on a task"));
+                    if d.budget {
+                        let l = ui.label(tl!("Amount"));
+                        ui.add(egui::TextEdit::singleline(&mut form.budget).desired_width(100.0)).labelled_by(l.id);
+                        let eg = match kind {
+                            ResourceType::Work => "100h",
+                            ResourceType::Material => "5",
+                            ResourceType::Cost => "1200",
+                        };
+                        ui.label(RichText::new(format!("{} {eg}", tl!("such as"))).color(t.text_dim));
+                    }
+                });
                 ui.checkbox(&mut d.inactive, tl!("Inactive")).on_hover_text(tl!("Keeps its work and can't be given more"));
                 if kind == ResourceType::Work {
                     let mut can = !d.no_leveling;
@@ -234,6 +258,9 @@ impl App {
                 }
             }
             let mut params = changes(&had, &form.details);
+            if form.details.budget && form.budget != had_budget {
+                params.insert("budgetAmount".to_owned(), json!(form.budget));
+            }
             if !params.is_empty() {
                 params.insert("id".to_owned(), json!(id));
                 runs.push(("resource.set", Value::Object(params)));

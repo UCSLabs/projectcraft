@@ -187,6 +187,10 @@ impl App {
         let figures = |list: &[ResourceFigure]| {
             list.iter().map(|f| Shown { field: RField::Figure(*f), heading: tl!(f.name()).to_owned(), width: 108.0, right: true }).collect::<Vec<_>>()
         };
+        // Only in a plan with a budget.
+        let budget = |f: ResourceFigure, kinds: &[ResourceType]| {
+            if p.resources.iter().any(|r| r.details.budget && kinds.contains(&r.kind)) { figures(&[f]) } else { Vec::new() }
+        };
         let custom = |f: &CustomField| Shown {
             field: RField::Custom(*f),
             heading: p.field_name(FieldTable::Resource, *f),
@@ -195,10 +199,14 @@ impl App {
         };
         match self.resources.table {
             ResourceTable::Entry => COLUMNS.iter().map(own).chain(p.resource_columns.iter().map(custom)).collect(),
-            ResourceTable::Cost => [pick(&[RField::Name]), figures(&[F::Cost, F::BaselineCost, F::CostVariance, F::ActualCost, F::RemainingCost])]
-                .into_iter()
-                .flatten()
-                .collect(),
+            ResourceTable::Cost => [
+                pick(&[RField::Name]),
+                figures(&[F::Cost, F::BaselineCost, F::CostVariance, F::ActualCost, F::RemainingCost]),
+                budget(F::BudgetCost, &[ResourceType::Cost]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
             ResourceTable::Summary => [
                 pick(&[RField::Name, RField::Group, RField::MaxUnits]),
                 vec![Shown { field: RField::Peak, heading: tl!("Peak").to_owned(), width: 76.0, right: true }],
@@ -212,6 +220,7 @@ impl App {
             ResourceTable::Work => [
                 pick(&[RField::Name]),
                 figures(&[F::PercentWorkComplete, F::Work, F::OvertimeWork, F::BaselineWork, F::WorkVariance, F::ActualWork, F::RemainingWork]),
+                budget(F::BudgetWork, &[ResourceType::Work, ResourceType::Material]),
             ]
             .into_iter()
             .flatten()

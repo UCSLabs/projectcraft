@@ -315,6 +315,9 @@ impl Project {
                 r.standard_rate = scale(r.standard_rate)?;
                 r.overtime_rate = scale(r.overtime_rate)?;
                 r.cost_per_use = scale(r.cost_per_use)?;
+                if r.kind == crate::ResourceType::Cost {
+                    r.details.budget_amount = scale(r.details.budget_amount)?;
+                }
                 for row in &mut r.rates {
                     row.standard_rate = scale(row.standard_rate)?;
                     row.overtime_rate = scale(row.overtime_rate)?;

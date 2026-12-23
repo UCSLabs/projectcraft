@@ -147,6 +147,12 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         lines.push(line(Outcome::Dropped, "Can't be leveled", &place, "not written; Microsoft Project XML keeps it"));
         p.to_mut().resources.iter_mut().for_each(|r| r.details.no_leveling = false);
     }
+    let kept: Vec<String> = p.resources.iter().filter(|r| r.details.budget_amount > 0).map(|r| r.name.clone()).collect();
+    if !kept.is_empty() {
+        let place = crate::mspdi::named_list(kept.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), kept.len(), "more resource");
+        lines.push(line(Outcome::Dropped, "Budget work and cost", &place, "not written; Microsoft Project XML keeps it"));
+        p.to_mut().resources.iter_mut().for_each(|r| r.details.budget_amount = 0);
+    }
     custom_fields(&mut p, &mut lines);
     // lean: the file's place for the definition isn't known.
     if !p.wbs.is_default() {

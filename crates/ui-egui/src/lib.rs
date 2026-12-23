@@ -3807,6 +3807,29 @@ mod tests {
         assert!(h.state().field_names.is_some(), "back to the names");
     }
 
+    /// Resource Information: a budget resource has an amount, which its table then shows.
+    #[test]
+    fn a_budget_is_typed_in_resource_information() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let app = h.state_mut();
+        assert!(app.run("resource.add", json!({"name": "Hire budget", "type": "Cost"})));
+        let id = app.session.project.resources.last().unwrap().id;
+        app.view = View::ResourceSheet;
+        app.set_resource_table(resource_sheet::ResourceTable::Cost);
+        app.resources.sel.select_only(id);
+        app.open_resource_information();
+        h.run();
+        assert!(h.query_by_label("Budget Cost").is_none(), "no budget in the plan yet");
+        click(&mut h, "Budget", Modifiers::NONE);
+        h.get_by_label("Amount").focus();
+        h.run();
+        h.get_by_label("Amount").type_text("1200");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert_eq!(h.state().session.project.resource(id).unwrap().details.budget_amount, 120_000, "{}", h.state().status());
+        assert!(h.query_by_label("Budget Cost").is_some());
+    }
+
     /// Project ▸ Project Properties… keeps who made the plan; Task Information hides a bar.
     #[test]
     fn a_plan_says_who_made_it_and_a_task_hides_its_bar() {

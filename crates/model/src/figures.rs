@@ -18,10 +18,13 @@ pub enum Figure {
     BaselineDuration,
     BaselineWork,
     BaselineCost,
+    /// The whole project's only: its budget resources'.
+    BudgetWork,
+    BudgetCost,
 }
 
 impl Figure {
-    pub const ALL: [Figure; 10] = [
+    pub const ALL: [Figure; 12] = [
         Figure::LateStart,
         Figure::LateFinish,
         Figure::FreeSlack,
@@ -32,6 +35,8 @@ impl Figure {
         Figure::BaselineDuration,
         Figure::BaselineWork,
         Figure::BaselineCost,
+        Figure::BudgetWork,
+        Figure::BudgetCost,
     ];
 
     pub fn name(self) -> &'static str {
@@ -46,6 +51,8 @@ impl Figure {
             Figure::BaselineDuration => "Baseline Duration",
             Figure::BaselineWork => "Baseline Work",
             Figure::BaselineCost => "Baseline Cost",
+            Figure::BudgetWork => "Budget Work",
+            Figure::BudgetCost => "Budget Cost",
         }
     }
 
@@ -57,6 +64,7 @@ impl Figure {
             Figure::TotalSlack => "How far it can slip before the project finishes late",
             Figure::RemainingWork | Figure::PercentWorkComplete => "Worked out from the work and % complete",
             Figure::RemainingCost => "The cost less the actual cost",
+            Figure::BudgetWork | Figure::BudgetCost => "The budget resources' amounts, on the project summary row",
             Figure::BaselineDuration | Figure::BaselineWork | Figure::BaselineCost => {
                 "From the baseline: Project › Set Baseline… saves one; blank without it"
             }
@@ -65,7 +73,7 @@ impl Figure {
 
     /// An amount of money.
     pub fn is_money(self) -> bool {
-        matches!(self, Figure::RemainingCost | Figure::BaselineCost)
+        matches!(self, Figure::RemainingCost | Figure::BaselineCost | Figure::BudgetCost)
     }
 }
 
@@ -104,6 +112,8 @@ impl SheetText<'_> {
             Figure::BaselineDuration => base.map(|b| span(b.duration, own)),
             Figure::BaselineWork => base.map(|b| span(b.work, DurationUnit::Hours)),
             Figure::BaselineCost => base.map(|b| p.currency.format(b.cost)),
+            Figure::BudgetWork => p.budget(ResourceType::Work).filter(|_| row.is_none()).map(|n| span(n, DurationUnit::Hours)),
+            Figure::BudgetCost => p.budget(ResourceType::Cost).filter(|_| row.is_none()).map(|n| p.currency.format(n)),
         };
         text.unwrap_or_default()
     }
@@ -124,6 +134,8 @@ pub enum ResourceFigure {
     CostVariance,
     ActualCost,
     RemainingCost,
+    BudgetWork,
+    BudgetCost,
 }
 
 impl ResourceFigure {
@@ -141,6 +153,8 @@ impl ResourceFigure {
             ResourceFigure::CostVariance => "Cost Variance",
             ResourceFigure::ActualCost => "Actual Cost",
             ResourceFigure::RemainingCost => "Remaining Cost",
+            ResourceFigure::BudgetWork => "Budget Work",
+            ResourceFigure::BudgetCost => "Budget Cost",
         }
     }
 }
@@ -179,12 +193,25 @@ impl ResourceTotals {
             ResourceFigure::CostVariance => self.baseline.and_then(|b| money(a.cost.saturating_sub(b.1))),
             ResourceFigure::ActualCost => money(a.actual_cost),
             ResourceFigure::RemainingCost => money(a.remaining_cost),
+            ResourceFigure::BudgetWork => work(r.details.budget_amount).filter(|_| r.details.budget),
+            ResourceFigure::BudgetCost => money(r.details.budget_amount).filter(|_| r.details.budget && r.kind == ResourceType::Cost),
         };
         text.unwrap_or_default()
     }
 }
 
 impl Project {
+    /// A budget resource's amount as shown and typed: `100h`, `5 tons`, `£500.00`.
+    pub fn budget_text(&self, r: &crate::Resource) -> String {
+        let figure = if r.kind == ResourceType::Cost { ResourceFigure::BudgetCost } else { ResourceFigure::BudgetWork };
+        ResourceTotals::default().text(self, r.id, figure)
+    }
+
+    /// The budget of all its budget resources of `kind`; none when it has none of them.
+    pub fn budget(&self, kind: ResourceType) -> Option<i64> {
+        self.resources.iter().filter(|r| r.details.budget && r.kind == kind).map(|r| r.details.budget_amount).reduce(i64::saturating_add)
+    }
+
     /// Every resource's totals. An inactive task's assignments count for nothing.
     pub fn resource_totals(&self, s: &Schedule) -> BTreeMap<ResourceId, ResourceTotals> {
         let mut out: BTreeMap<ResourceId, ResourceTotals> = self.resources.iter().map(|r| (r.id, ResourceTotals::default())).collect();

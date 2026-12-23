@@ -135,8 +135,8 @@ struct FileAssignment {
     leveling_delay: Option<String>,
     leveling_delay_format: Option<i64>,
     notes: String,
-    /// Any budget work or cost.
-    budget: bool,
+    /// `BudgetWork` and `BudgetCost`, when they aren't nothing.
+    budget: [Option<String>; 2],
     timephased: bool,
     /// The periods with work in them, as far as [`MAX_PERIODS`]; and the one being read, with
     /// whether it has any.
@@ -171,7 +171,9 @@ pub(super) struct Reader {
     assignment: Option<FileAssignment>,
     /// Assignments past [`MAX_ASSIGNMENTS`], only counted.
     assignment_overflow: usize,
-    /// The UIDs of resources with budget work or cost.
+    /// By resource UID: its budget work and cost on the project as a whole.
+    budgets: HashMap<i64, [Option<String>; 2]>,
+    /// Those with budget work or cost on a task.
     budgeted: HashSet<i64>,
     /// The work periods of tasks with no resource, by the task's UID.
     pub(super) alone: Vec<(i64, Vec<(Moment, Moment)>)>,
@@ -339,7 +341,13 @@ impl Reader {
             return;
         }
         if self.assignments.len() < MAX_ASSIGNMENTS {
-            self.budgeted.extend(a.resource.filter(|_| a.budget));
+            if let Some(r) = a.resource.filter(|_| a.budget.iter().any(Option::is_some)) {
+                if a.task == Some(0) {
+                    self.budgets.insert(r, a.budget.clone());
+                } else {
+                    self.budgeted.insert(r);
+                }
+            }
             self.assignments.push(a);
         } else {
             self.assignment_overflow = self.assignment_overflow.saturating_add(1);
@@ -410,8 +418,8 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "ActualOvertimeCost" => a.odd_overtime |= nonzero(),
         "ActualWork" => a.actual_work = kept(text),
         "ActualCost" => a.actual_cost = kept(text),
-        "BudgetWork" => a.budget |= nonzero_work(),
-        "BudgetCost" => a.budget |= nonzero(),
+        "BudgetWork" if nonzero_work() => a.budget[0] = kept(text),
+        "BudgetCost" if nonzero() => a.budget[1] = kept(text),
         _ => {}
     }
 }
@@ -479,7 +487,7 @@ impl ResNote {
             }
             ResNote::Accrue => (Converted, "Accrue At", "the code isn't one of Project's (1 start, 2 end, 3 prorated); Prorated used"),
             ResNote::Budget => {
-                (Dropped, "Budget work and cost", "the resources stay marked as budget resources; ProjectCraft holds no budget amounts yet")
+                (Dropped, "Budget work and cost", "a budget is held only for a budget resource on the whole project, in ProjectCraft's range")
             }
             ResNote::CalendarMissing => {
                 (Converted, "Resource calendar", "the calendar the resource names isn't in the file; the resource follows the project calendar")
@@ -674,7 +682,7 @@ pub(super) fn apply(
     listed: &mut crate::lookup::Listed,
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
-    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgeted, splits, .. } = reader;
+    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgets, budgeted, splits, .. } = reader;
     let outline = Outline::of(p);
     for (row, uid) in task_uids.iter().enumerate().filter(|(row, _)| !outline.is_summary(*row)) {
         if let Some((t, s)) = p.tasks.get_mut(row).zip(uid.as_ref().and_then(|u| splits.get(u))) {
@@ -791,7 +799,15 @@ pub(super) fn apply(
         if !kept {
             n |= ResNote::CustomFields.bit();
         }
-        if r.uid.is_some_and(|u| budgeted.contains(&u)) {
+        let [work, spend] = r.uid.and_then(|u| budgets.get(&u)).cloned().unwrap_or_default();
+        let amount = match kind {
+            ResourceType::Work => work.as_deref().and_then(duration_minutes),
+            ResourceType::Material => work.as_deref().and_then(super::tracking::quantity),
+            ResourceType::Cost => spend.as_deref().map(|t| number::cost_within(t, digits, MAX_MONEY).0),
+        };
+        let held = amount.filter(|n| res.details.budget && (0..=crate::model::max_budget(kind)).contains(n));
+        res.details.budget_amount = held.unwrap_or(0);
+        if (work.is_some() || spend.is_some()) && held.is_none() || r.uid.is_some_and(|u| budgeted.contains(&u)) {
             n |= ResNote::Budget.bit();
         }
         if kind == ResourceType::Work
@@ -960,7 +976,10 @@ fn assign(
     for mut a in file {
         let Some(row) = a.task.and_then(|t| task_row.get(&t).copied()) else {
             let i = if a.task == Some(0) { 0 } else { 1 };
-            left_out[i] += 1;
+            let res = a.resource.and_then(|r| by_uid.get(&r)).and_then(|i| p.resources.get(*i));
+            if i == 1 || !res.is_some_and(|r| r.details.budget) {
+                left_out[i] += 1;
+            }
             continue;
         };
         let Some(res_index) = a.resource.and_then(|r| by_uid.get(&r).copied()) else {

@@ -932,6 +932,9 @@ fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
     ] {
         out.extend(v.get(k).and_then(Value::as_bool).map(f));
     }
+    if let Some(s) = text("budgetAmount") {
+        out.push(ResourceField::BudgetAmount(s.into()));
+    }
     if let Some(s) = text("notes") {
         out.push(ResourceField::Notes(s.into()));
     }
@@ -2348,7 +2351,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "booking": {"type": "string", "enum": ["Committed", "Proposed"]},
                     "generic": {"type": "boolean", "description": "a role, not a person"},
                     "inactive": {"type": "boolean", "description": "keeps its assignments and can't be given new ones"},
-                    "budget": {"type": "boolean", "description": "marked as a budget resource"},
+                    "budget": {"type": "boolean", "description": "a budget resource, for the whole project and never on a task"},
+                    "budgetAmount": {"type": "string", "description": "budget resources: the project's budget for it, as typed: work (100h), a quantity (5 tons) or money (£500), by its type; empty clears it"},
                     "canLevel": {"type": "boolean", "description": "work resources: whether leveling may delay its work; true unless set"},
                     "notes": {"type": "string", "maxLength": model::MAX_NOTES},
                     "hyperlink": object(json!({"address": {"type": "string"}, "display": {"type": "string"}, "subAddress": {"type": "string"}}), &["address"]),
@@ -3837,6 +3841,7 @@ mod tests {
                 json!({"id": 1, "type": "Work", "initials": "PS", "group": "Ops", "maxUnits": 50, "standardRate": 5000, "overtimeRate": 7000, "costPerUse": 100, "accrueAt": "Start"}),
                 json!({"id": 4, "type": "Material", "materialLabel": "crates", "standardRate": 300, "costPerUse": 0, "accrueAt": "End"}),
                 json!({"id": 1, "type": "Cost"}),
+                json!({"id": 1, "type": "Cost", "budget": true, "budgetAmount": "£500"}),
             ],
             "assignment.add" => vec![json!({"task": 4, "resource": 4, "units": "5 boxes"}), json!({"tasks": [4, 5], "resource": 1, "units": "50%"})],
             "project.level" => vec![json!({}), json!({"order": "Priority, Standard", "start": "2026-11-02", "resources": [1]})],

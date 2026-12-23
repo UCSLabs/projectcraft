@@ -134,7 +134,7 @@ enum Res {
     Figure(ResourceFigure),
 }
 
-const RES: [(&str, Res); 24] = [
+const RES: [(&str, Res); 26] = [
     ("ID", Res::Id),
     ("Name", Res::Name),
     ("Unique ID", Res::UniqueId),
@@ -159,6 +159,8 @@ const RES: [(&str, Res); 24] = [
     ("Cost Variance", Res::Figure(ResourceFigure::CostVariance)),
     ("Actual Cost", Res::Figure(ResourceFigure::ActualCost)),
     ("Remaining Cost", Res::Figure(ResourceFigure::RemainingCost)),
+    ("Budget Work", Res::Figure(ResourceFigure::BudgetWork)),
+    ("Budget Cost", Res::Figure(ResourceFigure::BudgetCost)),
 ];
 
 impl Own {
@@ -988,6 +990,8 @@ impl Row<'_> {
                 ResourceFigure::CostVariance => money(totals.baseline.map_or(0, |b| a.cost.saturating_sub(b.1))),
                 ResourceFigure::ActualCost => money(a.actual_cost),
                 ResourceFigure::RemainingCost => money(a.remaining_cost),
+                ResourceFigure::BudgetWork => work(if x.kind == ResourceType::Cost { 0 } else { x.details.budget_amount }),
+                ResourceFigure::BudgetCost => money(if x.kind == ResourceType::Cost { x.details.budget_amount } else { 0 }),
             },
         }
     }

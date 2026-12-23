@@ -367,6 +367,9 @@ impl Project {
         if r.details.inactive {
             return Err(ModelError::Invalid(format!("{} is an inactive resource: it can't be given new work", r.name)));
         }
+        if r.details.budget {
+            return Err(ModelError::Invalid(format!("{} is a budget resource: it is only on the whole project, not on a task", r.name)));
+        }
         if crew.list.iter().any(|a| a.resource == resource) {
             return Err(ModelError::Invalid(format!("{} is already assigned to this task", r.name)));
         }
