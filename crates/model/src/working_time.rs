@@ -141,6 +141,13 @@ pub struct Options {
     /// schedule option: a percentage (`50%`) unless changed. A file from before it has none.
     #[serde(skip_serializing_if = "UnitsFormat::is_percentage")]
     pub units_format: UnitsFormat,
+    /// The unit of a duration or lag typed as a bare number, and of new tasks', as Project's
+    /// "Duration is entered in": days unless changed.
+    #[serde(skip_serializing_if = "crate::DurationUnit::is_days")]
+    pub duration_unit: crate::DurationUnit,
+    /// The unit work is shown in, and of work typed as a bare number: "Work is entered in".
+    #[serde(skip_serializing_if = "is_hours")]
+    pub work_unit: crate::DurationUnit,
     /// The baseline earned value is measured against, 0 to 10.
     #[serde(skip_serializing_if = "crate::earned::is_zero")]
     pub earned_baseline: u8,
@@ -310,6 +317,8 @@ impl Default for Options {
             estimated: false,
             manual: false,
             units_format: UnitsFormat::Percentage,
+            duration_unit: crate::DurationUnit::Days,
+            work_unit: crate::DurationUnit::Hours,
             earned_baseline: 0,
             earned_physical: false,
             critical_slack: 0,
@@ -326,6 +335,11 @@ impl Default for Options {
             periods: Periods::default(),
         }
     }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_hours(u: &crate::DurationUnit) -> bool {
+    *u == crate::DurationUnit::Hours
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -347,6 +361,9 @@ impl Options {
             && (1..=MAX_DAYS_PER_MONTH).contains(&self.days_per_month);
         if self.earned_baseline >= crate::BASELINE_SLOTS {
             return Err(ModelError::Invalid("the earned value baseline is 0 to 10".into()));
+        }
+        if [self.duration_unit, self.work_unit].iter().any(|u| !crate::DurationUnit::ENTRY.iter().any(|(x, _)| x == u)) {
+            return Err(ModelError::Invalid("durations and work are entered in minutes, hours, days, weeks or months".into()));
         }
         self.periods.check()?;
         crate::check_money(self.standard_rate)?;

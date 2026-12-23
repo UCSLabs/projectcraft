@@ -280,6 +280,13 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field(name, decimal(rate, p.currency.digits, true));
         }
     }
+    if !p.options.duration_unit.is_days() {
+        w.field("DurationFormat", format_code(p.options.duration_unit));
+    }
+    // Minutes to months are 1 to 5; 2, hours, unless it says otherwise.
+    if let Some(i) = DurationUnit::ENTRY.iter().position(|(u, _)| *u == p.options.work_unit).filter(|_| p.options.work_unit != DurationUnit::Hours) {
+        w.field("WorkFormat", i + 1);
+    }
     let m = p.options.status_moves;
     for (name, on) in [
         ("MoveCompletedEndsBack", m.completed_back),

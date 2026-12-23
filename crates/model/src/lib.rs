@@ -112,7 +112,7 @@ pub use resource::{
 pub use resource_calendar::ResourceCalendar;
 pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule};
 pub use shape::{MAX_STRETCHES, Shape};
-pub use sheet::SheetText;
+pub use sheet::{SheetText, work_text};
 pub use status_moves::StatusMoves;
 pub use task_type::{MAX_WORK, TaskType};
 pub use tracking::{Amounts, Variance};
@@ -1022,6 +1022,8 @@ mod tests {
         manual: false,
         estimated: false,
         units_format: crate::UnitsFormat::Percentage,
+        duration_unit: DurationUnit::Days,
+        work_unit: DurationUnit::Hours,
         earned_baseline: 0,
         earned_physical: false,
         critical_slack: 0,

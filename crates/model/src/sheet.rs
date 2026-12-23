@@ -210,9 +210,9 @@ impl<'a> SheetText<'a> {
     }
 }
 
-/// Work as the Work column shows it: hours (`16h`).
+/// Work as the Work column shows it: hours (`16h`), or the unit work is entered in.
 pub fn work_text(minutes: i64, project: &Project) -> String {
-    duration_text(minutes, DurationUnit::Hours, &project.options)
+    duration_text(minutes, project.options.work_unit, &project.options)
 }
 
 /// The Effort Driven column's text.

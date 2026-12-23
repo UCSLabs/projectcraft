@@ -13,17 +13,13 @@ use std::collections::BTreeMap;
 use egui::{Key, RichText};
 use projectcraft_engine::model::{
     Assignment, AssignmentWork, DurationUnit, Project, RATE_TABLES, Resource, ResourceId, ResourceType, TaskId, UnitsFormat, assignment_work,
-    duration_text, material_rate_text, quantity_text,
+    material_rate_text, quantity_text,
 };
 use serde_json::{Value, json};
 
 use crate::App;
 use crate::theme::Tokens;
-
-/// Working minutes as the Work column shows them: hours, to two decimals (`20h`, `7.5h`).
-pub(crate) fn work_text(minutes: i64, project: &Project) -> String {
-    duration_text(minutes, DurationUnit::Hours, &project.options)
-}
+pub(crate) use projectcraft_engine::model::work_text;
 
 /// What one assignment uses over its task: hours of work, a material's quantity with its label,
 /// or a cost resource's amount.

@@ -206,7 +206,7 @@ impl Project {
             id,
             name,
             duration,
-            duration_unit: DurationUnit::Days,
+            duration_unit: self.options.duration_unit,
             preds: Vec::new(),
             constraint: if self.finish.is_some() { Constraint::AsLateAsPossible } else { Constraint::Asap },
             outline_level,

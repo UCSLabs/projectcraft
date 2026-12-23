@@ -360,9 +360,9 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
         named(0x0240_0011, "CurrencySymbolPosition", 0),
         named(0x0240_0012, "CurrencyDigits", 2),
         (0x0240_0014, true, slack.to_le_bytes().to_vec()),
-        // Durations show in days, work in hours.
-        short(0x0240_0015, 7),
-        short(0x0240_0016, 5),
+        named(0x0240_0015, "DurationFormat", 7),
+        // Minutes to months are 1 to 5 here, as in the XML: 2 is hours.
+        named(0x0240_0016, "WorkFormat", 2),
         named(0x0240_0017, "NewTaskStartDate", 0),
         named(0x0240_001A, "SplitsInProgressTasks", 1),
         short(0x0240_001C, 4800),

@@ -817,7 +817,7 @@ fn colour_param(v: &Value, key: &str) -> Result<Option<Option<model::MarkColour>
 fn work_param(p: &Project, v: &Value) -> Result<i64, CmdError> {
     let text = match v.get("work") {
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Number(n)) => format!("{n}h"),
         _ => return Err(CmdError::Params("`work` (hours, or text such as 20h) is required".into())),
     };
     Ok(model::parse_work(&text, &p.options)?)
@@ -1214,6 +1214,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "fiscalYearStarts": {"type": "integer", "minimum": 1, "maximum": 12, "description": "the fiscal year's first month; default 1, January"},
                     "fiscalYearByStart": {"type": "boolean", "description": "a fiscal year is named after the year it starts in, not the one it ends in; default false"},
                     "newTasksPhysicalPercent": {"type": "boolean", "description": "whether a new task's earned value is by its physical % complete; default false (its % complete)"},
+                    "durationsIn": {"type": "string", "enum": model::DurationUnit::ENTRY.map(|(_, n)| n), "description": "the unit of durations and lags typed as text without one, and of new tasks' durations; default Days. A duration given as a number is days whatever this is"},
+                    "workIn": {"type": "string", "enum": model::DurationUnit::ENTRY.map(|(_, n)| n), "description": "the unit work shows in, and of work typed as text without one; default Hours. Work given as a number is hours whatever this is"},
                     "assignmentUnitsAs": {"type": "string", "enum": model::UnitsFormat::NAMES, "description": "how work assignment units and Max Units show: Percentage (50%, the default) or Decimal (0.5); a bare number typed for units reads the same way, a number with % is always a percentage"},
                 }),
                 &[],
@@ -1244,6 +1246,11 @@ const COMMANDS: &[CommandSpec] = &[
             }
             if let Some(f) = v.get("assignmentUnitsAs").and_then(Value::as_str) {
                 o.units_format = model::UnitsFormat::from_name(f)?;
+            }
+            for (key, unit) in [("durationsIn", &mut o.duration_unit), ("workIn", &mut o.work_unit)] {
+                if v.get(key).is_some() {
+                    *unit = model::DurationUnit::from_entry_name(str_param(v, key)?)?;
+                }
             }
             if let Some(b) = v.get("earnedValueBaseline").and_then(Value::as_i64) {
                 o.earned_baseline = u8::try_from(b).map_err(|_| CmdError::Params("`earnedValueBaseline` must be between 0 and 10".into()))?;
@@ -2621,7 +2628,7 @@ const COMMANDS: &[CommandSpec] = &[
             };
             let (delay, leveling) = (wait("delay")?, wait("levelingDelay")?);
             let notes = v.get("notes").map(|_| str_param(v, "notes")).transpose()?;
-            let overtime = v.get("overtime").map(|n| n.as_str().map_or_else(|| n.to_string(), str::to_owned));
+            let overtime = v.get("overtime").map(|n| n.as_str().map_or_else(|| format!("{n}h"), str::to_owned));
             let overtime = overtime.map(|t| model::parse_work(&t, &p.options)).transpose()?;
             let spent = match v.get("actualCost") {
                 None => None,
@@ -4031,7 +4038,7 @@ mod tests {
         let picked = match c.id {
             "project.setOptions" => vec![
                 json!({"hoursPerDay": 7.5, "hoursPerWeek": 37.5, "daysPerMonth": 20, "currency": "USD", "currencySymbol": "US$", "currencyDigits": 2,
-                "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal"}),
+                "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal", "durationsIn": "Hours", "workIn": "Days"}),
                 json!({"currencySymbolPosition": "After with space", "defaultStandardRate": 1250, "defaultOvertimeRate": 1875, "defaultFixedCostAccrual": "End"}),
                 json!({"moveCompletedBack": true, "moveRemainingBack": true, "moveRemainingForward": true, "moveCompletedForward": true, "splitInProgress": false}),
                 json!({"calculateActualCosts": false, "spreadActualCosts": true, "spreadPercentComplete": true}),

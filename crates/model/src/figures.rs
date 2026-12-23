@@ -114,15 +114,15 @@ impl SheetText<'_> {
             Figure::LateFinish => d.map(|d| d.late_finish.to_string()),
             Figure::FreeSlack => d.map(|d| span(d.free_slack, own)),
             Figure::TotalSlack => d.map(|d| span(d.slack, own)),
-            Figure::RemainingWork => d.map(|d| span(d.amounts.remaining_work, DurationUnit::Hours)),
+            Figure::RemainingWork => d.map(|d| span(d.amounts.remaining_work, p.options.work_unit)),
             Figure::PercentWorkComplete => d.map(|d| format!("{}%", percent(d.amounts.actual_work, d.amounts.work))),
             Figure::RemainingCost => d.map(|d| p.currency.format(d.amounts.remaining_cost)),
             Figure::BaselineDuration => base.map(|b| span(b.duration, own)),
-            Figure::BaselineWork => base.map(|b| span(b.work, DurationUnit::Hours)),
+            Figure::BaselineWork => base.map(|b| span(b.work, p.options.work_unit)),
             Figure::BaselineCost => base.map(|b| p.currency.format(b.cost)),
-            Figure::BudgetWork => p.budget(ResourceType::Work).filter(|_| row.is_none()).map(|n| span(n, DurationUnit::Hours)),
+            Figure::BudgetWork => p.budget(ResourceType::Work).filter(|_| row.is_none()).map(|n| span(n, p.options.work_unit)),
             Figure::BudgetCost => p.budget(ResourceType::Cost).filter(|_| row.is_none()).map(|n| p.currency.format(n)),
-            Figure::BaselineBudgetWork => p.baseline_budget(ResourceType::Work).filter(|_| row.is_none()).map(|n| span(n, DurationUnit::Hours)),
+            Figure::BaselineBudgetWork => p.baseline_budget(ResourceType::Work).filter(|_| row.is_none()).map(|n| span(n, p.options.work_unit)),
             Figure::BaselineBudgetCost => p.baseline_budget(ResourceType::Cost).filter(|_| row.is_none()).map(|n| p.currency.format(n)),
         };
         text.unwrap_or_default()
@@ -191,7 +191,7 @@ impl ResourceTotals {
         let a = &self.amounts;
         let money = |n: i64| Some(p.currency.format(n));
         let work = |n: i64| match r.kind {
-            ResourceType::Work => Some(duration_text(n, DurationUnit::Hours, &p.options)),
+            ResourceType::Work => Some(duration_text(n, p.options.work_unit, &p.options)),
             ResourceType::Material => Some(format!("{} {}", quantity_text(n), r.material_label).trim_end().to_owned()),
             ResourceType::Cost => None,
         };
@@ -228,7 +228,7 @@ impl Project {
     /// Part of a budget resource's budget, in what it counts, as shown and typed.
     pub fn budget_part_text(&self, r: &crate::Resource, amount: i64) -> String {
         match r.kind {
-            ResourceType::Work => duration_text(amount, DurationUnit::Hours, &self.options),
+            ResourceType::Work => duration_text(amount, self.options.work_unit, &self.options),
             ResourceType::Material => format!("{} {}", quantity_text(amount), r.material_label).trim_end().to_owned(),
             ResourceType::Cost => self.currency.format(amount),
         }
@@ -297,7 +297,7 @@ impl Project {
             count(to).saturating_sub(count(from))
         };
         let days = |n: i64| duration_text(n, DurationUnit::Days, &self.options);
-        let hours = |n: i64| duration_text(n, DurationUnit::Hours, &self.options);
+        let hours = |n: i64| duration_text(n, self.options.work_unit, &self.options);
         let money = |n: i64| self.currency.format(n);
         let date = |m: Option<crate::Moment>| m.map_or_else(String::new, |m| m.date.to_string());
         let a = &d.amounts;

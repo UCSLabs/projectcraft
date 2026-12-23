@@ -65,6 +65,9 @@ pub fn generated(seed: u64) -> Session {
     p.options.task_type = *rng.pick(&[TaskType::FixedUnits, TaskType::FixedDuration, TaskType::FixedWork]);
     p.options.effort_driven = rng.chance(50);
     p.options.estimated = p.options.effort_driven && p.options.minutes_per_day == 480;
+    // By the seed, so the rest of each plan stays as it was.
+    let unit = |n: u64| model::DurationUnit::ENTRY[(n % 5) as usize].0;
+    (p.options.duration_unit, p.options.work_unit) = (unit(seed), unit(seed / 5));
     p.currency = rng
         .pick(&[
             Currency::default(),

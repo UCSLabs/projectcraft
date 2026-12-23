@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use crate::csv_export::{Cells, free_text};
-use crate::model::{Currency, Date, DurationUnit, Project, ResourceType, Schedule, duration_text};
+use crate::model::{Currency, Date, Project, ResourceType, Schedule, duration_text};
 use crate::mspdi_export::Escaped;
 use crate::table::SheetColumn;
 use crate::zip;
@@ -280,7 +280,7 @@ pub(crate) fn export(p: &Project, schedule: Option<&Schedule>, columns: &[SheetC
             Cell::Text(t.name.clone()),
             Cell::Text(r.name.clone()),
             if work { typed(units, money) } else { Cell::Text(units) },
-            if work { typed(duration_text(a.work, DurationUnit::Hours, &p.options), money) } else { Cell::Text(String::new()) },
+            if work { typed(duration_text(a.work, p.options.work_unit, &p.options), money) } else { Cell::Text(String::new()) },
             date(dates.map(|d| d.0)),
             date(dates.map(|d| d.1)),
             typed(money.format(p.assignment_cost(a, schedule)), money),

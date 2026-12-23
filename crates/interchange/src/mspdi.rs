@@ -280,6 +280,8 @@ struct Fields {
     minutes_per_day: Option<i64>,
     minutes_per_week: Option<i64>,
     days_per_month: Option<i64>,
+    duration_format: Option<i64>,
+    work_format: Option<i64>,
     finish: Option<String>,
     from_finish: bool,
     currency: Option<String>,
@@ -667,6 +669,8 @@ impl FileProject {
             "MinutesPerDay" => f.minutes_per_day = int(text),
             "MinutesPerWeek" => f.minutes_per_week = int(text),
             "DaysPerMonth" => f.days_per_month = int(text),
+            "DurationFormat" => f.duration_format = int(text),
+            "WorkFormat" => f.work_format = int(text),
             "ScheduleFromStart" => f.from_finish = !truthy(text),
             "CurrencyCode" => f.currency = text_field(text).map(|c| c.chars().take(20).collect()),
             "CurrencySymbol" => f.currency_symbol = text_field(text).map(|c| c.chars().take(20).collect()),
@@ -1094,6 +1098,15 @@ fn options(f: &Fields, lines: &mut Vec<ReportLine>) -> Options {
         minutes_per_day: pick(f.minutes_per_day, d.minutes_per_day),
         minutes_per_week: pick(f.minutes_per_week, d.minutes_per_week),
         days_per_month: pick(f.days_per_month, d.days_per_month),
+        // An elapsed or unknown one is days or hours.
+        duration_unit: Some(unit_of(f.duration_format).0).filter(|u| !u.entry_name().is_empty()).unwrap_or(d.duration_unit),
+        // Minutes to months are 1 to 5
+        // (<https://learn.microsoft.com/office-project/xml-data-interchange/workformat-element>).
+        work_unit: f
+            .work_format
+            .and_then(|n| usize::try_from(n).ok()?.checked_sub(1))
+            .and_then(|i| DurationUnit::ENTRY.get(i))
+            .map_or(d.work_unit, |(u, _)| *u),
         ..d
     };
     if o.check().is_ok() {

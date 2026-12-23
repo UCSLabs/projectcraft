@@ -352,6 +352,12 @@ fn project(o: &mut Out, p: &HashMap<u32, Vec<u8>>, calendar: Option<u32>) {
     if let Some(v) = prop_u16(p, 0x0240_138F) {
         o.el("DaysPerMonth", v);
     }
+    if let Some(v) = prop_u16(p, 0x0240_0015) {
+        o.el("DurationFormat", v);
+    }
+    if let Some(v) = prop_u16(p, 0x0240_0016) {
+        o.el("WorkFormat", v);
+    }
     if let Some(v) = prop_text(p, 0x0240_0010) {
         o.text("CurrencySymbol", &v);
     }

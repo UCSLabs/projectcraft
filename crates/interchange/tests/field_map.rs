@@ -50,6 +50,8 @@ const MAPS: [Map; 4] = [
             "MinutesPerDay=450",
             "MinutesPerWeek=2250",
             "DaysPerMonth=22",
+            "DurationFormat=5",
+            "WorkFormat=3",
             "DefaultTaskType=1",
             "HonorConstraints=0",
             "MultipleCriticalPaths=1",
@@ -71,7 +73,6 @@ const MAPS: [Map; 4] = [
                 &["CreationDate=2025-01-01T08:00:00", "CurrentDate=2026-01-08T17:00:00", "LastSaved=2025-01-01T08:00:00", "Revision=7"],
             ),
             ("The project calendar's working day", &["DefaultFinishTime=18:00:00", "DefaultStartTime=09:00:00"]),
-            ("How an amount of time is shown", &["DurationFormat=5", "WorkFormat=7"]),
             ("Said with something else: ScheduleFromStart", &["FinishDate=2026-03-02T17:00:00"]),
             ("Replaced by DefaultTaskEVMethod", &["EarnedValueMethod=1"]),
             (

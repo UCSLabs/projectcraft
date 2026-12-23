@@ -7,7 +7,7 @@
 
 use egui::RichText;
 use projectcraft_engine::WEEKDAYS;
-use projectcraft_engine::model::{AccrueAt, Periods, Project, StatusMoves, SymbolPosition, TaskType, UnitsFormat};
+use projectcraft_engine::model::{AccrueAt, DurationUnit, Periods, Project, StatusMoves, SymbolPosition, TaskType, UnitsFormat};
 use serde_json::{Map, Value, json};
 
 use crate::App;
@@ -113,6 +113,8 @@ pub(crate) struct OptionsForm {
     manual: bool,
     estimated: bool,
     units_format: UnitsFormat,
+    duration_unit: DurationUnit,
+    work_unit: DurationUnit,
     earned_baseline: u8,
     earned_physical: bool,
     multiple_critical: bool,
@@ -143,6 +145,8 @@ impl OptionsForm {
             manual: project.options.manual,
             estimated: project.options.estimated,
             units_format: project.options.units_format,
+            duration_unit: project.options.duration_unit,
+            work_unit: project.options.work_unit,
             earned_baseline: project.options.earned_baseline,
             earned_physical: project.options.earned_physical,
             multiple_critical: project.options.multiple_critical,
@@ -187,6 +191,13 @@ impl OptionsForm {
         }
         if self.units_format != project.options.units_format {
             params.insert("assignmentUnitsAs".to_owned(), json!(self.units_format.name()));
+        }
+        for (key, unit, had) in
+            [("durationsIn", self.duration_unit, project.options.duration_unit), ("workIn", self.work_unit, project.options.work_unit)]
+        {
+            if unit != had {
+                params.insert(key.to_owned(), json!(unit.entry_name()));
+            }
         }
         if self.earned_baseline != project.options.earned_baseline {
             params.insert("earnedValueBaseline".to_owned(), json!(self.earned_baseline));
@@ -334,7 +345,7 @@ impl App {
                 ui.checkbox(&mut costs.spread_cost, tl!("Spread typed actual costs to the status date")).on_hover_text(hint);
                 ui.checkbox(&mut costs.spread_percent, tl!("Spread % complete to the status date")).on_hover_text(hint);
                 let ui = right;
-                ui.label(RichText::new(tl!("Assignment units")).strong());
+                ui.label(RichText::new(tl!("Units")).strong());
                 ui.add_space(4.0);
                 egui::Grid::new("project_options_units").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     let label = ui.label(tl!("Show assignment units as a"));
@@ -354,6 +365,21 @@ impl App {
                     UnitsFormat::Decimal => tl!("Half time shows as 0.5, full time as 1. Typing 50% still works."),
                 };
                 ui.label(RichText::new(example).color(t.text_dim));
+                egui::Grid::new("project_options_entry").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (label, unit) in [("Durations are typed in", &mut form.duration_unit), ("Work is typed and shown in", &mut form.work_unit)] {
+                        let l = ui.label(tl!(label));
+                        egui::ComboBox::from_id_salt(label)
+                            .selected_text(tl!(unit.entry_name()))
+                            .show_ui(ui, |ui| {
+                                for (u, name) in DurationUnit::ENTRY {
+                                    ui.selectable_value(unit, u, tl!(name));
+                                }
+                            })
+                            .response
+                            .labelled_by(l.id);
+                        ui.end_row();
+                    }
+                });
                 ui.add_space(10.0);
                 ui.label(RichText::new(tl!("New resources and costs")).strong());
                 ui.add_space(4.0);

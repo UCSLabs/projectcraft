@@ -32,8 +32,8 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
     let var = d.and_then(|d| d.variance);
     let amounts = d.map(|d| d.amounts).unwrap_or_default();
     let days = |m: i64| duration_text(m, DurationUnit::Days, &p.options);
-    // As the Work column: hours.
-    let work_text = |m: i64, p: &Project| duration_text(m, DurationUnit::Hours, &p.options);
+    // As the Work column.
+    let work_text = |m: i64, p: &Project| duration_text(m, p.options.work_unit, &p.options);
     let text = match field {
         Field::ActualStart => day(d.map_or(t.actual_start, |d| d.actual_start)),
         Field::ActualFinish => day(d.map_or(t.actual_finish, |d| d.actual_finish)),
@@ -61,7 +61,7 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
 /// The project summary task's text in `field`; empty where the project has none.
 pub(crate) fn project_cell(p: &Project, d: &projectcraft_engine::model::TaskDates, field: Field) -> String {
     let days = |m: i64| duration_text(m, DurationUnit::Days, &p.options);
-    let work = |m: i64| duration_text(m, DurationUnit::Hours, &p.options);
+    let work = |m: i64| duration_text(m, p.options.work_unit, &p.options);
     let day = |m: Option<Moment>| m.map_or_else(|| tl!("NA").to_owned(), |m| m.date.to_string());
     match field {
         Field::Name => p.name.clone(),

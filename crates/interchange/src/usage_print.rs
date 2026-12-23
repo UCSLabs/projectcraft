@@ -5,9 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::csv_export::Cells;
-use crate::model::{
-    Date, DayAmounts, DayFigure, DurationUnit, Outline, Project, ResourceId, ResourceType, Schedule, ShownRow, Task, TaskId, Usage, duration_text,
-};
+use crate::model::{Date, DayAmounts, DayFigure, Outline, Project, ResourceId, ResourceType, Schedule, ShownRow, Task, TaskId, Usage, duration_text};
 use crate::page::{Page, text_width};
 use crate::print::{BAR, CRITICAL, DIM, HEADING, INK, Printed, RULE, SIZE, Unit};
 use crate::report::frame;
@@ -166,7 +164,7 @@ fn amount(p: &Project, of: &Of<'_>, figure: DayFigure, n: i64) -> String {
     if let (true, Of::Resource(r)) = (figure.is_budget(), of) {
         return p.resource(*r).map_or_else(|_| String::new(), |r| p.budget_part_text(r, n));
     }
-    if is_work(figure) { duration_text(n, DurationUnit::Hours, &p.options) } else { p.currency.format(n) }
+    if is_work(figure) { duration_text(n, p.options.work_unit, &p.options) } else { p.currency.format(n) }
 }
 
 /// Each work resource, then its tasks, with its work in other plans; with `all`, the others' too.
