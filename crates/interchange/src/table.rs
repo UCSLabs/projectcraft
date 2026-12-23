@@ -7,7 +7,7 @@
 //! Start, Baseline Finish, Start Variance and Finish Variance, with Duration Variance, Work
 //! Variance and Cost Variance. Milestone (the mark) is a column of neither, written when asked for.
 
-use crate::model::{Column, Project};
+use crate::model::{Column, EarnedColumn, Project};
 
 /// A column of the Tracking or Variance table, or the Milestone column: the ones the Entry
 /// table's columns ([`Column`]) don't have.
@@ -28,10 +28,12 @@ pub enum TrackingColumn {
     WorkVariance,
     CostVariance,
     Milestone,
+    /// The Earned Value table's.
+    Earned(EarnedColumn),
 }
 
 impl TrackingColumn {
-    pub const ALL: [TrackingColumn; 15] = [
+    pub const ALL: [TrackingColumn; 28] = [
         TrackingColumn::ActualStart,
         TrackingColumn::ActualFinish,
         TrackingColumn::PercentComplete,
@@ -47,6 +49,19 @@ impl TrackingColumn {
         TrackingColumn::WorkVariance,
         TrackingColumn::CostVariance,
         TrackingColumn::Milestone,
+        TrackingColumn::Earned(EarnedColumn::Planned),
+        TrackingColumn::Earned(EarnedColumn::Earned),
+        TrackingColumn::Earned(EarnedColumn::Actual),
+        TrackingColumn::Earned(EarnedColumn::ScheduleVariance),
+        TrackingColumn::Earned(EarnedColumn::CostVariance),
+        TrackingColumn::Earned(EarnedColumn::AtCompletion),
+        TrackingColumn::Earned(EarnedColumn::Budget),
+        TrackingColumn::Earned(EarnedColumn::VarianceAtCompletion),
+        TrackingColumn::Earned(EarnedColumn::ScheduleVariancePercent),
+        TrackingColumn::Earned(EarnedColumn::CostVariancePercent),
+        TrackingColumn::Earned(EarnedColumn::ScheduleIndex),
+        TrackingColumn::Earned(EarnedColumn::CostIndex),
+        TrackingColumn::Earned(EarnedColumn::ToCompleteIndex),
     ];
 
     /// Its heading, as Microsoft Project names the field.
@@ -67,6 +82,7 @@ impl TrackingColumn {
             TrackingColumn::WorkVariance => "Work Variance",
             TrackingColumn::CostVariance => "Cost Variance",
             TrackingColumn::Milestone => "Milestone",
+            TrackingColumn::Earned(c) => c.name(),
         }
     }
 
@@ -100,16 +116,18 @@ pub enum Table {
     Entry,
     Tracking,
     Variance,
+    EarnedValue,
 }
 
 impl Table {
-    pub const ALL: [Table; 3] = [Table::Entry, Table::Tracking, Table::Variance];
+    pub const ALL: [Table; 4] = [Table::Entry, Table::Tracking, Table::Variance, Table::EarnedValue];
 
     pub fn name(self) -> &'static str {
         match self {
             Table::Entry => "Entry",
             Table::Tracking => "Tracking",
             Table::Variance => "Variance",
+            Table::EarnedValue => "Earned Value",
         }
     }
 
@@ -127,6 +145,7 @@ impl Table {
                 .into_iter()
                 .map(SheetColumn::Tracking)
                 .collect(),
+            Table::EarnedValue => EarnedColumn::ALL.map(|c| SheetColumn::Tracking(TrackingColumn::Earned(c))).to_vec(),
             Table::Variance => [SheetColumn::Entry(Column::Start), SheetColumn::Entry(Column::Finish)]
                 .into_iter()
                 .chain(

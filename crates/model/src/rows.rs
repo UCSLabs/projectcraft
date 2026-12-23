@@ -133,7 +133,10 @@ impl Project {
             inactive: false,
             manual: self.options.manual.then(crate::Manual::default),
             splits: Vec::new(),
-            details: crate::Details::default(),
+            details: crate::Details {
+                earned_by: crate::EarnedBy { physical: self.options.earned_physical, percent: 0 },
+                ..crate::Details::default()
+            },
         })
     }
 

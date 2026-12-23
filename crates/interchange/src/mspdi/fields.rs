@@ -290,6 +290,8 @@ pub(super) struct ProjectDefaults {
     effort_driven: Option<bool>,
     manual: bool,
     estimated: bool,
+    earned_baseline: u8,
+    earned_physical: bool,
 }
 
 impl ProjectDefaults {
@@ -297,6 +299,10 @@ impl ProjectDefaults {
     pub(super) fn read(&mut self, name: &str, text: &str) -> bool {
         match name {
             "DefaultTaskType" => self.task_type = kept(text),
+            "BaselineForEarnedValue" => {
+                self.earned_baseline = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| *n < crate::model::BASELINE_SLOTS).unwrap_or(0);
+            }
+            "DefaultTaskEVMethod" => self.earned_physical = int(text) == Some(1),
             "NewTasksEstimated" => self.estimated = truthy(text),
             "NewTasksAreManual" => self.manual = truthy(text),
             "NewTasksEffortDriven" => self.effort_driven = Some(truthy(text)),
@@ -323,6 +329,8 @@ impl ProjectDefaults {
         };
         o.manual = self.manual;
         o.estimated = self.estimated;
+        o.earned_baseline = self.earned_baseline;
+        o.earned_physical = self.earned_physical;
         o.effort_driven = self.effort_driven.unwrap_or(false);
     }
 }

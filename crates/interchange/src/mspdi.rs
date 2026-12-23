@@ -746,6 +746,14 @@ impl FileProject {
                 } = text.to_owned();
                 None
             }
+            "PhysicalPercentComplete" => {
+                t.details.earned_by.percent = int(text).and_then(|n| u8::try_from(n.clamp(0, 100)).ok()).unwrap_or(0);
+                None
+            }
+            "EarnedValueMethod" => {
+                t.details.earned_by.physical = int(text) == Some(1);
+                None
+            }
             "Priority" => {
                 t.priority = text_field(text).map(|p| p.chars().take(64).collect());
                 None

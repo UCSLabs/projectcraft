@@ -9,7 +9,7 @@
 //!
 //! A material's work is its quantity written as hours (`PT2H0M0S` is 2 of its label), so a
 //! quantity in hundredths is 36 seconds each. Interim plans, timephased baselines and actuals,
-//! Physical % Complete and actual overtime are dropped, a report line each.
+//! Actual overtime is dropped, with a report line.
 
 use crate::model::{
     AssignmentBaseline, BASELINE_SLOTS, Baseline, Date, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_WORK, Moment, Outline, Project, ResourceId,
@@ -120,7 +120,6 @@ pub(super) struct TaskTracking {
     /// The Milestone mark ProjectCraft's own field gives ([`super::own`]): `Some` when the task
     /// has that field, then it wins over the `Milestone` flag.
     pub(super) own_mark: Option<Option<bool>>,
-    physical: bool,
     overtime: bool,
     pub(super) baselines: Baselines,
 }
@@ -137,7 +136,6 @@ impl TaskTracking {
             "ActualWork" => self.actual_work = kept(text),
             "ActualCost" => self.actual_cost = kept(text),
             "Milestone" => self.milestone = Some(truthy(text)),
-            "PhysicalPercentComplete" => self.physical |= number::scaled(text, 0).is_some_and(|(v, _)| v != 0),
             "ActualOvertimeWork" => self.overtime |= duration_minutes(text).is_some_and(|m| m != 0),
             "ActualOvertimeCost" => self.overtime |= number::scaled(text, 4).is_some_and(|(v, _)| v != 0),
             _ => return false,
@@ -157,14 +155,13 @@ enum Note {
     BaselineDates,
     BaselineAmounts,
     BaselineTimephased,
-    Physical,
     Overtime,
     ActualWork,
     ActualCost,
 }
 
 impl Note {
-    const ALL: [Note; 11] = [
+    const ALL: [Note; 10] = [
         Note::BadActual,
         Note::SummaryMilestone,
         Note::BaselineNumber,
@@ -172,7 +169,6 @@ impl Note {
         Note::BaselineDates,
         Note::BaselineAmounts,
         Note::BaselineTimephased,
-        Note::Physical,
         Note::Overtime,
         Note::ActualWork,
         Note::ActualCost,
@@ -198,8 +194,7 @@ impl Note {
             Note::BaselineTimephased => {
                 (Dropped, "Timephased baselines", "ProjectCraft holds each baseline's totals; the day-by-day values are dropped")
             }
-            Note::Physical => (Dropped, "Physical % complete", "ProjectCraft doesn't do earned value; % complete is used"),
-            Note::Overtime => (Dropped, "Actual overtime", "ProjectCraft doesn't schedule overtime yet; all the work is regular work"),
+            Note::Overtime => (Dropped, "Actual overtime", "ProjectCraft works out how much overtime is done from % complete"),
             Note::ActualWork => {
                 (Converted, "Actual work", "the file's isn't ProjectCraft's, worked out from each task's % complete and its assignments' work")
             }
@@ -344,9 +339,6 @@ pub(super) fn apply(p: &mut Project, file: &[TaskTracking], digits: u32) -> Vec<
             },
         };
         t.baselines = task_baselines(&f.baselines, digits, n);
-        if f.physical {
-            *n |= Note::Physical.bit();
-        }
         if f.overtime {
             *n |= Note::Overtime.bit();
         }

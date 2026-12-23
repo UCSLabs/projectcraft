@@ -23,7 +23,8 @@ fn at(y: i32, m: u32, d: u32, h: u16) -> Moment {
 /// Every column: the Entry table's, then each tracking column once.
 fn all_columns(p: &model::Project) -> Vec<SheetColumn> {
     let mut c = Table::Entry.columns(p);
-    c.extend(TrackingColumn::ALL.map(SheetColumn::Tracking));
+    // Earned value is worked out again, never read.
+    c.extend(TrackingColumn::ALL.into_iter().filter(|c| !matches!(c, TrackingColumn::Earned(_))).map(SheetColumn::Tracking));
     c
 }
 

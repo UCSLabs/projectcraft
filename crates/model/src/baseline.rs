@@ -124,7 +124,7 @@ fn put<B>(list: &mut Vec<B>, b: B, slot: impl Fn(&B) -> u8) {
 }
 
 /// Working minutes of `cal` from moment `a` to moment `b`; 0 when `b` is not after `a`.
-fn minutes_between(cal: &Calendar, a: Moment, b: Moment) -> i64 {
+pub(crate) fn minutes_between(cal: &Calendar, a: Moment, b: Moment) -> i64 {
     let before = |m: Moment| cal.times_on(m.date).iter().map(|t| i64::from(t.to.min(m.minute).saturating_sub(t.from))).sum::<i64>();
     cal.minutes_between(a.date, b.date).saturating_sub(before(a)).saturating_add(before(b)).max(0)
 }

@@ -253,7 +253,9 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
     w.flag("NewTasksEffortDriven", p.options.effort_driven);
     w.flag("NewTasksEstimated", p.options.estimated);
+    w.field("BaselineForEarnedValue", p.options.earned_baseline);
     w.flag("NewTasksAreManual", p.options.manual);
+    w.field("DefaultTaskEVMethod", u8::from(p.options.earned_physical));
     if let Some(d) = p.status_date {
         let (_, to) = day_bounds(p, d);
         w.field("StatusDate", date_time(Moment { date: d, minute: to }));
@@ -746,6 +748,8 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         w.field("LevelingDelay", t.leveling_delay.saturating_mul(10));
         w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
         links(w, &[("Notes", &t.details.notes)], &t.details.hyperlink);
+        w.field("PhysicalPercentComplete", t.details.earned_by.percent);
+        w.field("EarnedValueMethod", u8::from(t.details.earned_by.physical));
         for l in &t.preds {
             w.open("PredecessorLink");
             w.field("PredecessorUID", l.pred.0);

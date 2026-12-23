@@ -102,6 +102,8 @@ pub(crate) struct OptionsForm {
     manual: bool,
     estimated: bool,
     units_format: UnitsFormat,
+    earned_baseline: u8,
+    earned_physical: bool,
 }
 
 impl OptionsForm {
@@ -113,6 +115,8 @@ impl OptionsForm {
             manual: project.options.manual,
             estimated: project.options.estimated,
             units_format: project.options.units_format,
+            earned_baseline: project.options.earned_baseline,
+            earned_physical: project.options.earned_physical,
         }
     }
 
@@ -140,6 +144,12 @@ impl OptionsForm {
         }
         if self.units_format != project.options.units_format {
             params.insert("assignmentUnitsAs".to_owned(), json!(self.units_format.name()));
+        }
+        if self.earned_baseline != project.options.earned_baseline {
+            params.insert("earnedValueBaseline".to_owned(), json!(self.earned_baseline));
+        }
+        if self.earned_physical != project.options.earned_physical {
+            params.insert("newTasksPhysicalPercent".to_owned(), json!(self.earned_physical));
         }
         Ok(params)
     }
@@ -222,6 +232,24 @@ impl App {
                 UnitsFormat::Decimal => tl!("Half time shows as 0.5, full time as 1. Typing 50% still works."),
             };
             ui.label(RichText::new(example).color(t.text_dim));
+            ui.add_space(10.0);
+            ui.label(RichText::new(tl!("Earned value")).strong());
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let label = ui.label(tl!("Measured against"));
+                let name = |slot: u8| if slot == 0 { tl!("Baseline").to_owned() } else { format!("{} {slot}", tl!("Baseline")) };
+                egui::ComboBox::from_id_salt("earned_baseline")
+                    .height(300.0)
+                    .selected_text(name(form.earned_baseline))
+                    .show_ui(ui, |ui| {
+                        for slot in 0..projectcraft_engine::model::BASELINE_SLOTS {
+                            ui.selectable_value(&mut form.earned_baseline, slot, name(slot));
+                        }
+                    })
+                    .response
+                    .labelled_by(label.id);
+            });
+            ui.checkbox(&mut form.earned_physical, tl!("New tasks use physical % complete"));
             if !error.is_empty() {
                 ui.add_space(6.0);
                 ui.label(RichText::new(error.as_str()).color(t.warning));

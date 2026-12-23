@@ -294,8 +294,15 @@ fn dropped(inside: &str, feature: &str) -> ReportLine {
 }
 
 #[test]
-fn physical_percent_complete_is_dropped_reported() {
-    dropped("<PhysicalPercentComplete>10</PhysicalPercentComplete>", "Physical % complete");
+fn earned_value_settings_are_imported() {
+    let head = "<BaselineForEarnedValue>3</BaselineForEarnedValue><DefaultTaskEVMethod>1</DefaultTaskEVMethod>";
+    let by = |percent: &str, method: u8| {
+        format!("<PhysicalPercentComplete>{percent}</PhysicalPercentComplete><EarnedValueMethod>{method}</EarnedValueMethod>")
+    };
+    let i = mspdi(&plan_with(head, &[(1, "A", 8, &by("10", 1)), (2, "B", 8, &by("999", 0))]));
+    assert_eq!((i.project.options.earned_baseline, i.project.options.earned_physical), (3, true));
+    let of = |row: usize| i.project.tasks[row].details.earned_by;
+    assert_eq!((of(0), of(1)), (model::EarnedBy { physical: true, percent: 10 }, model::EarnedBy { physical: false, percent: 100 }));
     // Zero actuals, as Project writes for a task not started, aren't progress.
     let i = mspdi(&plan(&[(
         1,

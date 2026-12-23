@@ -10,7 +10,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
-use projectcraft_engine::model::{Column, Columns, Moment, Outline, Project, Schedule, SheetText, TaskId, TaskType};
+use projectcraft_engine::model::{Column, Columns, EarnedColumn, Moment, Outline, Project, Schedule, SheetText, TaskId, TaskType};
 use projectcraft_engine::model::{CustomField, FieldKind, FieldTable};
 use projectcraft_engine::{Session, time::Date};
 use serde_json::{Value, json};
@@ -90,6 +90,7 @@ enum Field {
     DurationVariance,
     WorkVariance,
     CostVariance,
+    Earned(EarnedColumn),
     Custom(CustomField),
 }
 
@@ -162,13 +163,17 @@ impl Field {
         if let Field::Custom(f) = self {
             return (f.name(), 100.0);
         }
+        if let Field::Earned(c) = self {
+            let wide = matches!(c, EarnedColumn::Planned | EarnedColumn::Earned);
+            return (c.name(), if wide { 100.0 } else { 84.0 });
+        }
         COLUMNS.iter().find(|c| c.0 == self).map_or(("", 80.0), |c| (c.1, c.2))
     }
 
     /// An amount of money: shown on the right, so the digits line up.
     fn amount(self) -> bool {
         let custom = matches!(self, Field::Custom(f) if matches!(f.kind(), FieldKind::Cost | FieldKind::Number));
-        custom || matches!(self, Field::Cost | Field::FixedCost | Field::ActualCost | Field::CostVariance)
+        custom || matches!(self, Field::Cost | Field::FixedCost | Field::ActualCost | Field::CostVariance | Field::Earned(_))
     }
 }
 
@@ -1249,17 +1254,18 @@ impl App {
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
             timescale::header(ui, header, scale);
             ui.end_row();
+            // Every row's cells, read in one pass over the project: what a CSV export writes too.
+            let (cells, earned): (Vec<Vec<(String, bool)>>, Vec<String>) = {
+                let (p, s) = (&self.session.project, self.session.schedule.as_ref().ok());
+                let sheet = SheetText::new(p, s).as_of(self.today);
+                let whole = fields.iter().map(|f| if let Field::Earned(c) = f { sheet.earned_cell(None, *c) } else { String::new() }).collect();
+                ((0..order.len()).map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect(), whole)
+            };
             if let Some(d) = project_row {
-                project_summary(ui, &self.session.project, &d, &fields, &chart);
+                project_summary(ui, &self.session.project, &d, &fields, &earned, &chart);
                 ui.end_row();
             }
             let outline = Outline::of(&self.session.project);
-            // Every row's cells, read in one pass over the project: what a CSV export writes too.
-            let cells: Vec<Vec<(String, bool)>> = {
-                let (p, s) = (&self.session.project, self.session.schedule.as_ref().ok());
-                let sheet = SheetText::new(p, s);
-                (0..order.len()).map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect()
-            };
             let overallocated = self.session.usage().map(|u| u.overallocated_tasks()).unwrap_or_default();
             // The ID column is the row number; commands get Unique IDs.
             for (i, id) in order.iter().copied().enumerate() {
@@ -1412,7 +1418,7 @@ impl App {
 }
 
 /// The project summary task's row: the project's name, dates and totals, none of them typed here.
-fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::model::TaskDates, fields: &[Field], chart: &Chart) {
+fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::model::TaskDates, fields: &[Field], earned: &[String], chart: &Chart) {
     let t = Tokens::get(ui.ctx());
     let mut label = |width: f32, text: &str, align: egui::Align2| {
         let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
@@ -1428,9 +1434,10 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
     };
     label(ID_W, "0", egui::Align2::CENTER_CENTER);
     label(IND_W, "", egui::Align2::CENTER_CENTER);
-    for &f in fields {
+    for (&f, earned) in fields.iter().zip(earned) {
         let align = if f.amount() { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER };
-        label(f.column().1, &tracking::project_cell(p, d, f), align);
+        let text = if matches!(f, Field::Earned(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
+        label(f.column().1, &text, align);
     }
     let bar = RowBar { dates: Some(*d), shape: Bar::Summary, deadline: None, names: "", baseline: None, parts: &[] };
     gantt_bar(ui, chart, &bar);

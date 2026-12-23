@@ -438,6 +438,8 @@ mod tests {
             manual: true,
             estimated: true,
             units_format: model::UnitsFormat::Decimal,
+            earned_baseline: 2,
+            earned_physical: true,
         };
         p.tasks = vec![
             Task {
@@ -511,7 +513,13 @@ mod tests {
                 inactive: false,
                 manual: None,
                 splits: Vec::new(),
-                details: model::Details { notes: "Ask first\nThen dig".into(), wbs: "CIV-2".into(), custom: custom(), ..Default::default() },
+                details: model::Details {
+                    notes: "Ask first\nThen dig".into(),
+                    wbs: "CIV-2".into(),
+                    custom: custom(),
+                    earned_by: model::EarnedBy { physical: true, percent: 40 },
+                    ..Default::default()
+                },
             },
             Task {
                 id: TaskId(5),
@@ -880,7 +888,7 @@ mod tests {
         assert_eq!(v["calendar"]["times"][4], json!([{"from": 450, "to": 930}]));
         assert_eq!(
             v["options"],
-            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal"})
+            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "earned_baseline": 2, "earned_physical": true})
         );
         // The task-type options are written only when they differ from Project's defaults.
         let plain = serde_json::from_str::<Value>(&Session::new(Project::new("x", Date::EPOCH)).save_json().unwrap()).unwrap();

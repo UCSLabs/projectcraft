@@ -4,7 +4,9 @@
 //! refused one changes nothing.
 
 use egui::RichText;
-use projectcraft_engine::model::{CalendarId, Columns, Details, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
+use projectcraft_engine::model::{
+    CalendarId, Columns, Details, DurationUnit, EarnedColumn, Moment, Project, Schedule, SheetText, TaskId, duration_text,
+};
 use projectcraft_engine::time::Date;
 use serde_json::json;
 
@@ -21,16 +23,19 @@ pub enum Table {
     Tracking,
     /// The current dates against Baseline, and the variances.
     Variance,
+    /// Earned value to the status date, or today.
+    EarnedValue,
 }
 
 impl Table {
-    pub const ALL: [Table; 3] = [Table::Entry, Table::Tracking, Table::Variance];
+    pub const ALL: [Table; 4] = [Table::Entry, Table::Tracking, Table::Variance, Table::EarnedValue];
 
     pub fn label(self) -> &'static str {
         match self {
             Table::Entry => "Entry",
             Table::Tracking => "Tracking",
             Table::Variance => "Variance",
+            Table::EarnedValue => "Earned Value",
         }
     }
 
@@ -49,6 +54,7 @@ impl Table {
                 Field::ActualWork,
                 Field::Milestone,
             ],
+            Table::EarnedValue => std::iter::once(Field::Name).chain(EarnedColumn::ALL.map(Field::Earned)).collect(),
             Table::Variance => vec![
                 Field::Name,
                 Field::Start,
@@ -96,6 +102,7 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
         Field::DurationVariance => var.map(|v| duration_text(v.duration, unit, &p.options)).unwrap_or_default(),
         Field::WorkVariance => var.map(|v| work_text(v.work, p)).unwrap_or_default(),
         Field::CostVariance => var.map(|v| p.currency.format(v.cost)).unwrap_or_default(),
+        Field::Earned(c) => sheet.earned_cell(Some(row), c),
         _ => return (String::new(), false),
     };
     (text, !summary && typed_in(field))
@@ -144,6 +151,7 @@ pub(crate) fn read_only_reason(field: Field) -> Option<&'static str> {
         | Field::DurationVariance
         | Field::WorkVariance
         | Field::CostVariance => Some(tl!("From the baseline: Project › Set Baseline… saves one; blank without it")),
+        Field::Earned(c) => Some(tl!(c.about())),
         f if typed_in(f) => Some(tl!("A summary task's progress is rolled up from its subtasks")),
         _ => None,
     }
@@ -353,6 +361,13 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut form.details.wbs).desired_width(160.0)).labelled_by(label.id);
                     ui.label(RichText::new(tl!("blank: the outline number")).color(t.text_dim));
                 });
+                ui.horizontal(|ui| {
+                    let label = ui.label(tl!("Physical % complete"));
+                    let by = &mut form.details.earned_by;
+                    ui.add(egui::DragValue::new(&mut by.percent).range(0..=100).suffix("%")).labelled_by(label.id);
+                    ui.checkbox(&mut by.physical, tl!("Use it for earned value"))
+                        .on_hover_text(tl!("How much of the work is really there, in place of % complete"));
+                });
             } else {
                 egui::Grid::new("task_information_general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     for ((_, label), (_, text)) in GENERAL.iter().zip(form.general.iter_mut()) {
@@ -418,6 +433,10 @@ impl App {
                 if *link != had.hyperlink {
                     let params = json!({"id": id, "address": link.address, "display": link.text, "subAddress": link.sub_address});
                     changes.push(("task.setHyperlink", params));
+                }
+                if d.earned_by != had.earned_by {
+                    let by = d.earned_by;
+                    changes.push(("task.setEarnedValue", json!({"ids": [id], "physicalPercent": by.percent, "byPhysicalPercent": by.physical})));
                 }
                 if shown.as_ref() != Some(&d.wbs) {
                     changes.push(("task.setWbs", json!({"id": id, "code": d.wbs})));

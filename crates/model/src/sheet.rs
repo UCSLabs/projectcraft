@@ -23,6 +23,9 @@ pub struct SheetText<'a> {
     wbs: std::cell::OnceCell<Vec<String>>,
     /// The summaries' custom fields ([`Project::rolled_values`]), worked out when first shown.
     rolled: std::cell::OnceCell<BTreeMap<usize, crate::FieldValues>>,
+    /// The date earned value is worked out to when the project has no status date.
+    today: Option<Date>,
+    earned: std::cell::OnceCell<(BTreeMap<TaskId, crate::EarnedValue>, crate::EarnedValue)>,
 }
 
 impl<'a> SheetText<'a> {
@@ -43,7 +46,31 @@ impl<'a> SheetText<'a> {
             costs: project.cost_by_task(schedule),
             wbs: std::cell::OnceCell::new(),
             rolled: std::cell::OnceCell::new(),
+            today: None,
+            earned: std::cell::OnceCell::new(),
         }
+    }
+
+    /// Works earned value out to `today` when the project has no status date.
+    #[must_use]
+    pub fn as_of(mut self, today: Option<Date>) -> Self {
+        self.today = today;
+        self
+    }
+
+    fn earned_values(&self) -> Option<&(BTreeMap<TaskId, crate::EarnedValue>, crate::EarnedValue)> {
+        let (s, date) = (self.schedule?, self.project.status_date.or(self.today)?);
+        Some(self.earned.get_or_init(|| self.project.earned_value(s, date)))
+    }
+
+    /// An Earned Value cell of a row (0-based), or of the whole project; empty without a schedule
+    /// or a date to work it out to.
+    pub fn earned_cell(&self, row: Option<usize>, column: crate::EarnedColumn) -> String {
+        let value = self.earned_values().and_then(|(tasks, total)| match row {
+            Some(row) => tasks.get(&self.project.tasks.get(row)?.id),
+            None => Some(total),
+        });
+        value.map_or_else(String::new, |v| column.text(v, &self.project.currency))
     }
 
     /// Rows in the sheet.

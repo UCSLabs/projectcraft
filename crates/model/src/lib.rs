@@ -22,8 +22,10 @@ mod from_finish;
 mod inactive;
 mod manual;
 pub use manual::Manual;
+mod earned;
 mod level;
 mod lookup;
+pub use earned::{EarnedBy, EarnedColumn, EarnedValue};
 mod rollup;
 pub use rollup::Rollup;
 mod wbs;
@@ -944,6 +946,8 @@ mod tests {
         manual: false,
         estimated: false,
         units_format: crate::UnitsFormat::Percentage,
+        earned_baseline: 0,
+        earned_physical: false,
     };
 
     fn link(pred: u32, kind: LinkKind, lag: i64, lag_unit: DurationUnit) -> Link {

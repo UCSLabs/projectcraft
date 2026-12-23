@@ -25,6 +25,8 @@ pub struct Details {
     /// Its custom fields that have a value.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub custom: crate::FieldValues,
+    #[serde(skip_serializing_if = "crate::EarnedBy::is_default")]
+    pub earned_by: crate::EarnedBy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -110,6 +112,9 @@ impl Details {
         let mut fitted = self.clone();
         if fitted.fit() || fitted != *self {
             return Err(ModelError::Invalid("its notes, hyperlink or WBS code is too long, or has control characters or blanks at its ends".into()));
+        }
+        if self.earned_by.percent > 100 {
+            return Err(ModelError::Invalid("physical % complete is 0 to 100".into()));
         }
         crate::custom::check_values(&self.custom)
     }

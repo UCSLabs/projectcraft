@@ -94,6 +94,19 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         lines.push(line(Outcome::Dropped, "New tasks have estimated durations", "Project", "the option isn't written; tasks keep their own marks"));
         p.to_mut().options.estimated = false;
     }
+    // lean: the file's places for the method and the options aren't known, nor proven for the %.
+    let by = |t: &Task| t.details.earned_by != Default::default();
+    if p.options.earned_baseline != 0 || p.options.earned_physical || p.tasks.iter().any(by) {
+        lines.push(line(
+            Outcome::Dropped,
+            "Earned value settings",
+            "Project",
+            "physical % complete, the method and the baseline used aren't written; Microsoft Project XML keeps them",
+        ));
+        let all = p.to_mut();
+        (all.options.earned_baseline, all.options.earned_physical) = (0, false);
+        all.tasks.iter_mut().for_each(|t| t.details.earned_by = Default::default());
+    }
     // lean: where the file says a field is rolled up isn't known.
     if p.task_fields.values().any(|s| s.rollup.is_some()) {
         lines.push(line(

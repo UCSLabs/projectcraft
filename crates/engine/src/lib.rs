@@ -925,6 +925,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "newTasksEffortDriven": {"type": "boolean", "description": "whether new tasks are effort-driven; default false (new Fixed Work tasks always are)"},
                     "newTasksManual": {"type": "boolean", "description": "whether new tasks are manually scheduled; default false"},
                     "newTasksEstimated": {"type": "boolean", "description": "whether a new task's duration is marked as an estimate (1d?) until one is typed; default false"},
+                    "earnedValueBaseline": {"type": "integer", "minimum": 0, "maximum": 10, "description": "the baseline earned value is measured against; default 0"},
+                    "newTasksPhysicalPercent": {"type": "boolean", "description": "whether a new task's earned value is by its physical % complete; default false (its % complete)"},
                     "assignmentUnitsAs": {"type": "string", "enum": model::UnitsFormat::NAMES, "description": "how work assignment units and Max Units show: Percentage (50%, the default) or Decimal (0.5); a bare number typed for units reads the same way, a number with % is always a percentage"},
                 }),
                 &[],
@@ -955,6 +957,12 @@ const COMMANDS: &[CommandSpec] = &[
             }
             if let Some(f) = v.get("assignmentUnitsAs").and_then(Value::as_str) {
                 o.units_format = model::UnitsFormat::from_name(f)?;
+            }
+            if let Some(b) = v.get("earnedValueBaseline").and_then(Value::as_i64) {
+                o.earned_baseline = u8::try_from(b).map_err(|_| CmdError::Params("`earnedValueBaseline` must be between 0 and 10".into()))?;
+            }
+            if let Some(b) = v.get("newTasksPhysicalPercent").and_then(Value::as_bool) {
+                o.earned_physical = b;
             }
             o.check()?;
             p.options = o;
@@ -1476,6 +1484,32 @@ const COMMANDS: &[CommandSpec] = &[
                 v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task);
             let field = p.field_named(table, str_param(v, "field")?)?;
             Ok(p.set_lookup(table, field, lookup_param(p, field, v)?)?)
+        },
+    },
+    CommandSpec {
+        id: "task.setEarnedValue",
+        label: "Earned Value",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to set"),
+                    "physicalPercent": {"type": "integer", "minimum": 0, "maximum": 100, "description": "physical % complete: how much of the work is really there, whatever time it took"},
+                    "byPhysicalPercent": {"type": "boolean", "description": "whether earned value is by the physical % complete, not the % complete"},
+                }),
+                &["ids"],
+            )
+        },
+        run: |p, v| {
+            for id in ids_param(v)? {
+                if let Some(n) = v.get("physicalPercent").and_then(Value::as_i64) {
+                    p.set_physical_percent(id, n)?;
+                }
+                if let Some(on) = v.get("byPhysicalPercent").and_then(Value::as_bool) {
+                    p.set_earned_by_physical(id, on)?;
+                }
+            }
+            Ok(())
         },
     },
     CommandSpec {
@@ -2803,6 +2837,7 @@ mod tests {
             "project.setWbsCodes" => {
                 vec![json!({"prefix": "P-", "mask": [{"type": "Uppercase Letters", "length": 2, "separator": "-"}], "unique": true})]
             }
+            "task.setEarnedValue" => vec![json!({"ids": [2, 4], "physicalPercent": 40, "byPhysicalPercent": true})],
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
             "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],
             "resource.setBaseCalendar" => vec![json!({"id": 2, "calendar": 2})],

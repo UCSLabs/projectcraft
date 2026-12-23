@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M10 complete) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M11: earned value) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -132,6 +132,15 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] WBS code definition and renumbering
 - [x] Roll-ups on summary tasks
 
+## M11 — Views, tables, filters and earned value (in progress)
+- [x] Earned value: planned and earned value, actual cost, variances, indices and the forecast at completion
+- [ ] Sort, filter, group and highlight
+- [ ] Tables for tasks and resources
+- [ ] Task Usage and Resource Graph
+- [ ] Calendar and Network Diagram
+- [ ] Timeline and Team Planner
+- [ ] Details split, Gantt formatting and project statistics
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -241,6 +250,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M10: lookup tables (`project.setFieldList`) and ten outline codes with code masks on tasks and resources, edited from Project ▸ Custom Fields… and kept in Microsoft Project XML; `.mpp` files don't carry them yet, which the report says |
 | 2026-12-23 | M10: WBS codes from a prefix and a code mask (`project.setWbsCodes`), Renumber (`task.renumberWbs`), Project ▸ WBS Codes… and a WBS column, kept in Microsoft Project XML. A code follows its task's place, where Microsoft Project keeps a masked code until it is renumbered |
 | 2026-12-23 | M10: roll-ups of custom fields on summary tasks (`project.setFieldRollup`): maximum, minimum, sum, averages and counts, set in Project ▸ Custom Fields… and kept in Microsoft Project XML; an `.mpp` keeps the values shown |
+| 2026-12-23 | M11: earned value to the status date, in an Earned Value table and its CSV, by % complete or physical % complete (`task.setEarnedValue`), against any baseline; the settings are kept in Microsoft Project XML |
 
 ## Revision history
 | Date | Change | Summary |
@@ -328,3 +338,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M10: lookup tables and outline codes |
 | 2026-12-23 | minor | M10: WBS code definition |
 | 2026-12-23 | minor | M10: roll-ups; M10 complete |
+| 2026-12-23 | minor | M11: earned value |

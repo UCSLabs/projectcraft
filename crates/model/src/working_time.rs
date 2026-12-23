@@ -141,6 +141,12 @@ pub struct Options {
     /// schedule option: a percentage (`50%`) unless changed. A file from before it has none.
     #[serde(skip_serializing_if = "UnitsFormat::is_percentage")]
     pub units_format: UnitsFormat,
+    /// The baseline earned value is measured against, 0 to 10.
+    #[serde(skip_serializing_if = "crate::earned::is_zero")]
+    pub earned_baseline: u8,
+    /// Whether new tasks' earned value is by physical % complete.
+    #[serde(skip_serializing_if = "is_false")]
+    pub earned_physical: bool,
 }
 
 /// How a work resource's units show and how a bare number typed for them reads, as Microsoft
@@ -197,6 +203,8 @@ impl Default for Options {
             estimated: false,
             manual: false,
             units_format: UnitsFormat::Percentage,
+            earned_baseline: 0,
+            earned_physical: false,
         }
     }
 }
@@ -213,6 +221,9 @@ impl Options {
         let ok = (60..=MAX_MINUTES_PER_DAY).contains(&self.minutes_per_day)
             && (60..=MAX_MINUTES_PER_WEEK).contains(&self.minutes_per_week)
             && (1..=MAX_DAYS_PER_MONTH).contains(&self.days_per_month);
+        if self.earned_baseline >= crate::BASELINE_SLOTS {
+            return Err(ModelError::Invalid("the earned value baseline is 0 to 10".into()));
+        }
         if ok { Ok(()) } else { Err(ModelError::Invalid("hours per day are 1 to 24, hours per week 1 to 168, and days per month 1 to 31".into())) }
     }
 }
