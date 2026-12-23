@@ -39,6 +39,7 @@ mod progress;
 pub mod report;
 mod rows;
 mod table;
+pub mod views;
 mod xlsx;
 mod xml;
 mod zip;

@@ -4,11 +4,12 @@
 //! does; dragging it to another row gives the work to that resource. Each is one command.
 
 use egui::{Rect, RichText, Sense, Stroke, Vec2, pos2};
+use projectcraft_engine::interchange::views::lanes;
 use projectcraft_engine::model::{ResourceId, ResourceType, TaskId};
 use serde_json::json;
 
 use crate::theme::Tokens;
-use crate::timeline::{bar_text, lanes};
+use crate::timeline::bar_text;
 use crate::{App, Field, timescale};
 
 const NAME_W: f32 = 180.0;

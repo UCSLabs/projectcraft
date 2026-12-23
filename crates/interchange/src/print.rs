@@ -1,6 +1,7 @@
 //! The task sheet as printed pages: its columns, and beside them the Gantt Chart's bars, the rows
 //! as the view arranges them, the headings on every page. Bars are fitted to one page's width.
-//! lean: links are drawn between bars on the same page only, and there is no legend.
+//! A legend at the foot says what the bars mean.
+//! lean: links are drawn between bars on the same page only.
 
 use std::collections::HashMap;
 
@@ -40,6 +41,8 @@ struct Line {
     bold: bool,
     indent: f32,
     task: Option<usize>,
+    /// The whole project's own row.
+    whole: bool,
 }
 
 /// A column: its heading, where it starts, its width, and whether it holds amounts.
@@ -65,7 +68,7 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
     let cells = Cells::new(p, schedule);
     let shown = cells.sheet.rows();
     let grouped = shown.rows.iter().any(|r| matches!(r, ShownRow::Group { .. }));
-    let lines: Vec<Line> = shown
+    let mut lines: Vec<Line> = shown
         .rows
         .iter()
         .map(|r| match r {
@@ -73,13 +76,19 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
                 let mut line = vec![row.saturating_add(1).to_string(), cells.sheet.name(*row).to_owned()];
                 line.extend(columns.iter().map(|c| cells.text(*row, *c)));
                 let level = if grouped { 0 } else { cells.sheet.level(*row).saturating_sub(1).min(12) };
-                Line { cells: line, bold: cells.sheet.is_summary(*row), indent: level as f32 * 8.0, task: Some(*row) }
+                Line { cells: line, bold: cells.sheet.is_summary(*row), indent: level as f32 * 8.0, task: Some(*row), whole: false }
             }
             ShownRow::Group { level, title, .. } => {
-                Line { cells: vec![String::new(), title.clone()], bold: true, indent: (*level).min(12) as f32 * 8.0, task: None }
+                Line { cells: vec![String::new(), title.clone()], bold: true, indent: (*level).min(12) as f32 * 8.0, task: None, whole: false }
             }
         })
         .collect();
+
+    if p.show_summary && schedule.is_some_and(|s| s.project.is_some()) {
+        let mut line = vec!["0".to_owned(), p.name.clone()];
+        line.extend(columns.iter().map(|c| cells.project_text(*c)));
+        lines.insert(0, Line { cells: line, bold: true, indent: 0.0, task: None, whole: true });
+    }
 
     // Each column as wide as its widest cell, within reason.
     let mut headings = vec!["ID", "Task Name"];
@@ -111,7 +120,8 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
     let (size, row_h) = (SIZE * scale, ROW * scale);
 
     let bars = schedule.filter(|_| chart).map(|s| Bars::new(p, s, x + 4.0, right));
-    let (top, bottom) = (margin + 20.0, height - margin - 14.0);
+    let signs = if bars.is_some() && p.page.legend { signs(p, right - left) } else { Vec::new() };
+    let (top, bottom) = (margin + 20.0, height - margin - 14.0 - SIGN_H * signs.len() as f32);
     let first = top + 26.0;
     let per_page = (((bottom - first) / row_h).floor() as usize).max(1);
     let count = lines.len().div_ceil(per_page).max(1);
@@ -144,12 +154,18 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
             page.line(vec![(left, y + row_h), (right, y + row_h)], 0.4, RULE);
             let drawn = bars.as_ref().zip(line.task).and_then(|(b, row)| Some((p.tasks.get(row)?.id, b.bar(&mut page, &cells, row, y)?)));
             ends.extend(drawn);
+            if let Some(b) = bars.as_ref().filter(|_| line.whole) {
+                b.whole(&mut page, y);
+            }
         }
         if let Some(b) = bars.as_ref().filter(|_| p.gantt.links) {
             b.links(&mut page, lines, &ends);
         }
         if bars.is_some() {
             page.line(vec![(x, top), (x, end)], 0.6, RULE);
+        }
+        for (i, line) in signs.iter().enumerate() {
+            legend(&mut page, line, left, bottom + 4.0 + SIGN_H * i as f32);
         }
         let foot = format!("Page {number} of {count}");
         page.text((right - text_width(&foot, SIZE, false), height - margin), 200.0, SIZE, false, DIM, &foot);
@@ -172,7 +188,7 @@ fn cell_in(page: &mut Page, at: &Place, (y, size): (f32, f32), bold: bool, inden
 }
 
 /// A task's own colour on paper.
-fn own(colour: MarkColour) -> Rgb {
+pub(crate) fn own(colour: MarkColour) -> Rgb {
     match colour {
         MarkColour::Red => CRITICAL,
         MarkColour::Amber => LATE,
@@ -182,22 +198,106 @@ fn own(colour: MarkColour) -> Rgb {
     }
 }
 
+/// A summary's bar: thin, with a point down at each end.
+fn summary_bar(page: &mut Page, x0: f32, x1: f32, middle: f32, colour: Rgb) {
+    page.rect(x0, middle - 3.0, x1, middle, colour);
+    let point = 3.0_f32.min((x1 - x0) / 2.0);
+    for (outer, inner) in [(x0, x0 + point), (x1, x1 - point)] {
+        let points = vec![(outer, middle), (inner, middle), (outer, middle + 3.0)];
+        page.marks.push(crate::page::Mark::Fill { points, colour });
+    }
+}
+
+/// What the legend explains, drawn as the bars draw it.
+#[derive(Clone, Copy, PartialEq)]
+enum Sign {
+    Bar(Rgb),
+    Progress,
+    Milestone,
+    Summary,
+    Baseline,
+    /// A thin line: slack, slippage.
+    Line(Rgb),
+    Deadline,
+    Status,
+}
+
+const SIGN_H: f32 = 12.0;
+const SIGN_W: f32 = 18.0;
+
+/// The legend's lines, each no wider than `room`: only what this plan's bars show.
+fn signs(p: &Project, room: f32) -> Vec<Vec<(Sign, &'static str, f32)>> {
+    let g = &p.gantt;
+    let based = p.baseline_used(g.baseline_shown, None);
+    let outline = crate::model::Outline::of(p);
+    let list = [
+        (Sign::Bar(BAR), "Task", true),
+        (Sign::Bar(CRITICAL), "Critical", g.critical),
+        (Sign::Bar(LATE), "Late", g.late && p.status_date.is_some()),
+        (Sign::Progress, "Progress", p.tasks.iter().any(|t| t.actual_start.is_some())),
+        (Sign::Milestone, "Milestone", p.tasks.iter().any(|t| t.milestone.unwrap_or(t.duration == 0))),
+        (Sign::Summary, "Summary", p.show_summary || (0..p.tasks.len()).any(|r| outline.is_summary(r))),
+        (Sign::Baseline, "Baseline", g.baseline && based),
+        (Sign::Line(BASELINE), "Slippage", g.slippage && based),
+        (Sign::Line(DIM), "Slack", g.slack),
+        (Sign::Deadline, "Deadline", p.tasks.iter().any(|t| t.deadline.is_some())),
+        (Sign::Status, "Status date", p.status_date.is_some()),
+    ];
+    let mut lines: Vec<Vec<(Sign, &'static str, f32)>> = Vec::new();
+    let mut x = f32::MAX;
+    for (sign, name, _) in list.into_iter().filter(|(.., on)| *on) {
+        let width = SIGN_W + 4.0 + text_width(name, 7.0, false) + 14.0;
+        if x + width > room {
+            lines.push(Vec::new());
+            x = 0.0;
+        }
+        if let Some(line) = lines.last_mut() {
+            line.push((sign, name, x));
+        }
+        x += width;
+    }
+    lines
+}
+
+fn legend(page: &mut Page, line: &[(Sign, &'static str, f32)], left: f32, top: f32) {
+    let y = top + SIGN_H / 2.0;
+    for (sign, name, x) in line {
+        let (x0, x1) = (left + x, left + x + SIGN_W);
+        let middle = (x0 + x1) / 2.0;
+        let mut fill = |points, colour| page.marks.push(crate::page::Mark::Fill { points, colour });
+        match *sign {
+            Sign::Bar(c) => page.rect(x0, y - 3.0, x1, y + 3.0, c),
+            Sign::Progress => {
+                page.rect(x0, y - 3.0, x1, y + 3.0, BAR);
+                page.rect(x0, y - 1.0, middle, y + 1.0, WHITE);
+            }
+            Sign::Milestone => fill(vec![(middle, y - 3.5), (middle + 3.5, y), (middle, y + 3.5), (middle - 3.5, y)], BAR),
+            Sign::Summary => summary_bar(page, x0, x1, y + 1.0, SUMMARY),
+            Sign::Baseline => page.rect(x0, y - 1.0, x1, y + 1.0, BASELINE),
+            Sign::Line(c) => page.line(vec![(x0, y), (x1, y)], 1.0, c),
+            Sign::Deadline => fill(vec![(middle - 3.0, y - 3.0), (middle + 3.0, y - 3.0), (middle, y + 2.5)], INK),
+            Sign::Status => page.line(vec![(middle, y - 4.0), (middle, y + 4.0)], 1.0, LATE),
+        }
+        page.text((x1 + 4.0, y + 2.5), 100.0, 7.0, false, DIM, name);
+    }
+}
+
 /// A bar's left and right ends and its middle.
 type Ends = (f32, f32, f32);
 
 /// The chart: the days from `origin`, `day_w` apart, between `left` and `right`.
-struct Bars<'a> {
+pub(crate) struct Bars<'a> {
     p: &'a Project,
     s: &'a Schedule,
     origin: Date,
     days: i64,
-    day_w: f32,
+    pub day_w: f32,
     left: f32,
     right: f32,
 }
 
 impl<'a> Bars<'a> {
-    fn new(p: &'a Project, s: &'a Schedule, left: f32, right: f32) -> Bars<'a> {
+    pub fn new(p: &'a Project, s: &'a Schedule, left: f32, right: f32) -> Bars<'a> {
         let whole = s.project.as_ref();
         let origin = p.page.from.unwrap_or_else(|| whole.map_or(p.start, |d| d.start.min(p.start)));
         let last = p.page.to.unwrap_or_else(|| whole.map_or(origin, |d| d.finish));
@@ -207,18 +307,23 @@ impl<'a> Bars<'a> {
         Bars { p, s, origin, days, day_w: (right - left).max(1.0) / days as f32, left, right }
     }
 
+    /// Whether any day from `from` to `to` is on the chart.
+    pub fn shows(&self, from: Date, to: Date) -> bool {
+        to >= self.origin && from.days_since(self.origin) < self.days
+    }
+
     /// A day's left edge, kept within the chart.
-    fn day(&self, d: Date) -> f32 {
+    pub fn day(&self, d: Date) -> f32 {
         (self.left + d.days_since(self.origin).clamp(-1, self.days.saturating_add(1)) as f32 * self.day_w).clamp(self.left, self.right)
     }
 
-    fn at(&self, m: Moment) -> f32 {
+    pub fn at(&self, m: Moment) -> f32 {
         let day = d_plus(self.left, m.date.days_since(self.origin), self.day_w);
         (day + self.p.calendar.share_of_day(m) * self.day_w).clamp(self.left, self.right)
     }
 
     /// Days off shaded, the status date's line, and the two rows of the timescale.
-    fn behind(&self, page: &mut Page, top: f32, first: f32, end: f32) {
+    pub fn behind(&self, page: &mut Page, top: f32, first: f32, end: f32) {
         if self.day_w >= 2.0 {
             for d in (0..self.days).filter_map(|n| self.origin.add_days(n)).filter(|d| self.p.calendar.times_on(*d).is_empty()) {
                 page.rect(self.day(d), first, (self.day(d) + self.day_w).min(self.right), end, SHADE);
@@ -263,6 +368,14 @@ impl<'a> Bars<'a> {
         }
     }
 
+    /// The whole project's bar.
+    fn whole(&self, page: &mut Page, top: f32) {
+        if let Some(d) = self.s.project.as_ref().filter(|d| self.shows(d.start, d.finish)) {
+            let x0 = self.at(d.start_at);
+            summary_bar(page, x0, self.at(d.finish_at).max(x0 + 1.5), top + ROW / 2.0, SUMMARY);
+        }
+    }
+
     /// A row's bar, from `top` down; none when it is outside the days shown.
     fn bar(&self, page: &mut Page, cells: &Cells, row: usize, top: f32) -> Option<Ends> {
         let task = self.p.tasks.get(row)?;
@@ -304,12 +417,7 @@ impl<'a> Bars<'a> {
             let points = vec![(x0, middle - r), (x0 + r, middle), (x0, middle + r), (x0 - r, middle)];
             page.marks.push(crate::page::Mark::Fill { points, colour });
         } else if summary {
-            page.rect(x0, middle - 3.0, x1, middle, colour);
-            let point = 3.0_f32.min((x1 - x0) / 2.0);
-            for (outer, inner) in [(x0, x0 + point), (x1, x1 - point)] {
-                let points = vec![(outer, middle), (inner, middle), (outer, middle + 3.0)];
-                page.marks.push(crate::page::Mark::Fill { points, colour });
-            }
+            summary_bar(page, x0, x1, middle, colour);
         } else {
             let whole = [(d.start_at, d.finish_at)];
             let parts = self.s.segments.get(&task.id).map_or(&whole[..], Vec::as_slice);

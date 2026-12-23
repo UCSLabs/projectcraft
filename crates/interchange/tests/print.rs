@@ -49,7 +49,7 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
         for paper in model::Paper::ALL {
             for margin in [0, 50] {
                 let day = |d: Option<&str>| d.map(|d| d.parse().unwrap());
-                p.page = model::PageSetup { paper, margin, landscape: margin == 0, chart: true, from: day(from), to: day(to) };
+                p.page = model::PageSetup { paper, margin, landscape: margin == 0, chart: true, legend: true, from: day(from), to: day(to) };
                 let s = model::schedule(&p).unwrap();
                 for what in Printout::ALL {
                     for page in pages(&p, Some(&s), what, &Table::Cost.columns(&p)).pages {
@@ -69,6 +69,23 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
             }
         }
     }
+}
+
+#[test]
+fn the_legend_names_what_the_bars_show_and_the_project_has_its_row() {
+    let mut p = plan(8);
+    let names = |p: &model::Project| {
+        let page = pages(p, Some(&model::schedule(p).unwrap()), Printout::Tasks, &Table::Entry.columns(p)).pages.remove(0);
+        texts(&page).iter().map(|t| (*t).to_owned()).collect::<Vec<_>>()
+    };
+    let has = |p: &model::Project, name: &str| names(p).iter().any(|t| t == name);
+    assert!(has(&p, "Critical") && has(&p, "Milestone") && !has(&p, "Slack") && !has(&p, "Summary") && !has(&p, "Deadline"));
+    p.gantt.slack = true;
+    p.show_summary = true;
+    assert!(has(&p, "Slack") && has(&p, "Summary") && has(&p, "0"));
+    assert_eq!(names(&p).iter().filter(|t| *t == "Fit-out").count(), 2, "the heading and its row");
+    p.page.legend = false;
+    assert!(!has(&p, "Slack"));
 }
 
 #[test]

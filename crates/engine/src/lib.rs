@@ -2636,6 +2636,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "landscape": {"type": "boolean", "description": "true: wider than tall; absent: as it is"},
                     "margin": {"type": "integer", "minimum": 0, "maximum": model::PageSetup::MAX_MARGIN, "description": "every margin, in millimetres; absent: as it is"},
                     "chart": {"type": "boolean", "description": "Gantt bars beside the sheet; absent: as it is"},
+                    "legend": {"type": "boolean", "description": "what the bars mean, at the foot of each page; absent: as it is"},
                     "firstDay": {"type": "string", "description": "the first day the bars show (YYYY-MM-DD), empty for the plan's; absent: as it is"},
                     "lastDay": {"type": "string", "description": "the last day the bars show (YYYY-MM-DD), empty for the plan's; absent: as it is"},
                 }),
@@ -2648,6 +2649,7 @@ const COMMANDS: &[CommandSpec] = &[
                 page.paper = model::Paper::from_name(str_param(v, "paper")?)?;
             }
             page.landscape = v.get("landscape").and_then(Value::as_bool).unwrap_or(page.landscape);
+            page.legend = v.get("legend").and_then(Value::as_bool).unwrap_or(page.legend);
             page.chart = v.get("chart").and_then(Value::as_bool).unwrap_or(page.chart);
             if v.get("margin").is_some() {
                 page.margin = u8::try_from(int_param(v, "margin")?).unwrap_or(u8::MAX);

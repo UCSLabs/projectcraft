@@ -15,7 +15,7 @@ ProjectCraft follows the architecture and conventions of [MailCraft](https://git
 - **Resources:** work, material and cost resources, their own calendars, availability and rates over time, overtime, work contours and levelling.
 - **Tracking:** eleven baselines, progress, actuals, a status date, variances and earned value.
 - **Views:** Gantt Chart, Tracking Gantt, Calendar, Network Diagram, Task Usage, Resource Sheet, Resource Usage, Resource Graph, Team Planner and Timeline, with tables, filters, sorting, grouping, custom fields with formulas and indicators, and a details pane.
-- **Reports and printing:** seven reports, the task sheet with its bars, the Resource Sheet and the Calendar, previewed and saved as a PDF to print.
+- **Reports and printing:** seven reports, the task sheet with its bars, the Resource Sheet, the Calendar, the Network Diagram and the Team Planner, previewed and saved as a PDF to print.
 - **Files:** `.projectcraft` (JSON). Imports Microsoft Project files (`.mpp` and `.mpt`, 2007 and later), Microsoft Project XML, CSV and text; exports Microsoft Project XML, CSV, text, Excel workbooks and PDF, each with a report of what the file can't hold. Exporting `.mpp` is experimental, from the command line only: Microsoft Project may not open the file.
 - **Command line:** every command, and the schedule printed as a table.
 

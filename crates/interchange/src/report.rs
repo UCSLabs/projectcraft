@@ -16,6 +16,8 @@ pub enum Printout {
     Tasks,
     Resources,
     Calendar,
+    NetworkDiagram,
+    TeamPlanner,
     ProjectOverview,
     CostOverview,
     ResourceOverview,
@@ -26,10 +28,12 @@ pub enum Printout {
 }
 
 impl Printout {
-    pub const ALL: [Printout; 10] = [
+    pub const ALL: [Printout; 12] = [
         Printout::Tasks,
         Printout::Resources,
         Printout::Calendar,
+        Printout::NetworkDiagram,
+        Printout::TeamPlanner,
         Printout::ProjectOverview,
         Printout::CostOverview,
         Printout::ResourceOverview,
@@ -38,10 +42,12 @@ impl Printout {
         Printout::UpcomingTasks,
         Printout::Milestones,
     ];
-    pub const NAMES: [&'static str; 10] = [
+    pub const NAMES: [&'static str; 12] = [
         "Task Sheet",
         "Resource Sheet",
         "Calendar",
+        "Network Diagram",
+        "Team Planner",
         "Project Overview",
         "Cost Overview",
         "Resource Overview",
@@ -62,7 +68,7 @@ impl Printout {
 
     /// Whether it is a report, not a view of the plan.
     pub fn is_report(self) -> bool {
-        !matches!(self, Printout::Tasks | Printout::Resources | Printout::Calendar)
+        !matches!(self, Printout::Tasks | Printout::Resources | Printout::Calendar | Printout::NetworkDiagram | Printout::TeamPlanner)
     }
 }
 
@@ -76,6 +82,8 @@ pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: 
         }
         (_, None) => vec![Block::Note("The plan can't be scheduled, so there are no dates or totals to print.".to_owned())],
         (Printout::Calendar, Some(s)) => return calendar(p, s),
+        (Printout::NetworkDiagram, Some(s)) => return crate::views::network(p, s),
+        (Printout::TeamPlanner, Some(s)) => return crate::views::team(p, s),
         (_, Some(s)) => Report { p, s, cells: Cells::new(p, schedule) }.blocks(what),
     };
     flow(p, what.name(), &blocks)
@@ -244,7 +252,7 @@ impl Report<'_> {
             Printout::Milestones => {
                 vec![self.tasks("", &[finish, Entry(Column::Deadline), Tracking(TrackingColumn::FinishVariance), done], |row| self.milestone(row))]
             }
-            Printout::Tasks | Printout::Resources | Printout::Calendar => Vec::new(),
+            Printout::Tasks | Printout::Resources | Printout::Calendar | Printout::NetworkDiagram | Printout::TeamPlanner => Vec::new(),
         }
     }
 
@@ -445,7 +453,7 @@ fn columns(headings: &[String], rights: &[usize], rows: &[Vec<String>], left: f3
 }
 
 /// The project's name, what the page is, and its number.
-fn frame(page: &mut Page, p: &Project, title: &str, number: usize, count: usize) {
+pub(crate) fn frame(page: &mut Page, p: &Project, title: &str, number: usize, count: usize) {
     let (_, _, margin) = p.page.points();
     let (left, right) = (margin, page.width - margin);
     page.text((left, margin + 10.0), (right - left) * 0.65, 11.0, true, INK, &p.name);

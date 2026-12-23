@@ -27,7 +27,9 @@ impl App {
     /// What the view showing prints as.
     pub(crate) fn view_printout(&self) -> Printout {
         match self.view {
-            crate::View::ResourceSheet | crate::View::ResourceUsage | crate::View::ResourceGraph | crate::View::TeamPlanner => Printout::Resources,
+            crate::View::ResourceSheet | crate::View::ResourceUsage | crate::View::ResourceGraph => Printout::Resources,
+            crate::View::TeamPlanner => Printout::TeamPlanner,
+            crate::View::Network => Printout::NetworkDiagram,
             crate::View::Calendar => Printout::Calendar,
             _ => Printout::Tasks,
         }
@@ -159,14 +161,18 @@ fn setup(ui: &mut egui::Ui, page: &PageSetup, what: Printout, d: &mut PrintDialo
             change = Some(json!({"margin": margin}));
         }
     });
-    if !matches!(what, Printout::Tasks | Printout::Calendar) {
+    if !matches!(what, Printout::Tasks | Printout::Calendar | Printout::TeamPlanner) {
         return change;
     }
     let mut chart = page.chart;
     if what == Printout::Tasks && ui.checkbox(&mut chart, tl!("Gantt bars")).changed() {
         change = Some(json!({"chart": chart}));
     }
-    ui.add_enabled_ui(page.chart || what == Printout::Calendar, |ui| {
+    let mut legend = page.legend;
+    if what == Printout::Tasks && ui.add_enabled(page.chart, egui::Checkbox::new(&mut legend, tl!("Legend"))).changed() {
+        change = Some(json!({"legend": legend}));
+    }
+    ui.add_enabled_ui(page.chart || what != Printout::Tasks, |ui| {
         for (key, name, text) in [("firstDay", tl!("First day"), &mut d.from), ("lastDay", tl!("Last day"), &mut d.to)] {
             ui.horizontal(|ui| {
                 let label = ui.label(name);

@@ -637,6 +637,7 @@ mod tests {
             paper: model::Paper::A3,
             landscape: false,
             margin: 20,
+            legend: false,
             chart: false,
             from: Date::from_ymd(2026, 3, 1),
             to: Date::from_ymd(2026, 4, 1),

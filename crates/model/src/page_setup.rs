@@ -47,6 +47,8 @@ pub struct PageSetup {
     pub margin: u8,
     /// Bars beside the sheet.
     pub chart: bool,
+    /// What the bars mean, at the foot of each page.
+    pub legend: bool,
     /// The days the bars run from and to; none: the whole plan.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<Date>,
@@ -56,7 +58,7 @@ pub struct PageSetup {
 
 impl Default for PageSetup {
     fn default() -> Self {
-        PageSetup { paper: Paper::A4, landscape: true, margin: 12, chart: true, from: None, to: None }
+        PageSetup { paper: Paper::A4, landscape: true, margin: 12, chart: true, legend: true, from: None, to: None }
     }
 }
 

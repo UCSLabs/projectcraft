@@ -2,6 +2,7 @@
 //! window, and on it the tasks chosen to show there (`task.setOnTimeline`), saved with the project.
 
 use egui::{Rect, RichText, Sense, Shape, Stroke, Vec2, pos2};
+use projectcraft_engine::interchange::views::lanes;
 use projectcraft_engine::model::{Date, TaskId};
 use serde_json::json;
 
@@ -12,22 +13,6 @@ use crate::{App, working_time};
 const LANE_H: f32 = 20.0;
 /// Lines of tasks shown; more scroll.
 const MAX_H: f32 = 150.0;
-
-/// The line each stretch goes on, the first with room; `stretches` run left to right by start.
-pub(crate) fn lanes(stretches: &[(f32, f32)]) -> Vec<usize> {
-    let mut ends: Vec<f32> = Vec::new();
-    let mut out = Vec::with_capacity(stretches.len());
-    for (from, to) in stretches {
-        // Half a point of slack: a bar ending where the next begins shares its line.
-        let lane = ends.iter().position(|end| *end <= from + 0.5).unwrap_or(ends.len());
-        match ends.get_mut(lane) {
-            Some(end) => *end = *to,
-            None => ends.push(*to),
-        }
-        out.push(lane);
-    }
-    out
-}
 
 impl App {
     /// View ▸ Timeline: the band on or off, and the selected tasks on or off it.

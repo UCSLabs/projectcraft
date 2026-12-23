@@ -92,6 +92,31 @@ impl<'a> Cells<'a> {
             SheetColumn::Tracking(c) => self.tracking.cell(row, c),
         }
     }
+
+    /// A cell of the whole project's own row; empty where a project has no such value.
+    pub fn project_text(&self, c: SheetColumn) -> String {
+        let p = self.tracking.p;
+        let Some(d) = self.tracking.schedule.and_then(|s| s.project.as_ref()) else { return String::new() };
+        let span = |m: i64, unit| duration_text(m, unit, &p.options);
+        let day = |m: Option<crate::model::Moment>| m.map_or_else(|| "NA".to_owned(), |m| m.date.to_string());
+        match c {
+            SheetColumn::Entry(Column::Duration) => span(d.actual_duration.saturating_add(d.remaining_duration), DurationUnit::Days),
+            SheetColumn::Entry(Column::Start) => d.start.to_string(),
+            SheetColumn::Entry(Column::Finish) => d.finish.to_string(),
+            SheetColumn::Entry(Column::Work) => span(d.amounts.work, DurationUnit::Hours),
+            SheetColumn::Entry(Column::Cost) => p.currency.format(d.amounts.cost),
+            SheetColumn::Tracking(TrackingColumn::ActualStart) => day(d.actual_start),
+            SheetColumn::Tracking(TrackingColumn::ActualFinish) => day(d.actual_finish),
+            SheetColumn::Tracking(TrackingColumn::PercentComplete) => format!("{}%", d.percent_complete),
+            SheetColumn::Tracking(TrackingColumn::ActualDuration) => span(d.actual_duration, DurationUnit::Days),
+            SheetColumn::Tracking(TrackingColumn::RemainingDuration) => span(d.remaining_duration, DurationUnit::Days),
+            SheetColumn::Tracking(TrackingColumn::ActualCost) => p.currency.format(d.amounts.actual_cost),
+            SheetColumn::Tracking(TrackingColumn::ActualWork) => span(d.amounts.actual_work, DurationUnit::Hours),
+            SheetColumn::Tracking(TrackingColumn::Earned(c)) => self.sheet.earned_cell(None, c),
+            SheetColumn::Tracking(TrackingColumn::Figure(f)) => self.sheet.figure(None, f),
+            _ => String::new(),
+        }
+    }
 }
 
 /// The Tracking and Variance columns' cells.
