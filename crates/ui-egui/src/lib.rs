@@ -42,6 +42,7 @@ mod files;
 mod import_report;
 mod network;
 mod options;
+mod print;
 mod team_planner;
 mod timeline;
 mod wbs_codes;
@@ -450,6 +451,7 @@ pub struct App {
     details_open: bool,
     detail: Option<(TaskId, Field, String)>,
     statistics_open: bool,
+    print_dialog: Option<print::PrintDialog>,
     /// How far the Team Planner's bar being dragged has come.
     team_pull: Vec2,
     /// Move Project, while open.
@@ -529,6 +531,7 @@ impl App {
             details_open: false,
             detail: None,
             statistics_open: false,
+            print_dialog: None,
             team_pull: Vec2::ZERO,
             today: None,
         }
@@ -855,6 +858,7 @@ impl App {
         self.wbs_codes_dialog(&ctx);
         self.arrange_dialog(&ctx);
         self.statistics_dialog(&ctx);
+        self.print_dialog(&ctx);
         self.leveling_options(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
@@ -887,6 +891,7 @@ impl App {
             || self.wbs_codes.is_some()
             || self.arrange.is_some()
             || self.statistics_open
+            || self.print_dialog.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -1943,28 +1948,11 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
 /// second it arrives at, with an arrow head there: straight down on to the bar when there is
 /// room, else round by the gap between the rows.
 fn link_line(p: &egui::Painter, from: Ends, to: Ends, kind: LinkKind, colour: theme::Colour) {
-    let (leaves_finish, reaches_start) = (matches!(kind, LinkKind::FS | LinkKind::FF), matches!(kind, LinkKind::FS | LinkKind::SS));
-    let (ax, out) = if leaves_finish { (from.x1, 1.0) } else { (from.x0, -1.0) };
-    let (bx, side) = if reaches_start { (to.x0, -1.0) } else { (to.x1, 1.0) };
-    let down = if to.y >= from.y { 1.0 } else { -1.0 };
-    let (points, tip, head) = if kind == LinkKind::FS && bx >= ax - 0.5 {
-        let (x, y) = (bx + 3.0, to.y - down * 6.0);
-        let path = if x <= ax + 6.0 {
-            vec![(ax, from.y), (x, from.y), (x, y)]
-        } else {
-            // Down first, then across between the rows: clear of the text beside the first bar.
-            let gap = to.y - down * ROW_H * 0.55;
-            vec![(ax, from.y), (ax + 4.0, from.y), (ax + 4.0, gap), (x, gap), (x, y)]
-        };
-        (path.into_iter().map(|(x, y)| egui::pos2(x, y)).collect(), egui::pos2(x, y), Vec2::new(0.0, down))
-    } else {
-        let (step, turn, gap) = (ax + out * 6.0, bx + side * 9.0, to.y - down * ROW_H * 0.55);
-        let round = [(ax, from.y), (step, from.y), (step, gap), (turn, gap), (turn, to.y), (bx, to.y)];
-        (round.map(|(x, y)| egui::pos2(x, y)).to_vec(), egui::pos2(bx, to.y), Vec2::new(-side, 0.0))
-    };
-    p.add(egui::Shape::line(points, Stroke::new(1.0, colour)));
-    let across = Vec2::new(-head.y, head.x) * 3.0;
-    p.add(egui::Shape::convex_polygon(vec![tip, tip - head * 5.0 + across, tip - head * 5.0 - across], colour, Stroke::NONE));
+    let of = |e: Ends| (e.x0, e.x1, e.y);
+    let (path, head) = projectcraft_engine::interchange::page::link_path(of(from), of(to), kind, ROW_H);
+    let points = |list: &[(f32, f32)]| list.iter().map(|(x, y)| egui::pos2(*x, *y)).collect::<Vec<_>>();
+    p.add(egui::Shape::line(points(&path), Stroke::new(1.0, colour)));
+    p.add(egui::Shape::convex_polygon(points(&head), colour, Stroke::NONE));
 }
 
 /// A dotted line across each gap between a split task's pieces.
@@ -2489,6 +2477,31 @@ mod tests {
         h.run_steps(2);
         click(&mut h, "Tom Okafor", Modifiers::NONE);
         h.get_by_label("Network cabling");
+    }
+
+    #[test]
+    fn print_shows_the_pages_and_changes_how_they_are_laid_out() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        h.run();
+        h.get_by_label("Page 1 of 1");
+        h.get_by_label("Portrait").click();
+        h.run();
+        assert!(!h.state().session.project.page.landscape);
+        h.get_by_label("Gantt bars").click();
+        h.run();
+        assert!(!h.state().session.project.page.chart);
+        h.get_by_label("Save as PDF…").click();
+        h.run();
+        assert!(h.query_by_label("Portrait").is_none(), "the file dialog takes over");
+        let pdf = projectcraft_engine::interchange::Format::Pdf;
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Export(pdf)));
+        let path = std::env::temp_dir().join(format!("projectcraft-print-{}.pdf", std::process::id()));
+        h.state_mut().set_table(tracking::Table::Cost);
+        h.state_mut().file_picked(files::FileRequest::Export(pdf), Some(path.clone()));
+        let table = Some(projectcraft_engine::interchange::Table::Cost);
+        assert_eq!(std::fs::read(&path).unwrap(), h.state().session.exported(pdf, table).unwrap().bytes, "the table shown is printed");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

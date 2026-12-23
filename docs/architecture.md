@@ -86,6 +86,8 @@ An assignment's cost is its regular work at its standard rate and its overtime a
 
 **Excel workbooks** (`interchange::xlsx`) are written, not read. The task sheet's cells are the ones CSV writes (`csv_export::Cells`); dates, money, percentages and lengths of time go as numbers. The owner's text is only ever a string cell, so a spreadsheet can't run it as a formula.
 
+**Printed pages** (`interchange::print`) are lists of marks (`page::Mark`: shapes, lines, text). The PDF writer (`interchange::pdf`) writes them and the Print dialog's preview draws them, so the two can't differ. Text goes into a PDF in hexadecimal, so a task's name can't end its string. The font is Helvetica, which every reader has: characters outside Western European ones print as `?`, and the export report counts them.
+
 ## Security
 What the program protects, from whom, and which code does it: [threat-model.md](threat-model.md).
 
@@ -117,3 +119,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-23 | minor | Tables |
 | 2026-12-23 | minor | Views |
 | 2026-12-23 | minor | Excel workbooks |
+| 2026-12-23 | minor | Printed pages and PDF |

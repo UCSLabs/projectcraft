@@ -2338,6 +2338,43 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "file.setPage",
+        label: "Page Setup",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "paper": {"type": "string", "enum": model::Paper::NAMES, "description": "absent: as it is"},
+                    "landscape": {"type": "boolean", "description": "true: wider than tall; absent: as it is"},
+                    "margin": {"type": "integer", "minimum": 0, "maximum": model::PageSetup::MAX_MARGIN, "description": "every margin, in millimetres; absent: as it is"},
+                    "chart": {"type": "boolean", "description": "Gantt bars beside the sheet; absent: as it is"},
+                    "firstDay": {"type": "string", "description": "the first day the bars show (YYYY-MM-DD), empty for the plan's; absent: as it is"},
+                    "lastDay": {"type": "string", "description": "the last day the bars show (YYYY-MM-DD), empty for the plan's; absent: as it is"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut page = p.page;
+            if v.get("paper").is_some() {
+                page.paper = model::Paper::from_name(str_param(v, "paper")?)?;
+            }
+            page.landscape = v.get("landscape").and_then(Value::as_bool).unwrap_or(page.landscape);
+            page.chart = v.get("chart").and_then(Value::as_bool).unwrap_or(page.chart);
+            if v.get("margin").is_some() {
+                page.margin = u8::try_from(int_param(v, "margin")?).unwrap_or(u8::MAX);
+            }
+            for (key, day) in [("firstDay", &mut page.from), ("lastDay", &mut page.to)] {
+                if v.get(key).is_some() {
+                    *day = if str_param(v, key)?.trim().is_empty() { None } else { Some(date_param(v, key)?) };
+                }
+            }
+            page.check()?;
+            p.page = page;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "view.setFilter",
         label: "Filter",
         effect: Effect::Edit,
@@ -2526,9 +2563,9 @@ fn export_schema() -> Value {
     let formats: Vec<&str> = interchange::Format::EXPORTS.iter().map(|f| f.code()).collect();
     object(
         json!({
-            "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends; xlsx: an Excel workbook of the tasks, resources and assignments, with dates, money, hours and percentages as numbers"},
-            "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml, .csv or .xlsx); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
-            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv and xlsx only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
+            "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends; xlsx: an Excel workbook of the tasks, resources and assignments, with dates, money, hours and percentages as numbers; pdf: the task sheet and its Gantt bars as pages, laid out as file.setPage has them"},
+            "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml, .csv, .xlsx or .pdf); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
+            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
         }),
         &["format", "path"],
     )
@@ -3036,6 +3073,12 @@ mod tests {
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
             "view.setGanttFormat" => vec![json!({"critical": false, "slack": true, "barText": "Task Name"}), json!({"links": false})],
+            "file.setPage" => {
+                vec![
+                    json!({"paper": "A3", "landscape": false, "margin": 20}),
+                    json!({"chart": false, "firstDay": "2026-11-02", "lastDay": "2026-11-30"}),
+                ]
+            }
             "view.setFilter" => vec![
                 json!({"name": "Critical", "highlight": true}),
                 json!({"any": [[{"field": "Task Name", "test": "contains", "value": "move"}, {"field": "Duration", "test": "is less than", "value": "2d"}]], "summaries": false}),

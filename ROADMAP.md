@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M12: Excel export) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M12: PDF and print preview) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -143,7 +143,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 ## M12 — Output: Excel, PDF, print and reports (in progress)
 - [x] Excel workbook export: tasks, resources and assignments, with numbers a spreadsheet can add up
-- [ ] PDF, page setup, preview and print
+- [x] PDF of the task sheet and its Gantt bars, page setup and preview
+- [ ] Print the Resource Sheet and Calendar
 - [ ] Reports
 - [ ] Excel workbook import
 
@@ -264,6 +265,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M11: the Timeline, a band above any view with the tasks chosen for it (`task.setOnTimeline`), and the Team Planner view, where dragging a bar moves a task's start or gives its work to someone else (`assignment.move`) |
 | 2026-12-23 | M11: link lines on the Gantt Chart; slack, late tasks, Baseline and the text beside bars on or off (`view.setGanttFormat`); a details pane to edit the selected task under any view; Project Statistics. M11 complete |
 | 2026-12-23 | M12: Excel workbook export (File ▸ Export, `file.export`, the CLI), written by our own code from the published standard, with no new dependency |
+| 2026-12-23 | M12: File ▸ Print… (Ctrl+P) with a preview, page setup saved with the project (`file.setPage`), and PDF export of the table shown and its Gantt bars; no new dependency |
 
 ## Revision history
 | Date | Change | Summary |
@@ -359,3 +361,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M11: Timeline and Team Planner |
 | 2026-12-23 | minor | M11 complete |
 | 2026-12-23 | minor | M12: Excel export |
+| 2026-12-23 | minor | M12: PDF and print preview |

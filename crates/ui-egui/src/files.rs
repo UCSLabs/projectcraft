@@ -135,6 +135,15 @@ impl App {
         format!("{stem}.{}", format.extension())
     }
 
+    /// What `file.export` is given: a workbook and a PDF have the table shown.
+    fn export_params(&self, format: Format, path: &Path) -> serde_json::Value {
+        let mut params = serde_json::json!({"format": format.code(), "path": path.display().to_string()});
+        if let (Format::Xlsx | Format::Pdf, Some(o)) = (format, params.as_object_mut()) {
+            o.insert("table".into(), self.table.name().into());
+        }
+        params
+    }
+
     /// Writes a copy of the project to `path` in `format` through `file.export`: a name without
     /// an extension gets the format's. The export check runs first: an export that would lose
     /// something opens the Export Report to ask (Save Anyway or Cancel). The project, its file and
@@ -145,7 +154,7 @@ impl App {
             self.status = i18n::fmt(tl!("Couldn't export: {path} is the project's own file"), &[("path", &path.display().to_string())]);
             return;
         }
-        if !self.run("file.exportCheck", serde_json::json!({"format": format.code(), "path": path.display().to_string()})) {
+        if !self.run("file.exportCheck", self.export_params(format, &path)) {
             self.status = i18n::fmt(tl!("Couldn't export: {error}"), &[("error", &self.status)]);
             return;
         }
@@ -163,7 +172,7 @@ impl App {
     /// says how many and opens the report.
     pub(crate) fn write_export(&mut self, format: Format, path: PathBuf) {
         let shown = path.display().to_string();
-        if !self.run("file.export", serde_json::json!({"format": format.code(), "path": shown})) {
+        if !self.run("file.export", self.export_params(format, &path)) {
             self.status = i18n::fmt(tl!("Couldn't export: {error}"), &[("error", &self.status)]);
             return;
         }
@@ -431,14 +440,20 @@ impl App {
                     }
                 }
             });
+            if ui.add(egui::Button::new(tl!("Print…")).shortcut_text(ui.ctx().format_shortcut(&PRINT))).clicked() {
+                self.open_print();
+            }
             self.autosave_toggle(ui);
         });
     }
 
     /// Ctrl+O, Ctrl+S, Ctrl+Shift+S (Cmd on macOS). Ignored while the prompt is open.
     pub(crate) fn file_keys(&mut self, ctx: &egui::Context) {
-        if self.prompt.is_some() || self.recovery_offered() || self.browser.is_some() || self.report_dialog.is_some() {
+        if self.prompt.is_some() || self.recovery_offered() || self.browser.is_some() || self.report_dialog.is_some() || self.print_dialog.is_some() {
             return;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&PRINT)) {
+            self.open_print();
         }
         // Save As first: Ctrl+S would match Ctrl+Shift+S too.
         let (open, save_as, save) = ctx.input_mut(|i| (i.consume_shortcut(&OPEN), i.consume_shortcut(&SAVE_AS), i.consume_shortcut(&SAVE)));
@@ -460,6 +475,7 @@ enum Answer {
 }
 
 const OPEN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+const PRINT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::P);
 const SAVE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
 const SAVE_AS: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::S);
 

@@ -1,0 +1,416 @@
+//! The task sheet as printed pages: its columns, and beside them the Gantt Chart's bars, the rows
+//! as the view arranges them, the headings on every page. Bars are fitted to one page's width.
+//! lean: links are drawn between bars on the same page only, and there is no legend.
+
+use std::collections::HashMap;
+
+use crate::csv_export::Cells;
+use crate::model::{BarText, Column, Date, Moment, Project, Schedule, ShownRow, TaskDates, TaskId};
+use crate::page::{Page, Rgb, link_path, text_width};
+use crate::table::{SheetColumn, TrackingColumn};
+
+const INK: Rgb = Rgb(28, 28, 30);
+const DIM: Rgb = Rgb(110, 110, 118);
+const RULE: Rgb = Rgb(200, 200, 206);
+const SHADE: Rgb = Rgb(238, 238, 241);
+const HEADING: Rgb = Rgb(232, 235, 240);
+const BAR: Rgb = Rgb(58, 118, 200);
+const CRITICAL: Rgb = Rgb(200, 58, 58);
+const LATE: Rgb = Rgb(176, 90, 0);
+const SUMMARY: Rgb = Rgb(60, 60, 66);
+const BASELINE: Rgb = Rgb(140, 140, 146);
+const WHITE: Rgb = Rgb(255, 255, 255);
+
+const SIZE: f32 = 8.0;
+const ROW: f32 = 15.0;
+/// The smallest a sheet is shrunk to so its columns fit.
+const SMALLEST: f32 = 0.6;
+/// The most days a chart covers, about 80 years.
+const MAX_CHART_DAYS: i64 = 30_000;
+
+/// The pages, and the columns there was no room for.
+pub struct Printed {
+    pub pages: Vec<Page>,
+    pub left_off: Vec<&'static str>,
+}
+
+/// One line of the sheet.
+struct Line {
+    cells: Vec<String>,
+    bold: bool,
+    indent: f32,
+    task: Option<usize>,
+}
+
+/// A column: its heading, where it starts, its width, and whether it holds amounts.
+struct Place {
+    x: f32,
+    width: f32,
+    right: bool,
+}
+
+fn amounts(c: SheetColumn) -> bool {
+    match c {
+        SheetColumn::Entry(c) => matches!(c, Column::Cost | Column::FixedCost),
+        SheetColumn::Tracking(TrackingColumn::Earned(_)) => true,
+        SheetColumn::Tracking(TrackingColumn::Figure(f)) => f.is_money(),
+        SheetColumn::Tracking(c) => matches!(c, TrackingColumn::ActualCost | TrackingColumn::CostVariance),
+    }
+}
+
+/// The plan's pages, its sheet with `columns` after ID and Task Name.
+pub fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Printed {
+    let (width, height, margin) = p.page.points();
+    let (left, right) = (margin, width - margin);
+    let cells = Cells::new(p, schedule);
+    let shown = cells.sheet.rows();
+    let grouped = shown.rows.iter().any(|r| matches!(r, ShownRow::Group { .. }));
+    let lines: Vec<Line> = shown
+        .rows
+        .iter()
+        .map(|r| match r {
+            ShownRow::Task(row) => {
+                let mut line = vec![row.saturating_add(1).to_string(), cells.sheet.name(*row).to_owned()];
+                line.extend(columns.iter().map(|c| cells.text(*row, *c)));
+                let level = if grouped { 0 } else { cells.sheet.level(*row).saturating_sub(1).min(12) };
+                Line { cells: line, bold: cells.sheet.is_summary(*row), indent: level as f32 * 8.0, task: Some(*row) }
+            }
+            ShownRow::Group { level, title, .. } => {
+                Line { cells: vec![String::new(), title.clone()], bold: true, indent: (*level).min(12) as f32 * 8.0, task: None }
+            }
+        })
+        .collect();
+
+    // Each column as wide as its widest cell, within reason.
+    let mut headings = vec!["ID", "Task Name"];
+    headings.extend(columns.iter().map(|c| c.name()));
+    let wanted: Vec<f32> = headings
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let cell = |l: &Line| l.cells.get(i).map_or(0.0, |c| text_width(c, SIZE, l.bold) + if i == 1 { l.indent } else { 0.0 });
+            let widest = lines.iter().map(cell).fold(text_width(h, SIZE, true), f32::max);
+            (widest + 8.0).min(if i == 1 { 220.0 } else { 130.0 })
+        })
+        .collect();
+    let chart = p.page.chart && schedule.is_some();
+    let room = (right - left) * if chart { 0.45 } else { 1.0 };
+    let total: f32 = wanted.iter().sum();
+    let scale = if chart { 1.0 } else { (room / total.max(1.0)).clamp(SMALLEST, 1.0) };
+    let (mut places, mut x) = (Vec::new(), left);
+    for (i, w) in wanted.iter().map(|w| w * scale).enumerate() {
+        // ID and Task Name always print; the rest as far as they fit.
+        if i > 1 && x + w > left + room + 0.5 {
+            break;
+        }
+        let right = i.checked_sub(2).and_then(|i| columns.get(i)).is_some_and(|c| amounts(*c));
+        places.push(Place { x, width: w, right });
+        x += w;
+    }
+    let left_off = headings.iter().skip(places.len()).copied().collect();
+    let (size, row_h) = (SIZE * scale, ROW * scale);
+
+    let bars = schedule.filter(|_| chart).map(|s| Bars::new(p, s, x + 4.0, right));
+    let (top, bottom) = (margin + 20.0, height - margin - 14.0);
+    let first = top + 26.0;
+    let per_page = (((bottom - first) / row_h).floor() as usize).max(1);
+    let count = lines.len().div_ceil(per_page).max(1);
+    let mut chunks = lines.chunks(per_page);
+    let mut pages = Vec::with_capacity(count);
+    for number in 1..=count {
+        let lines = chunks.next().unwrap_or_default();
+        let mut page = Page::new(width, height);
+        page.text((left, margin + 10.0), (right - left) * 0.7, 11.0, true, INK, &p.name);
+        if let Some(d) = schedule.and_then(|s| s.project.as_ref()) {
+            let dates = format!("{} – {}", d.start, d.finish);
+            page.text((right - text_width(&dates, SIZE, false), margin + 10.0), 200.0, SIZE, false, DIM, &dates);
+        }
+        let end = first + row_h * lines.len() as f32;
+        page.rect(left, top, right, first, HEADING);
+        if let Some(b) = &bars {
+            b.behind(&mut page, top, first, end);
+        }
+        for (h, at) in headings.iter().zip(&places) {
+            cell(&mut page, at, first - 8.0, size, true, 0.0, h);
+        }
+        let mut ends = HashMap::new();
+        for (i, line) in lines.iter().enumerate() {
+            let y = first + row_h * i as f32;
+            let base = y + row_h / 2.0 + size * 0.35;
+            for (k, (text, at)) in line.cells.iter().zip(&places).enumerate() {
+                cell(&mut page, at, base, size, line.bold, if k == 1 { line.indent * scale } else { 0.0 }, text);
+            }
+            page.line(vec![(left, y + row_h), (right, y + row_h)], 0.4, RULE);
+            let drawn = bars.as_ref().zip(line.task).and_then(|(b, row)| Some((p.tasks.get(row)?.id, b.bar(&mut page, &cells, row, y)?)));
+            ends.extend(drawn);
+        }
+        if let Some(b) = bars.as_ref().filter(|_| p.gantt.links) {
+            b.links(&mut page, lines, &ends);
+        }
+        if bars.is_some() {
+            page.line(vec![(x, top), (x, end)], 0.6, RULE);
+        }
+        let foot = format!("Page {number} of {count}");
+        page.text((right - text_width(&foot, SIZE, false), height - margin), 200.0, SIZE, false, DIM, &foot);
+        if let Some(d) = p.status_date {
+            page.text((left, height - margin), 200.0, SIZE, false, DIM, &format!("Status date {d}"));
+        }
+        pages.push(page);
+    }
+    Printed { pages, left_off }
+}
+
+fn cell(page: &mut Page, at: &Place, y: f32, size: f32, bold: bool, indent: f32, text: &str) {
+    let room = at.width - 6.0 - indent;
+    let x = if at.right { at.x + (at.width - 3.0 - text_width(text, size, bold)).max(3.0) } else { at.x + 3.0 + indent };
+    page.text((x, y), room, size, bold, INK, text);
+}
+
+/// A bar's left and right ends and its middle.
+type Ends = (f32, f32, f32);
+
+/// The chart: the days from `origin`, `day_w` apart, between `left` and `right`.
+struct Bars<'a> {
+    p: &'a Project,
+    s: &'a Schedule,
+    origin: Date,
+    days: i64,
+    day_w: f32,
+    left: f32,
+    right: f32,
+}
+
+impl<'a> Bars<'a> {
+    fn new(p: &'a Project, s: &'a Schedule, left: f32, right: f32) -> Bars<'a> {
+        let whole = s.project.as_ref();
+        let origin = p.page.from.unwrap_or_else(|| whole.map_or(p.start, |d| d.start.min(p.start)));
+        let last = p.page.to.unwrap_or_else(|| whole.map_or(origin, |d| d.finish));
+        let days = last.days_since(origin).saturating_add(1).clamp(1, MAX_CHART_DAYS);
+        // A chart of the whole plan keeps room after the last bar for its text.
+        let days = if p.page.to.is_none() { days.saturating_add(days / 5).saturating_add(2) } else { days };
+        Bars { p, s, origin, days, day_w: (right - left).max(1.0) / days as f32, left, right }
+    }
+
+    /// A day's left edge, kept within the chart.
+    fn day(&self, d: Date) -> f32 {
+        (self.left + d.days_since(self.origin).clamp(-1, self.days.saturating_add(1)) as f32 * self.day_w).clamp(self.left, self.right)
+    }
+
+    fn at(&self, m: Moment) -> f32 {
+        let day = d_plus(self.left, m.date.days_since(self.origin), self.day_w);
+        (day + self.p.calendar.share_of_day(m) * self.day_w).clamp(self.left, self.right)
+    }
+
+    /// Days off shaded, the status date's line, and the two rows of the timescale.
+    fn behind(&self, page: &mut Page, top: f32, first: f32, end: f32) {
+        if self.day_w >= 2.0 {
+            for d in (0..self.days).filter_map(|n| self.origin.add_days(n)).filter(|d| self.p.calendar.times_on(*d).is_empty()) {
+                page.rect(self.day(d), first, (self.day(d) + self.day_w).min(self.right), end, SHADE);
+            }
+        }
+        // The smallest unit with room for its label, and the next one up over it.
+        let minor = Unit::ALL.into_iter().find(|u| u.days() * self.day_w >= u.room()).unwrap_or(Unit::Year);
+        let middle = (top + first) / 2.0;
+        // The larger unit's lines run down the chart; the smaller one's would crowd it.
+        self.scale(page, minor, middle, first, if minor.over().is_some() { first } else { end });
+        if let Some(major) = minor.over() {
+            self.scale(page, major, top, middle, end);
+        }
+        page.line(vec![(self.left, middle), (self.right, middle)], 0.4, RULE);
+        if let Some(d) = self.p.status_date.filter(|d| (0..self.days).contains(&d.days_since(self.origin))) {
+            let x = self.day(d) + self.day_w;
+            page.line(vec![(x, first), (x, end)], 1.0, LATE);
+        }
+    }
+
+    /// One row of the timescale: a tick and a label at each of `unit`'s starts.
+    fn scale(&self, page: &mut Page, unit: Unit, top: f32, bottom: f32, end: f32) {
+        // Years narrower than their label are labelled every so many.
+        let step = if unit == Unit::Year { (unit.room() / (unit.days() * self.day_w)).ceil().clamp(1.0, 1_000.0) as i32 } else { 1 };
+        let last = self.origin.add_days(self.days);
+        let mut at = Some(unit.start(self.origin));
+        while let Some(d) = at.filter(|d| last.is_none_or(|l| *d < l)) {
+            at = unit.next(d, step).filter(|n| *n > d);
+            let (x0, x1) = (self.day(d), at.map_or(self.right, |n| self.day(n)));
+            if d > self.origin {
+                page.line(vec![(x0, top), (x0, end)], 0.4, RULE);
+            }
+            let label = if unit == Unit::Week && end > bottom { format!("{} {}", unit.label(d), d.ymd().0) } else { unit.label(d) };
+            // A part of a unit at an edge has its label only when it fits.
+            if text_width(&label, 7.0, false) + 3.0 <= x1 - x0 {
+                page.text((x0 + 2.0, bottom - 4.0), x1 - x0, 7.0, false, DIM, &label);
+            }
+        }
+    }
+
+    /// A row's bar, from `top` down; none when it is outside the days shown.
+    fn bar(&self, page: &mut Page, cells: &Cells, row: usize, top: f32) -> Option<Ends> {
+        let task = self.p.tasks.get(row)?;
+        let d: &TaskDates = self.s.tasks.get(&task.id)?;
+        let format = &self.p.gantt;
+        let middle = top + ROW / 2.0;
+        let after = |d: Date| d.days_since(self.origin) >= self.days;
+        if let Some(b) = task.baselines.iter().find(|b| b.slot == 0).filter(|_| format.baseline) {
+            let (x0, x1) = (self.at(b.start), self.at(b.finish));
+            if x1 > x0 {
+                page.rect(x0, top + ROW - 3.5, x1, top + ROW - 1.5, BASELINE);
+            }
+        }
+        if d.finish < self.origin || after(d.start) {
+            return None;
+        }
+        let summary = cells.sheet.is_summary(row);
+        let (x0, x1) = (self.at(d.start_at), self.at(d.finish_at));
+        let x1 = if d.milestone { x0 } else { x1.max(x0 + 1.5) };
+        let late = format.late && !summary && self.p.status_date.is_some_and(|s| d.is_late(s));
+        let colour = match () {
+            () if d.inactive => RULE,
+            () if summary => SUMMARY,
+            () if late => LATE,
+            () if d.critical && format.critical => CRITICAL,
+            () => BAR,
+        };
+        if format.slack && !d.inactive && !summary && d.slack > 0 {
+            let end = (self.day(d.late_finish) + self.day_w).min(self.right).max(x1);
+            page.line(vec![(x1, middle), (end, middle), (end, middle - 2.5), (end, middle + 2.5)], 1.0, DIM);
+        }
+        if d.milestone {
+            let r = 4.0;
+            let points = vec![(x0, middle - r), (x0 + r, middle), (x0, middle + r), (x0 - r, middle)];
+            page.marks.push(crate::page::Mark::Fill { points, colour });
+        } else if summary {
+            page.rect(x0, middle - 3.0, x1, middle, colour);
+            let point = 3.0_f32.min((x1 - x0) / 2.0);
+            for (outer, inner) in [(x0, x0 + point), (x1, x1 - point)] {
+                let points = vec![(outer, middle), (inner, middle), (outer, middle + 3.0)];
+                page.marks.push(crate::page::Mark::Fill { points, colour });
+            }
+        } else {
+            let whole = [(d.start_at, d.finish_at)];
+            let parts = self.s.segments.get(&task.id).map_or(&whole[..], Vec::as_slice);
+            let done = d.complete_through.map_or(x0, |m| self.at(m));
+            let mut last: Option<f32> = None;
+            for (a, b) in parts.iter().map(|(a, b)| (self.at(*a), self.at(*b).max(self.at(*a) + 1.0))) {
+                if let Some(l) = last.filter(|l| *l < a) {
+                    page.marks.push(crate::page::Mark::Line { points: vec![(l, middle), (a, middle)], width: 0.8, dashed: true, colour });
+                }
+                page.rect(a, middle - 3.5, b, middle + 3.5, colour);
+                if done > a {
+                    page.rect(a, middle - 1.0, done.min(b), middle + 1.0, WHITE);
+                }
+                last = Some(b);
+            }
+        }
+        let label = match format.text {
+            BarText::ResourceNames => self.p.resource_names(task.id),
+            BarText::PercentComplete => format!("{}%", d.percent_complete),
+            BarText::Name => task.name.clone(),
+            BarText::Dates => format!("{} – {}", d.start, d.finish),
+            BarText::None => String::new(),
+        };
+        let x = x1 + 7.0;
+        page.text((x, middle + 2.3), self.right - x, 6.5, false, INK, &label);
+        if let Some(dl) = task.deadline.filter(|dl| *dl >= self.origin && !after(*dl)) {
+            let (x, c) = ((self.day(dl) + self.day_w).min(self.right), if d.deadline_missed { CRITICAL } else { INK });
+            page.marks.push(crate::page::Mark::Fill { points: vec![(x - 3.0, top + 1.0), (x + 3.0, top + 1.0), (x, top + 6.5)], colour: c });
+        }
+        Some((x0, x1, middle))
+    }
+
+    fn links(&self, page: &mut Page, lines: &[Line], ends: &HashMap<TaskId, Ends>) {
+        for task in lines.iter().filter_map(|l| self.p.tasks.get(l.task?)) {
+            let Some(to) = ends.get(&task.id) else { continue };
+            for (from, kind) in task.preds.iter().filter_map(|l| Some((ends.get(&l.pred)?, l.kind))) {
+                let (path, head) = link_path(*from, *to, kind, ROW);
+                page.line(path, 0.6, DIM);
+                page.marks.push(crate::page::Mark::Fill { points: head.to_vec(), colour: DIM });
+            }
+        }
+    }
+}
+
+fn d_plus(left: f32, days: i64, day_w: f32) -> f32 {
+    left + days.clamp(-4_000_000, 4_000_000) as f32 * day_w
+}
+
+/// A row of the timescale.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Day,
+    Week,
+    Month,
+    Quarter,
+    Year,
+}
+
+impl Unit {
+    const ALL: [Unit; 5] = [Unit::Day, Unit::Week, Unit::Month, Unit::Quarter, Unit::Year];
+
+    /// Its days, at the least.
+    fn days(self) -> f32 {
+        match self {
+            Unit::Day => 1.0,
+            Unit::Week => 7.0,
+            Unit::Month => 28.0,
+            Unit::Quarter => 90.0,
+            Unit::Year => 365.0,
+        }
+    }
+
+    /// The width its label needs, in points.
+    fn room(self) -> f32 {
+        match self {
+            Unit::Day => 11.0,
+            Unit::Week => 26.0,
+            Unit::Month | Unit::Quarter => 18.0,
+            Unit::Year => 22.0,
+        }
+    }
+
+    fn over(self) -> Option<Unit> {
+        match self {
+            Unit::Day => Some(Unit::Week),
+            Unit::Week => Some(Unit::Month),
+            Unit::Month | Unit::Quarter => Some(Unit::Year),
+            Unit::Year => None,
+        }
+    }
+
+    /// The start of the one `d` is in.
+    fn start(self, d: Date) -> Date {
+        let (y, m, _) = d.ymd();
+        let start = match self {
+            Unit::Day => Some(d),
+            Unit::Week => d.add_days(-i64::from(d.weekday())),
+            Unit::Month => Date::from_ymd(y, m, 1),
+            Unit::Quarter => Date::from_ymd(y, (m.saturating_sub(1) / 3) * 3 + 1, 1),
+            Unit::Year => Date::from_ymd(y, 1, 1),
+        };
+        start.unwrap_or(d)
+    }
+
+    fn next(self, d: Date, step: i32) -> Option<Date> {
+        let (y, m, _) = d.ymd();
+        let month = |more: u32| if m + more > 12 { Date::from_ymd(y + 1, m + more - 12, 1) } else { Date::from_ymd(y, m + more, 1) };
+        match self {
+            Unit::Day => d.add_days(1),
+            Unit::Week => d.add_days(7),
+            Unit::Month => month(1),
+            Unit::Quarter => month(3),
+            Unit::Year => Date::from_ymd(y.saturating_add(step), 1, 1),
+        }
+    }
+
+    fn label(self, d: Date) -> String {
+        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let (y, m, day) = d.ymd();
+        let month = usize::try_from(m).ok().and_then(|m| MONTHS.get(m.checked_sub(1)?)).copied().unwrap_or("");
+        match self {
+            Unit::Day => day.to_string(),
+            Unit::Week => format!("{day} {month}"),
+            Unit::Month => month.to_owned(),
+            Unit::Quarter => format!("Q{}", m.saturating_sub(1) / 3 + 1),
+            Unit::Year => y.to_string(),
+        }
+    }
+}

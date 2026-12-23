@@ -7,7 +7,7 @@
 //! spanning decades costs no more to draw than one spanning a month.
 
 use egui::{FontId, Rect, Stroke, pos2};
-use projectcraft_engine::model::{Calendar, MINUTES_IN_DAY, Moment, minutes_of};
+use projectcraft_engine::model::{Calendar, Moment};
 use projectcraft_engine::time::Date;
 
 use crate::theme::Tokens;
@@ -282,15 +282,7 @@ pub fn in_range(scale: Scale, d: Date) -> bool {
 /// shows each part-day in proportion to the working time it is. A day with no working time (only a
 /// damaged file could put a moment there) is spread over the 24 hours.
 pub fn moment_x(scale: Scale, calendar: &Calendar, m: Moment) -> f32 {
-    let times = calendar.times_on(m.date);
-    let total = minutes_of(times);
-    let share = if total == 0 {
-        f32::from(m.minute.min(MINUTES_IN_DAY)) / f32::from(MINUTES_IN_DAY)
-    } else {
-        let before: u32 = times.iter().map(|t| u32::from(m.minute.clamp(t.from, t.to) - t.from)).sum();
-        before as f32 / total as f32
-    };
-    scale.x(m.date) + share * scale.day_w
+    scale.x(m.date) + calendar.share_of_day(m) * scale.day_w
 }
 
 /// The x of the end of `d` (where a finish or a deadline is drawn), if it is on a chart

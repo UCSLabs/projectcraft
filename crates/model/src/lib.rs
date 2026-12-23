@@ -25,8 +25,10 @@ pub use manual::Manual;
 mod arrange;
 mod figures;
 mod gantt;
+mod page_setup;
 pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics};
 pub use gantt::{BarText, GanttFormat};
+pub use page_setup::{PageSetup, Paper};
 mod earned;
 pub use arrange::{Arrangement, Compare, Filter, MAX_KEYS, MAX_TESTS, RowField, RowKey, RowTest, ShownRow, ShownRows};
 mod level;
@@ -553,6 +555,18 @@ impl Calendar {
         }
     }
 
+    /// How far through its day a moment is, from 0 to 1: by the working time before it, or by the
+    /// clock on a day off.
+    pub fn share_of_day(&self, m: Moment) -> f32 {
+        let times = self.times_on(m.date);
+        let total = working_time::minutes_of(times);
+        if total == 0 {
+            return f32::from(m.minute.min(1440)) / 1440.0;
+        }
+        let before: u32 = times.iter().map(|t| u32::from(m.minute.clamp(t.from, t.to) - t.from)).sum();
+        before as f32 / total as f32
+    }
+
     /// Sets the working weekdays (Monday first). Refuses a week with no working day, even when
     /// working exceptions exist: such a calendar would run out of days after its last exception.
     /// A weekday made working gets the default times; one made non-working loses its times.
@@ -730,6 +744,9 @@ pub struct Project {
     /// What the Gantt Chart's bars show.
     #[serde(default, skip_serializing_if = "GanttFormat::is_default")]
     pub gantt: GanttFormat,
+    /// How the plan prints.
+    #[serde(default, skip_serializing_if = "PageSetup::is_default")]
+    pub page: PageSetup,
     /// The custom fields the Resource Sheet shows after its own columns.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub resource_columns: BTreeSet<CustomField>,
@@ -772,6 +789,7 @@ impl Project {
             status_date: None,
             baselines_saved: BTreeMap::new(),
             gantt: GanttFormat::default(),
+            page: PageSetup::default(),
             resource_columns: BTreeSet::new(),
             arrangement: Arrangement::default(),
             wbs: WbsCodes::default(),

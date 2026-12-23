@@ -7,6 +7,11 @@ use egui::{Color32, CornerRadius, Stroke, Visuals};
 /// A colour, for code outside this file that passes a token along.
 pub type Colour = Color32;
 
+/// A printed page's colour: paper is white in the dark theme too.
+pub fn page_colour(c: projectcraft_engine::interchange::page::Rgb) -> Colour {
+    Color32::from_rgb(c.0, c.1, c.2)
+}
+
 /// Every colour the UI uses.
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {

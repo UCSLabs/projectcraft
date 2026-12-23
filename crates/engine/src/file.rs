@@ -616,6 +616,14 @@ mod tests {
         p.baselines_saved = [(0, Date::from_ymd(2026, 3, 1).unwrap()), (10, Date::from_ymd(2026, 3, 2).unwrap())].into();
         p.status_date = Some(Date::from_ymd(2026, 3, 20).unwrap());
         p.gantt = model::GanttFormat { critical: false, slack: true, late: true, baseline: true, links: false, text: model::BarText::Dates };
+        p.page = model::PageSetup {
+            paper: model::Paper::A3,
+            landscape: false,
+            margin: 20,
+            chart: false,
+            from: Date::from_ymd(2026, 3, 1),
+            to: Date::from_ymd(2026, 4, 1),
+        };
         p.resource_columns = [model::CustomField::all().next().unwrap()].into();
         p.arrangement = model::Arrangement {
             filter: model::Filter::built_in().into_iter().nth(3),

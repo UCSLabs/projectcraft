@@ -32,6 +32,9 @@ mod mspdi;
 mod mspdi_check;
 mod mspdi_export;
 mod mspdi_links;
+pub mod page;
+pub mod pdf;
+pub mod print;
 mod progress;
 mod table;
 mod xlsx;
@@ -60,10 +63,12 @@ pub enum Format {
     Mpp,
     /// An Excel workbook: written, not read.
     Xlsx,
+    /// The task sheet and its bars as pages to print: written, not read.
+    Pdf,
 }
 
 impl Format {
-    pub const ALL: [Format; 4] = [Format::Mspdi, Format::Csv, Format::Mpp, Format::Xlsx];
+    pub const ALL: [Format; 5] = [Format::Mspdi, Format::Csv, Format::Mpp, Format::Xlsx, Format::Pdf];
 
     /// The formats ProjectCraft imports.
     pub const IMPORTS: [Format; 3] = [Format::Mspdi, Format::Csv, Format::Mpp];
@@ -75,6 +80,7 @@ impl Format {
             Format::Csv => "csv",
             Format::Mpp => "mpp",
             Format::Xlsx => "xlsx",
+            Format::Pdf => "pdf",
         }
     }
 
@@ -85,6 +91,7 @@ impl Format {
             Format::Csv => "CSV",
             Format::Mpp => "Microsoft Project",
             Format::Xlsx => "Excel Workbook",
+            Format::Pdf => "PDF",
         }
     }
 
@@ -93,7 +100,7 @@ impl Format {
     }
 
     /// The formats ProjectCraft exports to so far.
-    pub const EXPORTS: [Format; 4] = [Format::Mspdi, Format::Csv, Format::Xlsx, Format::Mpp];
+    pub const EXPORTS: [Format; 5] = [Format::Pdf, Format::Xlsx, Format::Csv, Format::Mspdi, Format::Mpp];
 
     /// Whether the project can be exported in this format yet.
     pub fn exports(self) -> bool {
@@ -107,6 +114,7 @@ impl Format {
             Format::Csv => "csv",
             Format::Mpp => "mpp",
             Format::Xlsx => "xlsx",
+            Format::Pdf => "pdf",
         }
     }
 }
@@ -153,6 +161,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
         Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.columns(project)),
+        Format::Pdf => Ok(export_pdf(project, schedule, &Table::Entry.columns(project))),
         Format::Mpp => {
             let (held, changed) = mspdi_check::for_mpp(project);
             let whole = schedule.and_then(|s| s.project.as_ref());
@@ -189,6 +198,24 @@ pub fn export_xlsx(project: &Project, schedule: Option<&Schedule>, columns: &[Sh
     Ok(Export { bytes, report: Report { direction: Direction::Export, format: Format::Xlsx, tasks: project.tasks.len(), lines } })
 }
 
+/// The task sheet and its bars as a PDF, laid out as the project's Page Setup has it, with
+/// `columns` after ID and Task Name as far as they fit.
+pub fn export_pdf(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
+    let printed = print::sheet(project, schedule, columns);
+    let pdf = pdf::write(&printed.pages, &project.name);
+    let line = |outcome, feature: &str, why: String| ReportLine { outcome, feature: feature.to_owned(), place: "Project".to_owned(), why };
+    let mut lines = vec![line(Outcome::Converted, "The plan", "printed as pages to read; ProjectCraft doesn't open PDFs".to_owned())];
+    if !printed.left_off.is_empty() {
+        let why = format!("{} didn't fit across the page; print fewer columns, on larger paper or without the bars", printed.left_off.join(", "));
+        lines.push(line(Outcome::Converted, "Columns", why));
+    }
+    if pdf.replaced > 0 {
+        let why = format!("{} printed as `?`: the PDF's font has Western European characters only", pdf.replaced);
+        lines.push(line(Outcome::Dropped, "Characters", why));
+    }
+    Export { bytes: pdf.bytes, report: Report { direction: Direction::Export, format: Format::Pdf, tasks: project.tasks.len(), lines } }
+}
+
 /// Why a file couldn't be imported at all. Nothing is imported when one of these is returned.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ImportError {
@@ -214,6 +241,8 @@ pub enum ImportError {
     NoTaskName,
     #[error("ProjectCraft doesn't open Excel workbooks; save the sheet from the spreadsheet as CSV UTF-8 and import that")]
     Workbook,
+    #[error("a PDF holds pages to read, not a plan ProjectCraft can open")]
+    Pages,
     #[error("the file isn't a Microsoft Project file (.mpp)")]
     NotMpp,
     #[error("the Microsoft Project file is damaged: {0}")]
@@ -326,6 +355,7 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Import, ImportError> {
         Format::Csv => csv::import(bytes),
         Format::Mpp => mpp::import(bytes),
         Format::Xlsx => Err(ImportError::Workbook),
+        Format::Pdf => Err(ImportError::Pages),
     }
 }
 
