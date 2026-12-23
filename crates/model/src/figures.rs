@@ -21,10 +21,13 @@ pub enum Figure {
     /// The whole project's only: its budget resources'.
     BudgetWork,
     BudgetCost,
+    /// The same as Baseline (slot 0) saved them.
+    BaselineBudgetWork,
+    BaselineBudgetCost,
 }
 
 impl Figure {
-    pub const ALL: [Figure; 12] = [
+    pub const ALL: [Figure; 14] = [
         Figure::LateStart,
         Figure::LateFinish,
         Figure::FreeSlack,
@@ -37,6 +40,8 @@ impl Figure {
         Figure::BaselineCost,
         Figure::BudgetWork,
         Figure::BudgetCost,
+        Figure::BaselineBudgetWork,
+        Figure::BaselineBudgetCost,
     ];
 
     pub fn name(self) -> &'static str {
@@ -53,6 +58,8 @@ impl Figure {
             Figure::BaselineCost => "Baseline Cost",
             Figure::BudgetWork => "Budget Work",
             Figure::BudgetCost => "Budget Cost",
+            Figure::BaselineBudgetWork => "Baseline Budget Work",
+            Figure::BaselineBudgetCost => "Baseline Budget Cost",
         }
     }
 
@@ -65,6 +72,7 @@ impl Figure {
             Figure::RemainingWork | Figure::PercentWorkComplete => "Worked out from the work and % complete",
             Figure::RemainingCost => "The cost less the actual cost",
             Figure::BudgetWork | Figure::BudgetCost => "The budget resources' amounts, on the project summary row",
+            Figure::BaselineBudgetWork | Figure::BaselineBudgetCost => "The budgets as the baseline of the whole project saved them",
             Figure::BaselineDuration | Figure::BaselineWork | Figure::BaselineCost => {
                 "From the baseline: Project › Set Baseline… saves one; blank without it"
             }
@@ -73,7 +81,7 @@ impl Figure {
 
     /// An amount of money.
     pub fn is_money(self) -> bool {
-        matches!(self, Figure::RemainingCost | Figure::BaselineCost | Figure::BudgetCost)
+        matches!(self, Figure::RemainingCost | Figure::BaselineCost | Figure::BudgetCost | Figure::BaselineBudgetCost)
     }
 }
 
@@ -114,6 +122,8 @@ impl SheetText<'_> {
             Figure::BaselineCost => base.map(|b| p.currency.format(b.cost)),
             Figure::BudgetWork => p.budget(ResourceType::Work).filter(|_| row.is_none()).map(|n| span(n, DurationUnit::Hours)),
             Figure::BudgetCost => p.budget(ResourceType::Cost).filter(|_| row.is_none()).map(|n| p.currency.format(n)),
+            Figure::BaselineBudgetWork => p.baseline_budget(ResourceType::Work).filter(|_| row.is_none()).map(|n| span(n, DurationUnit::Hours)),
+            Figure::BaselineBudgetCost => p.baseline_budget(ResourceType::Cost).filter(|_| row.is_none()).map(|n| p.currency.format(n)),
         };
         text.unwrap_or_default()
     }
@@ -136,6 +146,9 @@ pub enum ResourceFigure {
     RemainingCost,
     BudgetWork,
     BudgetCost,
+    /// The same as Baseline (slot 0) saved them.
+    BaselineBudgetWork,
+    BaselineBudgetCost,
 }
 
 impl ResourceFigure {
@@ -155,6 +168,8 @@ impl ResourceFigure {
             ResourceFigure::RemainingCost => "Remaining Cost",
             ResourceFigure::BudgetWork => "Budget Work",
             ResourceFigure::BudgetCost => "Budget Cost",
+            ResourceFigure::BaselineBudgetWork => "Baseline Budget Work",
+            ResourceFigure::BaselineBudgetCost => "Baseline Budget Cost",
         }
     }
 }
@@ -180,6 +195,7 @@ impl ResourceTotals {
             ResourceType::Material => Some(format!("{} {}", quantity_text(n), r.material_label).trim_end().to_owned()),
             ResourceType::Cost => None,
         };
+        let saved = r.details.budget_baselines.get(&0);
         let text = match figure {
             ResourceFigure::PercentWorkComplete => (r.kind != ResourceType::Cost).then(|| format!("{}%", percent(a.actual_work, a.work))),
             ResourceFigure::Work => work(a.work),
@@ -195,6 +211,8 @@ impl ResourceTotals {
             ResourceFigure::RemainingCost => money(a.remaining_cost),
             ResourceFigure::BudgetWork => work(r.details.budget_amount).filter(|_| r.details.budget),
             ResourceFigure::BudgetCost => money(r.details.budget_amount).filter(|_| r.details.budget && r.kind == ResourceType::Cost),
+            ResourceFigure::BaselineBudgetWork => saved.and_then(|b| work(b.amount)),
+            ResourceFigure::BaselineBudgetCost => saved.filter(|_| r.kind == ResourceType::Cost).and_then(|b| money(b.amount)),
         };
         text.unwrap_or_default()
     }
@@ -219,6 +237,12 @@ impl Project {
     /// The budget of all its budget resources of `kind`; none when it has none of them.
     pub fn budget(&self, kind: ResourceType) -> Option<i64> {
         self.resources.iter().filter(|r| r.details.budget && r.kind == kind).map(|r| r.details.budget_amount).reduce(i64::saturating_add)
+    }
+
+    /// The same as Baseline (slot 0) saved it.
+    pub fn baseline_budget(&self, kind: ResourceType) -> Option<i64> {
+        let saved = self.resources.iter().filter(|r| r.kind == kind).filter_map(|r| r.details.budget_baselines.get(&0));
+        saved.map(|b| b.amount).reduce(i64::saturating_add)
     }
 
     /// Every resource's totals. An inactive task's assignments count for nothing.

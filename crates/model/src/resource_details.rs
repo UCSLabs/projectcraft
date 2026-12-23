@@ -34,6 +34,9 @@ pub struct ResourceDetails {
     /// they add up to it, or don't count.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub budget_days: std::collections::BTreeMap<crate::Date, i64>,
+    /// That budget as each baseline (0 to 10) saved it.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub budget_baselines: std::collections::BTreeMap<u8, BudgetBaseline>,
     /// Leveling leaves its work where it is.
     #[serde(skip_serializing_if = "is_false")]
     pub no_leveling: bool,
@@ -45,6 +48,15 @@ pub struct ResourceDetails {
     /// Its custom fields that have a value.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub custom: crate::FieldValues,
+}
+
+/// A budget as a baseline saved it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BudgetBaseline {
+    pub amount: i64,
+    /// The days it was spread over then; none when there were more than are kept.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub days: std::collections::BTreeMap<crate::Date, i64>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -86,6 +98,10 @@ impl ResourceDetails {
             return Err(ModelError::Invalid("its details are too long, or have control characters or blanks at their ends".into()));
         }
         crate::actual_cost::check_days(&self.budget_days)?;
+        for (slot, b) in &self.budget_baselines {
+            crate::baseline::check_slot(*slot)?;
+            crate::actual_cost::check_days(&b.days)?;
+        }
         crate::custom::check_values(&self.custom)
     }
 }

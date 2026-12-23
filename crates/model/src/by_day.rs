@@ -31,10 +31,13 @@ pub enum DayFigure {
     /// A budget resource's, work or material; on no task.
     BudgetWork,
     BudgetCost,
+    /// The same as Baseline (slot 0) saved it.
+    BaselineBudgetWork,
+    BaselineBudgetCost,
 }
 
 impl DayFigure {
-    pub const ALL: [DayFigure; 7] = [
+    pub const ALL: [DayFigure; 9] = [
         DayFigure::Work,
         DayFigure::ActualWork,
         DayFigure::Cost,
@@ -42,10 +45,17 @@ impl DayFigure {
         DayFigure::CumulativeCost,
         DayFigure::BudgetWork,
         DayFigure::BudgetCost,
+        DayFigure::BaselineBudgetWork,
+        DayFigure::BaselineBudgetCost,
     ];
 
     pub fn is_budget(self) -> bool {
-        matches!(self, DayFigure::BudgetWork | DayFigure::BudgetCost)
+        matches!(self, DayFigure::BudgetWork | DayFigure::BudgetCost) || self.is_baseline_budget()
+    }
+
+    /// A budget as the baseline saved it: shown, never typed.
+    pub fn is_baseline_budget(self) -> bool {
+        matches!(self, DayFigure::BaselineBudgetWork | DayFigure::BaselineBudgetCost)
     }
 
     pub fn name(self) -> &'static str {
@@ -57,6 +67,8 @@ impl DayFigure {
             DayFigure::CumulativeCost => "Cumulative Cost",
             DayFigure::BudgetWork => "Budget Work",
             DayFigure::BudgetCost => "Budget Cost",
+            DayFigure::BaselineBudgetWork => "Baseline Budget Work",
+            DayFigure::BaselineBudgetCost => "Baseline Budget Cost",
         }
     }
 }
@@ -75,10 +87,10 @@ impl ByDay {
     /// The days of `figure`; none for the work, which is the usage's, and a budget, which is a resource's.
     pub fn of(&self, figure: DayFigure) -> Option<&BTreeMap<Date, i64>> {
         match figure {
-            DayFigure::Work | DayFigure::BudgetWork | DayFigure::BudgetCost => None,
             DayFigure::ActualWork => Some(&self.actual_work),
             DayFigure::ActualCost => Some(&self.actual_cost),
             DayFigure::Cost | DayFigure::CumulativeCost => Some(&self.cost),
+            _ => None,
         }
     }
 }
@@ -95,9 +107,15 @@ pub struct DayAmounts {
 
 impl DayAmounts {
     /// The days of `r`'s budget, when `figure` is the one it has.
-    pub fn budget(&self, r: &crate::Resource, figure: DayFigure) -> Option<&BTreeMap<Date, i64>> {
-        let its = if r.kind == crate::ResourceType::Cost { DayFigure::BudgetCost } else { DayFigure::BudgetWork };
-        self.budgets.get(&r.id).filter(|_| figure == its)
+    pub fn budget<'a>(&'a self, r: &'a crate::Resource, figure: DayFigure) -> Option<&'a BTreeMap<Date, i64>> {
+        let cost = matches!(figure, DayFigure::BudgetCost | DayFigure::BaselineBudgetCost);
+        if !figure.is_budget() || cost != (r.kind == crate::ResourceType::Cost) {
+            None
+        } else if figure.is_baseline_budget() {
+            r.details.budget_baselines.get(&0).map(|b| &b.days)
+        } else {
+            self.budgets.get(&r.id)
+        }
     }
 }
 

@@ -323,6 +323,10 @@ impl Project {
                 r.cost_per_use = scale(r.cost_per_use)?;
                 if r.kind == crate::ResourceType::Cost {
                     r.details.budget_amount = scale(r.details.budget_amount)?;
+                    for b in r.details.budget_baselines.values_mut() {
+                        b.days.values_mut().try_for_each(|n| scale(*n).map(|m| *n = m))?;
+                        b.amount = if b.days.is_empty() { scale(b.amount)? } else { check_money(crate::actual_cost::sum(&b.days))? };
+                    }
                     r.details.budget_days.values_mut().try_for_each(|n| scale(*n).map(|m| *n = m))?;
                     if !r.details.budget_days.is_empty() {
                         r.details.budget_amount = check_money(crate::actual_cost::sum(&r.details.budget_days))?;

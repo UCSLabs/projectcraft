@@ -5,8 +5,8 @@ use crate::{Constraint, Date, ModelError, Moment, Project};
 
 impl Project {
     /// Moves the project to start on `date`, or to finish on it when it is scheduled from its
-    /// finish. Constraint dates and manually scheduled dates move by as many calendar days, and
-    /// deadlines too when asked. Actual dates and baselines stay: they are what happened, and what
+    /// finish. Constraint dates, manually scheduled dates and budgets typed by day move by as many
+    /// calendar days, and deadlines too when asked. Actual dates and baselines stay: they are what happened, and what
     /// was agreed.
     pub fn move_to(&mut self, date: Date, deadlines: bool) -> Result<(), ModelError> {
         let days = date.days_since(self.finish.unwrap_or(self.start));
@@ -30,6 +30,9 @@ impl Project {
                 t.deadline = t.deadline.map(by).transpose()?;
             }
         }
+        for r in self.resources.iter_mut().filter(|r| !r.details.budget_days.is_empty()) {
+            r.details.budget_days = r.details.budget_days.iter().map(|(d, n)| Ok((by(*d)?, *n))).collect::<Result<_, ModelError>>()?;
+        }
         match self.finish.as_mut() {
             Some(f) => *f = date,
             None => self.start = date,
@@ -37,15 +40,22 @@ impl Project {
         self.settle_start()
     }
 
-    /// Makes the plan one that hasn't begun, to start (or finish) on `date`: no progress, baselines
-    /// or status date, and its typed dates moved with it. For a new plan made from an old one.
+    /// Makes the plan one that hasn't begun, to start (or finish) on `date`: no progress, money spent,
+    /// baselines or status date, and its typed dates moved with it. For a new plan made from an old one.
     pub fn start_over(&mut self, date: Date) -> Result<(), ModelError> {
         for t in &mut self.tasks {
             (t.actual_start, t.actual_finish, t.actual_duration) = (None, None, 0);
             t.baselines.clear();
             t.details.earned_by.percent = 0;
+            t.details.actual_fixed_cost = None;
+            t.details.actual_fixed_days.clear();
         }
-        self.assignments.iter_mut().for_each(|a| a.baselines.clear());
+        for a in &mut self.assignments {
+            a.baselines.clear();
+            a.actual_cost = None;
+            a.actual_cost_days.clear();
+        }
+        self.resources.iter_mut().for_each(|r| r.details.budget_baselines.clear());
         self.baselines_saved.clear();
         self.other_plans.clear();
         self.status_date = None;
@@ -57,6 +67,30 @@ impl Project {
 mod tests {
     use super::*;
     use crate::schedule;
+
+    /// Budgets typed by day go with the plan; a plan started over has spent nothing and has no
+    /// baseline.
+    #[test]
+    fn money_moves_with_the_project_or_starts_again() {
+        let d = |t: &str| t.parse::<Date>().unwrap();
+        let mut p = Project::new("Fair", d("2026-01-05"));
+        let id = p.add_task("Book", 480).unwrap();
+        let hire = p.add_resource(Some("Hire"), crate::ResourceType::Cost, None).unwrap();
+        p.set_resource(hire, &[crate::ResourceField::Budget(true)]).unwrap();
+        p.set_day_budget(&schedule(&p).unwrap(), hire, d("2026-01-05"), "50").unwrap();
+        p.set_baseline(&schedule(&p).unwrap(), 0, None, None).unwrap();
+        p.set_actual_costs_by_hand(true).unwrap();
+        p.set_task_day_actual_cost(&schedule(&p).unwrap(), id, d("2026-01-05"), 700).unwrap();
+        let old = p.clone();
+        p.move_to(d("2026-02-02"), true).unwrap();
+        let days = |p: &Project| p.resources[0].details.budget_days.keys().copied().collect::<Vec<_>>();
+        assert_eq!(days(&p), [d("2026-02-02")]);
+        assert_eq!(p.resources[0].details.budget_baselines, old.resources[0].details.budget_baselines);
+        p = old;
+        p.start_over(d("2026-02-02")).unwrap();
+        assert_eq!((days(&p), p.resources[0].details.budget_baselines.len()), (vec![d("2026-02-02")], 0));
+        assert_eq!(schedule(&p).unwrap().totals.actual_cost, 0);
+    }
 
     /// Monday 5 January 2026 to Monday 2 February: 28 days. The held task and its deadline go
     /// with the plan; work that has started doesn't.

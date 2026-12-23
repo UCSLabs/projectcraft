@@ -45,7 +45,7 @@ pub struct AssignmentBaseline {
     pub cost: i64,
 }
 
-fn check_slot(slot: u8) -> Result<(), ModelError> {
+pub(crate) fn check_slot(slot: u8) -> Result<(), ModelError> {
     if slot < BASELINE_SLOTS { Ok(()) } else { Err(ModelError::Invalid(format!("baseline slot {slot} is not between 0 and 10"))) }
 }
 
@@ -169,7 +169,8 @@ impl Project {
     /// Saves baseline `slot` of `tasks` (every task when `None`) and their assignments from `s`,
     /// this project's schedule, replacing what the slot held for them; `saved` is when, if the
     /// caller knows. For selected tasks, the summaries above them that aren't selected are
-    /// recalculated from their subtasks.
+    /// recalculated from their subtasks. The budgets are the whole project's: they are saved with
+    /// every task.
     pub fn set_baseline(&mut self, s: &Schedule, slot: u8, tasks: Option<&[TaskId]>, saved: Option<crate::Date>) -> Result<(), ModelError> {
         check_slot(slot)?;
         let chosen = self.baseline_scope(tasks)?;
@@ -189,6 +190,19 @@ impl Project {
                 AssignmentWork::None => 0,
             };
             assignment_baselines.push((i, AssignmentBaseline { slot, start, finish, work, cost: self.assignment_cost(a, Some(s)) }));
+        }
+        if tasks.is_none() {
+            let budgets = self.resources.iter().filter(|r| r.details.budget).map(|r| Ok((r.id, crate::by_day::budget_days(self, s, r)?)));
+            for (id, days) in budgets.collect::<Result<Vec<_>, ModelError>>()? {
+                let d = &mut self.resource_mut(id)?.details;
+                // lean: a budget over more days than are kept is saved as its amount.
+                let days = if crate::actual_cost::check_days(&days).is_ok() { days } else { BTreeMap::new() };
+                // None is what one of nothing says.
+                d.budget_baselines.remove(&slot);
+                if d.budget_amount > 0 {
+                    d.budget_baselines.insert(slot, crate::BudgetBaseline { amount: d.budget_amount, days });
+                }
+            }
         }
         for (id, b) in task_baselines {
             put(&mut self.task_mut(id)?.baselines, b, |b| b.slot);
@@ -217,6 +231,9 @@ impl Project {
         }
         for a in self.assignments.iter_mut().filter(|a| chosen.contains(&a.task)) {
             a.baselines.retain(|b| b.slot != slot);
+        }
+        if tasks.is_none() {
+            self.resources.iter_mut().for_each(|r| drop(r.details.budget_baselines.remove(&slot)));
         }
         if !self.baseline_used(slot, None) {
             self.baselines_saved.remove(&slot);

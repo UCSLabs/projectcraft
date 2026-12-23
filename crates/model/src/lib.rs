@@ -64,7 +64,7 @@ mod resource;
 mod resource_calendar;
 pub use rates::{MAX_TABLE_RATES, RATE_TABLES, RateRow, rate_table_from_name};
 mod resource_details;
-pub use resource_details::{ResourceDetails, max_budget};
+pub use resource_details::{BudgetBaseline, ResourceDetails, max_budget};
 mod rows;
 mod schedule;
 mod shape;

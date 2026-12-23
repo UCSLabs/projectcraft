@@ -191,6 +191,11 @@ impl App {
         let budget = |f: ResourceFigure, kinds: &[ResourceType]| {
             if p.resources.iter().any(|r| r.details.budget && kinds.contains(&r.kind)) { figures(&[f]) } else { Vec::new() }
         };
+        // And only once a baseline has saved it.
+        let saved = |f: ResourceFigure, kinds: &[ResourceType]| {
+            let has = |r: &projectcraft_engine::model::Resource| r.details.budget_baselines.contains_key(&0) && kinds.contains(&r.kind);
+            if p.resources.iter().any(has) { figures(&[f]) } else { Vec::new() }
+        };
         let custom = |f: &CustomField| Shown {
             field: RField::Custom(*f),
             heading: p.field_name(FieldTable::Resource, *f),
@@ -203,6 +208,7 @@ impl App {
                 pick(&[RField::Name]),
                 figures(&[F::Cost, F::BaselineCost, F::CostVariance, F::ActualCost, F::RemainingCost]),
                 budget(F::BudgetCost, &[ResourceType::Cost]),
+                saved(F::BaselineBudgetCost, &[ResourceType::Cost]),
             ]
             .into_iter()
             .flatten()
@@ -221,6 +227,7 @@ impl App {
                 pick(&[RField::Name]),
                 figures(&[F::PercentWorkComplete, F::Work, F::OvertimeWork, F::BaselineWork, F::WorkVariance, F::ActualWork, F::RemainingWork]),
                 budget(F::BudgetWork, &[ResourceType::Work, ResourceType::Material]),
+                saved(F::BaselineBudgetWork, &[ResourceType::Work, ResourceType::Material]),
             ]
             .into_iter()
             .flatten()

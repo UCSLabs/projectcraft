@@ -134,7 +134,7 @@ enum Res {
     Figure(ResourceFigure),
 }
 
-const RES: [(&str, Res); 26] = [
+const RES: [(&str, Res); 28] = [
     ("ID", Res::Id),
     ("Name", Res::Name),
     ("Unique ID", Res::UniqueId),
@@ -161,6 +161,8 @@ const RES: [(&str, Res); 26] = [
     ("Remaining Cost", Res::Figure(ResourceFigure::RemainingCost)),
     ("Budget Work", Res::Figure(ResourceFigure::BudgetWork)),
     ("Budget Cost", Res::Figure(ResourceFigure::BudgetCost)),
+    ("Baseline Budget Work", Res::Figure(ResourceFigure::BaselineBudgetWork)),
+    ("Baseline Budget Cost", Res::Figure(ResourceFigure::BaselineBudgetCost)),
 ];
 
 impl Own {
@@ -962,6 +964,7 @@ impl Row<'_> {
             ResourceType::Material => finite(n as f64 / 100.0),
             ResourceType::Cost => whole(0),
         };
+        let saved = || x.details.budget_baselines.get(&0).map_or(0, |b| b.amount);
         match r {
             Res::Id => whole(i64::try_from(self.row).ok()?.checked_add(1)?),
             Res::Name => text(&x.name),
@@ -992,6 +995,8 @@ impl Row<'_> {
                 ResourceFigure::RemainingCost => money(a.remaining_cost),
                 ResourceFigure::BudgetWork => work(if x.kind == ResourceType::Cost { 0 } else { x.details.budget_amount }),
                 ResourceFigure::BudgetCost => money(if x.kind == ResourceType::Cost { x.details.budget_amount } else { 0 }),
+                ResourceFigure::BaselineBudgetWork => work(if x.kind == ResourceType::Cost { 0 } else { saved() }),
+                ResourceFigure::BaselineBudgetCost => money(if x.kind == ResourceType::Cost { saved() } else { 0 }),
             },
         }
     }

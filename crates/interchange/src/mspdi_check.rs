@@ -54,6 +54,7 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
         lines.push(line(Outcome::Dropped, "Budgets by day", &place, "only the whole budget is written, which is spread evenly over the project"));
         p.to_mut().resources.iter_mut().for_each(|r| r.details.budget_days.clear());
     }
+    budget_baselines(&mut p, &mut lines);
     lines.extend(check_as(Format::Mspdi, &p, text.as_bytes()));
     lines.extend(outside_dates(&p));
     lines
@@ -136,6 +137,17 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
         out.insert((a.task.0, a.resource.0), (a.contour.code(), pieces, under_way));
     }
     out
+}
+
+/// Nor a budget as a baseline saved it.
+fn budget_baselines(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
+    let saved: Vec<String> = p.resources.iter().filter(|r| !r.details.budget_baselines.is_empty()).map(|r| r.name.clone()).collect();
+    if saved.is_empty() {
+        return;
+    }
+    let place = crate::mspdi::named_list(saved.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), saved.len(), "more resource");
+    lines.push(line(Outcome::Dropped, "Baseline budgets", &place, "not written: only the budget as it is now can be"));
+    p.to_mut().resources.iter_mut().for_each(|r| r.details.budget_baselines.clear());
 }
 
 /// Neither format is known to hold what a task cost by day apart from its resources: the total goes.
@@ -324,6 +336,7 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             r.details.budget_days.clear();
         }
     }
+    budget_baselines(&mut p, &mut lines);
     custom_fields(&mut p, &mut lines);
     // lean: the file's place for the definition isn't known.
     if !p.wbs.is_default() {

@@ -114,7 +114,10 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>, other: Option<&Othe
             let mut whole = row(Some(i.saturating_add(1)), r.name.as_str(), true, 0, days);
             if let Some(days) = other.days.budget(r, other.figure) {
                 (whole.budget, whole.days, whole.of) = (Some(r), vec![days], Some((THE_PROJECT, r.id)));
-                whole.work = p.budget_text(r);
+                whole.work = match r.details.budget_baselines.get(&0).filter(|_| other.figure.is_baseline_budget()) {
+                    Some(b) => p.budget_part_text(r, b.amount),
+                    None => p.budget_text(r),
+                };
             }
             out.push(whole);
             // The same rows whatever the figure: what other plans cost isn't known.
@@ -285,7 +288,7 @@ impl App {
         ui.horizontal(|ui| {
             let l = ui.label(tl!("Show"));
             let names: Vec<&str> = self.usage_figures.iter().map(|f| tl!(f.name())).collect();
-            let combo = egui::ComboBox::from_id_salt("usage_figure").width(180.0).selected_text(names.join(", ")).truncate();
+            let combo = egui::ComboBox::from_id_salt("usage_figure").width(180.0).height(ROW_H * 12.0).selected_text(names.join(", ")).truncate();
             let shown = combo.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
                 for f in DayFigure::ALL {
                     let mut on = self.usage_figures.contains(&f);
@@ -380,6 +383,7 @@ impl App {
                     DayFigure::ActualCost => p.options.actual_costs.by_hand || p.task(of.0).is_ok_and(|t| t.is_complete()),
                     DayFigure::Cost | DayFigure::CumulativeCost => false,
                     DayFigure::BudgetWork | DayFigure::BudgetCost => true,
+                    DayFigure::BaselineBudgetWork | DayFigure::BaselineBudgetCost => false,
                 };
                 if let Some(of) = row.of.filter(can_type) {
                     typed = typed.take().or(day_cell(ui, p, scale, rect, (of, figure), row, &mut edit));

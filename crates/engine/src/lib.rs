@@ -3212,7 +3212,7 @@ const COMMANDS: &[CommandSpec] = &[
         effect: Effect::Destructive,
         schema: || {
             baseline_schema(
-                "Each task's and assignment's scheduled start, finish, duration, work and cost are copied into the slot, replacing what it held for them; the summaries above selected tasks are recalculated from their subtasks. Never recomputed later",
+                "Each task's and assignment's scheduled start, finish, duration, work and cost are copied into the slot, replacing what it held for them; the summaries above selected tasks are recalculated from their subtasks. With every task, the budgets are saved too. Never recomputed later",
                 json!({"saved": {"type": "string", "format": "date", "description": "YYYY-MM-DD, when the baseline was saved, shown beside the slot (the project never reads the clock); absent, none is recorded"}}),
             )
         },

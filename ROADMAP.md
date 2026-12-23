@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M52: a task's actual costs by day) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M53: baselines of budgets) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -343,7 +343,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Budget Work and Budget Cost by day in Resource Usage and its printout: spread evenly over the project until a day is typed
 - [x] A day's budget is typed on the resource's own line; the budget is then all its days
 - [x] Files for Microsoft Project keep the whole budget in XML, and the export report says the days don't go
-- [ ] A budget's baseline
+- [x] A budget's baseline (M53)
 
 ## M51 — Started tasks wait
 
@@ -354,6 +354,13 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 - [x] A task's actual cost on a day is typed on its own line in Task Usage: shared as that day's costs are, else as the whole costs are
 - [x] The fixed cost's part keeps its days; files for Microsoft Project take its total, and the export report says so
+
+## M53 — Baselines of budgets
+
+- [x] Setting a baseline of the entire project saves each budget and its days; clearing it removes them
+- [x] Baseline Budget Work and Baseline Budget Cost on the project summary row, in the Resource Sheet and by day in Resource Usage
+- [x] Budgets typed by day move with the project; a plan started over has no money spent
+- [ ] Typing over a budget's baseline
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -522,6 +529,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M50: a budget resource's budget by day in Resource Usage and on paper, and typed there (`resource.setDayBudget`); costs typed by day follow a change of the currency's decimal places |
 | 2026-12-23 | M51: a task that has started with nothing done waits for a late predecessor: its start stays, its work and finish follow the link, and the chart shows dots between |
 | 2026-12-23 | M52: what a task cost on a day is typed on its own line in Task Usage (`task.setDayActualCost`) and shared among its resources and its fixed cost |
+| 2026-12-23 | M53: a baseline of the whole project saves its budgets, by day too, shown beside the budgets as they are now; a new plan made from an old one no longer keeps typed actual costs |
 
 ## Revision history
 | Date | Change | Summary |
@@ -667,3 +675,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M50: budgets over time |
 | 2026-12-23 | minor | M51: started tasks wait |
 | 2026-12-23 | minor | M52: a task's actual costs by day |
+| 2026-12-23 | minor | M53: baselines of budgets |

@@ -292,7 +292,8 @@ impl Resource {
         }
         self.details.check()?;
         let most = if self.details.budget { crate::max_budget(self.kind) } else { 0 };
-        if !(0..=most).contains(&self.details.budget_amount) {
+        let saved = self.details.budget_baselines.values().map(|b| b.amount);
+        if !saved.chain([self.details.budget_amount]).all(|n| (0..=most).contains(&n)) {
             return Err(ModelError::Invalid(format!("resource {}: its budget is out of range", self.id)));
         }
         self.check_rates()?;
@@ -659,6 +660,10 @@ impl Project {
         if !r.details.budget || (retyped && r.details.budget_amount == had.details.budget_amount) {
             r.details.budget_amount = 0;
         }
+        // Nor does what baselines saved of it.
+        if !r.details.budget || retyped {
+            r.details.budget_baselines.clear();
+        }
         // Another amount is spread evenly again.
         if retyped || r.details.budget_amount != had.details.budget_amount {
             r.details.budget_days.clear();
@@ -794,6 +799,23 @@ mod tests {
         other.set_resource(ids[2], &[ResourceField::BudgetAmount("5".into())]).unwrap();
         assert!(other.resource(ids[2]).unwrap().details.budget_days.is_empty());
         assert!(p.set_day_budget(&s, ids[1], first, "junk").is_err());
+        p.set_resource(ids[2], &[ResourceField::BudgetAmount("£1200.50".into())]).unwrap();
+        // A baseline saves it, by day too, until it is cleared; one of chosen tasks doesn't.
+        let saved = |p: &Project| p.resource(ids[2]).unwrap().details.budget_baselines.get(&0).cloned();
+        p.set_baseline(&s, 0, Some(&[p.tasks[0].id]), None).unwrap();
+        assert_eq!(saved(&p), None);
+        p.set_baseline(&s, 0, None, None).unwrap();
+        p.set_day_budget(&s, ids[2], first, "£1").unwrap();
+        let b = saved(&p).unwrap();
+        assert_eq!((b.amount, b.days.values().copied().collect::<Vec<_>>()), (120_050, even));
+        let by_day = crate::day_amounts(&p, &s).unwrap();
+        assert_eq!(by_day.budget(p.resource(ids[2]).unwrap(), crate::DayFigure::BaselineBudgetCost), Some(&b.days));
+        assert_eq!(by_day.budget(p.resource(ids[2]).unwrap(), crate::DayFigure::BaselineBudgetWork), None);
+        let sheet = SheetText::new(&p, Some(&s));
+        assert_eq!([Figure::BaselineBudgetWork, Figure::BaselineBudgetCost].map(|f| sheet.figure(None, f)), ["100h", "£1,200.50"]);
+        let mut cleared = p.clone();
+        cleared.clear_baseline(0, None).unwrap();
+        assert_eq!(saved(&cleared), None);
         p.set_resource(ids[2], &[ResourceField::BudgetAmount("£1200.50".into())]).unwrap();
         // Another type, or no longer a budget resource: the amount goes.
         p.set_resource(ids[0], &[ResourceField::Type(ResourceType::Cost)]).unwrap();

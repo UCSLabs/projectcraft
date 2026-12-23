@@ -173,6 +173,7 @@ impl Table {
         let figures = |list: &[Figure]| list.iter().map(|f| SheetColumn::Tracking(TrackingColumn::Figure(*f))).collect::<Vec<_>>();
         // Only in a plan with one.
         let budget = |kind, f| if p.budget(kind).is_some() { figures(&[f]) } else { Vec::new() };
+        let saved = |kind, f| if p.baseline_budget(kind).is_some() { figures(&[f]) } else { Vec::new() };
         match self {
             Table::Cost => [
                 entry(&[Column::FixedCost, Column::Cost]),
@@ -180,6 +181,7 @@ impl Table {
                 more(&[CostVariance, ActualCost]),
                 figures(&[Figure::RemainingCost]),
                 budget(ResourceType::Cost, Figure::BudgetCost),
+                saved(ResourceType::Cost, Figure::BaselineBudgetCost),
             ]
             .concat(),
             Table::Schedule => {
@@ -196,6 +198,7 @@ impl Table {
                 more(&[WorkVariance, ActualWork]),
                 figures(&[Figure::RemainingWork, Figure::PercentWorkComplete]),
                 budget(ResourceType::Work, Figure::BudgetWork),
+                saved(ResourceType::Work, Figure::BaselineBudgetWork),
             ]
             .concat(),
             Table::Baseline => {
