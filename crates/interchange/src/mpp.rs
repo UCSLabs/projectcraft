@@ -12,11 +12,12 @@
 //! ([`bin`]), record counts are capped, and an unreadable table reads as empty.
 //!
 //! Not read: the `214` storage (views, tables, filters, as Project's XML leaves them out too),
-//! outline codes, and timephased work beyond its contour.
+//! Project 2007's outline codes, and day-by-day work beyond its contour and a task's splits.
 
 mod bin;
 mod container;
 mod layout;
+mod lists;
 mod write;
 mod xml_out;
 
@@ -51,6 +52,7 @@ pub(crate) struct Storage {
     pub resources: bin::Table,
     pub assignments: bin::Table,
     pub calendars: bin::Table,
+    pub codes: bin::Table,
 }
 
 fn stream<F: Read + std::io::Seek>(cf: &mut cfb::CompoundFile<F>, path: &str, budget: &mut usize) -> Vec<u8> {
@@ -99,18 +101,24 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
         resources: table(&mut cf, root, "TBkndRsc", &mut budget),
         assignments: table(&mut cf, root, "TBkndAssn", &mut budget),
         calendars: table(&mut cf, root, "TBkndCal", &mut budget),
+        codes: table(&mut cf, root, "TBkndOutlCode", &mut budget),
     })
 }
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
     let storage = read(bytes)?;
     let xml = xml_out::write(&storage);
-    let mut import = mspdi::import(xml.as_bytes())?;
+    let mut import = mspdi::import_with(xml.as_bytes(), xml_out::splits(&storage))?;
     import.report.format = Format::Mpp;
     // lean: where these are kept isn't known, so whether there are any can't be told.
     let named = import.project.resource_fields.keys().any(|f| f.kind() == crate::model::FieldKind::Flag);
     for (unread, feature, why) in [
         (storage.version == Version::Mpp12, "Flag fields", "Flag1 to Flag20 aren't read from a Project 2007 file; check any the plan uses"),
+        (
+            lists::unclaimed(&storage),
+            "Lookup tables",
+            "a list whose field can't be told, as no task or resource uses it as a code; the values chosen from it are kept",
+        ),
         (named, "Resource flags", "a resource's Flag1 to Flag20 aren't read from this kind of file; Microsoft Project XML has them"),
     ] {
         if unread {

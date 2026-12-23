@@ -174,6 +174,8 @@ pub(super) struct Reader {
     budgeted: HashSet<i64>,
     /// The work periods of tasks with no resource, by the task's UID.
     alone: Vec<(i64, Vec<(Moment, Moment)>)>,
+    /// Splits read from elsewhere than the periods, by the task's UID.
+    pub(super) splits: BTreeMap<i64, Vec<Split>>,
 }
 
 /// The most timephased periods kept for one assignment: over ten years of days.
@@ -666,7 +668,13 @@ pub(super) fn apply(
     listed: &mut crate::lookup::Listed,
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
-    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgeted, .. } = reader;
+    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgeted, splits, .. } = reader;
+    let outline = Outline::of(p);
+    for (row, uid) in task_uids.iter().enumerate().filter(|(row, _)| !outline.is_summary(*row)) {
+        if let Some((t, s)) = p.tasks.get_mut(row).zip(uid.as_ref().and_then(|u| splits.get(u))) {
+            t.splits.clone_from(s);
+        }
+    }
     let digits = p.currency.digits;
     if blank > 0 {
         lines.push(line(Outcome::Dropped, "Blank resource rows", &plural(blank, "row"), "ProjectCraft has no blank rows"));
@@ -1086,7 +1094,8 @@ fn assign(
         // lean: a delayed resource's breaks are counted from its own start; move them on by the delay
         // if a plan with both turns up.
         let rank = if drives { length.saturating_add(offset) } else { 0 };
-        if !own.is_empty() && splits.get(&row).is_none_or(|(l, _)| rank > *l) {
+        // One worked without a break has a say too: a material's periods don't follow the calendar.
+        if (drives || !own.is_empty()) && splits.get(&row).is_none_or(|(l, _)| rank > *l) {
             splits.insert(row, (rank, own));
         }
         let (baselines, noted) = super::tracking::assignment_baselines(&a.baselines, res.kind, p.currency.digits);
@@ -1119,7 +1128,7 @@ fn assign(
     }
     // The breaks are what ProjectCraft keeps of a split task's, so nothing is said to be dropped.
     for (n, (_, row)) in notes.iter_mut().zip(&labels) {
-        if splits.get(row).is_some_and(|(_, s)| !s.is_empty()) {
+        if splits.get(row).is_some_and(|(_, s)| !s.is_empty()) || p.tasks.get(*row).is_some_and(|t| !t.splits.is_empty()) {
             *n &= !AsgNote::Timephased.bit();
         }
     }
@@ -1148,7 +1157,10 @@ fn assign(
     p.assignments = made;
     for (row, (_, s)) in splits {
         if let Some(t) = p.tasks.get_mut(row).filter(|_| !outline.is_summary(row)) {
-            t.splits = s;
+            // Beside those read elsewhere: a break in the work done, and those in what is left.
+            t.splits.extend(s);
+            t.splits.sort_by_key(|s| s.after);
+            t.splits.dedup_by_key(|s| s.after);
         }
     }
     p.fill_assignment_work();
@@ -1189,6 +1201,20 @@ mod tests {
         let worked = [period(2, 5, "PT8H0M0S"), period(1, 6, "PT0H0M0S"), period(1, 8, "PT8H0M0S"), period(4, 6, "PT8H0M0S")].concat();
         let p = crate::import(crate::Format::Mspdi, xml("-65535", worked).as_bytes()).unwrap().project;
         assert_eq!(p.tasks[0].splits, [Split { after: 480, gap: 960 }]);
+        // Ann works all day and Tuesday; the glue's periods, of whole days, say nothing about it.
+        let glued = |glue: &str| {
+            format!(
+                "<Project xmlns=\"http://schemas.microsoft.com/project\"><StartDate>2026-01-05T08:00:00</StartDate>\
+                 <Tasks><Task><UID>1</UID><ID>1</ID><Name>Wire</Name><Duration>PT16H0M0S</Duration></Task></Tasks>\
+                 <Resources><Resource><UID>1</UID><ID>1</ID><Name>Ann</Name><Type>1</Type></Resource>\
+                 <Resource><UID>2</UID><ID>2</ID><Name>Glue</Name><Type>0</Type></Resource></Resources>\
+                 <Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>2</ResourceUID><Units>1</Units>{glue}</Assignment>\
+                 <Assignment><UID>2</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><Units>1</Units><Work>PT16H0M0S</Work>{}</Assignment></Assignments></Project>",
+                [period(1, 5, "PT8H0M0S"), period(1, 6, "PT8H0M0S")].concat()
+            )
+        };
+        let gap = [period(1, 5, "PT1H0M0S"), period(1, 8, "PT1H0M0S")].concat();
+        assert!(crate::import(crate::Format::Mspdi, glued(&gap).as_bytes()).unwrap().project.tasks[0].splits.is_empty());
         // Junk periods are no splits.
         let junk = "<TimephasedData><Type>1</Type><Start>x</Start><Finish/><Value>PT8H</Value></TimephasedData>".repeat(3);
         assert!(crate::import(crate::Format::Mspdi, xml("-65535", junk).as_bytes()).unwrap().project.tasks[0].splits.is_empty());

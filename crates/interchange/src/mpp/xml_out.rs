@@ -3,7 +3,7 @@
 //! (durations in hours, minutes and seconds; lags and slack in tenths of a minute; money as
 //! Project's XML writes it).
 
-use crate::model::{CustomField, FieldKind, FieldTable};
+use crate::model::{CustomField, FieldKind, FieldTable, Split};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
@@ -192,6 +192,8 @@ struct AssignmentLayout {
     remaining_work: usize,
     start: usize,
     finish: usize,
+    stop: usize,
+    resume: usize,
     cost: usize,
     rate_table: usize,
 }
@@ -204,6 +206,8 @@ const ASSIGNMENT14: AssignmentLayout = AssignmentLayout {
     remaining_work: 0x2C,
     start: 0x34,
     finish: 0x38,
+    stop: 0x68,
+    resume: 0x3C,
     cost: 0x44,
     rate_table: 0x5E,
 };
@@ -216,6 +220,8 @@ const ASSIGNMENT12: AssignmentLayout = AssignmentLayout {
     remaining_work: 0x56,
     start: 0x0C,
     finish: 0x10,
+    stop: 0x2C,
+    resume: 0x14,
     cost: 0x66,
     rate_table: 0x22,
 };
@@ -240,23 +246,23 @@ fn esc(s: &str) -> String {
     out
 }
 
-struct Out(String);
+pub(super) struct Out(String);
 
 impl Out {
-    fn el(&mut self, name: &str, value: impl std::fmt::Display) {
+    pub(super) fn el(&mut self, name: &str, value: impl std::fmt::Display) {
         let _ = write!(self.0, "<{name}>{value}</{name}>");
     }
-    fn text(&mut self, name: &str, value: &str) {
+    pub(super) fn text(&mut self, name: &str, value: &str) {
         let v = esc(value);
         self.el(name, v);
     }
-    fn open(&mut self, name: &str) {
+    pub(super) fn open(&mut self, name: &str) {
         let _ = write!(self.0, "<{name}>");
     }
-    fn close(&mut self, name: &str) {
+    pub(super) fn close(&mut self, name: &str) {
         let _ = write!(self.0, "</{name}>");
     }
-    fn stamp(&mut self, name: &str, s: Option<Stamp>) {
+    pub(super) fn stamp(&mut self, name: &str, s: Option<Stamp>) {
         if let Some(s) = s {
             self.el(name, s.iso());
         }
@@ -280,6 +286,7 @@ pub(crate) fn write(s: &Storage) -> String {
         calendars.iter().find(|c| c.resource < 0 && s.calendars.text(c.uid, CALENDAR | 0x01).as_deref() == Some(name.as_str())).map(|c| c.uid)
     });
     project(&mut o, &props, project_calendar);
+    super::lists::tables(&mut o, s);
     let mut defs = definitions(&s.tasks);
     defs.extend(definitions(&s.resources));
     if !defs.is_empty() {
@@ -356,6 +363,27 @@ fn project(o: &mut Out, p: &HashMap<u32, Vec<u8>>, calendar: Option<u32>) {
     }
     if let Some(v) = prop_u16(p, 0x0240_13C8) {
         o.el("NewTasksAreManual", u16::from(v != 0));
+    }
+    for (key, name) in [
+        (0x0240_0017, "NewTaskStartDate"),
+        (0x0240_001B, "Autolink"),
+        (0x0240_002C, "FYStartDate"),
+        (0x0240_0039, "MultipleCriticalPaths"),
+        (0x0240_003A, "HonorConstraints"),
+        (0x0240_138A, "NewTasksEstimated"),
+        (0x0240_13A9, "DefaultTaskEVMethod"),
+    ] {
+        if let Some(v) = prop_u16(p, key) {
+            o.el(name, v);
+        }
+    }
+    if let Some(v) = prop_i32(p, 0x0240_0014) {
+        // In days.
+        o.el("CriticalSlackLimit", v);
+    }
+    // Baseline is 1, and Baseline 1 to 10 are 12 to 21.
+    if let Some(v) = prop_u16(p, 0x0240_13AE).and_then(|v| v.checked_sub(11)) {
+        o.el("BaselineForEarnedValue", v);
     }
     o.stamp("StatusDate", p.get(&0x0240_0045).and_then(|v| stamp_at(v, 0)));
 }
@@ -610,6 +638,7 @@ fn tasks(o: &mut Out, s: &Storage) {
         Version::Mpp14 => &TASK14,
         Version::Mpp12 => &TASK12,
     };
+    let method = bin::props(&s.props).get(&0x0240_13A9).and_then(|v| u16_at(v, 0));
     // Successor UID → its links.
     let mut links: BTreeMap<u32, Vec<&Row>> = BTreeMap::new();
     for r in s.links.records(20) {
@@ -722,12 +751,13 @@ fn tasks(o: &mut Out, s: &Storage) {
         if let Some(v) = s.tasks.var(uid, TASK | 0x045F).and_then(|v| u16_at(v, 0)).filter(|&v| v > 0) {
             o.el("PhysicalPercentComplete", v.min(100));
         }
-        // Outline Code1; only that the task has a value is said (the report lists it as dropped).
-        if s.tasks.var(uid, TASK | 0x01A1).is_some() {
-            o.open("OutlineCode");
-            o.el("FieldID", TASK | 0x01A0);
-            o.close("OutlineCode");
+        // Absent on a summary: the project's.
+        let summary = bit(&r.meta, l.summary.0, l.summary.1) && s.version == Version::Mpp14;
+        let by = s.tasks.var(uid, TASK | 0x0462).and_then(|v| u16_at(v, 0)).or(if summary { method } else { None });
+        if let Some(v) = by {
+            o.el("EarnedValueMethod", v);
         }
+        super::lists::codes(o, &s.tasks, FieldTable::Task, uid);
         custom_values(o, custom_fields(FieldTable::Task).filter_map(|(id, kind)| Some((id, custom_value(kind, s.tasks.var(uid, id)?)?))));
         if s.version == Version::Mpp14 {
             custom_values(o, FLAGS.iter().filter(|&&(_, byte, b)| bit(&r.meta, byte, b)).map(|&(n, _, _)| (TASK | n, "1".to_string())));
@@ -994,6 +1024,7 @@ fn resources(o: &mut Out, s: &Storage, start: Option<Stamp>) -> HashMap<u32, u8>
         if let Some(notes) = s.resources.var(uid, RESOURCE | 0x14).map(rtf_text).filter(|t| !t.is_empty()) {
             o.text("Notes", &notes);
         }
+        super::lists::codes(o, &s.resources, FieldTable::Resource, uid);
         if s.resources.var(uid, RESOURCE | 0x02BB).and_then(|v| u16_at(v, 0)) == Some(1) {
             o.el("BookingType", 1);
         }
@@ -1095,6 +1126,9 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         o.el("Cost", money(f64_at(f, l.cost).unwrap_or(0.0)));
         o.el("ActualCost", money(f64_at(f, l.cost + 8).unwrap_or(0.0)));
         o.el("CostRateTable", u16_at(f, l.rate_table).unwrap_or(0));
+        if let Some(notes) = s.assignments.var(uid, ASSIGNMENT | 0x47).map(rtf_text).filter(|t| !t.is_empty()) {
+            o.text("Notes", &notes);
+        }
         let timephased = s.assignments.var(uid, ASSIGNMENT | 0x31);
         o.el("WorkContour", timephased.and_then(|b| u8_at(b, 0x1C)).unwrap_or(0));
         let base = |field: u32| s.assignments.var(uid, ASSIGNMENT | field).and_then(|v| f64_at(v, 0)).filter(|&v| v != 0.0);
@@ -1113,13 +1147,86 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         // The assignment's day-by-day work: ProjectCraft works it out itself, so only that the
         // file has it is said (the import report lists it as dropped).
         if timephased.and_then(|b| u16_at(b, 0)).is_some_and(|rows| rows > 0) {
-            o.open("TimephasedData");
-            o.el("Type", 1);
-            o.close("TimephasedData");
+            // For one under way, the periods it was and will be worked in: between them it stops.
+            let at = |at: usize| stamp_at(f, at);
+            let begun = f64_at(f, l.actual_work).is_some_and(|w| w > 0.0) && f64_at(f, l.remaining_work).is_some_and(|w| w > 0.0);
+            match (at(l.start), at(l.stop), at(l.resume), at(l.finish)) {
+                (Some(start), Some(stop), Some(resume), Some(finish)) if begun => {
+                    for (kind, from, to) in [(2, start, stop), (1, resume, finish)] {
+                        o.open("TimephasedData");
+                        o.el("Type", kind);
+                        o.stamp("Start", Some(from));
+                        o.stamp("Finish", Some(to));
+                        // How much isn't read, only that there is some.
+                        o.el("Value", "PT1H0M0S");
+                        o.close("TimephasedData");
+                    }
+                }
+                _ => {
+                    o.open("TimephasedData");
+                    o.el("Type", 1);
+                    o.close("TimephasedData");
+                }
+            }
         }
         o.close("Assignment");
     }
     o.close("Assignments");
+}
+
+/// The stops in a remaining-work blob (layout spec §9.4), `(after, gap)` in minutes, and the
+/// minutes worked: a stretch in which the work done so far doesn't grow is a stop. `None` when it
+/// has none.
+fn stops(b: &[u8]) -> Option<(Vec<(i64, i64)>, i64)> {
+    let count = usize::from(u16_at(b, 0)?);
+    let rows = b.get(0x28..)?.as_chunks::<28>().0.iter().take(count);
+    // Where each stretch starts, in 1/80 minutes, and the work done by its end.
+    let mut at: Vec<(i64, f64)> = rows.map(|r| Some((i64::from(u32_at(r, 0)?), f64_at(r, 4)?))).collect::<Option<_>>()?;
+    at.push((i64::from(u32_at(b, 0x18)?), 0.0));
+    let (mut out, mut worked, mut done) = (Vec::new(), 0i64, 0.0f64);
+    for (&(from, sum), &(to, _)) in at.iter().zip(at.get(1..)?) {
+        let minutes = to.checked_sub(from).filter(|m| *m >= 0)? / 80;
+        if sum - done > 0.5 {
+            worked = worked.checked_add(minutes)?;
+        } else if minutes > 0 {
+            out.push((worked, minutes));
+        }
+        done = sum;
+    }
+    (!out.is_empty()).then_some((out, worked))
+}
+
+/// Each split task's breaks, by the task's Unique ID. A stop is taken for a split only when the
+/// minutes worked are the task's remaining duration, so nothing is moved on a misreading; the report
+/// says the day-by-day work of the others is dropped.
+/// lean: no sample file has a split; check against one of Project's when there is one.
+pub(super) fn splits(s: &Storage) -> BTreeMap<i64, Vec<Split>> {
+    let (l, a) = match s.version {
+        Version::Mpp14 => (&TASK14, &ASSIGNMENT14),
+        Version::Mpp12 => (&TASK12, &ASSIGNMENT12),
+    };
+    let minutes = |r: &Row, at: usize| u32_at(&r.fixed, at).filter(|&d| d != u32::MAX).map(|d| i64::from(d) / 10);
+    let durations: HashMap<u32, (i64, i64)> = s
+        .tasks
+        .records(l.size)
+        .filter_map(|r| Some((u32_at(&r.fixed, l.uid)?, (minutes(r, l.duration)?, minutes(r, l.remaining_duration)?))))
+        .collect();
+    let mut out = BTreeMap::new();
+    for r in s.assignments.records(a.size) {
+        let found = || {
+            let (uid, task) = (u32_at(&r.fixed, 0)?, u32_at(&r.fixed, 4)?);
+            let (stops, worked) = stops(s.assignments.var(uid, ASSIGNMENT | 0x31)?)?;
+            let &(duration, remaining) = durations.get(&task)?;
+            let done = duration.checked_sub(remaining).filter(|d| *d >= 0)?;
+            // One before any work is a delay, and one after all of it nothing.
+            let sound = worked == remaining && stops.iter().all(|(after, _)| *after > 0 && *after < worked);
+            sound.then(|| (i64::from(task), stops.into_iter().map(|(after, gap)| Split { after: after + done, gap }).collect()))
+        };
+        if let Some((task, splits)) = found() {
+            out.entry(task).or_insert(splits);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

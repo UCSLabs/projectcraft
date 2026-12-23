@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M25: windows) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M26: more from a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -204,6 +204,14 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M25 — Several plans open
 - [x] New Window and Open in New Window, a plan open in one at a time
 
+## M26 — More from a `.mpp`
+- [x] Outline codes with their lists, assignment notes, options and earned value settings come in
+- [x] The break in a task that stopped and resumes later comes in
+- [x] Assignment notes, options and earned value settings go out
+- [x] A material's days no longer split a task when a Microsoft Project XML file is imported
+- [ ] Splits still to come checked against a file from Microsoft Project
+- [ ] Outline codes, splits and contours go out
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -343,6 +351,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M23: headers and footers (`file.setPageText`), scale and fit to pages (`file.setPage`) |
 | 2026-12-23 | M24: text colours by kind of task, in the sheet and in print (`view.setBarStyles`) |
 | 2026-12-23 | M25: a window for each plan; the same plan can't be open in two, and untitled plans keep separate recovery copies |
+| 2026-12-23 | M26: outline codes, assignment notes, breaks, options and earned value settings come in from a `.mpp`; all but the codes and breaks go out |
 
 ## Revision history
 | Date | Change | Summary |
@@ -460,3 +469,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M23: page setup |
 | 2026-12-23 | minor | M24: text styles |
 | 2026-12-23 | minor | M25: windows |
+| 2026-12-23 | minor | M26: more from a `.mpp` |

@@ -70,10 +70,16 @@ pub(crate) fn detect(bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
+    import_with(bytes, BTreeMap::new())
+}
+
+/// With splits read from elsewhere, by the task's Unique ID in the file.
+pub(crate) fn import_with(bytes: &[u8], splits: BTreeMap<i64, Vec<model::Split>>) -> Result<Import, ImportError> {
     let text = xml::text_of(bytes)?;
     let (name, ns) = xml::root(text)?;
     root_is_mspdi(&name, ns.as_deref())?;
     let mut file = FileProject::default();
+    file.res.splits = splits;
     xml::walk(text, &mut file)?;
     file.into_import()
 }

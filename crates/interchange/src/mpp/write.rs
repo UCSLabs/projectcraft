@@ -318,7 +318,18 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
     let long = |key: u32, name: &str, default: i32| (key, true, root.num(name).unwrap_or(default).to_le_bytes().to_vec());
     let mut date = |key: u32, name: &str| (key, true, dates.on_day(root.text(name)).to_vec());
     let text = |key: u32, v: &str| (key, false, utf16(v));
-    vec![
+    let flag = |key: u32, name: &str| short(key, u16::from(root.yes(name)));
+    let slack = root.num::<i32>("CriticalSlackLimit").unwrap_or(0);
+    // Baseline is 1, and Baseline 1 to 10 are 12 to 21.
+    let earned = root.num::<u16>("BaselineForEarnedValue").unwrap_or(0).saturating_add(11);
+    // Only when chosen: a file without them has Project's own defaults.
+    let chosen = [
+        (root.yes("Autolink"), flag(0x0240_001B, "Autolink")),
+        (root.yes("MultipleCriticalPaths"), flag(0x0240_0039, "MultipleCriticalPaths")),
+        (root.text("DefaultTaskEVMethod") == Some("1"), short(0x0240_13A9, 1)),
+        (earned > 11, short(0x0240_13AE, earned)),
+    ];
+    let mut out = vec![
         date(0x0240_0002, "StartDate"),
         date(0x0240_0003, "FinishDate"),
         date(0x0240_0006, "StartDate"),
@@ -327,29 +338,34 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
         text(0x0240_0010, root.text("CurrencySymbol").unwrap_or("")),
         short(0x0240_0011, 0),
         named(0x0240_0012, "CurrencyDigits", 2),
-        (0x0240_0014, true, vec![0; 4]),
+        (0x0240_0014, true, slack.to_le_bytes().to_vec()),
         // Durations show in days, work in hours.
         short(0x0240_0015, 7),
         short(0x0240_0016, 5),
-        short(0x0240_0017, 0),
+        named(0x0240_0017, "NewTaskStartDate", 0),
         short(0x0240_001A, 1),
         short(0x0240_001C, 4800),
         long(0x0240_001D, "MinutesPerDay", 480),
         long(0x0240_001E, "MinutesPerWeek", 2400),
         short(0x0240_0021, 10_200),
         named(0x0240_0025, "WeekStartDay", 1),
-        short(0x0240_002C, 1),
+        named(0x0240_002C, "FYStartDate", 1),
         named(0x0240_0031, "DefaultTaskType", 0),
         named(0x0240_0032, "NewTasksEffortDriven", 0),
-        short(0x0240_003A, 1),
+        named(0x0240_003A, "HonorConstraints", 1),
         date(0x0240_0045, "StatusDate"),
         short(0x0240_0047, 3),
-        short(0x0240_138A, 0),
+        flag(0x0240_138A, "NewTasksEstimated"),
         named(0x0240_138F, "DaysPerMonth", 20),
         text(0x0240_13BB, root.text("CurrencyCode").unwrap_or("")),
         named(0x0240_13C8, "NewTasksAreManual", 0),
         text(0x0240_03E8, "TBkndTask,TBkndRsc,TBkndAssn,TBkndCons,TBkndCal"),
-    ]
+    ];
+    for (_, entry) in chosen.into_iter().filter(|(on, _)| *on) {
+        let at = out.iter().position(|e| e.0 > entry.0).unwrap_or(out.len());
+        out.insert(at, entry);
+    }
+    out
 }
 
 /// Work, actual work and actual cost of a task's work assignments, rolled up to its summaries.
@@ -471,6 +487,14 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
         table.text(uid, TASK | 0x10, t.text("WBS"));
         if let Some(notes) = t.text("Notes") {
             table.var.push((uid, TASK | 0x0F, rtf(notes)));
+        }
+        if let Some(percent) = t.num::<u16>("PhysicalPercentComplete").filter(|p| *p > 0) {
+            table.var.push((uid, TASK | 0x045F, percent.to_le_bytes().to_vec()));
+        }
+        // A summary without one has the project's.
+        let method = t.num::<u16>("EarnedValueMethod").unwrap_or(0);
+        if method > 0 || (t.yes("Summary") && root.text("DefaultTaskEVMethod") == Some("1")) {
+            table.var.push((uid, TASK | 0x0462, method.to_le_bytes().to_vec()));
         }
         if let Some(link) = hyperlink(t) {
             table.var.push((uid, TASK | 0xD7, link));
@@ -852,6 +876,9 @@ fn assignments(root: &Node, dates: &mut Dates) -> Table {
         if let Some(b) = a.all("Baseline").find(|b| b.text("Number") == Some("0")) {
             table.var.push((uid, ASSIGNMENT | 0x10, b.work("Work").to_le_bytes().to_vec()));
             table.var.push((uid, ASSIGNMENT | 0x20, b.float("Cost").to_le_bytes().to_vec()));
+        }
+        if let Some(notes) = a.text("Notes") {
+            table.var.push((uid, ASSIGNMENT | 0x47, rtf(notes)));
         }
     };
     for a in root.list("Assignments", "Assignment") {
