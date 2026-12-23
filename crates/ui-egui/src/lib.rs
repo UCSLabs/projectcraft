@@ -64,6 +64,7 @@ mod resource_graph;
 mod resource_info;
 mod resource_sheet;
 mod resource_usage;
+mod saved;
 mod selection;
 mod tracking;
 mod working_time;
@@ -481,6 +482,8 @@ pub struct App {
     resource_info: Option<resource_info::ResourceInfo>,
     field_names: Option<custom_fields::FieldNames>,
     wbs_codes: Option<wbs_codes::WbsForm>,
+    /// The table or view of one's own being saved.
+    saved_form: Option<saved::SavedForm>,
     arrange: Option<arrange::ArrangeForm>,
     /// The resource the Resource Graph shows; none for the first.
     graph_of: Option<projectcraft_engine::model::ResourceId>,
@@ -596,6 +599,7 @@ impl App {
             resource_info: None,
             field_names: None,
             wbs_codes: None,
+            saved_form: None,
             arrange: None,
             graph_of: None,
             calendar_month: None,
@@ -1001,6 +1005,7 @@ impl App {
         self.resource_information(&ctx);
         self.custom_fields_dialog(&ctx);
         self.wbs_codes_dialog(&ctx);
+        self.saved_dialog(&ctx);
         self.arrange_dialog(&ctx);
         self.statistics_dialog(&ctx);
         self.bar_styles_dialog(&ctx);
@@ -1044,6 +1049,7 @@ impl App {
             || self.resource_info.is_some()
             || self.field_names.is_some()
             || self.wbs_codes.is_some()
+            || self.saved_form.is_some()
             || self.arrange.is_some()
             || self.statistics_open
             || self.print_dialog.is_some()
@@ -1369,6 +1375,7 @@ impl App {
             ui.add_enabled_ui(self.view.is_gantt() || self.view == View::ResourceSheet, |ui| {
                 ui.menu_button(tl!("Table"), |ui| self.table_menu(ui));
             });
+            ui.menu_button(tl!("Saved Views"), |ui| self.saved_views_menu(ui));
             ui.menu_button(tl!("Timeline"), |ui| self.timeline_menu(ui));
             if ui.checkbox(&mut self.details_open, tl!("Details")).on_hover_text(tl!("The selected task or resource, under the view")).changed() {
                 ui.close();

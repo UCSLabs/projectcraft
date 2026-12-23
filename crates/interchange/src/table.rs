@@ -104,6 +104,17 @@ pub enum SheetColumn {
 }
 
 impl SheetColumn {
+    /// From its heading, any case.
+    pub fn from_name(text: &str) -> Option<SheetColumn> {
+        Column::from_name(text).map(SheetColumn::Entry).or_else(|| TrackingColumn::from_name(text).map(SheetColumn::Tracking))
+    }
+
+    /// Every one but the custom fields.
+    pub fn all() -> impl Iterator<Item = SheetColumn> {
+        let more = TrackingColumn::ALL.into_iter().chain(Figure::ALL.map(TrackingColumn::Figure));
+        Column::ALL.into_iter().map(SheetColumn::Entry).chain(more.map(SheetColumn::Tracking))
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             SheetColumn::Entry(c) => c.name(),
@@ -142,6 +153,8 @@ pub enum Table {
     Work,
     Baseline,
     EarnedValue,
+    /// One of the project's own, by its place among them; Entry's columns where there is none.
+    Own(u8),
 }
 
 impl Table {
@@ -170,10 +183,25 @@ impl Table {
             Table::Tracking => "Tracking",
             Table::Variance => "Variance",
             Table::EarnedValue => "Earned Value",
+            Table::Own(_) => "Own",
         }
     }
 
-    /// From its name, any case.
+    /// Its name in `p`, whose own it may be.
+    pub fn title(self, p: &Project) -> &str {
+        match self {
+            Table::Own(i) => p.saved_tables.get(usize::from(i)).map_or(Table::Entry.name(), |t| t.name.as_str()),
+            t => t.name(),
+        }
+    }
+
+    /// From its name in `p`, any case.
+    pub fn named(text: &str, p: &Project) -> Option<Table> {
+        let own = || p.saved_table(text).and_then(|i| u8::try_from(i).ok()).map(Table::Own);
+        Table::from_name(text).or_else(own)
+    }
+
+    /// From its name, any case; never a project's own ([`Table::named`]).
     pub fn from_name(text: &str) -> Option<Table> {
         Table::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(text.trim()))
     }
@@ -222,6 +250,10 @@ impl Table {
                     .concat()
             }
             Table::Entry => p.columns.shown().iter().map(|c| SheetColumn::Entry(*c)).collect(),
+            Table::Own(i) => match p.saved_tables.get(usize::from(i)) {
+                Some(t) => t.columns.iter().filter_map(|c| SheetColumn::from_name(c)).collect(),
+                None => Table::Entry.columns(p),
+            },
             Table::Tracking => [ActualStart, ActualFinish, PercentComplete, ActualDuration, RemainingDuration, ActualCost, ActualWork]
                 .into_iter()
                 .map(SheetColumn::Tracking)

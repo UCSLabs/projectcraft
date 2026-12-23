@@ -350,6 +350,7 @@ impl Project {
     pub fn check_fields(&self) -> Result<(), ModelError> {
         self.wbs.check()?;
         self.arrangement.check()?;
+        self.check_saved()?;
         for table in [FieldTable::Task, FieldTable::Resource] {
             check_fields(self.fields(table))?;
             if table == FieldTable::Resource && self.fields(table).values().any(|s| s.rollup.is_some()) {

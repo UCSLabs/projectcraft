@@ -209,6 +209,10 @@ impl App {
     /// Opens `session` in place of the one open; what was copied can be pasted into it.
     fn replace_session(&mut self, mut session: Session) {
         session.take_clipboard(&mut self.session);
+        // A table of the other plan's own.
+        if matches!(self.table, crate::tracking::Table::Own(_)) {
+            self.table = Default::default();
+        }
         self.session = session;
     }
 
@@ -216,7 +220,7 @@ impl App {
     fn export_params(&self, format: Format, path: &Path) -> serde_json::Value {
         let mut params = serde_json::json!({"format": format.code(), "path": path.display().to_string()});
         if let (Format::Xlsx | Format::Pdf, Some(o)) = (format, params.as_object_mut()) {
-            o.insert("table".into(), self.table.name().into());
+            o.insert("table".into(), self.table.title(&self.session.project).into());
             if format == Format::Pdf {
                 o.insert("print".into(), self.printout.name().into());
                 let figures: Vec<&str> = self.usage_figures.iter().map(|f| f.name()).collect();

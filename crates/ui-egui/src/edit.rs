@@ -150,7 +150,7 @@ impl App {
         }
         let order = self.order();
         let at = self.sel.cursor.and_then(|c| order.iter().position(|t| *t == c));
-        let params = json!({"ids": ids.iter().map(|t| t.0).collect::<Vec<_>>(), "table": self.table.name()});
+        let params = json!({"ids": ids.iter().map(|t| t.0).collect::<Vec<_>>(), "table": self.table.title(&self.session.project)});
         if self.run(if cut { "edit.cut" } else { "edit.copy" }, params) {
             if let Some(text) = self.session.clipboard_text() {
                 ctx.copy_text(text.to_owned());

@@ -346,7 +346,7 @@ impl Session {
         if clip.is_empty() {
             return Err(CmdError::Params("no tasks to copy".into()));
         }
-        let table = params.get("table").and_then(Value::as_str).and_then(interchange::Table::from_name).unwrap_or(interchange::Table::Entry);
+        let table = params.get("table").and_then(Value::as_str).and_then(|t| interchange::Table::named(t, &self.project)).unwrap_or_default();
         let rows: Vec<usize> = clip.rows(&self.project);
         let text = interchange::rows_text(&self.project, self.schedule.as_ref().ok(), &rows, &table.columns(&self.project));
         if cut {
@@ -3276,6 +3276,89 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.saveTable",
+        label: "Save Table",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "the table's name; one of that name, in any case, is replaced"},
+                    "columns": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": model::MAX_TABLE_COLUMNS,
+                        "description": "its columns after ID and Task Name, left to right, by heading: any the built-in tables have (Duration, Baseline Cost, Total Slack, …) or a custom field such as Text1; a repeat counts once",
+                    },
+                }),
+                &["name", "columns"],
+            )
+        },
+        run: |p, v| {
+            let name = str_param(v, "name")?;
+            if interchange::Table::from_name(name).is_some() {
+                return Err(CmdError::Params(format!("{} is a built-in table: use another name", name.trim())));
+            }
+            let list =
+                v.get("columns").and_then(Value::as_array).ok_or_else(|| CmdError::Params("`columns` (a list of headings) is required".into()))?;
+            let mut columns: Vec<String> = Vec::new();
+            for c in list.iter().take(model::MAX_TABLE_COLUMNS.saturating_add(1)) {
+                let text = c.as_str().unwrap_or_default();
+                if ["id", "task name", "name"].contains(&text.trim().to_lowercase().as_str()) {
+                    continue;
+                }
+                let c = interchange::SheetColumn::from_name(text)
+                    .ok_or_else(|| CmdError::Params(format!("`{}` is not a column of any table", text.chars().take(30).collect::<String>())))?;
+                if !columns.iter().any(|x| x == c.name()) {
+                    columns.push(c.name().to_owned());
+                }
+            }
+            Ok(p.save_table(model::SavedTable { name: name.to_owned(), columns })?)
+        },
+    },
+    CommandSpec {
+        id: "view.deleteTable",
+        label: "Delete Table",
+        effect: Effect::Edit,
+        schema: || object(saved_name("the saved table's name"), &["name"]),
+        run: |p, v| Ok(p.delete_table(str_param(v, "name")?)?),
+    },
+    CommandSpec {
+        id: "view.saveView",
+        label: "Save View",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "the view's name; one of that name, in any case, is replaced. It keeps the project's filter, sort, group and bar styles as they are now"},
+                    "view": {"type": "string", "enum": model::SavedView::KINDS, "description": "which view it is; default Gantt Chart"},
+                    "table": table_schema("the table it shows; Entry if absent"),
+                }),
+                &["name"],
+            )
+        },
+        run: |p, v| {
+            let table = v.get("table").map_or(Ok("Entry"), |_| str_param(v, "table"))?;
+            let known = interchange::Table::named(table, p).ok_or_else(|| CmdError::Params("`table` isn't a table's name".into()))?;
+            let table = known.title(p).to_owned();
+            let view = v.get("view").map_or(Ok("Gantt Chart"), |_| str_param(v, "view"))?;
+            Ok(p.save_view(str_param(v, "name")?, view, &table)?)
+        },
+    },
+    CommandSpec {
+        id: "view.useView",
+        label: "Show Saved View",
+        effect: Effect::Edit,
+        schema: || object(saved_name("the saved view whose filter, sort, group and bar styles the project takes"), &["name"]),
+        run: |p, v| Ok(p.use_view(str_param(v, "name")?)?),
+    },
+    CommandSpec {
+        id: "view.deleteView",
+        label: "Delete View",
+        effect: Effect::Edit,
+        schema: || object(saved_name("the saved view's name"), &["name"]),
+        run: |p, v| Ok(p.delete_view(str_param(v, "name")?)?),
+    },
+    CommandSpec {
         id: "view.setProjectSummary",
         label: "Project Summary Task",
         effect: Effect::Edit,
@@ -3550,6 +3633,16 @@ fn day_of(v: &Value) -> Result<(TaskId, ResourceId), CmdError> {
     Ok((TaskId(id("task")?), ResourceId(id("resource")?)))
 }
 
+/// A task table by name.
+fn table_schema(what: &str) -> Value {
+    let names = interchange::Table::ALL.map(interchange::Table::name).join(", ");
+    json!({"type": "string", "description": format!("{what}. One of {names}, or a table saved with the project (view.saveTable)")})
+}
+
+fn saved_name(what: &str) -> Value {
+    json!({"name": {"type": "string", "description": what}})
+}
+
 /// Text's font: what is left out stays as it is.
 fn font_schema(what: &str) -> Value {
     let on = json!({"type": "boolean"});
@@ -3581,7 +3674,7 @@ fn export_schema() -> Value {
             "print": {"type": "string", "enum": interchange::Printout::NAMES, "description": "pdf only: what to print; absent: the Task Sheet with its bars"},
             "figures": {"type": "string", "description": "Task Usage and Resource Usage only: what to print of each day, some of Work, Actual Work, Cost, Actual Cost, Cumulative Cost, with commas between; Work if absent"},
             "dates": {"type": "string", "enum": model::DateFormat::ALL.map(|(_, k)| k), "description": "pdf only: how dates are written, such as iso (2026-11-04), day (04/11/2026), month (11/04/2026) or day-month (4 Nov 2026); iso if absent"},
-            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv, txt, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
+            "table": table_schema("csv, txt, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry, the default, is the shown columns"),
         }),
         &["format", "path"],
     )
@@ -3592,7 +3685,7 @@ fn copy_schema(what: &str) -> Value {
     object(
         json!({
             "ids": ids_for(what),
-            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "the columns of the text for other programs; Entry if absent"},
+            "table": table_schema("the columns of the text for other programs; Entry if absent"),
         }),
         &["ids"],
     )
@@ -3709,6 +3802,23 @@ mod tests {
         v["columns"] = json!(["Finish", "Sparkle", 7, "Finish", "Cost"]);
         let newer = Session::load_json(&v.to_string()).unwrap();
         assert_eq!(newer.project.columns.shown(), &[Column::Finish, Column::Cost]);
+    }
+
+    #[test]
+    fn a_saved_table_s_columns_are_exported_by_its_name() {
+        let mut s = sample();
+        s.run("view.saveTable", &json!({"name": "Money", "columns": ["cost", "ID", "Total Slack", "Cost"]})).unwrap();
+        assert_eq!(s.project.saved_tables[0].columns, ["Cost", "Total Slack"]);
+        for (name, columns) in [("Entry", json!(["Cost"])), ("Mine", json!(["Colour"])), ("Mine", json!([7])), ("", json!(["Cost"]))] {
+            assert!(s.run("view.saveTable", &json!({"name": name, "columns": columns})).is_err(), "{name} {columns}");
+        }
+        let path = std::env::temp_dir().join(format!("projectcraft-own-table-{}.csv", std::process::id()));
+        let to = |table: &str| json!({"format": "csv", "path": path, "table": table});
+        s.run("file.export", &to("money")).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(text.lines().next().unwrap().ends_with("Name,Cost,Total Slack"), "{text}");
+        assert!(s.run("file.export", &to("Moneys")).is_err());
     }
 
     #[test]
@@ -4149,6 +4259,10 @@ mod tests {
                 json!({"name": "Critical", "highlight": true}),
                 json!({"any": [[{"field": "Task Name", "test": "contains", "value": "move"}, {"field": "Duration", "test": "is less than", "value": "2d"}]], "summaries": false}),
             ],
+            "view.saveTable" => vec![json!({"name": "Mine", "columns": ["Cost", "total slack", "Text1"]})],
+            "view.deleteTable" => vec![json!({"name": "costs"})],
+            "view.saveView" => vec![json!({"name": "Mine", "table": "costs"}), json!({"name": "Mine", "view": "Calendar"})],
+            "view.useView" | "view.deleteView" => vec![json!({"name": "weekly"})],
             "view.setSort" => vec![json!({"by": [{"field": "Finish", "descending": true}], "keepOutline": false})],
             "view.setGroup" => vec![json!({"by": [{"field": "Resource Names"}]})],
             "view.setOutline" => vec![json!({"collapse": [2]}), json!({"level": 1})],
@@ -4376,6 +4490,10 @@ mod tests {
         let name = format!("projectcraft-hostile-linked-{}.projectcraft", std::process::id());
         let link = (model::LinkKind::FS, 0, model::DurationUnit::Days);
         s.project.link_external(&name, (&other.project, other.schedule.as_ref().unwrap()), TaskId(1), TaskId(8), link).unwrap();
+        s.project.gantt.slack = true;
+        s.project.save_view("Weekly", "Gantt Chart", "Entry").unwrap();
+        s.project.gantt.slack = false;
+        s.project.save_table(model::SavedTable { name: "Costs".into(), columns: vec!["Cost".into()] }).unwrap();
         s.project.other_plans =
             vec![model::OtherPlan { name: "Other.projectcraft".into(), work: [(ResourceId(1), vec![(day, 60)])].into(), times: Default::default() }];
         s

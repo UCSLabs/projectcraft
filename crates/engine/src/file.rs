@@ -701,6 +701,8 @@ mod tests {
             group: vec![model::RowKey { field: model::RowField::Critical, descending: false }],
             collapsed: [TaskId(2)].into(),
         };
+        p.saved_tables = vec![model::SavedTable { name: "Money".into(), columns: vec!["Cost".into(), "Not yet known".into()] }];
+        p.save_view("Weekly", "Task Usage", "Money").unwrap();
         p.wbs = model::WbsCodes { prefix: "P-".into(), mask: vec![model::MaskLevel::default()], unique: true };
         p.task_fields = [
             (model::CustomField::from_name("Text1").unwrap(), model::FieldSetup { name: "Site".into(), lookup: lookup(), ..Default::default() }),

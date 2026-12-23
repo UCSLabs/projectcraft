@@ -256,6 +256,7 @@ impl App {
                     ui.close();
                 }
             }
+            self.own_tables_menu(ui);
             return;
         }
         for table in ResourceTable::ALL {

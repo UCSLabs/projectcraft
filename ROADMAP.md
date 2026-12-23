@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M67: highlight) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M68: saved views and tables) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -378,7 +378,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## Still to come from comparing with Microsoft Project
 
 - [ ] Projects inserted in a project (a master project)
-- [ ] Views and tables of one's own, saved under a name
+- [x] Views and tables of one's own, saved under a name (M68)
 - [x] Zoom to the whole project or the selected tasks (M62)
 - [x] The units durations and work are typed in (M63)
 - [x] How dates are shown and typed (M64)
@@ -568,6 +568,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M65: Project Options labels each unit one of three ways (`5d`, `5 dys`, `5 days`), with or without a space |
 | 2026-12-23 | M66: text in bold, italics or underlined, for each kind of task and for tasks of one's choice (Ctrl+B, Ctrl+I, Ctrl+U), on screen and on paper |
 | 2026-12-23 | M67: a colour behind the text of each kind of task or of tasks of one's choice, on screen and on paper |
+| 2026-12-23 | M68: tables and views of one's own, saved with the project under a name; a saved table's columns can be exported and printed |
 
 ## Revision history
 | Date | Change | Summary |
@@ -728,3 +729,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M65: unit labels |
 | 2026-12-23 | minor | M66: text fonts |
 | 2026-12-23 | minor | M67: highlight |
+| 2026-12-23 | minor | M68: saved views and tables |

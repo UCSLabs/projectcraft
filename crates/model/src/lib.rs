@@ -68,6 +68,7 @@ pub use rates::{MAX_TABLE_RATES, RATE_TABLES, RateRow, rate_table_from_name};
 mod resource_details;
 pub use resource_details::{BudgetBaseline, ResourceDetails, max_budget};
 mod rows;
+mod saved;
 mod schedule;
 mod shape;
 mod sheet;
@@ -112,6 +113,7 @@ pub use resource::{
     parse_money, parse_units, parse_units_as, units_text, units_text_as,
 };
 pub use resource_calendar::ResourceCalendar;
+pub use saved::{MAX_SAVED, MAX_TABLE_COLUMNS, SavedTable, SavedView};
 pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule};
 pub use shape::{MAX_STRETCHES, Shape};
 pub use sheet::{SheetText, work_text};
@@ -792,6 +794,12 @@ pub struct Project {
     /// How the task sheet's rows are filtered, sorted and grouped.
     #[serde(default, skip_serializing_if = "Arrangement::is_default")]
     pub arrangement: Arrangement,
+    /// Tables of one's own ([`Project::save_table`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_tables: Vec<SavedTable>,
+    /// Views of one's own ([`Project::save_view`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_views: Vec<SavedView>,
     /// How WBS codes are made; the default is the outline number.
     #[serde(default, skip_serializing_if = "WbsCodes::is_default")]
     pub wbs: WbsCodes,
@@ -834,6 +842,8 @@ impl Project {
             properties: Properties::default(),
             resource_columns: BTreeSet::new(),
             arrangement: Arrangement::default(),
+            saved_tables: Vec::new(),
+            saved_views: Vec::new(),
             wbs: WbsCodes::default(),
             task_fields: BTreeMap::new(),
             resource_fields: BTreeMap::new(),

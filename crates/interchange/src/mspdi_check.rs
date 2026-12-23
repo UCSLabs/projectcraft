@@ -856,6 +856,11 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Dropped, "Filter, sort and group", "Project", "how the sheet arranges its rows isn't in the file; every task is"));
         b.arrangement.clone_from(&p.arrangement);
     }
+    if (&p.saved_tables, &p.saved_views) != (&b.saved_tables, &b.saved_views) {
+        lines.push(line(Outcome::Dropped, "Your own tables and views", "Project", "they aren't in the file"));
+        b.saved_tables.clone_from(&p.saved_tables);
+        b.saved_views.clone_from(&p.saved_views);
+    }
     let mut held = p.baselines_saved.clone();
     held.retain(|slot, _| p.tasks.iter().any(|t| t.baselines.iter().any(|x| x.slot == *slot)));
     if b.baselines_saved != p.baselines_saved && b.baselines_saved == held {
