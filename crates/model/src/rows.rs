@@ -21,7 +21,11 @@ impl Project {
                 let row = self.row_index(b)?;
                 (row, outline.level(row))
             }
-            None => (self.tasks.len(), outline.levels.last().copied().unwrap_or(1)),
+            // Never in an inserted project: beside it.
+            None => {
+                let own = self.tasks.iter().rposition(|t| !t.is_inserted() || t.is_inserted_project());
+                (self.tasks.len(), own.map_or(1, |row| outline.level(row)))
+            }
         };
         let task = self.new_task(name.into(), duration, level)?;
         let id = task.id;

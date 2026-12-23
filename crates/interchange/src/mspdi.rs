@@ -726,7 +726,7 @@ impl FileProject {
                 None
             }
             "ExternalTaskProject" => {
-                t.details.external = (!text.trim().is_empty()).then(|| model::External { plan: text.trim().to_owned(), task: None });
+                t.details.external = (!text.trim().is_empty()).then(|| model::External { plan: text.trim().to_owned(), task: None, inserted: false });
                 None
             }
             "ManualStart" | "ManualFinish" | "ManualDuration" => {

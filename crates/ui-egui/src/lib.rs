@@ -876,6 +876,11 @@ impl App {
                         self.file_request = Some(files::FileRequest::LinkTo);
                         ui.close();
                     }
+                    let tip = tl!("Show another plan's tasks in this one, above the selected task: a master project");
+                    if ui.button(tl!("Insert Project…")).on_hover_text(tip).clicked() {
+                        self.file_request = Some(files::FileRequest::Insert);
+                        ui.close();
+                    }
                     let tip = tl!("See how the tasks of other plans are there now, and what follows this one there");
                     if ui.button(tl!("Links Between Projects…")).on_hover_text(tip).clicked() {
                         self.external = Some(external::ExternalForm::List(None));
@@ -1828,7 +1833,7 @@ impl App {
                             .project
                             .task(id)
                             .ok()
-                            .and_then(|t| t.details.bar_colour.or(t.is_external().then_some(projectcraft_engine::model::MarkColour::Grey))),
+                            .and_then(|t| t.details.bar_colour.or((t.is_external() && !t.is_inserted()).then_some(projectcraft_engine::model::MarkColour::Grey))),
                         path: self.path_colour(&Tokens::get(ui.ctx()), path.as_deref(), id),
                         hidden: self.session.project.task(id).is_ok_and(|t| t.details.hide_bar),
                         baseline: baselines.get(i).copied().flatten(),
@@ -3014,6 +3019,40 @@ mod tests {
             click(&mut h, &label, Modifiers::NONE);
         }
         assert!(h.state().session.project.other_plans.is_empty());
+    }
+
+    #[test]
+    fn a_plan_is_inserted_and_brought_up_to_date() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let mut other = projectcraft_engine::sample();
+        let path = std::env::temp_dir().join(format!("projectcraft-inserted-{}.projectcraft", std::process::id()));
+        std::fs::write(&path, other.save_json().unwrap()).unwrap();
+        for label in ["Order furniture", "Project", "Insert Project…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Insert));
+        h.state_mut().file_picked(files::FileRequest::Insert, Some(path.clone()));
+        h.run_steps(3);
+        assert!(h.state().status().contains("inserted"), "{}", h.state().status());
+        assert!(h.state().session.project.tasks[2].is_inserted_project());
+        // Its tasks are changed there.
+        let first = h.state().session.project.tasks[3].id;
+        assert!(!h.state_mut().run("task.rename", json!({"id": first.0, "name": "Mine"})));
+        assert!(h.state().status().contains("change it there"), "{}", h.state().status());
+
+        // A name moves no date, and still counts as a change.
+        other.run("task.rename", &json!({"id": 1, "name": "Agree it all"})).unwrap();
+        std::fs::write(&path, other.save_json().unwrap()).unwrap();
+        for label in ["Project", "Links Between Projects…", "Check a Plan…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        h.state_mut().file_picked(files::FileRequest::CheckLinks, Some(path.clone()));
+        h.run_steps(3);
+        assert!(h.query_by_label("changed").is_some());
+        click(&mut h, "Accept Changes", Modifiers::NONE);
+        std::fs::remove_file(&path).unwrap();
+        assert!(h.query_by_label("the same").is_some());
+        assert_eq!(h.state().session.project.task(first).unwrap().name, "Agree it all");
     }
 
     #[test]

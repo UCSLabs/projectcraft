@@ -757,7 +757,15 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
             (u.details.text_font, u.details.highlight) = (t.details.text_font, t.details.highlight);
         }
     }
-    let others: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external()).map(|(row, _)| row).collect();
+    let inserted: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_inserted_project()).map(|(row, _)| row).collect();
+    if !inserted.is_empty() {
+        let why = "its tasks are in the file as this plan's own, at the same dates";
+        lines.push(line(Outcome::Converted, "Inserted projects", &rows_named(&p.tasks, &inserted), why));
+        for (u, t) in b.tasks.iter_mut().zip(&p.tasks).filter(|(_, t)| t.is_inserted()) {
+            u.details.external.clone_from(&t.details.external);
+        }
+    }
+    let others: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external() && !t.is_inserted()).map(|(row, _)| row).collect();
     if !others.is_empty() {
         lines.push(line(Outcome::Converted, "Tasks of other plans", &rows_named(&p.tasks, &others), "updated by name after this, not by Unique ID"));
         for (u, t) in b.tasks.iter_mut().zip(&p.tasks) {

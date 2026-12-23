@@ -165,6 +165,25 @@ fn a_task_of_another_plan_is_kept() {
     std::fs::remove_file(&xml).unwrap();
 }
 
+/// An inserted plan's tasks go as the plan's own, with the same dates and cost.
+#[test]
+fn an_inserted_plan_is_exported_as_tasks() {
+    let mut s = projectcraft_engine::sample();
+    let file = |kind: &str| std::env::temp_dir().join(format!("projectcraft-xml-inserted-{}.{kind}", std::process::id()));
+    let (path, xml) = (file("projectcraft"), file("xml"));
+    std::fs::write(&path, s.save_json().unwrap()).unwrap();
+    s.run("project.insertProject", &serde_json::json!({"path": path.display().to_string(), "before": 4})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let again = projectcraft_engine::Session::load_json(&s.save_json().unwrap()).unwrap();
+    assert_eq!(again.project, s.project);
+    s.run("file.export", &serde_json::json!({"format": "mspdi", "path": xml.display().to_string()})).unwrap();
+    let back = projectcraft_engine::Session::import_file(&xml, None).unwrap();
+    std::fs::remove_file(&xml).unwrap();
+    assert!(back.project.tasks.len() == 17 && back.project.tasks.iter().all(|t| !t.is_external()));
+    let (a, b) = (s.schedule.as_ref().unwrap(), back.schedule.as_ref().unwrap());
+    assert_eq!((a.finish, a.totals.cost), (b.finish, b.totals.cost));
+}
+
 /// So does one that follows a task here, which still moves nothing.
 #[test]
 fn a_follower_in_another_plan_is_kept() {

@@ -226,7 +226,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
     let inactive = p.aside_rows();
     let off = |row: usize| inactive.get(row).copied().unwrap_or(false);
     // Nor does a task of another plan for how much of this one is done.
-    let here = |row: usize| p.tasks.get(row).is_some_and(|t| !t.is_external());
+    let here = |row: usize| p.tasks.get(row).is_some_and(|t| !t.is_external() || t.is_inserted());
     // Each row's duration: a summary's rolled up in this schedule.
     let duration = |row: usize, id: TaskId, own: i64| if summary(row) { s.rolled_up.get(&id).copied().unwrap_or(own) } else { own };
     // Each row's share done: a task's own; a summary's from every non-summary task below it.

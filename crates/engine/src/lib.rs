@@ -251,7 +251,9 @@ impl Session {
                 return Ok(());
             }
             "project.countPlan" => return self.count_plan_command(params),
-            "task.linkExternal" | "project.updateExternal" | "project.showFollowers" => return self.external_command(id, params),
+            "task.linkExternal" | "project.updateExternal" | "project.showFollowers" | "project.insertProject" => {
+                return self.external_command(id, params);
+            }
             "file.compare" => return self.compare_command(params),
             "project.takeResources" => return self.take_resources_command(params),
             "file.export" => return self.export_command(params, true),
@@ -303,7 +305,7 @@ impl Session {
         let result = catch_unwind(AssertUnwindSafe(|| {
             edit(&mut self.project)?;
             self.project.settle_manual(&before);
-            if !matches!(id, "task.linkExternal" | "project.updateExternal" | "project.showFollowers") {
+            if !matches!(id, "task.linkExternal" | "project.updateExternal" | "project.showFollowers" | "project.insertProject") {
                 self.project.keep_external(&before, named)?;
             }
             // One that can't be scheduled keeps its start; the schedule says why.
@@ -3563,6 +3565,21 @@ const COMMANDS: &[CommandSpec] = &[
         run: |_, _| Ok(()),
     },
     CommandSpec {
+        id: "project.insertProject",
+        label: "Insert Project",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "the plan to insert: a .projectcraft file, or one file.import takes; it is only read. Its tasks go under a summary task of its name, as they are there now, until project.updateExternal"},
+                    "before": {"type": "integer", "description": "the Unique ID of the task to insert it above; at the end if absent"},
+                }),
+                &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
         id: "project.updateExternal",
         label: "Update Links Between Projects",
         effect: Effect::Edit,
@@ -4405,6 +4422,11 @@ mod tests {
                 let path = std::env::temp_dir().join(format!("projectcraft-hostile-other-{}.projectcraft", std::process::id()));
                 std::fs::write(&path, sample().save_json().unwrap()).unwrap();
                 vec![json!({"path": path.display().to_string()})]
+            }
+            "project.insertProject" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-inserted-{}.projectcraft", std::process::id()));
+                std::fs::write(&path, sample().save_json().unwrap()).unwrap();
+                vec![json!({"path": path.display().to_string()}), json!({"path": path.display().to_string(), "before": 1})]
             }
             "task.linkExternal" | "project.updateExternal" => {
                 let path = std::env::temp_dir().join(format!("projectcraft-hostile-linked-{}.projectcraft", std::process::id()));

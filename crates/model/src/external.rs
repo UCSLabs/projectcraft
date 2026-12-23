@@ -20,18 +20,21 @@ pub struct External {
     /// Its Unique ID there, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskId>,
+    /// Of a plan inserted whole ([`Project::insert_project`]); with no task, the plan's own summary task.
+    #[serde(default, skip_serializing_if = "crate::is_false")]
+    pub inserted: bool,
 }
 
 /// The longest file name or path kept.
 pub(crate) const MAX_PLAN: usize = 512;
 
 /// The name of the file at `path`, of any system.
-fn file_name(path: &str) -> &str {
+pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Whether two paths name the same plan: the same file name, whatever its folder and kind.
-fn same_plan(a: &str, b: &str) -> bool {
+pub(crate) fn same_plan(a: &str, b: &str) -> bool {
     let stem = |p: &str| {
         let name = file_name(p);
         name.rsplit_once('.').map_or(name, |(stem, _)| stem).to_lowercase()
@@ -47,16 +50,18 @@ pub struct ExternalChange {
     pub was: Manual,
     /// Its name and dates there; none when it isn't there any more.
     pub now: Option<(String, Manual)>,
+    /// Of an inserted plan: something of it, which its dates may not show.
+    pub changed: bool,
 }
 
 impl ExternalChange {
     pub fn is_same(&self) -> bool {
-        self.now.as_ref().is_some_and(|(name, dates)| (name, dates) == (&self.name, &self.was))
+        !self.changed && self.now.as_ref().is_some_and(|(name, dates)| (name, dates) == (&self.name, &self.was))
     }
 }
 
 /// What of a task of `other`, scheduled as `s`, is kept here.
-struct Theirs {
+pub(crate) struct Theirs {
     id: TaskId,
     name: String,
     duration: i64,
@@ -65,7 +70,7 @@ struct Theirs {
 }
 
 impl Theirs {
-    fn of(t: &Task, s: &Schedule) -> Option<Theirs> {
+    pub(crate) fn of(t: &Task, s: &Schedule) -> Option<Theirs> {
         let d = s.tasks.get(&t.id)?;
         let dates = Manual { start: Some(d.start_at), finish: Some(d.finish_at) };
         let rolled = s.rolled_up.get(&t.id).copied();
@@ -85,9 +90,9 @@ impl Theirs {
         Theirs::of(there, s)
     }
 
-    fn put(self, t: &mut Task, plan: &str) {
+    pub(crate) fn put(self, t: &mut Task, plan: &str) {
         (t.name, t.duration, t.duration_unit, t.manual) = (self.name, self.duration, self.unit, Some(self.dates));
-        t.details.external = Some(External { plan: plan.to_owned(), task: Some(self.id) });
+        t.details.external = Some(External { plan: plan.to_owned(), task: Some(self.id), inserted: false });
     }
 }
 
@@ -158,7 +163,8 @@ impl Project {
     /// Other plans' tasks that only follow this one's: they show where the work goes on, and move
     /// neither the finish of this plan nor what is critical in it.
     pub(crate) fn followers(&self) -> BTreeSet<TaskId> {
-        let mut out: BTreeSet<TaskId> = self.tasks.iter().filter(|t| t.is_external() && !t.preds.is_empty()).map(|t| t.id).collect();
+        let mut out: BTreeSet<TaskId> =
+            self.tasks.iter().filter(|t| t.is_external() && !t.is_inserted() && !t.preds.is_empty()).map(|t| t.id).collect();
         if !out.is_empty() {
             self.tasks.iter().flat_map(|t| &t.preds).for_each(|l| {
                 out.remove(&l.pred);
@@ -169,7 +175,7 @@ impl Project {
 
     /// The row here of task `theirs` of the plan in the file `plan`.
     fn row_of_external(&self, plan: &str, theirs: TaskId) -> Option<TaskId> {
-        let has = |t: &&Task| t.details.external.as_ref().is_some_and(|x| x.task == Some(theirs) && same_plan(&x.plan, plan));
+        let has = |t: &&Task| t.details.external.as_ref().is_some_and(|x| !x.inserted && x.task == Some(theirs) && same_plan(&x.plan, plan));
         self.tasks.iter().find(has).map(|t| t.id)
     }
 
@@ -187,11 +193,16 @@ impl Project {
     /// error when none is of it.
     pub fn external_changes(&self, plan: &str, other: &Project, s: &Schedule) -> Result<Vec<ExternalChange>, ModelError> {
         let of = |t: &Task| {
-            let from = t.details.external.as_ref().filter(|x| same_plan(&x.plan, plan))?;
+            let from = t.details.external.as_ref().filter(|x| !x.inserted && same_plan(&x.plan, plan))?;
             let now = Theirs::find(t, from, other, s).map(|x| (x.name, x.dates));
-            Some(ExternalChange { id: t.id, name: t.name.clone(), was: t.manual.unwrap_or_default(), now })
+            Some(ExternalChange { id: t.id, name: t.name.clone(), was: t.manual.unwrap_or_default(), now, changed: false })
         };
-        let list: Vec<ExternalChange> = self.tasks.iter().filter_map(of).collect();
+        let mut list: Vec<ExternalChange> = self.tasks.iter().filter_map(of).collect();
+        for t in self.tasks.iter().filter(|t| t.is_inserted_project()) {
+            if let Some(x) = t.details.external.as_ref().filter(|x| same_plan(&x.plan, plan)) {
+                list.push(self.inserted_change(t, &x.plan, (other, s))?);
+            }
+        }
         if list.is_empty() { Err(ModelError::Invalid(format!("no task here is from {}", file_name(plan)))) } else { Ok(list) }
     }
 
@@ -200,6 +211,10 @@ impl Project {
     pub fn update_external(&mut self, plan: &str, other: &Project, s: &Schedule) -> Result<(), ModelError> {
         for c in self.external_changes(plan, other, s)? {
             let t = self.task_mut(c.id)?;
+            if let Some(plan) = t.details.external.as_ref().filter(|x| x.inserted).map(|x| x.plan.clone()) {
+                self.fill_inserted(c.id, &plan, (other, s))?;
+                continue;
+            }
             let found = t.details.external.as_ref().and_then(|x| Theirs::find(t, x, other, s));
             if let Some(x) = found {
                 x.put(t, plan);
@@ -215,10 +230,14 @@ impl Project {
         }
         let outline = Outline::of(self);
         let staffed: BTreeSet<TaskId> = self.assignments.iter().map(|a| a.task).collect();
+        let misplaced = self.misplaced(&outline);
         let bad = |(row, t): &(usize, &Task)| {
-            t.details.external.as_ref().is_some_and(|x| {
-                x.plan.is_empty() || t.manual.is_none_or(|m| m.start.is_none()) || outline.is_summary(*row) || staffed.contains(&t.id)
-            })
+            let summary = outline.is_summary(*row);
+            misplaced.contains(&t.id)
+                || t.details.external.as_ref().is_some_and(|x| {
+                    let undated = t.manual.is_none_or(|m| m.start.is_none());
+                    x.plan.is_empty() || (if x.inserted { undated != summary } else { undated || summary }) || staffed.contains(&t.id)
+                })
         };
         self.tasks.iter().enumerate().filter(bad).map(|(_, t)| t.id).collect()
     }
@@ -227,10 +246,19 @@ impl Project {
     /// the whole plan, and the edit refused where it `named` the task.
     pub fn keep_external(&mut self, before: &Project, named: &[TaskId]) -> Result<(), ModelError> {
         let refuse = |t: &Task| {
-            let plan = t.details.external.as_ref().map_or("", |x| file_name(&x.plan));
-            Err(ModelError::Invalid(format!("{} is a task of {plan}: change it there, then update the links between projects", t.name)))
+            let text = match &t.details.external {
+                Some(x) => format!("{} is of {}: change it there, then update the links between projects", t.name, file_name(&x.plan)),
+                None => format!("{} can't go among the tasks of an inserted project", t.name),
+            };
+            Err(ModelError::Invalid(text))
         };
         if let Some(t) = self.bad_external().first().and_then(|id| self.task(*id).ok()) {
+            return refuse(t);
+        }
+        // An inserted plan stays whole, in its order, or goes whole.
+        let (was, is) = (before.inserted_rows(), self.inserted_rows());
+        let broken = was.iter().find(|(plan, rows)| is.get(*plan).is_some_and(|now| now != *rows));
+        if let Some(t) = broken.and_then(|(_, rows)| before.task(rows.first()?.0).ok()) {
             return refuse(t);
         }
         for old in before.tasks.iter().filter(|t| t.details.external.is_some()) {

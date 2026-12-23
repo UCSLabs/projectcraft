@@ -53,6 +53,7 @@ pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str]
         | FileRequest::OtherPlan
         | FileRequest::LinkTo
         | FileRequest::CheckLinks
+        | FileRequest::Insert
         | FileRequest::Followers
         | FileRequest::NewWindow
         | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"],
@@ -211,6 +212,7 @@ impl FileBrowser {
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
+            | FileRequest::Insert
             | FileRequest::Followers
             | FileRequest::NewWindow
             | FileRequest::NewFrom => {
@@ -277,6 +279,7 @@ impl App {
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
+            | FileRequest::Insert
             | FileRequest::Followers
             | FileRequest::NewWindow
             | FileRequest::NewFrom => String::new(),
@@ -319,6 +322,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::LinkTo => tl!("Link to Another Plan's Task").to_owned(),
         FileRequest::CheckLinks => tl!("Links Between Projects").to_owned(),
         FileRequest::Followers => tl!("Show What Follows").to_owned(),
+        FileRequest::Insert => tl!("Insert Project").to_owned(),
         FileRequest::NewFrom => tl!("New from Existing").to_owned(),
         FileRequest::NewWindow => tl!("Open in New Window").to_owned(),
         FileRequest::SaveAs => tl!("Save As").to_owned(),
@@ -436,7 +440,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::OtherPlan => {
             tl!("A plan that shares resources with this one, by name, in any format ProjectCraft opens; it is only read")
         }
-        FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers => {
+        FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers | FileRequest::Insert => {
             tl!("The other plan, in any format ProjectCraft opens; it is only read")
         }
         FileRequest::Pool => {
@@ -463,6 +467,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             FileRequest::Pool => tl!("Take"),
             FileRequest::OtherPlan => tl!("Count"),
             FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers => tl!("Choose"),
+            FileRequest::Insert => tl!("Insert"),
             FileRequest::NewFrom => tl!("New"),
             FileRequest::SaveAs => tl!("Save"),
             FileRequest::Export(_) => tl!("Export"),

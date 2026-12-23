@@ -80,6 +80,23 @@ impl App {
         }
     }
 
+    /// The plan to insert is picked: it goes above the task at the cursor, or at the end.
+    pub(crate) fn insert_project(&mut self, path: &Path) {
+        if self.is_open_plan(path) {
+            return;
+        }
+        let mut params = json!({"path": path.display().to_string()});
+        if let (Some(o), Some(id)) = (params.as_object_mut(), self.sel.cursor) {
+            o.insert("before".into(), json!(id.0));
+        }
+        let file = crate::import_report::file_name(path);
+        self.status = if self.run("project.insertProject", params) {
+            i18n::fmt(tl!("{file} inserted, as it is now"), &[("file", &file)])
+        } else {
+            i18n::fmt(tl!("Couldn't insert the project: {error}"), &[("error", &self.status)])
+        };
+    }
+
     pub(crate) fn external_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.external.take() else { return };
         let t = Tokens::get(ctx);
@@ -169,16 +186,20 @@ impl App {
                     ui.label(RichText::new(tl!(h)).strong());
                 }
                 ui.end_row();
-                for task in self.session.project.tasks.iter().filter(|t| t.is_external()).take(MAX_LISTED) {
+                for task in
+                    self.session.project.tasks.iter().filter(|t| t.is_external() && (!t.is_inserted() || t.is_inserted_project())).take(MAX_LISTED)
+                {
                     let Some(x) = &task.details.external else { continue };
                     name_cell(ui, &task.name);
                     ui.label(crate::import_report::file_name(Path::new(&x.plan.replace('\\', "/"))));
-                    ui.label(task.manual.as_ref().map(dates).unwrap_or_default());
+                    let here = if task.is_inserted_project() { Some(self.session.project.inserted_dates(task.id)) } else { task.manual };
+                    ui.label(here.as_ref().map(dates).unwrap_or_default());
                     let change = checked.as_ref().and_then(|(_, list)| list.iter().find(|c| c.id == task.id));
                     match change {
                         None => ui.label(RichText::new(tl!("not checked")).color(t.text_dim)),
                         Some(c) if c.is_same() => ui.label(tl!("the same")),
                         Some(ExternalChange { now: None, .. }) => ui.label(RichText::new(tl!("no longer there")).color(t.warning)),
+                        Some(ExternalChange { now: Some((name, there)), was, .. }) if *name == task.name && there == was => ui.label(tl!("changed")),
                         Some(ExternalChange { now: Some((name, there)), .. }) if *name == task.name => ui.label(dates(there)),
                         Some(ExternalChange { now: Some((name, there)), .. }) => ui.label(format!("{name}, {}", dates(there))),
                     };

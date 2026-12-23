@@ -63,6 +63,7 @@ impl Dialogs {
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
+            | FileRequest::Insert
             | FileRequest::Followers
             | FileRequest::NewWindow
             | FileRequest::NewFrom => dialog
@@ -86,6 +87,7 @@ impl Dialogs {
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
+            | FileRequest::Insert
             | FileRequest::Followers
             | FileRequest::NewWindow
             | FileRequest::NewFrom => Box::pin(dialog.pick_file()),

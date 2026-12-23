@@ -48,6 +48,8 @@ pub enum FileRequest {
     CheckLinks,
     /// The same: a plan with tasks that follow this one's, only read.
     Followers,
+    /// Project › Insert Project: the plan to insert, only read.
+    Insert,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
 }
@@ -159,6 +161,7 @@ impl App {
             (FileRequest::OtherPlan, Some(p)) => self.count_plan(&p),
             (FileRequest::LinkTo, Some(p)) => self.link_to_plan(&p),
             (FileRequest::CheckLinks, Some(p)) => self.check_links_with(&p),
+            (FileRequest::Insert, Some(p)) => self.insert_project(&p),
             (FileRequest::Followers, Some(p)) => self.show_followers(&p),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,

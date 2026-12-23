@@ -103,6 +103,21 @@ impl Session {
                 let here = here.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
                 return Ok(p.show_followers((crate::str_param(params, "name")?, here), &name, (&other.project, s))?);
             }
+            if id == "project.insertProject" {
+                let before = match params.get("before") {
+                    None => None,
+                    Some(b) => {
+                        let n = b.as_u64().and_then(|n| u32::try_from(n).ok());
+                        Some(crate::model::TaskId(n.ok_or_else(|| CmdError::Params("before is a Unique ID".into()))?))
+                    }
+                };
+                p.insert_project(&name, (&other.project, s), before)?;
+                // Inside another inserted plan, or too much for a file.
+                return match p.bad_external().is_empty() {
+                    true => Ok(()),
+                    false => Err(CmdError::Params("a project can't go inside an inserted one".into())),
+                };
+            }
             if id == "project.updateExternal" {
                 return Ok(p.update_external(&name, &other.project, s)?);
             }

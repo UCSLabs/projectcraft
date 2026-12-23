@@ -22,6 +22,7 @@ pub use custom::{CustomField, FieldKind, FieldSetup, FieldTable, FieldValue, Fie
 mod duration;
 mod from_finish;
 mod inactive;
+mod inserted;
 mod manual;
 pub use manual::Manual;
 mod arrange;
