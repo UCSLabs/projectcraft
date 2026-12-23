@@ -223,6 +223,10 @@ impl Room {
             let e = work.entry(basis.start(*d)).or_insert(0);
             *e = e.saturating_sub(*w);
         }
+        for (d, w) in &u.elsewhere {
+            // Only where this plan has work to delay.
+            work.entry(basis.start(*d)).and_modify(|e| *e = e.saturating_add(*w));
+        }
         work.into_iter().filter(|(d, w)| i128::from(*w) * i128::from(FULL_TIME) > self.of(basis, *d)).map(|(d, _)| d).collect()
     }
 }
@@ -361,7 +365,9 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                 }
                 order.sort_unstable();
                 let rows: BTreeSet<usize> = order.iter().map(|(key, _, _)| key.8).collect();
-                let (mut kept, mut any) = (0i128, false);
+                // Work in other plans is there already: a task goes after it unless it is too much alone.
+                let there: i128 = r.elsewhere.range(day..).take_while(|(d, _)| basis.start(**d) == day).map(|(_, w)| i128::from(*w)).sum();
+                let (mut kept, mut any) = (there, false);
                 let mut moved = false;
                 for (key, id, w) in order {
                     if delay.contains_key(&id) {
@@ -372,7 +378,8 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                     let fits = (kept + i128::from(w)) * i128::from(FULL_TIME) <= room;
                     // Delaying a task that the others that day follow would take them along: the
                     // overallocation would follow it for ever.
-                    if fits || !any || !key.0 || moves.reaches(key.8, &rows) {
+                    let alone = !any && (there == 0 || i128::from(w) * i128::from(FULL_TIME) > room);
+                    if fits || alone || !key.0 || moves.reaches(key.8, &rows) {
                         kept += i128::from(w);
                         any = true;
                     } else {

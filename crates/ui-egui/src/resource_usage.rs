@@ -62,6 +62,18 @@ fn by_resource<'a>(p: &'a Project, usage: Option<&'a Usage>) -> Vec<Row<'a>> {
             days: u.map(|u| &u.days).into_iter().collect(),
             over: u.map(|u| &u.over),
         });
+        if let Some(u) = u.filter(|u| !u.elsewhere.is_empty()) {
+            out.push(Row {
+                id: None,
+                name: Cow::Borrowed(tl!("Other plans")),
+                strong: false,
+                indent: 1,
+                work: assign::work_text(u.elsewhere.values().fold(0i64, |a, w| a.saturating_add(*w)), p),
+                over_anywhere: false,
+                days: vec![&u.elsewhere],
+                over: None,
+            });
+        }
         for a in p.assignments.iter().filter(|a| a.resource == r.id) {
             let name = p.task(a.task).map_or("", |t| t.name.as_str());
             let days = u.and_then(|u| u.assignments.iter().find(|(t, _)| *t == a.task).map(|(_, d)| d));

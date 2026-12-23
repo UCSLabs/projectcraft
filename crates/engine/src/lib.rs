@@ -212,6 +212,7 @@ impl Session {
                 self.level_report = report;
                 return Ok(());
             }
+            "project.countPlan" => return self.count_plan_command(params),
             "file.compare" => return self.compare_command(params),
             "project.takeResources" => return self.take_resources_command(params),
             "file.export" => return self.export_command(params, true),
@@ -3016,6 +3017,25 @@ const COMMANDS: &[CommandSpec] = &[
         run: |_, _| Ok(()),
     },
     CommandSpec {
+        id: "project.countPlan",
+        label: "Count Another Plan's Work",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"path": {"type": "string", "description": "a plan that shares resources with this one, by name: a .projectcraft file, or one file.import takes; it is only read, and its work as it is now is kept under its file name"}}),
+                &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.forgetPlan",
+        label: "Stop Counting a Plan's Work",
+        effect: Effect::Edit,
+        schema: || object(json!({"name": {"type": "string", "description": "the file name project.countPlan kept it under"}}), &["name"]),
+        run: |p, v| Ok(p.forget_plan(str_param(v, "name")?)?),
+    },
+    CommandSpec {
         id: "file.compare",
         label: "Compare Projects",
         effect: Effect::Read,
@@ -3712,6 +3732,12 @@ mod tests {
                 let pool = concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml");
                 vec![json!({"path": pool}), json!({"path": pool, "planWins": true})]
             }
+            "project.countPlan" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-other-{}.projectcraft", std::process::id()));
+                std::fs::write(&path, sample().save_json().unwrap()).unwrap();
+                vec![json!({"path": path.display().to_string()})]
+            }
+            "project.forgetPlan" => vec![json!({"name": "Other.projectcraft"})],
             "file.compare" => vec![json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")})],
             "file.import" => {
                 vec![
@@ -3758,6 +3784,8 @@ mod tests {
             assert!(s.run(id, &params).is_ok(), "{id} {params}");
         }
         s.run("task.setWbs", &json!({"id": 2, "code": "B-2"})).unwrap();
+        let day = Date::from_ymd(2026, 11, 3).unwrap();
+        s.project.other_plans = vec![model::OtherPlan { name: "Other.projectcraft".into(), work: [(ResourceId(1), vec![(day, 60)])].into() }];
         s
     }
 

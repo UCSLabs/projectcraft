@@ -34,9 +34,11 @@ pub struct ResourceUsage {
     pub assignments: Vec<(TaskId, BTreeMap<Date, i64>)>,
     /// The part of that which is overtime, by day and task: it doesn't count towards `over`.
     pub overtime: BTreeMap<(Date, TaskId), i64>,
-    /// The days it is overallocated.
+    /// Its regular work in other plans ([`Project::work_elsewhere`]): in none of the above.
+    pub elsewhere: BTreeMap<Date, i64>,
+    /// The days this plan works it that it is overallocated, its work in other plans counted.
     pub over: BTreeSet<Date>,
-    /// The units it works each day, overtime aside, in hundredths of a percent.
+    /// The units it works each day, overtime aside and other plans' counted, in hundredths of a percent.
     pub units: BTreeMap<Date, i64>,
 }
 
@@ -215,6 +217,7 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
             days: BTreeMap::new(),
             assignments: Vec::new(),
             overtime: BTreeMap::new(),
+            elsewhere: p.work_elsewhere(r.id),
             over: BTreeSet::new(),
             units: BTreeMap::new(),
         };
@@ -242,14 +245,17 @@ pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
         }
         // Over when regular work × 100% > Max Units × the day's working time.
         let cal = spreader.calendar(r);
-        for (d, w) in &u.days {
+        let all: BTreeSet<Date> = u.days.keys().chain(u.elsewhere.keys()).copied().collect();
+        for d in &all {
+            let own = u.days.get(d).copied().unwrap_or(0);
             let minutes = i128::from(cal.minutes_on(*d));
             let room = i128::from(r.units_on(*d)) * minutes;
-            let regular = w.saturating_sub(extra.get(d).copied().unwrap_or(0));
+            let there = u.elsewhere.get(d).copied().unwrap_or(0);
+            let regular = own.saturating_sub(extra.get(d).copied().unwrap_or(0)).saturating_add(there);
             // On a day off by its calendar (a task's own works it), of a day as the options count one.
             let whole = if minutes > 0 { minutes } else { i128::from(p.minutes_per_day()).max(1) };
             u.units.insert(*d, i64::try_from(i128::from(regular) * i128::from(FULL_TIME) / whole).unwrap_or(i64::MAX));
-            if i128::from(regular) * i128::from(FULL_TIME) > room {
+            if own > 0 && i128::from(regular) * i128::from(FULL_TIME) > room {
                 u.over.insert(*d);
             }
         }

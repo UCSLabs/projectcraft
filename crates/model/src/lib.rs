@@ -41,6 +41,7 @@ pub use formula::{FORMULA_ERROR, FUNCTIONS, MAX_FORMULA, ShownFields, formula_fi
 pub use gantt::{BarColours, BarText, GanttFormat};
 pub use indicator::{Indicator, MAX_INDICATORS, Mark, MarkColour};
 pub use page_setup::{PageSetup, Paper};
+pub use pool::{MAX_OTHER_DAYS, MAX_OTHER_PLANS, OtherPlan};
 pub use recurring::InterimFrom;
 mod earned;
 pub use arrange::{Arrangement, Compare, Filter, MAX_KEYS, MAX_TESTS, RowField, RowKey, RowTest, ShownRow, ShownRows};
@@ -760,6 +761,9 @@ pub struct Project {
     /// How the plan prints.
     #[serde(default, skip_serializing_if = "PageSetup::is_default")]
     pub page: PageSetup,
+    /// The work other plans give this one's resources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_plans: Vec<OtherPlan>,
     /// The custom fields the Resource Sheet shows after its own columns.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub resource_columns: BTreeSet<CustomField>,
@@ -802,6 +806,7 @@ impl Project {
             status_date: None,
             baselines_saved: BTreeMap::new(),
             gantt: GanttFormat::default(),
+            other_plans: Vec::new(),
             page: PageSetup::default(),
             resource_columns: BTreeSet::new(),
             arrangement: Arrangement::default(),

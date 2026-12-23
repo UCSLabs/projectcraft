@@ -1201,6 +1201,18 @@ impl App {
                 self.file_request = Some(files::FileRequest::Pool);
                 ui.close();
             }
+            let hint = tl!("Overallocation and levelling allow for what another plan gives the same people; count it again when that plan changes");
+            if ui.button(tl!("Count Another Plan's Work…")).on_hover_text(hint).clicked() {
+                self.file_request = Some(files::FileRequest::OtherPlan);
+                ui.close();
+            }
+            let counted: Vec<String> = self.session.project.other_plans.iter().map(|o| o.name.clone()).collect();
+            for name in counted {
+                if ui.button(i18n::fmt(tl!("Stop counting {file}"), &[("file", &name)])).clicked() {
+                    self.run("project.forgetPlan", json!({"name": name}));
+                    ui.close();
+                }
+            }
             ui.separator();
             if ui.button(tl!("Level All")).on_hover_text(tl!("Delay tasks until no resource is overallocated, day by day")).clicked() {
                 self.level_all();
@@ -2659,6 +2671,33 @@ mod tests {
         assert_eq!(h.state().session.project, before);
         h.state_mut().file_picked(files::FileRequest::Pool, Some("/no/such/plan.projectcraft".into()));
         assert!(h.state().status.starts_with("Couldn't take the resources"));
+    }
+
+    #[test]
+    fn another_plan_s_work_is_counted_and_forgotten() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let name = format!("projectcraft-other-{}.projectcraft", std::process::id());
+        let path = std::env::temp_dir().join(&name);
+        std::fs::write(&path, h.state().session.save_json().unwrap()).unwrap();
+        for label in ["Resource", "Count Another Plan's Work…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::OtherPlan));
+        // Not the open plan itself.
+        h.state_mut().path = Some(path.clone());
+        h.state_mut().file_picked(files::FileRequest::OtherPlan, Some(path.clone()));
+        assert!(h.state().status.contains("the open plan") && !h.state().session.can_undo());
+        h.state_mut().path = None;
+        h.state_mut().file_picked(files::FileRequest::OtherPlan, Some(path.clone()));
+        std::fs::remove_file(path).unwrap();
+        assert!(h.state().status.contains("is counted"), "{}", h.state().status);
+        h.state_mut().set_view(View::ResourceUsage);
+        h.run_steps(2);
+        assert!(h.query_all_by_label("Other plans").count() > 0);
+        for label in ["Resource".to_owned(), format!("Stop counting {name}")] {
+            click(&mut h, &label, Modifiers::NONE);
+        }
+        assert!(h.state().session.project.other_plans.is_empty());
     }
 
     #[test]

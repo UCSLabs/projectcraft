@@ -556,6 +556,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Dropped, "Gantt Chart format", "Project", "what the bars show isn't in the file"));
         b.gantt = p.gantt;
     }
+    if p.other_plans != b.other_plans {
+        lines.push(line(Outcome::Dropped, "Work in other plans", "Project", "the work counted from other plans isn't in the file"));
+        b.other_plans.clone_from(&p.other_plans);
+    }
     if p.page != b.page {
         lines.push(line(Outcome::Dropped, "Page Setup", "Project", "how the plan prints isn't in the file"));
         b.page = p.page;

@@ -612,6 +612,8 @@ impl Project {
         }
         let gone: BTreeSet<ResourceId> = ids.iter().copied().collect();
         self.resources.retain(|r| !gone.contains(&r.id));
+        self.other_plans.iter_mut().for_each(|o| o.work.retain(|r, _| !gone.contains(r)));
+        self.other_plans.retain(|o| !o.work.is_empty());
         // Each task's duration is then its longest work assignment left.
         let tasks: BTreeSet<TaskId> = self.assignments.iter().filter(|a| gone.contains(&a.resource)).map(|a| a.task).collect();
         self.assignments.retain(|a| !gone.contains(&a.resource));

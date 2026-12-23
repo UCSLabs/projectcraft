@@ -46,6 +46,7 @@ impl Project {
         }
         self.assignments.iter_mut().for_each(|a| a.baselines.clear());
         self.baselines_saved.clear();
+        self.other_plans.clear();
         self.status_date = None;
         self.move_to(date, true)
     }

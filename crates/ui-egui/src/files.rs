@@ -38,6 +38,8 @@ pub enum FileRequest {
     Compare,
     /// Resource › Take from a Pool: a plan whose resources to take, only read.
     Pool,
+    /// Resource › Count Another Plan's Work: a plan sharing resources with this one, only read.
+    OtherPlan,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
 }
@@ -134,6 +136,7 @@ impl App {
             (FileRequest::NewFrom, Some(p)) => self.new_from(&p),
             (FileRequest::Compare, Some(p)) => self.compare_with(&p),
             (FileRequest::Pool, Some(p)) => self.take_from_pool(&p),
+            (FileRequest::OtherPlan, Some(p)) => self.count_plan(&p),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,
         }
@@ -146,6 +149,21 @@ impl App {
             i18n::fmt(tl!("Resources taken from {file}"), &[("file", &file)])
         } else {
             i18n::fmt(tl!("Couldn't take the resources: {error}"), &[("error", &self.status)])
+        };
+    }
+
+    /// Counts the work another plan gives this one's resources, as it is now.
+    fn count_plan(&mut self, path: &Path) {
+        let real = |p: &Path| p.canonicalize().ok();
+        if self.path.as_deref().and_then(real).is_some_and(|own| real(path) == Some(own)) {
+            self.status = tl!("That is the open plan: choose another").to_owned();
+            return;
+        }
+        let file = crate::import_report::file_name(path);
+        self.status = if self.run("project.countPlan", serde_json::json!({"path": path.display().to_string()})) {
+            i18n::fmt(tl!("The work in {file} is counted, as it is now"), &[("file", &file)])
+        } else {
+            i18n::fmt(tl!("Couldn't count the work: {error}"), &[("error", &self.status)])
         };
     }
 

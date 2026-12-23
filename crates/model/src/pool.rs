@@ -1,9 +1,25 @@
-//! A resource pool: another plan whose resources this one takes (`project.takeResources`).
+//! A resource pool: another plan whose resources this one takes (`project.takeResources`), and
+//! the work other plans give the resources they share, as it was when it was last counted
+//! (`project.countPlan`): kept in this plan, so its dates never depend on another file.
 
 use std::collections::BTreeMap;
 
 use crate::base_calendar::BaseCalendar;
-use crate::{CalendarId, MAX_CALENDARS, ModelError, Project, Resource, ResourceType};
+use crate::{CalendarId, Date, MAX_CALENDARS, MAX_MINUTES, ModelError, Project, Resource, ResourceId, ResourceType, Usage};
+use serde::{Deserialize, Serialize};
+
+pub const MAX_OTHER_PLANS: usize = 50;
+/// Most days of work kept over every other plan together.
+pub const MAX_OTHER_DAYS: usize = 200_000;
+
+/// The work another plan gives this plan's resources.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtherPlan {
+    /// Its file's name.
+    pub name: String,
+    /// Regular work by day, in minutes, of this plan's resources; the days in order.
+    pub work: BTreeMap<ResourceId, Vec<(Date, i64)>>,
+}
 
 /// Whether anything of it is an amount of money.
 fn has_rates(r: &Resource) -> bool {
@@ -57,6 +73,76 @@ impl Project {
         self.check_resource_weeks()
     }
 
+    /// Keeps the work `other` gives resources of the same names as this plan's, as `name`, in
+    /// place of what was kept as that before. Overtime isn't counted, as in this plan.
+    pub fn count_plan(&mut self, name: &str, other: &Project, usage: &Usage) -> Result<(), ModelError> {
+        let name = crate::check_name(name)?;
+        let own: BTreeMap<String, ResourceId> =
+            self.resources.iter().filter(|r| r.kind == ResourceType::Work).map(|r| (r.name.to_lowercase(), r.id)).collect();
+        let mut work = BTreeMap::new();
+        for u in &usage.resources {
+            let Some(id) = other.resource(u.id).ok().and_then(|r| own.get(&r.name.to_lowercase())) else { continue };
+            let mut days = u.days.clone();
+            for ((d, _), extra) in &u.overtime {
+                days.entry(*d).and_modify(|w| *w = w.saturating_sub(*extra));
+            }
+            let days: Vec<(Date, i64)> = days.into_iter().filter(|(_, w)| *w > 0).map(|(d, w)| (d, w.min(MAX_MINUTES))).collect();
+            if !days.is_empty() {
+                work.insert(*id, days);
+            }
+        }
+        if work.is_empty() {
+            return Err(ModelError::Invalid(format!("{name} gives none of this plan's resources any work")));
+        }
+        let new = OtherPlan { name, work };
+        match self.other_plans.iter_mut().find(|o| o.name == new.name) {
+            Some(o) => *o = new,
+            None => self.other_plans.push(new),
+        }
+        self.check_other_plans()
+    }
+
+    /// Stops counting the work of the plan kept as `name`.
+    pub fn forget_plan(&mut self, name: &str) -> Result<(), ModelError> {
+        let before = self.other_plans.len();
+        self.other_plans.retain(|o| o.name != name);
+        if self.other_plans.len() == before { Err(ModelError::Invalid(format!("no plan called {name} is counted"))) } else { Ok(()) }
+    }
+
+    /// The work every other plan together gives a resource, by day.
+    pub fn work_elsewhere(&self, id: ResourceId) -> BTreeMap<Date, i64> {
+        let mut out = BTreeMap::new();
+        for (d, w) in self.other_plans.iter().filter_map(|o| o.work.get(&id)).flatten() {
+            let e = out.entry(*d).or_insert(0i64);
+            *e = e.saturating_add(*w);
+        }
+        out
+    }
+
+    /// Refuses other plans' work no command could have kept: for a loaded file.
+    pub fn check_other_plans(&self) -> Result<(), ModelError> {
+        let bad = |why: String| Err(ModelError::Invalid(why));
+        if self.other_plans.len() > MAX_OTHER_PLANS {
+            return bad(format!("at most {MAX_OTHER_PLANS} other plans' work is counted"));
+        }
+        if self.other_plans.iter().flat_map(|o| o.work.values()).map(Vec::len).fold(0usize, usize::saturating_add) > MAX_OTHER_DAYS {
+            return bad(format!("the other plans' work covers more than {MAX_OTHER_DAYS} days"));
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for o in &self.other_plans {
+            if crate::check_name(&o.name)? != o.name || !names.insert(&o.name) {
+                return bad(format!("the other plan {} is named wrongly or twice", o.name));
+            }
+            for days in o.work.values() {
+                let ordered = days.iter().zip(days.iter().skip(1)).all(|(a, b)| a.0 < b.0);
+                if !ordered || days.iter().any(|(_, w)| !(1..=MAX_MINUTES).contains(w)) {
+                    return bad(format!("the work of {} is out of order or out of range", o.name));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// This plan's calendar of the same name as `pool`'s `id`, copied in when it has none.
     fn calendar_from(&mut self, pool: &Project, id: CalendarId, done: &mut BTreeMap<CalendarId, CalendarId>) -> Result<CalendarId, ModelError> {
         if let Some(own) = done.get(&id) {
@@ -89,6 +175,55 @@ mod tests {
 
     fn plan() -> Project {
         Project::new("t", Date::from_ymd(2026, 1, 5).unwrap())
+    }
+
+    #[test]
+    fn work_in_another_plan_counts_towards_overallocation_and_levelling() {
+        // Each gives Ann all of her first days: 2 here, 3 there.
+        let of = |name: &str, minutes: i64| {
+            let mut p = plan();
+            let task = p.add_task("A", minutes).unwrap();
+            let id = p.add_resource(Some(name), ResourceType::Work, None).unwrap();
+            p.assign(task, id, None).unwrap();
+            (p, id)
+        };
+        let ((mut p, ann), (other, _)) = (of("Ann", 960), of("ann", 1_440));
+        let theirs = other.usage(&crate::schedule(&other).unwrap()).unwrap();
+        let over = |p: &Project| p.usage(&crate::schedule(p).unwrap()).unwrap().resource(ann).unwrap().over.len();
+        assert_eq!(over(&p), 0);
+        let before = p.clone();
+        p.count_plan("other.projectcraft", &other, &theirs).unwrap();
+        let once = p.clone();
+        p.count_plan("other.projectcraft", &other, &theirs).unwrap();
+        assert_eq!(p, once, "counted again, not twice");
+        assert_eq!(over(&p), 2);
+        let s = crate::schedule(&p).unwrap();
+        let usage = p.usage(&s).unwrap();
+        let u = usage.resource(ann).unwrap();
+        assert_eq!((u.work(), u.peak(), u.elsewhere.len()), (960, 20_000, 3));
+        assert_eq!(s.finish, crate::schedule(&before).unwrap().finish, "counting moves nothing");
+
+        // Levelling goes after it: Monday to Wednesday there, Thursday here.
+        let report = p.level().unwrap();
+        assert_eq!((report.delayed.len(), report.still_over.len(), over(&p)), (1, 0, 0));
+        assert_eq!(crate::schedule(&p).unwrap().tasks[&p.tasks[0].id].start.to_string(), "2026-01-08");
+        // By the week it goes to the next one.
+        let options = crate::LevelOptions { basis: crate::LevelBasis::Week, ..Default::default() };
+        assert!(p.level_with(&options).unwrap().still_over.is_empty());
+
+        // A task that is too much by itself isn't pushed past the other plan's work for ever.
+        let mut big = once.clone();
+        big.assignments[0].units = crate::Units::Work(20_000);
+        big.assignments[0].work = 1_920;
+        assert!(big.level().unwrap().delayed.is_empty());
+
+        p.forget_plan("other.projectcraft").unwrap();
+        assert!(p.forget_plan("other.projectcraft").is_err() && p.other_plans.is_empty());
+        assert!(before.clone().count_plan("x", &plan(), &Usage::default()).is_err(), "nothing shared");
+        let mut bad = once;
+        let day = bad.other_plans[0].work[&ann][0];
+        bad.other_plans[0].work.get_mut(&ann).unwrap().push(day);
+        assert!(bad.check_other_plans().is_err());
     }
 
     #[test]

@@ -69,6 +69,15 @@ impl Session {
         })
     }
 
+    /// `project.countPlan`: the work the plan at `path` gives this one's resources, one undo step.
+    pub(crate) fn count_plan_command(&mut self, params: &Value) -> Result<(), CmdError> {
+        let path = Path::new(crate::str_param(params, "path")?);
+        let other = Session::open_any(path)?;
+        let usage = other.usage().map_err(|e| CmdError::Params(e.to_string()))?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.apply("project.countPlan", |p| Ok(p.count_plan(&name, &other.project, usage)?))
+    }
+
     /// `file.compare`: how the open plan differs from the one at `path`.
     pub(crate) fn compare_command(&mut self, params: &Value) -> Result<(), CmdError> {
         let old = Session::open_any(Path::new(crate::str_param(params, "path")?))?;
