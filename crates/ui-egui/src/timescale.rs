@@ -107,6 +107,11 @@ pub fn zoom_out(day_w: f32) -> f32 {
     LADDER.iter().rev().copied().find(|s| *s < w - 1e-3).unwrap_or(MIN_DAY_W)
 }
 
+/// The day width at which the days `from` to `to`, with one to spare at the end, fill `room`.
+pub fn fit(from: Date, to: Date, room: f32) -> f32 {
+    clamp_day_w(room / to.days_since(from).saturating_add(2).max(1) as f32)
+}
+
 /// Where dates sit across the chart: x = 0 is the left edge of `origin`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scale {
@@ -386,6 +391,14 @@ mod tests {
         let runs = nonworking_runs(&Calendar::default(), s, 0.0, 70.0);
         assert_eq!(runs, vec![(x("2026-10-31"), x("2026-11-02"))]);
         assert!(nonworking_runs(&cal, s, 0.0, 1e12).len() as i64 <= MAX_SHADED_DAYS);
+    }
+
+    #[test]
+    fn a_fit_fills_the_room_within_the_zoom_limits() {
+        assert_eq!(fit(date("2026-11-02"), date("2026-11-20"), 400.0), 20.0);
+        assert_eq!(fit(date("2026-11-02"), date("2026-11-02"), 400.0), MAX_DAY_W);
+        assert_eq!(fit(date("0001-01-01"), date("9999-12-31"), 400.0), MIN_DAY_W);
+        assert_eq!(fit(date("2026-11-20"), date("2026-11-02"), f32::NAN), Preset::Days.day_w());
     }
 
     #[test]

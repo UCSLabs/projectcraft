@@ -484,6 +484,9 @@ pub struct App {
     /// A task, or a day of the chart, to scroll to when the sheet is next drawn.
     reveal: Option<TaskId>,
     reveal_date: Option<Date>,
+    /// Days for the Gantt Chart to be zoomed to when next drawn, then to be scrolled to.
+    zoom_to: Option<(Date, Date)>,
+    reveal_days: Option<(Date, Date)>,
     /// Where Next Overallocation got to.
     overbooked: Option<(Date, TaskId, projectcraft_engine::model::ResourceId)>,
     /// What a PDF holds: chosen in the Print dialog, or the view showing.
@@ -588,6 +591,8 @@ impl App {
             go_to: None,
             reveal: None,
             reveal_date: None,
+            zoom_to: None,
+            reveal_days: None,
             overbooked: None,
             printout: Default::default(),
             team_pull: Vec2::ZERO,
@@ -633,6 +638,14 @@ impl App {
         } else {
             self.day_w = w;
         }
+    }
+
+    /// The first and last day of the tasks `ids`, or of the project: what View ▸ Zoom to … shows.
+    fn days_of(&self, ids: Option<&[TaskId]>) -> Option<(Date, Date)> {
+        let s = self.session.schedule.as_ref().ok()?;
+        let Some(ids) = ids else { return s.project.map(|d| (d.start, d.finish)) };
+        let days = || ids.iter().filter_map(|id| s.tasks.get(id));
+        days().map(|d| d.start).min().zip(days().map(|d| d.finish).max())
     }
 
     /// The day width of the view showing.
@@ -1363,6 +1376,14 @@ impl App {
                             ui.close();
                         }
                     }
+                    ui.separator();
+                    let ids = self.sel.ids(&self.order());
+                    for (label, days) in [("Zoom to Entire Project", self.days_of(None)), ("Zoom to Selected Tasks", self.days_of(Some(&ids)))] {
+                        if ui.add_enabled(self.view.is_gantt() && days.is_some(), egui::Button::new(tl!(label))).clicked() {
+                            self.zoom_to = days;
+                            ui.close();
+                        }
+                    }
                 });
             });
             // "Ctrl+=" rather than egui's "Ctrl+Equals".
@@ -1637,6 +1658,20 @@ impl App {
             }
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
             timescale::header(ui, header, scale);
+            if let Some((from, to)) = self.reveal_days.take() {
+                let x = header.left() + scale.x(from).clamp(0.0, chart_w)..=header.left() + (scale.x(to) + 2.0 * scale.day_w).clamp(0.0, chart_w);
+                ui.scroll_to_rect(egui::Rect::from_x_y_ranges(x, ui.clip_rect().y_range()), None);
+            }
+            if let Some((from, to)) = self.zoom_to.take() {
+                // Beside the table when there is room to and they are near the chart's start, else over the
+                // whole view.
+                let view = ui.clip_rect().width();
+                let beside = view - (header.left() - ui.min_rect().left());
+                let near = beside >= view / 3.0 && from.days_since(scale.origin) <= 14;
+                self.day_w = if near { timescale::fit(scale.origin, to, beside) } else { timescale::fit(from, to, view) };
+                self.reveal_days = Some((from, to));
+                ui.ctx().request_repaint();
+            }
             if let Some(d) = self.reveal_date.take() {
                 // The nearest day on the chart, in the middle of the view.
                 let x = header.left() + scale.x(d).clamp(0.0, chart_w);
@@ -2728,6 +2763,35 @@ mod tests {
         h.run_steps(2);
         h.get_by_label("Tom Okafor: Network cabling");
         assert_eq!(start(&h), "2026-11-09", "each drag is one undo step");
+    }
+
+    #[test]
+    fn the_chart_zooms_to_the_project_and_to_the_selected_tasks() {
+        let mut s = projectcraft_engine::sample();
+        s.run("task.setDuration", &json!({"id": 4, "duration": 90})).unwrap();
+        let mut h = sheet(s);
+        // The toolbar has a Timescale of its own.
+        let pick = |h: &mut Harness<'static, App>, label: &str| {
+            click(h, "View", Modifiers::NONE);
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Timescale").click();
+            h.run_steps(3);
+            click(h, label, Modifiers::NONE);
+        };
+        let mut zoomed = |label: &str| {
+            pick(&mut h, label);
+            h.run_steps(3);
+            assert!(h.state().zoom_to.is_none() && h.state().reveal_days.is_none());
+            h.state().day_w
+        };
+        let all = zoomed("Zoom to Entire Project");
+        let same = zoomed("Zoom to Entire Project");
+        assert_eq!(all, same);
+        // The table is scrolled away by now.
+        h.state_mut().sel.select_only(TaskId(7));
+        pick(&mut h, "Zoom to Selected Tasks");
+        h.run_steps(3);
+        assert_eq!(h.state().day_w, timescale::MAX_DAY_W, "one day fills the view");
+        assert!(all < timescale::MAX_DAY_W);
     }
 
     /// Move day waits for Pack the old office, which waits for Furniture delivered rather than Network
