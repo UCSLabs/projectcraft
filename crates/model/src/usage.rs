@@ -203,6 +203,8 @@ impl<'a> Spreader<'a> {
 /// Each work resource's usage over `s`, the schedule of `p`. An error when the assignments span
 /// more than [`MAX_USAGE_DAYS`] days in all.
 pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
+    let held = p.with_waits(s);
+    let p = held.as_ref();
     let mut spreader = Spreader::new(p, s);
     let mut resources = Vec::new();
     // Each resource's assignments, in the project's order: one pass, however many resources.

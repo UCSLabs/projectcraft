@@ -124,11 +124,12 @@ impl Project {
     /// where `now` is and where they are. Without [`crate::Options::whole_in_progress`] a split
     /// comes between them; with it the rest stays joined to the done part.
     fn move_parts(&mut self, id: TaskId, now: Moment, to: impl Fn(i64, &Parts) -> Parts) -> Result<(), ModelError> {
+        self.keep_wait(id)?;
         let t = self.task(id)?;
         let done = t.actual_duration;
         let Some(start) = t.actual_start.filter(|_| done > 0 && !t.is_complete() && done < t.duration) else { return Ok(()) };
         // On the calendar splits are counted on.
-        let time = self.working_time_for(t, None);
+        let time = self.breaks_on(t);
         let cal = Counted::new(&time);
         let span = t.with_splits(done);
         // Counted from a day early enough for the done part to end at `now`.
@@ -263,5 +264,30 @@ mod tests {
         p.reschedule_after(&s, None, d("2026-01-07")).unwrap();
         assert_eq!(p.tasks, before.tasks);
         assert!(p.reschedule_after(&s, None, d("9999-12-31")).is_err());
+    }
+
+    /// A break is counted on the calendar of whoever works on the task: Ann works Saturdays, and
+    /// the rest of the task still starts the day after the status date, or when B lets it.
+    #[test]
+    fn a_break_is_counted_in_its_resource_s_time() {
+        let mut p = Project::new("t", d("2026-01-05"));
+        let (b, id) = (p.add_task("B", 10 * 480).unwrap(), p.add_task("Dig", 4 * 480).unwrap());
+        let ann = p.add_resource(Some("Ann"), crate::ResourceType::Work, None).unwrap();
+        p.resource_mut(ann).unwrap().calendar.week[5] = Some(crate::DEFAULT_WORKING_TIMES.to_vec());
+        p.assign(id, ann, None).unwrap();
+        p.set_progress(id, &Progress { percent: Some(25), ..Progress::default() }).unwrap();
+        let rest = |p: &Project| schedule(p).unwrap().segments[&id][1].0.date.to_string();
+        let mut moved = p.clone();
+        moved.status_date = Some(d("2026-01-14"));
+        moved.move_to_status(&[id], false).unwrap();
+        assert_eq!(rest(&moved), "2026-01-15");
+        p.task_mut(id).unwrap().preds = crate::parse_preds("1", &crate::Options::default()).unwrap();
+        assert_eq!(schedule(&p).unwrap().tasks[&b].finish.to_string(), "2026-01-16");
+        assert_eq!(rest(&p), "2026-01-17", "the Saturday after B's Friday");
+        let at = |day: &str| Moment { date: d(day), minute: 480 };
+        let mut split = p.clone();
+        split.task_mut(id).unwrap().preds.clear();
+        split.split_task(id, at("2026-01-07"), at("2026-01-15")).unwrap();
+        assert_eq!(rest(&split), "2026-01-15");
     }
 }

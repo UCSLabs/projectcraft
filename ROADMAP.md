@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M31: parts to the status date) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M32: late predecessors) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -234,12 +234,16 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M30 — Work around the status date
 - [x] Entering progress can move the done part back, or the rest forward, to the status date, splitting the task between them
 - [x] Update Project: 0% or 100% only, and rescheduling unfinished work to start after the status date
-- [ ] The rest of a task in progress waiting for a late predecessor
 
 ## M31 — Parts to the status date
 - [x] Move the selected tasks' completed or incomplete parts to the status date
 - [x] A task's own leveling options kept for Microsoft Project, in XML and `.mpp`
 - [ ] Leveling that splits a task or delays its assignments one by one
+
+## M32 — Late predecessors
+- [x] The rest of a task in progress waits for a finish-to-start or start-to-start predecessor that turns out late, unless tasks in progress aren't split
+- [x] A task's break is counted in the working time of whoever works on it
+- [ ] The same for a task started with nothing done yet, and for a late predecessor of its summary
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -387,6 +391,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M29: budget resources have an amount (`resource.set` with `budgetAmount`), shown on the project summary row and in the Resource Sheet, and kept in Microsoft Project XML; one can no longer be put on a task |
 | 2026-12-23 | M30: options for what entering progress moves to the status date (`project.setOptions`), and Update Project sets whole tasks only or reschedules unfinished work (`project.update` with `wholeOnly` or `rescheduleAfter`) |
 | 2026-12-23 | M31: Completed Parts and Incomplete Parts to Status Date (`task.moveToStatusDate`); a task's leveling options are kept in files |
+| 2026-12-23 | M32: the rest of a task in progress waits for a late predecessor, as in Microsoft Project; plans with one get later dates than before. Breaks are counted in the assigned person's working time |
 
 ## Revision history
 | Date | Change | Summary |
@@ -511,3 +516,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M29: budgets |
 | 2026-12-23 | minor | M30: work around the status date |
 | 2026-12-23 | minor | M31: parts to the status date |
+| 2026-12-23 | minor | M32: late predecessors |

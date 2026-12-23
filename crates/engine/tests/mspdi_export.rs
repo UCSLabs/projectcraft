@@ -90,6 +90,8 @@ fn first_line_difference(a: &str, b: &str) -> String {
 }
 
 fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
+    // A break a late predecessor gives a task in progress goes out as its own.
+    let whole = s0.schedule.as_ref().map_or_else(|_| s0.project.clone(), |s| s0.project.with_waits(s).into_owned());
     let e = interchange::export(Format::Mspdi, &s0.project, s0.schedule.as_ref().ok()).unwrap();
     let changed: Vec<_> = e.report.lines.iter().filter(|l| l.outcome == Outcome::ChangedOnExport).collect();
     prop_assert!(changed.is_empty(), "the export check explains every difference:\n{}", e.report.text());
@@ -97,8 +99,8 @@ fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
     let s1 = Session::import(Format::Mspdi, x0.as_bytes()).unwrap();
     let report = s1.import_report().unwrap();
     prop_assert!(report.lines.is_empty(), "{}\n{x0}", report.text());
-    let back = comparable(s1.project.clone(), &s0.project);
-    prop_assert!(back == s0.project, "export → import is the same project: {}\n{x0}", difference(&back, &s0.project));
+    let back = comparable(s1.project.clone(), &whole);
+    prop_assert!(back == whole, "export → import is the same project: {}\n{x0}", difference(&back, &whole));
     let x1 = s1.export(Format::Mspdi).unwrap();
     prop_assert!(x1 == x0, "export → import → export is byte for byte the same; first difference: {}", first_line_difference(&x1, &x0));
     let s2 = Session::import(Format::Mspdi, x1.as_bytes()).unwrap();

@@ -99,6 +99,9 @@ impl Project {
         for m in g.actual_start.iter().chain(&g.actual_finish) {
             self.check_actual(*m)?;
         }
+        if g.percent != Some(0) {
+            self.keep_wait(id)?;
+        }
         if let Some(s) = g.actual_start {
             let t = self.task_mut(id)?;
             if t.actual_finish.is_some_and(|f| f < s) && g.actual_finish.is_none() {
@@ -202,7 +205,11 @@ impl Project {
                 updates.push((row, d.start_at, dur, Some(d.finish_at.max(d.start_at))));
             } else if d.start_at < through && dur > 0 && !whole {
                 // lean: counted on the project calendar, also for a task on its resources' calendars.
-                let done = since(through).saturating_sub(since(d.start_at)).clamp(0, dur);
+                let mut held = t.clone();
+                if let Some(w) = s.waits.get(&t.id) {
+                    held.splits.clone_from(w);
+                }
+                let done = held.without_splits(since(through).saturating_sub(since(d.start_at)).max(0)).clamp(0, dur);
                 if done == dur {
                     updates.push((row, d.start_at, dur, Some(d.finish_at.max(d.start_at))));
                 } else if done > t.actual_duration {
@@ -214,6 +221,9 @@ impl Project {
             if let Some(t) = self.tasks.get_mut(row) {
                 t.actual_start = Some(t.actual_start.unwrap_or(start));
                 (t.actual_duration, t.actual_finish) = (done, finish);
+                if let Some(w) = s.waits.get(&t.id) {
+                    t.splits.clone_from(w);
+                }
             }
         }
         Ok(())

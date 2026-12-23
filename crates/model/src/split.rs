@@ -35,6 +35,30 @@ impl Task {
         if worked <= 0 { 0 } else { self.with_splits(worked.saturating_add(1)).saturating_sub(1) }
     }
 
+    /// In progress with some of it done, so that the rest can wait: not typed by hand.
+    pub(crate) fn can_wait(&self) -> bool {
+        self.actual_duration > 0
+            && self.actual_duration < self.duration
+            && self.actual_finish.is_none()
+            && self.manual.is_none()
+            && !self.preds.is_empty()
+    }
+
+    /// How long the split just after the work done lasts, 0 without one.
+    pub(crate) fn rests_for(&self) -> i64 {
+        self.splits.iter().find(|s| s.after == self.actual_duration).map_or(0, |s| s.gap)
+    }
+
+    /// Makes the split just after the work done last `gap`; 0 removes it.
+    pub(crate) fn rest_after(&mut self, gap: i64) {
+        let after = self.actual_duration;
+        self.splits.retain(|s| s.after != after);
+        if gap > 0 {
+            self.splits.push(Split { after, gap });
+            self.splits.sort_by_key(|s| s.after);
+        }
+    }
+
     /// The minutes worked in the first `span` from the start, splits left out.
     pub(crate) fn without_splits(&self, span: i64) -> i64 {
         let mut out = span;
@@ -76,15 +100,52 @@ impl Task {
 }
 
 impl Project {
+    /// This plan with the breaks `s`, its schedule, gives tasks in progress as their splits.
+    pub fn with_waits(&self, s: &crate::Schedule) -> std::borrow::Cow<'_, Project> {
+        let mut out = std::borrow::Cow::Borrowed(self);
+        if !s.waits.is_empty() {
+            for t in &mut out.to_mut().tasks {
+                if let Some(w) = s.waits.get(&t.id) {
+                    t.splits.clone_from(w);
+                }
+            }
+        }
+        out
+    }
+
+    /// The working time a task's breaks are counted in: its longest work assignment's (the first
+    /// of equals), else its own.
+    pub(crate) fn breaks_on(&self, t: &Task) -> std::borrow::Cow<'_, crate::Calendar> {
+        let mut longest: Option<&crate::Assignment> = None;
+        for a in self.assignments.iter().filter(|a| a.task == t.id && crate::schedule::works(a)) {
+            if longest.is_none_or(|l| a.span() > l.span()) {
+                longest = Some(a);
+            }
+        }
+        self.working_time_for(t, longest.and_then(|a| self.resource(a.resource).ok()))
+    }
+
+    /// Before the work of task `id` is changed: the break a late predecessor gives it now is its
+    /// own from here on, as what happened.
+    pub(crate) fn keep_wait(&mut self, id: TaskId) -> Result<(), ModelError> {
+        if self.task(id)?.can_wait()
+            && let Some(w) = schedule(self)?.waits.remove(&id)
+        {
+            self.task_mut(id)?.splits = w;
+        }
+        Ok(())
+    }
+
     /// Stops a task's work at `stop` until `resume`. A stop where one already is makes it longer.
     pub fn split_task(&mut self, id: TaskId, stop: Moment, resume: Moment) -> Result<(), ModelError> {
         let bad = |why: &str| Err(ModelError::Invalid(why.into()));
         if self.is_summary(id) {
             return bad("a summary task can't be split: split its subtasks");
         }
+        self.keep_wait(id)?;
         let start = schedule(self)?.tasks.get(&id).map(|d| d.start_at).ok_or(ModelError::NoTask(id))?;
         let t = self.task(id)?;
-        let time = self.working_time_for(t, None);
+        let time = self.breaks_on(t);
         let cal = Counted::new(&time);
         let at = |m: Moment| count_to(&cal, self.start, m);
         let (span, gap) = (at(stop) - at(start), at(resume) - at(stop));

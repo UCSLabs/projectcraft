@@ -161,13 +161,14 @@ impl Export {
 }
 
 /// The project as a file in `format`, with `schedule`'s computed dates (Start, Finish, slack)
-/// where there is one. Deterministic: the same project and schedule give the same bytes, with
+/// where there is one, and the breaks it gives tasks in progress as splits. Deterministic: the same project and schedule give the same bytes, with
 /// nothing taken from the clock. A CSV starts with a byte order mark.
 pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<Export, ExportError> {
     match format {
         Format::Mspdi => {
-            let text = mspdi_export::export(project, schedule);
-            let lines = mspdi_check::check(project, &text);
+            let held = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
+            let text = mspdi_export::export(&held, schedule);
+            let lines = mspdi_check::check(&held, &text);
             Ok(Export::new(format, project, text, lines))
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
@@ -175,7 +176,8 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.columns(project)),
         Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project))),
         Format::Mpp => {
-            let (held, changed) = mspdi_check::for_mpp(project);
+            let waits = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
+            let (held, changed) = mspdi_check::for_mpp(&waits);
             let whole = schedule.and_then(|s| s.project.as_ref());
             let length = whole.map_or(0, |d| d.actual_duration.saturating_add(d.remaining_duration));
             let bytes = mpp::write(&mspdi_export::export(&held, schedule), length)?;
