@@ -284,7 +284,7 @@ pub(super) fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
 
 /// The `.mpp` file of a project's Microsoft Project XML.
 /// `length`: the whole project's working minutes, which the XML hasn't.
-pub(crate) fn write(mspdi: &str, length: i64) -> Result<Vec<u8>, ExportError> {
+pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
     let root = tree.0.pop().unwrap_or_default();
@@ -295,7 +295,7 @@ pub(crate) fn write(mspdi: &str, length: i64) -> Result<Vec<u8>, ExportError> {
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars, &mut dates).streams("TBkndRsc", &mut out);
     definitions_of(&root, RESOURCE, "TBkndRsc", &mut out);
-    assignments(&root, &mut dates).streams("TBkndAssn", &mut out);
+    assignments(&root, uneven, &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
     settings.extend(layout::entries(&out));
@@ -852,7 +852,40 @@ fn rate_rows(rows: &[&Node]) -> Vec<u8> {
     list_blob(&rows.iter().enumerate().map(row).collect::<Vec<_>>())
 }
 
-fn assignments(root: &Node, dates: &mut Dates) -> Table {
+/// How the work of an assignment goes that isn't an even stretch, by its task's and its resource's
+/// Unique ID: its contour's code, and one after the other the tenths of a working minute and the percentage of
+/// its units, 0 in a break.
+pub(crate) type Uneven = HashMap<(u32, u32), (u8, Vec<(i64, i64)>)>;
+
+/// The remaining work of an assignment (layout §9.4): a row a stretch, from its start in 1/80 of a
+/// working minute, with the work done by its end and its rate.
+pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, i64)]) -> Vec<u8> {
+    let peak = units * 160_000.0;
+    let area = |(length, share): &(i64, i64)| (length * share) as f64;
+    let whole: f64 = pieces.iter().map(area).sum();
+    let (mut at, mut done, mut rows) = (0i64, 0.0, Vec::<u8>::new());
+    for piece in pieces {
+        done += area(piece);
+        let mut r = Record::new(28);
+        r.u32(0, u32::try_from(at * 8).unwrap_or(u32::MAX));
+        r.f64(4, if whole > 0.0 { work * done / whole } else { 0.0 });
+        r.f64(12, peak * piece.1 as f64 / 100.0);
+        rows.extend(r.0);
+        at += piece.0;
+    }
+    let total = u32::try_from(at * 8).unwrap_or(u32::MAX);
+    let mut b = Record::new(0x28);
+    b.u16(0, u16::try_from(pieces.len()).unwrap_or(0));
+    b.u16(2, 32);
+    b.u32(4, 0x2C);
+    b.f64(8, peak);
+    b.f64(0x10, work);
+    b.u32(0x18, total);
+    b.put(0x1C, &[contour]);
+    [b.0, rows, total.to_le_bytes().to_vec()].concat()
+}
+
+fn assignments(root: &Node, uneven: &Uneven, dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { meta: 34, meta2: 10, second: 48, placeholders: 0 });
     let by_uid: HashMap<&str, &Node> = root.list("Tasks", "Task").filter_map(|t| Some((t.text("UID")?, t))).collect();
     let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
@@ -893,6 +926,10 @@ fn assignments(root: &Node, dates: &mut Dates) -> Table {
         if let Some(b) = a.all("Baseline").find(|b| b.text("Number") == Some("0")) {
             table.var.push((uid, ASSIGNMENT | 0x10, b.work("Work").to_le_bytes().to_vec()));
             table.var.push((uid, ASSIGNMENT | 0x20, b.float("Cost").to_le_bytes().to_vec()));
+        }
+        let key = task.num("UID").zip(u32::try_from(resource).ok());
+        if let Some((contour, pieces)) = key.and_then(|k| uneven.get(&k)) {
+            table.var.push((uid, ASSIGNMENT | 0x31, timephased(units, work, *contour, pieces)));
         }
         if let Some(notes) = a.text("Notes") {
             table.var.push((uid, ASSIGNMENT | 0x47, rtf(notes)));

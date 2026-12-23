@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M45: leveling by the minute as work is spread) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M46: contours and splits in a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -214,7 +214,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Assignment notes, options and earned value settings go out
 - [x] A material's days no longer split a task when a Microsoft Project XML file is imported
 - [ ] Splits still to come checked against a file from Microsoft Project
-- [ ] Outline codes, splits and contours go out
+- [x] Contours and splits of work not begun go out (M46)
+- [ ] Outline codes, and contours and splits of work under way, go out
 
 ## M27 — A plan's and a task's details
 - [x] Project Properties: subject, author, manager, company and category, for headers and footers too
@@ -307,6 +308,10 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M45 — Leveling by the minute as work is spread
 - [x] A work contour, or work typed by day, counts at the units of each stretch, and not at all on a day typed as none
 - [ ] The same on a task that is split
+
+## M46 — Contours and splits in a `.mpp`
+- [x] The work of an assignment not begun is written as it is spread: by its contour, with its task's breaks
+- [ ] A split opened in Microsoft Project
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -468,6 +473,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M43: each resource on a task can have work done of their own |
 | 2026-12-23 | M44: a started task waiting for an As Late As Possible one no longer pushes the project years later |
 | 2026-12-23 | M45: leveling by the minute and hour counts contours and work typed by day as they are spread |
+| 2026-12-23 | M46: contours and splits of work not begun go out in a `.mpp` |
 
 ## Revision history
 | Date | Change | Summary |
@@ -606,3 +612,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M43: progress of each resource on a task |
 | 2026-12-23 | minor | M44: late predecessors held to the last moment |
 | 2026-12-23 | minor | M45: leveling by the minute as work is spread |
+| 2026-12-23 | minor | M46: contours and splits in a `.mpp` |

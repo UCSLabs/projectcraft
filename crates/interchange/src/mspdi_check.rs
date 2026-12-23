@@ -51,6 +51,54 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
     lines
 }
 
+/// Whether an `.mpp` has this assignment's work as it is spread: a contour, breaks or neither, of work
+/// not begun, from the task's start.
+/// lean: what is left of work under way starts from where it resumes, which isn't written yet.
+fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
+    let whole = a.shape.is_none() && a.offset() == 0 && a.overtime == 0 && a.work > 0 && a.duration > 0;
+    whole && matches!(a.units, Units::Work(u) if u > 0) && p.task(a.task).is_ok_and(|t| t.actual_start.is_none())
+}
+
+/// Whether an `.mpp` has a task's breaks: they are kept with the work of the resources on it.
+fn splits_kept(p: &Project, t: &Task) -> bool {
+    let mut crew = p.assignments_of(t.id).filter(|a| matches!(a.units, Units::Work(_))).peekable();
+    crew.peek().is_some() && crew.all(|a| spread_kept(p, a))
+}
+
+/// What an `.mpp` needs told of the assignments whose work isn't an even stretch, in tenths of a
+/// minute.
+pub(crate) fn uneven(p: &Project) -> crate::mpp::Uneven {
+    let split: std::collections::HashMap<_, _> = p.tasks.iter().filter(|t| !t.splits.is_empty()).map(|t| (t.id, &t.splits)).collect();
+    let mut out = crate::mpp::Uneven::new();
+    for a in p.assignments.iter().filter(|a| spread_kept(p, a)) {
+        let splits = split.get(&a.task).map(|s| s.as_slice()).unwrap_or_default();
+        if a.is_even() && splits.is_empty() {
+            continue;
+        }
+        let mut breaks = splits.iter().filter(|s| s.after > 0 && s.after < a.duration && s.gap > 0).peekable();
+        // Each tenth of it, one of the same share as the last with it, and broken by each split.
+        let mut pieces: Vec<(i64, i64)> = Vec::new();
+        let mut add = |length: i64, share: i64| match pieces.last_mut().filter(|x| x.1 == share) {
+            Some(last) => last.0 += length,
+            None if length > 0 => pieces.push((length, share)),
+            None => {}
+        };
+        let mut done = 0;
+        for (i, share) in (1..).zip(a.contour.shares()) {
+            let end = a.duration.saturating_mul(i);
+            while let Some(s) = breaks.next_if(|s| s.after * 10 <= end) {
+                add(s.after * 10 - done, share);
+                add(s.gap.saturating_mul(10), 0);
+                done = s.after * 10;
+            }
+            add(end - done, share);
+            done = end;
+        }
+        out.insert((a.task.0, a.resource.0), (a.contour.code(), pieces));
+    }
+    out
+}
+
 /// `p` as an `.mpp` can hold its calendars, with a line about what that changes: the format has
 /// no exception every few days, so each such day is written by itself.
 /// lean: where the file keeps a resource's flags, and the unit a custom duration shows in, aren't
@@ -178,19 +226,17 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         }
         all.settle_wbs();
     }
-    // lean: how the file holds a break in the work is read but not yet proven for writing.
-    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.splits.is_empty()).map(|(i, _)| i).collect();
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.splits.is_empty() && !splits_kept(&p, t)).map(|(i, _)| i).collect();
     if !rows.is_empty() {
         lines.push(line(
             Outcome::Dropped,
             "Split tasks",
             &rows_named(&p.tasks, &rows),
-            "written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
+            "begun, with no resource, or with work contoured by hand, delayed or in overtime: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
         ));
-        p.to_mut().tasks.iter_mut().for_each(|t| t.splits.clear());
+        let all = &mut p.to_mut().tasks;
+        rows.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.splits.clear()));
     }
-    // lean: the file keeps a contour or a delay with the work of each day, not yet proven for
-    // writing.
     let rows_of = |p: &Project, on: &dyn Fn(&crate::model::Assignment) -> bool| -> Vec<usize> {
         let ids: std::collections::BTreeSet<crate::model::TaskId> = p.assignments.iter().filter(|a| on(a)).map(|a| a.task).collect();
         p.tasks.iter().enumerate().filter(|(_, t)| ids.contains(&t.id)).map(|(i, _)| i).collect()
@@ -204,8 +250,11 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             "written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
         ));
     }
-    let spread = |a: &crate::model::Assignment| !a.is_even() || a.offset() > 0 || a.overtime > 0;
-    let shaped = rows_of(&p, &|a| !a.is_even() || a.offset() > 0);
+    // One of a contour whose work has begun, too.
+    let kept: std::collections::BTreeSet<_> = p.assignments.iter().filter(|a| spread_kept(&p, a)).map(|a| (a.task, a.resource)).collect();
+    let bent = |a: &crate::model::Assignment| (!a.is_even() || a.offset() > 0) && !kept.contains(&(a.task, a.resource));
+    let spread = |a: &crate::model::Assignment| bent(a) || a.overtime > 0;
+    let shaped = rows_of(&p, &bent);
     if !shaped.is_empty() || !extra.is_empty() {
         if !shaped.is_empty() {
             lines.push(line(

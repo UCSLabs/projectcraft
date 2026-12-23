@@ -12,7 +12,8 @@
 //! ([`bin`]), record counts are capped, and an unreadable table reads as empty.
 //!
 //! Not read: the `214` storage (views, tables, filters, as Project's XML leaves them out too),
-//! Project 2007's outline codes, and day-by-day work beyond its contour and a task's splits.
+//! Project 2007's outline codes, and day-by-day work beyond its contour and a task's splits. Contours
+//! are written as Microsoft Project writes them, byte for byte; no file with a split has been seen.
 
 mod bin;
 mod container;
@@ -23,7 +24,7 @@ mod xml_out;
 
 use std::io::{Cursor, Read};
 
-pub(crate) use write::write;
+pub(crate) use write::{Uneven, write};
 
 use crate::{Format, Import, ImportError, MAX_IMPORT_BYTES, mspdi};
 
@@ -134,4 +135,55 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
         }
     }
     Ok(import)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The work of each contoured assignment not begun in the owner's own files, written as this
+    /// writes it, is byte for byte what Microsoft Project wrote.
+    #[test]
+    #[ignore = "reads the owner's fixtures from plan/handover"]
+    fn contoured_work_is_written_as_project_does() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    files(&path, out)
+                } else if path.extension().is_some_and(|x| x == "mpp") {
+                    out.push(path)
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plan/handover")), &mut all);
+        let (mut same, mut other) = (0, 0);
+        for path in &all {
+            let Ok(s) = read(&std::fs::read(path).unwrap()) else { continue };
+            for r in s.assignments.records(110).filter(|_| s.version == Version::Mpp14) {
+                let number = |at: usize| bin::f64_at(&r.fixed, at).unwrap();
+                let (uid, units, work, done) = (bin::u32_at(&r.fixed, 0).unwrap(), number(0x0C), number(0x14), number(0x1C));
+                let Some(b) = s.assignments.var(uid, 0x0F40_0031) else { continue };
+                let code = b.get(0x1C).copied().unwrap_or(0);
+                if done > 0.0 || bin::u16_at(b, 0) == Some(0) || !(1..8).contains(&code) {
+                    continue;
+                }
+                let total = i64::from(bin::u32_at(b, 0x18).unwrap()) / 8;
+                let contour = crate::model::Contour::from_code(code.into()).unwrap();
+                let mut pieces: Vec<(i64, i64)> = Vec::new();
+                for (i, share) in (1..).zip(contour.shares()) {
+                    let length = total * i / 10 - total * (i - 1) / 10;
+                    match pieces.last_mut().filter(|x| x.1 == share) {
+                        Some(x) => x.0 += length,
+                        None => pieces.push((length, share)),
+                    }
+                }
+                let ours = write::timephased(units / 10_000.0, work, code, &pieces);
+                *(if ours == b { &mut same } else { &mut other }) += 1;
+            }
+        }
+        // The others take other than whole minutes, which a plan of ours never does.
+        assert!(same > 100 && other < 20, "{same} the same, {other} not");
+    }
 }

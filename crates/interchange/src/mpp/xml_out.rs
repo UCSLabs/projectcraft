@@ -1176,10 +1176,12 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         }
         // The assignment's day-by-day work: ProjectCraft works it out itself, so only that the
         // file has it is said (the import report lists it as dropped).
-        if timephased.and_then(|b| u16_at(b, 0)).is_some_and(|rows| rows > 0) {
+        // Of one not begun, whose work goes as its contour does without a break, that says it all.
+        let begun = f64_at(f, l.actual_work).is_some_and(|w| w > 0.0) && f64_at(f, l.remaining_work).is_some_and(|w| w > 0.0);
+        let told = timephased.is_some_and(|b| u8_at(b, 0x1C).is_some_and(|c| (1..8).contains(&c)) && stops(b).is_none()) && !begun;
+        if !told && timephased.and_then(|b| u16_at(b, 0)).is_some_and(|rows| rows > 0) {
             // For one under way, the periods it was and will be worked in: between them it stops.
             let at = |at: usize| stamp_at(f, at);
-            let begun = f64_at(f, l.actual_work).is_some_and(|w| w > 0.0) && f64_at(f, l.remaining_work).is_some_and(|w| w > 0.0);
             match (at(l.start), at(l.stop), at(l.resume), at(l.finish)) {
                 (Some(start), Some(stop), Some(resume), Some(finish)) if begun => {
                     for (kind, from, to) in [(2, start, stop), (1, resume, finish)] {
@@ -1213,17 +1215,18 @@ fn stops(b: &[u8]) -> Option<(Vec<(i64, i64)>, i64)> {
     // Where each stretch starts, in 1/80 minutes, and the work done by its end.
     let mut at: Vec<(i64, f64)> = rows.map(|r| Some((i64::from(u32_at(r, 0)?), f64_at(r, 4)?))).collect::<Option<_>>()?;
     at.push((i64::from(u32_at(b, 0x18)?), 0.0));
+    // Added up before they are minutes: a tenth of the work can end within one.
     let (mut out, mut worked, mut done) = (Vec::new(), 0i64, 0.0f64);
     for (&(from, sum), &(to, _)) in at.iter().zip(at.get(1..)?) {
-        let minutes = to.checked_sub(from).filter(|m| *m >= 0)? / 80;
+        let length = to.checked_sub(from).filter(|m| *m >= 0)?;
         if sum - done > 0.5 {
-            worked = worked.checked_add(minutes)?;
-        } else if minutes > 0 {
-            out.push((worked, minutes));
+            worked = worked.checked_add(length)?;
+        } else if length >= 80 {
+            out.push(((worked + 40) / 80, length / 80));
         }
         done = sum;
     }
-    (!out.is_empty()).then_some((out, worked))
+    (!out.is_empty()).then_some((out, (worked + 40) / 80))
 }
 
 /// Each split task's breaks, by the task's Unique ID. A stop is taken for a split only when the
