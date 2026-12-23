@@ -58,3 +58,14 @@ fn export_prints_its_report_and_no_loss_refuses_a_lossy_one() {
     assert!(run.status.success() && xml.exists(), "{}", String::from_utf8_lossy(&run.stderr));
     assert!(String::from_utf8_lossy(&run.stderr).contains("Converted: Material rates"));
 }
+
+/// `schedule --sample | head`: the reader goes away before the output does.
+#[test]
+fn an_output_closed_early_is_no_crash() {
+    for args in [&["schedule", "--sample"][..], &["commands"][..]] {
+        let mut run = cli().args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        drop(run.stdout.take());
+        let out = run.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}

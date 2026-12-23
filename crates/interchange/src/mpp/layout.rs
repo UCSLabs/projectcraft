@@ -3,7 +3,10 @@
 //! value and its place. Project won't open a file whose lists are missing or whose counts disagree
 //! with them. The lists here are of the records [`super::write`] makes, no more.
 
+use std::collections::{BTreeSet, HashMap};
+
 use super::write::{props, u32s, utf16};
+use crate::model::FieldKind;
 
 /// A kind of value: its code in the list. Its size follows ([`Kind::size`]).
 #[derive(Clone, Copy)]
@@ -39,10 +42,12 @@ struct Layout {
     prefix: u32,
     fixed: &'static [(u32, Kind)],
     second: &'static [(u32, Kind)],
-    /// Each with its number in the variable data's own list.
-    text: &'static [(u32, u32)],
-    /// A calendar's working times: a block of data, not text.
-    block: Option<u32>,
+    /// Kept as bits of the row's index item.
+    flags: &'static [Flag],
+    /// Where in the first list the flag of an empty record is.
+    empty_at: usize,
+    /// The first field of the second record's half of the list.
+    second_from: u32,
 }
 
 /// The values of the outline codes, for a project with any.
@@ -53,23 +58,85 @@ const CODES: Layout = Layout {
     prefix: 0x1640_0000,
     fixed: &[(0x00, Long), (0x01, Long), (0x0B, Short), (0x0D, Long)],
     second: &[(0x13, Guid), (0x15, Short), (0x19, Guid)],
-    text: &[(0x08, 1)],
-    block: None,
+    flags: &[flag(0x02, UNLESS, 0x1020, 0, Empty), flag(0x04, UNLESS, 0x1020, 0, Always)],
+    empty_at: 2,
+    second_from: 0x13,
 };
-/// What only its full list has: a value's place among the others, and its text, which can be of any
-/// kind.
-const CODE_VALUES: [[u32; 7]; 2] =
-    [[0, 0x0202_FFFF, 0x06, 0x1640_0017, 0x10A8, Number as u32, 0], [0, 0x0203_FFFF, 0x04, 0x1640_0016, 0x10CA, ANY_TEXT, 0]];
-const ANY_TEXT: u32 = 0x1D;
 
-/// The row of a task's or resource's outline code (the field its value's GUID is in).
-fn code_row(field: u32) -> Vec<u8> {
-    let number = match field & 0xFFFF {
-        n if field >> 16 == 0x0B40 => 0x98 + n.saturating_sub(0x1A1) / 2,
-        n => 0x84 + n.saturating_sub(0x117) / 2,
-    };
-    u32s(&[0, 0x0200_FFFF | (number << 16), 0x04, field, 0x20CA, ANY_TEXT, 0])
+/// When a flag of a row's index item is on.
+#[derive(Clone, Copy)]
+enum When {
+    /// What the row says, at this byte and bit of the first half as the format's description has it.
+    First(usize, u8),
+    /// The same of the second half.
+    Second(usize, u8),
+    /// For every row in use.
+    Always,
+    /// Only for an empty record.
+    Empty,
 }
+use When::{Always, Empty, First, Second};
+
+/// A flag: its field, its kind and attributes in the list, and its number among the flags.
+struct Flag {
+    field: u32,
+    kind: u32,
+    attributes: u32,
+    number: u32,
+    when: When,
+}
+const IF: u32 = 0x12;
+const UNLESS: u32 = 0x13;
+/// Flag1 and so on, which the user names.
+const CUSTOM: u32 = 0x16;
+
+const fn flag(field: u32, kind: u32, attributes: u32, number: u32, when: When) -> Flag {
+    Flag { field, kind, attributes, number, when }
+}
+
+const TASK_FLAGS: [Flag; 34] = {
+    const fn custom(i: usize) -> Flag {
+        let (field, byte, bit) = super::xml_out::FLAGS[i];
+        flag(field, CUSTOM, 0xA8, i as u32 + 1, First(byte, bit))
+    }
+    [
+        flag(0x9F, UNLESS, 0x1020, 0, Empty),
+        flag(0x13, IF, 0x22, 1, First(0x09, 6)),
+        flag(0x18, IF, 0x28, 0, First(0x0A, 1)),
+        flag(0x5C, IF, 0x20, 5, First(0x0C, 3)),
+        flag(0x6D, IF, 0x28, 0, First(0x0C, 7)),
+        flag(0x84, IF, 0x28, 11, First(0x0D, 3)),
+        flag(0xD2, UNLESS, 0x1020, 18, Always),
+        flag(0xFC, UNLESS, 0x28, 27, First(0x10, 1)),
+        flag(0xFD, UNLESS, 0x28, 28, First(0x10, 2)),
+        flag(0x18F, IF, 0x28, 20, First(0x11, 5)),
+        flag(0x1DF, IF, 0x1022, 4, Always),
+        custom(0),
+        custom(1),
+        custom(2),
+        custom(3),
+        custom(4),
+        custom(5),
+        custom(6),
+        custom(7),
+        custom(8),
+        custom(9),
+        custom(10),
+        custom(11),
+        custom(12),
+        custom(13),
+        custom(14),
+        custom(15),
+        custom(16),
+        custom(17),
+        custom(18),
+        custom(19),
+        // Active, and manually scheduled.
+        flag(0x4FF, UNLESS, 0x28, 0, Second(0x08, 6)),
+        flag(0x500, IF, 0x28, 1, Second(0x08, 7)),
+        flag(0x580, UNLESS, 0x28, 5, Always),
+    ]
+};
 
 const LAYOUTS: [Layout; 5] = [
     Layout {
@@ -136,8 +203,9 @@ const LAYOUTS: [Layout; 5] = [
             (0x508, Long),
             (0x509, Short),
         ],
-        text: &[(0x0E, 0x0D), (0x10, 0x0E)],
-        block: None,
+        flags: &TASK_FLAGS,
+        empty_at: 3,
+        second_from: 0x1E1,
     },
     Layout {
         table: 2,
@@ -174,8 +242,16 @@ const LAYOUTS: [Layout; 5] = [
             (0x110, Short),
         ],
         second: &[(0x2D8, Guid), (0x2DA, Number), (0x2D9, Guid)],
-        text: &[(0x01, 1), (0x02, 2), (0x03, 3), (0x12B, 8)],
-        block: None,
+        flags: &[
+            flag(0x51, IF, 0x1020, 0, Empty),
+            flag(0xA3, UNLESS, 0x28, 19, First(0x0C, 2)),
+            flag(0x2DF, IF, 0x28, 23, Second(0x08, 4)),
+            flag(0x2F0, IF, 0x28, 24, Second(0x08, 6)),
+            flag(0x2AE, CUSTOM, 0x80EA, 0, Second(0x23, 7)),
+            flag(0x2B8, CUSTOM, 0xA8, 0, Second(0x31, 7)),
+        ],
+        empty_at: 3,
+        second_from: 0x155,
     },
     Layout {
         table: 3,
@@ -184,8 +260,10 @@ const LAYOUTS: [Layout; 5] = [
         prefix: 0x0D40_0000,
         fixed: &[(0x06, Long), (0x07, Long), (0x09, Long)],
         second: &[(0x1B, Guid), (0x1C, Guid), (0x1D, Guid)],
-        text: &[(0x01, 2)],
-        block: Some(0x08),
+        // Whether it is a base calendar.
+        flags: &[flag(0x00, IF, 0x20, 0, First(0x08, 0)), flag(0x0B, IF, 0x1020, 0, Empty)],
+        empty_at: 4,
+        second_from: 0x19,
     },
     Layout {
         table: 4,
@@ -216,8 +294,16 @@ const LAYOUTS: [Layout; 5] = [
             (0x10E, Short),
         ],
         second: &[(0x27C, Guid), (0x27D, Guid), (0x27E, Guid)],
-        text: &[],
-        block: None,
+        flags: &[
+            flag(0x44, UNLESS, 0x1020, 0, Empty),
+            flag(0x53, UNLESS, 0x1020, 10, Always),
+            flag(0x54, UNLESS, 0x1020, 11, Always),
+            flag(0x10D, IF, 0x1028, 10, Always),
+            flag(0x283, IF, 0x1028, 3, Always),
+            flag(0x298, UNLESS, 0x1020, 18, Always),
+        ],
+        empty_at: 1,
+        second_from: 0x11F,
     },
     Layout {
         table: 5,
@@ -226,8 +312,9 @@ const LAYOUTS: [Layout; 5] = [
         prefix: 0x0E40_0000,
         fixed: &[(0x00, Long), (0x02, Long), (0x05, Long), (0x07, Short), (0x09, Long), (0x0A, Short)],
         second: &[(0x15, Guid), (0x16, Guid), (0x17, Guid)],
-        text: &[],
-        block: None,
+        flags: &[flag(0x10, UNLESS, 0x1020, 0, Empty)],
+        empty_at: 1,
+        second_from: 0x15,
     },
 ];
 
@@ -280,39 +367,176 @@ fn empty(table: u32, list: u32) -> Vec<Entry> {
     out
 }
 
-/// A row of a field list. A field of a record: kind 0x0A and its place in it, in the high half for
-/// a second record. One in the variable data has no place: a number of its own.
-fn fields(prefix: u32, record: &[(u32, Kind)]) -> Vec<u8> {
-    let mut at = 0;
-    let mut out = Vec::new();
-    for (field, kind) in record {
-        out.extend(u32s(&[0, at, 0x0A, prefix | field, 0x28, *kind as u32, 0]));
-        at += kind.size();
-    }
-    out
+/// What a bit of a row's index item stands for: the field at that place in the table's list.
+enum Bit {
+    /// A field of the record: every row in use has it.
+    Fixed,
+    Flag(When),
+    /// A field in the variable data, by its whole number: some rows have it.
+    Variable(u32),
 }
 
-fn variable(l: &Layout) -> Vec<u8> {
-    let place = |n: u32| 0x0200_FFFF | (n << 16);
-    let block = l.block.map(|field| u32s(&[0, place(1), 0, l.prefix | field, 0x28, 0x1D, 0]));
-    let text = l.text.iter().map(|(field, n)| u32s(&[0, place(*n), 0x04, l.prefix | field, 0xCA, 0x0200_0008, 0]));
-    block.into_iter().chain(text).flatten().collect()
+/// A table's field list, in two halves: of its first record and of its second. Project works the
+/// size of an index item out from these, and reads its bits by them.
+pub(super) struct List([Vec<([u32; 7], Bit)>; 2]);
+
+impl List {
+    /// Of the table `name`, whose variable data has the fields `used`.
+    pub fn of(name: &str, used: &BTreeSet<u32>) -> Option<List> {
+        let l = layout(name)?;
+        let mut unnumbered = 0x0E;
+        let mut half = |record: &[(u32, Kind)], second: bool| {
+            let here = |field: u32| (field >= l.second_from) == second;
+            let mut at = 0;
+            let mut rows: Vec<([u32; 7], Bit)> = Vec::new();
+            for (field, kind) in record {
+                rows.push(([0, at, 0x0A, l.prefix | field, attributes(l.prefix | field), *kind as u32, 0], Bit::Fixed));
+                at += kind.size();
+            }
+            for f in l.flags.iter().filter(|f| here(f.field)) {
+                let kind = if f.kind == CUSTOM { 0x0002_000B } else { 0x0002_0064 };
+                let row = ([1 << f.number, 0xFFFF, f.kind, l.prefix | f.field, f.attributes, kind, f.number], Bit::Flag(f.when));
+                let place = if matches!(f.when, Empty) { l.empty_at.min(rows.len()) } else { rows.len() };
+                rows.insert(place, row);
+            }
+            for field in used.iter().filter(|f| **f & 0xFFFF_0000 == l.prefix && here(**f & 0xFFFF)) {
+                // A number of its own, in place of a place in a record.
+                let number = number(*field).unwrap_or_else(|| {
+                    unnumbered = (unnumbered + 1) & 0xFF;
+                    unnumbered
+                });
+                let [kind, attributes, value] = variable(*field);
+                rows.push(([0, 0x0200_FFFF | (number << 16), kind, *field, attributes, value, 0], Bit::Variable(*field)));
+            }
+            rows
+        };
+        let first = half(l.fixed, false);
+        Some(List([first, half(l.second, true)]))
+    }
+
+    /// The halves of a row's index item after its first 8 bytes. `said`: the row's own flags, at the
+    /// places the format's description gives; `has`: whether the row has a variable field.
+    pub fn bits(&self, empty: bool, said: [&[u8]; 2], has: &dyn Fn(u32) -> bool) -> [Vec<u8>; 2] {
+        let [first, second] = said;
+        self.0.each_ref().map(|half| {
+            let mut out = vec![0u8; half.len() / 8 + 1];
+            for (i, (_, bit)) in half.iter().enumerate() {
+                let on = match bit {
+                    Bit::Flag(Empty) => empty,
+                    _ if empty => false,
+                    Bit::Fixed | Bit::Flag(Always) => true,
+                    Bit::Flag(First(byte, bit)) => super::bin::bit(first, *byte, *bit),
+                    Bit::Flag(Second(byte, bit)) => super::bin::bit(second, *byte, *bit),
+                    Bit::Variable(field) => has(*field),
+                };
+                if on && let Some(b) = out.get_mut(i / 8) {
+                    *b |= 1 << (i % 8);
+                }
+            }
+            out
+        })
+    }
+}
+
+fn layout(name: &str) -> Option<&'static Layout> {
+    LAYOUTS.iter().chain([&CODES]).find(|l| l.name == name)
+}
+
+/// The attributes a list gives a field of a record: 0x28 but for some.
+fn attributes(field: u32) -> u32 {
+    match (field >> 16, field & 0xFFFF) {
+        (0x0B40, 0x0A | 0x17 | 0x56 | 0x5D | 0xF9 | 0x191 | 0x4E2) => 0x20,
+        (0x0B40, 0x15 | 0x25..=0x28 | 0x4E7) => 0x22,
+        (0x0B40, 0x63 | 0x64) => 0x2A,
+        (0x0B40, 0x29 | 0x2A | 0x1B5) | (0x0C40, 0x39 | 0x3A) => 0x68,
+        (0x0B40, 0xA0 | 0xAB | 0xAC | 0x477) => 0x1020,
+        (0x0B40, 0x1B6 | 0x1B7) => 0x1022,
+        (0x0B40, 0x183 | 0x1E0) | (0x0F40, 0x18 | 0x108 | 0x27E) => 0x1028,
+        (0x0B40, 0xC9) | (0x0F40, 0x51) => 0x1060,
+        (0x0C40, 0x1B) => 0x420,
+        (0x0C40, 0x00 | 0x0D | 0x0E | 0x10 | 0x16 | 0x1A | 0x26..=0x28 | 0x38 | 0x2D9) => 0x20,
+        (0x0C40, 0x0B | 0x0C | 0x15 | 0x2F..=0x31) => 0x30,
+        (0x0C40, 0x06 | 0x07 | 0x12 | 0x47) => 0x38,
+        (0x0D40, 0x07 | 0x09 | 0x1C | 0x1D) | (0x0F40, 0x00 | 0x1D) | (0x0E40, 0x00) | (0x1640, 0x01 | 0x0D | 0x13) => 0x20,
+        (0x0C40, 0x2D8) | (0x0D40, 0x1B) | (0x0F40, 0x27C) | (0x0E40, 0x15) | (0x1640, 0x00) => 0x1020,
+        (0x1640, 0x0B | 0x15) => 0x1028,
+        _ => 0x28,
+    }
+}
+
+/// The number Project gives a field in the variable data. The others are given the next free one:
+/// Project counts them in the order of its own list, and starts again after 255.
+fn number(field: u32) -> Option<u32> {
+    Some(match (field >> 16, field & 0xFFFF) {
+        (0x0B40, 0x0E) => 0x0D,
+        (0x0B40, 0x10) => 0x0E,
+        (0x0C40, n @ 0x01..=0x03) => n,
+        (0x0C40, 0x12B) => 8,
+        (0x0D40, 0x08) | (0x1640, 0x08) => 1,
+        (0x0D40, 0x01) | (0x1640, 0x17) => 2,
+        (0x1640, 0x16) => 3,
+        // The values chosen for the outline codes.
+        (0x0B40, n @ 0x1A1..=0x1B3) => 0x98 + (n - 0x1A1) / 2,
+        (0x0C40, n @ 0x117..=0x129) => 0x84 + (n - 0x117) / 2,
+        _ => return None,
+    })
+}
+
+/// How a list describes a field in the variable data: its kind (text or a block, 4; a plain value, 6;
+/// a calendar's times, 0), its attributes and its kind of value.
+fn variable(field: u32) -> [u32; 3] {
+    const TEXT: u32 = 0x0200_0008;
+    const BLOCK: u32 = 0x1D;
+    let value = |attributes: u32, kind: Kind| [6, attributes, kind as u32];
+    let n = field & 0xFFFF;
+    match (field >> 16, n) {
+        (0x0B40, 0x0E) => return [4, 0xC8, TEXT],
+        (0x0B40, 0x0F) | (0x0C40, 0x14) | (0x0F40, 0x47) => return [4, 0xCA, BLOCK],
+        (0x0B40, 0xD7) | (0x0C40, 0x3D..=0x41 | 0x88 | 0x114) | (0x0F40, 0x31) | (0x1640, 0x16) => return [4, 0x10CA, BLOCK],
+        (0x0B40, 0x478) => return value(0xE0, Guid),
+        (0x0B40, 0x45F | 0x462) => return value(0x80EA, Short),
+        (0x0C40, 0x12B) => return [4, 0x8A, TEXT],
+        (0x0C40, 0x2BB) => return value(0x80A8, Short),
+        (0x0F40, _) => return value(0xE8, Amount),
+        (0x0D40, 0x08) => return [0, 0x104A, BLOCK],
+        (0x1640, 0x17) => return value(0x10A8, Number),
+        _ => {}
+    }
+    if field >> 16 == 0x0B40 {
+        let set = (0..=10).find_map(|b| Some((b, super::xml_out::baseline_fields(b).iter().position(|f| *f == n)?)));
+        if let Some((b, which)) = set {
+            return value(if b == 0 { 0xE8 } else { 0x80E8 }, [Date, Date, Amount, Amount, Long, Short].get(which).copied().unwrap_or(Long));
+        }
+    }
+    let kind = |id: u32| crate::custom::field_of(i64::from(id)).map(|(_, f)| f.kind());
+    match kind(field) {
+        Some(FieldKind::Date | FieldKind::Start | FieldKind::Finish) => value(0xEA, Date),
+        Some(FieldKind::Number) => value(0xEA, Number),
+        Some(FieldKind::Cost) => value(0xEA, Amount),
+        Some(FieldKind::Duration) => value(0xEA, Long),
+        // The value chosen for an outline code, beside the code's own field.
+        None if field.checked_sub(1).and_then(kind) == Some(FieldKind::OutlineCode) => [4, 0x20CA, BLOCK],
+        _ => [4, 0xCA, TEXT],
+    }
+}
+
+/// The fields a table's variable data has, from its index.
+fn used(index: &[u8]) -> BTreeSet<u32> {
+    index.get(24..).unwrap_or_default().as_chunks::<12>().0.iter().filter_map(|i| i.last_chunk()).map(|b| u32::from_le_bytes(*b)).collect()
 }
 
 /// Every table's counts and field lists, for the project's property list, from the streams made.
-/// `codes`: the outline code fields in use.
-pub(super) fn entries(streams: &[(String, Vec<u8>)], codes: &[u32]) -> Vec<Entry> {
+pub(super) fn entries(streams: &[(String, Vec<u8>)]) -> Vec<Entry> {
     let stream = |name: &str, part: &str| streams.iter().find(|(n, _)| *n == format!("   114/{name}/{part}")).map_or(&[][..], |(_, b)| b.as_slice());
     let mut out = vec![count(0x3540_0016, 14)];
     let coded = has_codes(streams);
     for l in LAYOUTS.iter().chain(coded.then_some(&CODES)) {
+        let Some(List(list)) = List::of(l.name, &used(stream(l.name, "VarMeta"))) else { continue };
         let records = stream(l.name, "FixedMeta").get(8..12).and_then(|b| b.try_into().ok()).map_or(0, u32::from_le_bytes);
         out.extend(counts(l.table, usize::try_from(records).unwrap_or(0), stream(l.name, "Var2Data").len()));
-        let used: Vec<u8> = codes.iter().filter(|c| **c & 0xFFFF_0000 == l.prefix).flat_map(|c| code_row(*c)).collect();
-        let (first, size) =
-            ([fields(l.prefix, l.fixed), variable(l), used].concat(), |r: &[(u32, Kind)]| r.iter().map(|(_, k)| k.size() as usize).sum());
-        let more = if l.table == CODES.table { u32s(CODE_VALUES.as_flattened()) } else { Vec::new() };
-        let all = [first.clone(), fields(l.prefix, l.second), more].concat();
+        let size = |r: &[(u32, Kind)]| r.iter().map(|(_, k)| k.size() as usize).sum();
+        let [first, second] = list.map(|half| half.iter().flat_map(|(row, _)| u32s(row)).collect::<Vec<u8>>());
+        let all = [first.clone(), second].concat();
         out.extend([
             count(0x0400_0000 | l.table, first.len() / 28),
             count(0x0040_0000 | l.table, size(l.fixed)),
@@ -324,6 +548,49 @@ pub(super) fn entries(streams: &[(String, Vec<u8>)], codes: &[u32]) -> Vec<Entry
     out.extend(empty_tables(coded).flat_map(|(table, list, _)| empty(*table, *list)));
     out
 }
+
+/// Puts the flags of a table read from a file at the places the format's description gives, which
+/// are where Project's own list has them: a file says in its list where they are.
+pub(super) fn place_flags(name: &str, props: &HashMap<u32, Vec<u8>>, rows: &mut [super::bin::Row]) {
+    let Some(l) = layout(name) else { return };
+    let word = |row: &[u8], at: usize| row.get(at..).and_then(|b| b.first_chunk()).map(|b| u32::from_le_bytes(*b)).unwrap_or(0);
+    let list = |key: u32| props.get(&(key | l.list)).map_or(&[][..], Vec::as_slice).as_chunks::<28>().0;
+    let (first, all) = (list(0x0300_0000).len(), list(0x0002_0000));
+    if !all.iter().any(|row| matches!(word(row, 8), IF | UNLESS | CUSTOM)) {
+        return;
+    }
+    let place: HashMap<u32, usize> = all.iter().enumerate().map(|(i, row)| (word(row, 12), i)).collect();
+    let at = |f: &Flag| place.get(&(l.prefix | f.field)).copied();
+    let flags: Vec<(&Flag, Option<usize>)> = l.flags.iter().map(|f| (f, at(f))).collect();
+    for r in rows {
+        let is = |i: Option<usize>| {
+            i.is_some_and(|i| {
+                let (item, i) = if i < first { (&r.meta, i) } else { (&r.meta2, i - first) };
+                super::bin::bit(item, 8 + i / 8, (i % 8) as u8)
+            })
+        };
+        let mut placed = [r.meta.clone(), r.meta2.clone()].map(|mut m| {
+            m.truncate(8);
+            m.resize(FLAG_BYTES, 0);
+            m
+        });
+        for (f, i) in &flags {
+            let (half, byte, bit) = match f.when {
+                First(byte, bit) => (0, byte, bit),
+                Second(byte, bit) => (1, byte, bit),
+                Always | Empty => continue,
+            };
+            if is(*i)
+                && let Some(b) = placed.get_mut(half).and_then(|m| m.get_mut(byte))
+            {
+                *b |= 1 << bit;
+            }
+        }
+        [r.meta, r.meta2] = placed;
+    }
+}
+/// Past the last byte the format's description has a flag in.
+pub(super) const FLAG_BYTES: usize = 0x32;
 
 fn has_codes(streams: &[(String, Vec<u8>)]) -> bool {
     streams.iter().any(|(n, _)| n.contains(CODES.name))

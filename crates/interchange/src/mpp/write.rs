@@ -201,20 +201,20 @@ fn guid(table: u32, uid: u32) -> [u8; 16] {
 /// The state of an index item whose record is an empty one: a row in use has 0.
 const PLACEHOLDER: u32 = 4;
 
-/// The sizes of a table's flag items and second record.
+/// How a table's records are.
 struct Shape {
-    meta: usize,
-    meta2: usize,
+    /// The size of its second record.
     second: usize,
     /// The empty 16-byte records a table starts with.
     placeholders: u32,
-    /// The flag byte of each of those, and where a record keeps its Unique ID.
-    mark: u8,
+    /// Where a record keeps its Unique ID.
     uid_at: usize,
 }
 
 struct Row {
     fixed: Record,
+    /// The first 8 bytes of its index items, then its flags where the format's description has them
+    /// ([`layout::List::bits`] puts them where the file's own list does).
     meta: Record,
     meta2: Record,
     second: Record,
@@ -233,14 +233,13 @@ impl Table {
             let mut r = t.row(16);
             r.fixed.put(0, &u32s(&[0xFFFF_0000 | n]));
             r.meta.u32(0, PLACEHOLDER);
-            r.meta.put(8, &[t.shape.mark]);
             t.rows.push(r);
         }
         t
     }
     fn row(&self, size: usize) -> Row {
         let s = &self.shape;
-        Row { fixed: Record::new(size), meta: Record::new(s.meta), meta2: Record::new(s.meta2), second: Record::new(s.second) }
+        Row { fixed: Record::new(size), meta: Record::new(layout::FLAG_BYTES), meta2: Record::new(layout::FLAG_BYTES), second: Record::new(s.second) }
     }
     fn text(&mut self, uid: u32, field: u32, v: Option<&str>) {
         if let Some(v) = v.filter(|v| !v.is_empty()) {
@@ -256,16 +255,21 @@ impl Table {
         for (uid, ..) in &self.var {
             values_of.entry(*uid).and_modify(|n| *n = n.saturating_add(1)).or_insert(1);
         }
+        let list = layout::List::of(name, &self.var.iter().map(|(_, field, _)| *field).collect());
+        let held: HashSet<(u32, u32)> = self.var.iter().map(|(uid, field, _)| (*uid, *field)).collect();
         for (i, mut r) in (0u32..).zip(self.rows) {
-            if i >= self.shape.placeholders {
+            let empty = i < self.shape.placeholders;
+            let uid = r.fixed.0.get(self.shape.uid_at..).and_then(|b| b.first_chunk()).map(|b| u32::from_le_bytes(*b));
+            if !empty {
                 // How many values of varying length the row has: without it, Project looks for none.
-                let uid = r.fixed.0.get(self.shape.uid_at..).and_then(|b| b.first_chunk()).map(|b| u32::from_le_bytes(*b));
                 r.meta.u16(2, uid.and_then(|u| values_of.get(&u)).copied().unwrap_or(0));
             }
             r.meta.u32(4, len(&data));
             r.meta2.u32(4, len(&data2));
-            meta.extend(r.meta.0);
-            meta2.extend(r.meta2.0);
+            let has = |field: u32| uid.is_some_and(|uid| held.contains(&(uid, field)));
+            let [first, second] = list.as_ref().map_or_else(Default::default, |l| l.bits(empty, [&r.meta.0, &r.meta2.0], &has));
+            meta.extend(r.meta.0.into_iter().take(8).chain(first));
+            meta2.extend(r.meta2.0.into_iter().take(8).chain(second));
             data.extend(r.fixed.0);
             data2.extend(r.second.0);
         }
@@ -329,7 +333,7 @@ pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven) -> Result<Vec<u8>
     if !codes.is_empty() {
         settings.iter_mut().filter(|e| e.0 == TABLES).for_each(|e| e.2 = utf16(&format!("{TABLE_NAMES},TBkndOutlCode")));
     }
-    settings.extend(layout::entries(&out, &codes));
+    settings.extend(layout::entries(&out));
     out.extend(layout::empty_streams(&out));
     out.extend([("Props14".to_string(), props(&[])), ("   114/Props".to_string(), props(&settings))]);
     out.push(("\u{1}CompObj".to_string(), layout::document_type(CLASS)));
@@ -443,7 +447,7 @@ fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
 }
 
 fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
-    let mut table = Table::new(Shape { meta: 47, meta2: 96, second: 64, placeholders: 3, mark: 8, uid_at: 4 });
+    let mut table = Table::new(Shape { second: 64, placeholders: 3, uid_at: 4 });
     let tasks: Vec<&Node> = root.list("Tasks", "Task").collect();
     let work = work_by_task(root, &tasks);
 
@@ -753,7 +757,7 @@ fn definitions(fields: &[&Node]) -> Vec<u8> {
 /// The outline codes' values (layout §12b), after a row for the table itself. Gives back the fields
 /// they are for.
 fn codes(root: &Node, out: &mut Vec<(String, Vec<u8>)>) -> Vec<u32> {
-    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 34, placeholders: 3, mark: 4, uid_at: 0 });
+    let mut table = Table::new(Shape { second: 34, placeholders: 3, uid_at: 0 });
     let mut add = |id: u32, level: u16, parent: i32, value: [u8; 16], kind: u16, list: [u8; 16], n: Option<&Node>| {
         let mut r = table.row(14);
         r.fixed.put(0, &u32s(&[id, id]));
@@ -808,7 +812,7 @@ fn list_rules(root: &Node) -> Option<Vec<u8>> {
 }
 
 fn links(root: &Node) -> Table {
-    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 48, placeholders: 0, mark: 0, uid_at: 0 });
+    let mut table = Table::new(Shape { second: 48, placeholders: 0, uid_at: 0 });
     let mut uid = 0;
     for t in root.list("Tasks", "Task") {
         for l in t.all("PredecessorLink") {
@@ -843,7 +847,7 @@ fn calendar_uids(root: &Node) -> BTreeMap<u32, u32> {
 }
 
 fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
-    let mut table = Table::new(Shape { meta: 37, meta2: 51, second: 40, placeholders: 3, mark: 8, uid_at: 0 });
+    let mut table = Table::new(Shape { second: 40, placeholders: 3, uid_at: 0 });
     // Cost, work and actual work by resource.
     let mut totals: HashMap<&str, [f64; 3]> = HashMap::new();
     for a in root.list("Assignments", "Assignment") {
@@ -873,12 +877,10 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> 
         }
         let cost_resource = n.yes("IsCostResource");
         r.meta.bit((0x0C, 2), n.yes("Type") && !cost_resource);
-        r.meta.bit((0x0E, 0), !n.yes("Type"));
         r.meta2.bit((0x08, 4), cost_resource);
         r.meta2.bit((0x08, 6), n.yes("IsBudget"));
         r.meta2.bit((0x23, 7), n.yes("IsGeneric"));
         r.meta2.bit((0x31, 7), n.yes("IsInactive"));
-        r.meta2.bit((0x24, 0), n.yes("BookingType"));
         r.second.put(0, &guid(RESOURCE, uid));
         r.second.f64(0x10, n.float("ID") + 1.0);
         r.second.put(0x18, &guid(RESOURCE, uid));
@@ -1007,7 +1009,7 @@ pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, i64
 }
 
 fn assignments(root: &Node, uneven: &Uneven, dates: &mut Dates) -> Table {
-    let mut table = Table::new(Shape { meta: 34, meta2: 10, second: 48, placeholders: 0, mark: 0, uid_at: 0 });
+    let mut table = Table::new(Shape { second: 48, placeholders: 0, uid_at: 0 });
     let by_uid: HashMap<&str, &Node> = root.list("Tasks", "Task").filter_map(|t| Some((t.text("UID")?, t))).collect();
     let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
     let empty = Node::default();
@@ -1119,7 +1121,7 @@ fn put_name(blob: &mut Vec<u8>, mut r: Record, at: usize, name: Option<&str>) {
 }
 
 fn calendar_table(root: &Node, resources: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
-    let mut table = Table::new(Shape { meta: 10, meta2: 10, second: 48, placeholders: 4, mark: 0x10, uid_at: 8 });
+    let mut table = Table::new(Shape { second: 48, placeholders: 4, uid_at: 8 });
     let project: u32 = root.num("CalendarUID").unwrap_or(1);
     let written: HashMap<u32, &Node> = root.list("Calendars", "Calendar").filter_map(|c| Some((c.num("UID")?, c))).collect();
     // The base calendars, the project calendar first, then each resource's.
@@ -1135,6 +1137,7 @@ fn calendar_table(root: &Node, resources: &BTreeMap<u32, u32>, dates: &mut Dates
             None => (u32::MAX, u32::MAX),
         };
         r.fixed.put(0, &u32s(&[base, owner, uid]));
+        r.meta.bit((0x08, 0), resource.is_none());
         // A resource's calendar goes by the resource's own GUID, and names it and its base.
         match resource {
             Some(resource) => {

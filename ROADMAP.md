@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M71: `.mpp` export) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M72: `.mpp` export) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -573,6 +573,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M69: another plan inserted whole under a summary task, as it was when last looked at; links to its tasks last through an update |
 | 2026-12-23 | M70: an Excel workbook (`.xlsx`, `.xlsm`) opens as a new project: its first sheet with a Task Name column |
 | 2026-12-23 | M71: a `.mpp` export says what each of its rows holds, which Microsoft Project needs to find task names |
+| 2026-12-23 | M72: a `.mpp` export lists every field its rows have, which Microsoft Project works out the size of a row's index from; the command line no longer stops with an error when its output is cut short (`\| head`) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -737,3 +738,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M69: master projects |
 | 2026-12-23 | minor | M70: Excel import |
 | 2026-12-23 | patch | M71: `.mpp` export |
+| 2026-12-23 | patch | M72: `.mpp` export, command line output |

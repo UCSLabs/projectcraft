@@ -2,6 +2,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+use std::io::Write as _;
 use std::process::ExitCode;
 
 use projectcraft_engine::Session;
@@ -25,11 +26,33 @@ writes a .projectcraft, never the import). An export's report, of what the file 
 goes to stderr.
 ";
 
+/// What came of writing to the output: one closed early (`| head`) has all it wanted. `println!` would panic.
+fn written(r: std::io::Result<()>) -> Result<(), String> {
+    match r {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("couldn't write the output: {e}")),
+        _ => Ok(()),
+    }
+}
+
+macro_rules! say {
+    ($($t:tt)*) => { written(write!(std::io::stdout(), $($t)*))? };
+}
+macro_rules! sayln {
+    ($($t:tt)*) => { written(writeln!(std::io::stdout(), $($t)*))? };
+}
+/// Reports and warnings: with nowhere to say them, the work goes on.
+macro_rules! note {
+    ($($t:tt)*) => {{ let _ = write!(std::io::stderr(), $($t)*); }};
+}
+macro_rules! noteln {
+    ($($t:tt)*) => {{ let _ = writeln!(std::io::stderr(), $($t)*); }};
+}
+
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("error: {e}");
+            noteln!("error: {e}");
             ExitCode::FAILURE
         }
     }
@@ -42,7 +65,7 @@ fn open(args: &[String]) -> Result<(Session, usize), String> {
             let f = args.get(1).ok_or_else(|| format!("--import needs a file\n\n{USAGE}"))?;
             let s = Session::import_file(std::path::Path::new(f), None).map_err(|e| e.to_string())?;
             if let Some(report) = s.import_report() {
-                eprint!("{}", report.text());
+                note!("{}", report.text());
             }
             Ok((s, 2))
         }
@@ -67,20 +90,20 @@ fn open_one(source: Option<&str>) -> Result<Session, String> {
 /// Never fatal: one that can't be removed is left where it is, with one line on stderr.
 fn sweep(path: &std::path::Path) {
     if projectcraft_engine::sweep_stale_temps(path).failed {
-        eprintln!("warning: couldn't remove a temporary file left by an unfinished save beside {}", path.display());
+        noteln!("warning: couldn't remove a temporary file left by an unfinished save beside {}", path.display());
     }
 }
 
 fn run(args: Vec<String>) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("commands") if args.get(1).is_some_and(|a| a == "--json") => {
-            println!("{}", serde_json::to_string_pretty(&projectcraft_engine::describe()).map_err(|e| e.to_string())?);
+            sayln!("{}", serde_json::to_string_pretty(&projectcraft_engine::describe()).map_err(|e| e.to_string())?);
             Ok(())
         }
         Some("commands") => {
             for c in projectcraft_engine::describe().as_array().into_iter().flatten() {
                 let s = |v: &Value| v.as_str().unwrap_or("").to_owned();
-                println!("{:<22} {:<20} {:<12} {}", s(&c["id"]), s(&c["label"]), s(&c["effect"]), params_summary(&c["params"]));
+                sayln!("{:<22} {:<20} {:<12} {}", s(&c["id"]), s(&c["label"]), s(&c["effect"]), params_summary(&c["params"]));
             }
             Ok(())
         }
@@ -97,12 +120,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
                         if id == "project.level"
                             && let Some(report) = s.level_report()
                         {
-                            eprintln!("{}", report.text(&s.project));
+                            noteln!("{}", report.text(&s.project));
                         }
                         if (id == "file.export" || id == "file.exportCheck")
                             && let Some(report) = s.export_report()
                         {
-                            eprint!("{}", report.text());
+                            note!("{}", report.text());
                         }
                     }
                     "--save" => {
@@ -129,7 +152,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let old = args.get(1).ok_or_else(|| format!("compare needs an earlier file\n\n{USAGE}"))?;
             let old = Session::open_any(std::path::Path::new(old)).map_err(|e| e.to_string())?;
             let (new, _) = open(args.get(2..).unwrap_or_default())?;
-            print!("{}", projectcraft_engine::model::compare_text(&new.differences_from(&old)));
+            say!("{}", projectcraft_engine::model::compare_text(&new.differences_from(&old)));
             Ok(())
         }
         Some("export") => {
@@ -148,24 +171,32 @@ fn run(args: Vec<String>) -> Result<(), String> {
             if no_loss {
                 s.run("file.exportCheck", &params).map_err(|e| e.to_string())?;
                 if let Some(report) = s.export_report().filter(|r| r.has_loss()) {
-                    eprint!("{}", report.text());
+                    note!("{}", report.text());
                     return Err(format!("--no-loss: the export would lose what is listed above; {out} not written"));
                 }
             }
             s.run("file.export", &params).map_err(|e| e.to_string())?;
             if let Some(report) = s.export_report() {
-                eprint!("{}", report.text());
+                note!("{}", report.text());
             }
-            eprintln!("wrote {out}");
+            noteln!("wrote {out}");
             Ok(())
         }
         Some("schedule") => {
             let (s, _) = open(args.get(1..).unwrap_or_default())?;
             let sched = s.schedule.as_ref().map_err(|e| format!("can't schedule: {e}"))?;
-            println!("{}  (start {}, finish {})", s.project.name, s.project.start, sched.finish);
-            println!(
+            sayln!("{}  (start {}, finish {})", s.project.name, s.project.start, sched.finish);
+            sayln!(
                 "{:>4}  {:<28} {:>5}  {:<10}  {:<10}  {:>4}  {:>5}  {:<12} {:>12}  resources",
-                "UID", "Task Name", "Dur", "Start", "Finish", "%", "Slack", "preds", "Cost"
+                "UID",
+                "Task Name",
+                "Dur",
+                "Start",
+                "Finish",
+                "%",
+                "Slack",
+                "preds",
+                "Cost"
             );
             let costs = s.project.cost_by_task(s.schedule.as_ref().ok());
             let levels = projectcraft_engine::model::Outline::of(&s.project).levels;
@@ -197,9 +228,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     s.project.currency.format(costs.get(&t.id).copied().unwrap_or(0)),
                     s.project.resource_names(t.id)
                 );
-                println!("{}", line.trim_end());
+                sayln!("{}", line.trim_end());
             }
-            println!("Total cost {}", s.project.currency.format(s.project.total_cost(s.schedule.as_ref().ok())));
+            sayln!("Total cost {}", s.project.currency.format(s.project.total_cost(s.schedule.as_ref().ok())));
             Ok(())
         }
         _ => Err(USAGE.into()),

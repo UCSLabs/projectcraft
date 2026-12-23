@@ -69,12 +69,19 @@ fn stream<F: Read + std::io::Seek>(cf: &mut cfb::CompoundFile<F>, path: &str, bu
     out
 }
 
-fn table<F: Read + std::io::Seek>(cf: &mut cfb::CompoundFile<F>, root: &str, name: &str, budget: &mut usize) -> bin::Table {
+fn table<F: Read + std::io::Seek>(
+    cf: &mut cfb::CompoundFile<F>,
+    root: &str,
+    name: &str,
+    lists: &std::collections::HashMap<u32, Vec<u8>>,
+    budget: &mut usize,
+) -> bin::Table {
     let mut s = |part: &str| stream(cf, &format!("/{root}/{name}/{part}"), budget);
     let (meta, data, meta2, data2, var_meta, var_data) =
         (s("FixedMeta"), s("FixedData"), s("Fixed2Meta"), s("Fixed2Data"), s("VarMeta"), s("Var2Data"));
     let mut t = bin::Table::read(&meta, &data, &meta2, &data2, &var_meta, &var_data);
     t.props = bin::props(&s("Props"));
+    layout::place_flags(name, lists, &mut t.rows);
     t
 }
 
@@ -101,15 +108,18 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
         &stream(&mut cf, "/\u{5}DocumentSummaryInformation", &mut budget),
         &[(2, "Category"), (14, "Manager"), (15, "Company")],
     ));
+    let props = stream(&mut cf, &format!("/{root}/Props"), &mut budget);
+    // Where a Project 2007 file has its flags is known only by place.
+    let lists = if version == Version::Mpp14 { bin::props(&props) } else { Default::default() };
     Ok(Storage {
         version,
-        props: stream(&mut cf, &format!("/{root}/Props"), &mut budget),
-        tasks: table(&mut cf, root, "TBkndTask", &mut budget),
-        links: table(&mut cf, root, "TBkndCons", &mut budget),
-        resources: table(&mut cf, root, "TBkndRsc", &mut budget),
-        assignments: table(&mut cf, root, "TBkndAssn", &mut budget),
-        calendars: table(&mut cf, root, "TBkndCal", &mut budget),
-        codes: table(&mut cf, root, "TBkndOutlCode", &mut budget),
+        props,
+        tasks: table(&mut cf, root, "TBkndTask", &lists, &mut budget),
+        links: table(&mut cf, root, "TBkndCons", &lists, &mut budget),
+        resources: table(&mut cf, root, "TBkndRsc", &lists, &mut budget),
+        assignments: table(&mut cf, root, "TBkndAssn", &lists, &mut budget),
+        calendars: table(&mut cf, root, "TBkndCal", &lists, &mut budget),
+        codes: table(&mut cf, root, "TBkndOutlCode", &lists, &mut budget),
         properties,
     })
 }

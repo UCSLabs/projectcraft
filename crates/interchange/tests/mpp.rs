@@ -704,26 +704,54 @@ fn the_index_says_what_each_row_holds() {
     let mut cf = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
     let mut read = |table: &str, part: &str| {
         let mut b = Vec::new();
-        std::io::Read::read_to_end(&mut cf.open_stream(format!("/   114/TBknd{table}/{part}")).unwrap(), &mut b).unwrap();
+        std::io::Read::read_to_end(
+            &mut cf.open_stream(if table.is_empty() { "/   114/Props".to_string() } else { format!("/   114/TBknd{table}/{part}") }).unwrap(),
+            &mut b,
+        )
+        .unwrap();
         b
     };
     let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-    for (table, empty, uid_at) in [("Task", 3, 4), ("Rsc", 3, 0), ("Assn", 0, 0), ("Cal", 4, 8)] {
+    let (settings, mut lists, mut at) = (read("", "Props"), std::collections::HashMap::new(), 16);
+    while at < settings.len() {
+        let len = word(&settings, at) as usize;
+        lists.insert(word(&settings, at + 4), settings[at + 12..][..len].to_vec());
+        at += 12 + len.next_multiple_of(2);
+    }
+    for (table, empty, uid_at, list) in [("Task", 3, 4, 0x14), ("Rsc", 3, 0, 0x15), ("Assn", 0, 0, 0x17), ("Cal", 4, 8, 0x16)] {
         let (meta, data, var) = (read(table, "FixedMeta"), read(table, "FixedData"), read(table, "VarMeta"));
         let count = word(&meta, 8) as usize;
         let size = (meta.len() - 16) / count;
         let owners: Vec<u32> = var[24..].chunks(12).map(|i| word(i, 0)).collect();
+        // Project works an item's size out from the number of fields the file lists, and reads its
+        // bits by them: with any other size, all but a few rows were blank.
+        let half = lists[&(0x0300_0000 | list)].len() / 28;
+        let fields: Vec<&[u8]> = lists[&(0x0002_0000 | list)].chunks(28).collect();
+        assert_eq!(size, 8 + half / 8 + 1, "{table}");
+        assert_eq!((read(table, "Fixed2Meta").len() - 16) / count, 8 + (fields.len() - half) / 8 + 1, "{table}");
+        let listed: Vec<u32> = fields.iter().map(|f| word(f, 12)).collect();
+        assert!(var[24..].chunks(12).all(|i| listed.contains(&word(i, 8))), "{table}: every value's field is listed");
+        let has = |uid: u32, field: u32| var[24..].chunks(12).any(|i| (word(i, 0), word(i, 8)) == (uid, field));
         let mut counted = 0;
         for i in 0..count {
-            let item = &meta[16 + i * size..];
+            let item = &meta[16 + i * size..][..size];
             let state = word(item, 0);
             if i < empty {
                 assert_eq!(state, 4, "{table} {i}");
+                assert_eq!(item[8..].iter().map(|b| b.count_ones()).sum::<u32>(), 1, "{table} {i}: only that it is empty");
                 continue;
             }
             let uid = word(&data, word(item, 4) as usize + uid_at);
             assert_eq!((state & 0xFFFF, (state >> 16) as usize), (0, owners.iter().filter(|u| **u == uid).count()), "{table} {uid}");
             counted += (state >> 16) as usize;
+            for (n, f) in fields.iter().take(half).enumerate() {
+                let on = item[8 + n / 8] >> (n % 8) & 1 == 1;
+                match word(f, 8) {
+                    0x0A => assert!(on, "{table} {uid}: a field of the record"),
+                    0 | 4 | 6 => assert_eq!(on, has(uid, word(f, 12)), "{table} {uid}: field {:x}", word(f, 12)),
+                    _ => {}
+                }
+            }
         }
         assert_eq!(counted, owners.len(), "{table}: every value is some row's");
     }
