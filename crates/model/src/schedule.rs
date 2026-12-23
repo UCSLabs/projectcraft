@@ -1442,8 +1442,19 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
             .map(|(i, t)| (t.constraint == Constraint::AsLateAsPossible && summary(i).is_none()).then(|| late.ls.get(i).copied().unwrap_or(0)))
             .collect()
     };
+    // The finish with the waits that show only once they are splits (see `forward`): a held task
+    // that can't start just then goes on later, and what waits for it with it.
+    let waited_end = |fw: &Forward, end: i64| -> i64 {
+        let wait = |(i, t): (usize, &Task)| {
+            let rest = rests.get(i).copied().flatten().filter(|_| crews.has(i))?;
+            let (from, _) = link_start(t, o, &index, &fw.es, &fw.ef, &|f| f, Links::Starts);
+            Some(fw.ef.get(i)?.saturating_add(from.saturating_sub(rest).max(0)))
+        };
+        p.tasks.iter().enumerate().filter_map(wait).max().map_or(end, |w| w.max(end))
+    };
     if any_alap {
         let asap_end = end;
+        let asap_waited = waited_end(&fw, end);
         let mut alap = holds(&fw, end);
         for _ in 0..ALAP_ROUNDS {
             fw = forward(p, o, &tree, &order, &dur, &crews, &alap, &pins, &rests);
@@ -1456,7 +1467,7 @@ fn dates_once(p: &Project) -> Result<(Schedule, Vec<(usize, i64)>), ModelError> 
         }
         // Last resort: holds that would make the project finish later (a plan the rules above
         // don't settle) give way, and every task is scheduled as soon as possible.
-        if end > asap_end {
+        if end > asap_end || waited_end(&fw, end) > asap_waited {
             fw = forward(p, o, &tree, &order, &dur, &crews, &[], &pins, &rests);
             end = asap_end;
         }

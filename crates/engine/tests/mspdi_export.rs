@@ -300,3 +300,16 @@ fn generated_plans_hold_tracking() {
         assert!(n >= 20, "{what}: {n}");
     }
 }
+
+/// A break a late predecessor gives a task in progress, once it is the task's own, is waited for no
+/// more. The first plans have a predecessor held to a latest start it can't start at: it was put
+/// later, the project with it, and so on for years.
+#[test]
+fn a_wait_is_waited_for_once() {
+    for seed in [18327, 29229, 30737, 53590, 56893].into_iter().chain(0..300) {
+        let s = generated(seed);
+        let Ok(first) = &s.schedule else { continue };
+        let again = projectcraft_engine::model::schedule(&s.project.with_waits(first)).unwrap();
+        assert_eq!((again.finish, &again.waits), (first.finish, &Default::default()), "seed {seed}, which waited {:?}", first.waits);
+    }
+}

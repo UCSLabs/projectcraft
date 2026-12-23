@@ -404,17 +404,7 @@ pub fn generated(seed: u64) -> Session {
     p.tasks.iter_mut().filter(|t| !shown.contains_key(&t.id)).for_each(|t| t.splits.clear());
     p.normalize_splits();
     let _ = p.settle_start();
-    // lean: known faults, in the roadmap under M43; drop each of these with its fix.
-    // A started task's wait for a late one, once it is a break of its own, can be waited for again.
-    if let Ok(s) = model::schedule(&p)
-        && !s.waits.is_empty()
-    {
-        let again = model::schedule(&p.with_waits(&s));
-        if p.finish.is_some() || again.is_ok_and(|a| a.finish != s.finish || a.waits.iter().any(|(id, w)| s.waits.get(id) != Some(w))) {
-            p.tasks.iter_mut().filter(|t| s.waits.contains_key(&t.id)).for_each(|t| t.preds.clear());
-            let _ = p.settle_start();
-        }
-    }
+    // lean: a known fault, in the roadmap under M43; drop this with its fix.
     // Whose calendar a split is on can't be told from a file where the longest are a minute apart.
     let apart = |p: &Project, id| p.assignments_of(id).any(|a| p.task(id).is_ok_and(|t| (t.duration - a.offset() - a.duration) == 1));
     let near: Vec<TaskId> = p.tasks.iter().filter(|t| !t.splits.is_empty() && apart(&p, t.id)).map(|t| t.id).collect();
