@@ -2505,7 +2505,7 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Import",
         effect: Effect::File,
         schema: || {
-            let formats: Vec<&str> = interchange::Format::ALL.iter().map(|f| f.code()).collect();
+            let formats: Vec<&str> = interchange::Format::IMPORTS.iter().map(|f| f.code()).collect();
             object(
                 json!({
                     "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML; csv: comma- or semicolon-separated values, UTF-8, whose first row names the columns (Task Name required; Duration, Predecessors by row, Resource Names, Outline Level, Constraint Type, Constraint Date and Deadline read); mpp: a Microsoft Project file, Project 2007 and later"},
@@ -2526,9 +2526,9 @@ fn export_schema() -> Value {
     let formats: Vec<&str> = interchange::Format::EXPORTS.iter().map(|f| f.code()).collect();
     object(
         json!({
-            "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends"},
-            "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml or .csv); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
-            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
+            "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends; xlsx: an Excel workbook of the tasks, resources and assignments, with dates, money, hours and percentages as numbers"},
+            "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml, .csv or .xlsx); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
+            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv and xlsx only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
         }),
         &["format", "path"],
     )
@@ -3272,8 +3272,8 @@ mod tests {
                     // An export changes no project: it writes its file instead.
                     Ok(()) if c.id == "file.export" => {
                         let format = valid["format"].as_str().and_then(interchange::Format::from_code).unwrap_or(interchange::Format::Mspdi);
-                        let written = std::fs::read_to_string(hostile_export_path(format)).unwrap_or_default();
-                        if s.project != before || written != s.export(format).unwrap_or_default() {
+                        let written = std::fs::read(hostile_export_path(format)).unwrap_or_default();
+                        if s.project != before || written != s.exported(format, None).unwrap().bytes {
                             shallow.push(format!("{} {valid} didn't write the export, or changed the project", c.id));
                         }
                     }

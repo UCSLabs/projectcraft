@@ -126,11 +126,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let rest: Vec<&String> = rest.iter().filter(|a| *a != "--no-loss").collect();
             let (format, out) = match rest.as_slice() {
                 [flag, code, out] if *flag == "--format" => (code.as_str(), out.as_str()),
-                _ => return Err(format!("export needs --format mspdi, csv or mpp and a file to write\n\n{USAGE}")),
+                _ => return Err(format!("export needs --format mspdi, csv, xlsx or mpp and a file to write\n\n{USAGE}")),
             };
             let format = projectcraft_engine::interchange::Format::from_code(format)
                 .filter(|f| f.exports())
-                .ok_or_else(|| format!("--format {format}: ProjectCraft exports mspdi (Microsoft Project XML), csv (the task sheet) or mpp (a Microsoft Project file, experimental)"))?;
+                .ok_or_else(|| format!("--format {format}: ProjectCraft exports mspdi (Microsoft Project XML), csv (the task sheet), xlsx (an Excel workbook) or mpp (a Microsoft Project file, experimental)"))?;
             let params = serde_json::json!({"format": format.code(), "path": out});
             if no_loss {
                 s.run("file.exportCheck", &params).map_err(|e| e.to_string())?;

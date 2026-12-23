@@ -34,7 +34,9 @@ mod mspdi_export;
 mod mspdi_links;
 mod progress;
 mod table;
+mod xlsx;
 mod xml;
+mod zip;
 
 pub use projectcraft_model as model;
 pub use table::{SheetColumn, Table, TrackingColumn};
@@ -56,10 +58,15 @@ pub enum Format {
     Csv,
     /// Microsoft Project's own file (`.mpp`), Project 2007 and later.
     Mpp,
+    /// An Excel workbook: written, not read.
+    Xlsx,
 }
 
 impl Format {
-    pub const ALL: [Format; 3] = [Format::Mspdi, Format::Csv, Format::Mpp];
+    pub const ALL: [Format; 4] = [Format::Mspdi, Format::Csv, Format::Mpp, Format::Xlsx];
+
+    /// The formats ProjectCraft imports.
+    pub const IMPORTS: [Format; 3] = [Format::Mspdi, Format::Csv, Format::Mpp];
 
     /// Its short name, as the `file.import` command's `format` param takes it.
     pub fn code(self) -> &'static str {
@@ -67,6 +74,7 @@ impl Format {
             Format::Mspdi => "mspdi",
             Format::Csv => "csv",
             Format::Mpp => "mpp",
+            Format::Xlsx => "xlsx",
         }
     }
 
@@ -76,6 +84,7 @@ impl Format {
             Format::Mspdi => "Microsoft Project XML",
             Format::Csv => "CSV",
             Format::Mpp => "Microsoft Project",
+            Format::Xlsx => "Excel Workbook",
         }
     }
 
@@ -84,7 +93,7 @@ impl Format {
     }
 
     /// The formats ProjectCraft exports to so far.
-    pub const EXPORTS: [Format; 3] = [Format::Mspdi, Format::Csv, Format::Mpp];
+    pub const EXPORTS: [Format; 4] = [Format::Mspdi, Format::Csv, Format::Xlsx, Format::Mpp];
 
     /// Whether the project can be exported in this format yet.
     pub fn exports(self) -> bool {
@@ -97,6 +106,7 @@ impl Format {
             Format::Mspdi => "xml",
             Format::Csv => "csv",
             Format::Mpp => "mpp",
+            Format::Xlsx => "xlsx",
         }
     }
 }
@@ -108,6 +118,8 @@ pub enum ExportError {
     DatesOutside,
     #[error("the Microsoft Project file couldn't be written: {0}")]
     Mpp(String),
+    #[error("the workbook would be larger than 4 GB")]
+    TooLarge,
 }
 
 /// A project as a file's text, and the report of what the file can't hold.
@@ -140,6 +152,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
             Ok(Export::new(format, project, text, lines))
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
+        Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.columns(project)),
         Format::Mpp => {
             let (held, changed) = mspdi_check::for_mpp(project);
             let whole = schedule.and_then(|s| s.project.as_ref());
@@ -161,6 +174,19 @@ pub fn export_csv(project: &Project, schedule: Option<&Schedule>, columns: &[She
     let back = import(Format::Csv, text.as_bytes()).ok();
     let losses = csv_loss::losses(project, columns, back.as_ref().map(|i| &i.project));
     Export::new(Format::Csv, project, text, losses)
+}
+
+/// The plan as an Excel workbook: the tasks with `columns` after ID and Task Name, the resources
+/// and the assignments.
+pub fn export_xlsx(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Result<Export, ExportError> {
+    let bytes = xlsx::export(project, schedule, columns).ok_or(ExportError::TooLarge)?;
+    let lines = vec![ReportLine {
+        outcome: Outcome::Dropped,
+        feature: "The rest of the plan".to_owned(),
+        place: "Project".to_owned(),
+        why: "a workbook holds what the sheets show; calendars, constraints, notes and baselines the columns don't show stay in the project, and ProjectCraft doesn't open workbooks".to_owned(),
+    }];
+    Ok(Export { bytes, report: Report { direction: Direction::Export, format: Format::Xlsx, tasks: project.tasks.len(), lines } })
 }
 
 /// Why a file couldn't be imported at all. Nothing is imported when one of these is returned.
@@ -186,6 +212,8 @@ pub enum ImportError {
     CsvNotUtf8,
     #[error("the file has no `Task Name` column; its first row must name the columns, one of them Task Name")]
     NoTaskName,
+    #[error("ProjectCraft doesn't open Excel workbooks; save the sheet from the spreadsheet as CSV UTF-8 and import that")]
+    Workbook,
     #[error("the file isn't a Microsoft Project file (.mpp)")]
     NotMpp,
     #[error("the Microsoft Project file is damaged: {0}")]
@@ -297,6 +325,7 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Import, ImportError> {
         Format::Mspdi => mspdi::import(bytes),
         Format::Csv => csv::import(bytes),
         Format::Mpp => mpp::import(bytes),
+        Format::Xlsx => Err(ImportError::Workbook),
     }
 }
 

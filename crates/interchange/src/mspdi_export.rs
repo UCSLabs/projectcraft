@@ -121,7 +121,7 @@ impl Writer {
 /// Escapes what is written through it as XML text: `&`, `<`, `>`, quotes, and a carriage return
 /// (which a reader would otherwise fold into a line feed); characters XML 1.0 can't hold at all
 /// (most control characters, U+FFFE and U+FFFF) are left out.
-struct Escaped<'a>(&'a mut String);
+pub(crate) struct Escaped<'a>(pub &'a mut String);
 
 impl std::fmt::Write for Escaped<'_> {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {

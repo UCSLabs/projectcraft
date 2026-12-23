@@ -25,7 +25,10 @@ impl Session {
         let schedule = self.schedule.as_ref().ok();
         match table {
             None => interchange::export(format, &self.project, schedule).map_err(|e| CmdError::Io(e.to_string())),
-            Some(_) if format != Format::Csv => Err(CmdError::Params("a table is chosen for a CSV export only".into())),
+            Some(t) if format == Format::Xlsx => {
+                interchange::export_xlsx(&self.project, schedule, &t.columns(&self.project)).map_err(|e| CmdError::Io(e.to_string()))
+            }
+            Some(_) if format != Format::Csv => Err(CmdError::Params("a table is chosen for a CSV or Excel export only".into())),
             Some(t) => Ok(interchange::export_csv(&self.project, schedule, &t.columns(&self.project))),
         }
     }

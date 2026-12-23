@@ -84,6 +84,8 @@ An assignment's cost is its regular work at its standard rate and its overtime a
 
 **Views**: each view of the window is one file of `ui-egui` that draws from `Session` (its schedule, usage and rows) and changes the plan only through commands, a drag included.
 
+**Excel workbooks** (`interchange::xlsx`) are written, not read. The task sheet's cells are the ones CSV writes (`csv_export::Cells`); dates, money, percentages and lengths of time go as numbers. The owner's text is only ever a string cell, so a spreadsheet can't run it as a formula.
+
 ## Security
 What the program protects, from whom, and which code does it: [threat-model.md](threat-model.md).
 
@@ -114,3 +116,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-23 | minor | Arranging rows |
 | 2026-12-23 | minor | Tables |
 | 2026-12-23 | minor | Views |
+| 2026-12-23 | minor | Excel workbooks |

@@ -36,8 +36,8 @@ const FORMULA_START: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
 
 /// The sheet as a CSV of `columns` after ID and Task Name.
 pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> String {
-    let sheet = SheetText::new(p, schedule);
-    let tracking = Tracking { p, schedule, outline: Outline::of(p) };
+    let cells_of = Cells::new(p, schedule);
+    let sheet = &cells_of.sheet;
     let outline = (0..sheet.len()).any(|row| sheet.level(row) > 1);
     let mut out = String::new();
     out.push(BOM);
@@ -52,18 +52,8 @@ pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: 
         cells.push(Cow::Owned(row.saturating_add(1).to_string()));
         cells.push(guard(sheet.name(row).to_owned()));
         for &c in columns {
-            cells.push(match c {
-                SheetColumn::Entry(Column::ResourceNames) => guard(sheet.cell(row, Column::ResourceNames)),
-                SheetColumn::Entry(Column::Wbs) => guard(sheet.cell(row, Column::Wbs)),
-                // Free text, which a spreadsheet mustn't take for a formula.
-                SheetColumn::Entry(c @ Column::Custom(f)) if matches!(f.kind(), FieldKind::Text | FieldKind::OutlineCode) => {
-                    guard(sheet.cell(row, c))
-                }
-                SheetColumn::Entry(c) => Cow::Owned(sheet.cell(row, c)),
-                SheetColumn::Tracking(TrackingColumn::Earned(c)) => Cow::Owned(sheet.earned_cell(Some(row), c)),
-                SheetColumn::Tracking(TrackingColumn::Figure(f)) => Cow::Owned(sheet.figure(Some(row), f)),
-                SheetColumn::Tracking(c) => Cow::Owned(tracking.cell(row, c)),
-            });
+            let text = cells_of.text(row, c);
+            cells.push(if free_text(c) { guard(text) } else { Cow::Owned(text) });
         }
         if outline {
             cells.push(Cow::Owned(sheet.level(row).to_string()));
@@ -71,6 +61,37 @@ pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: 
         record(&mut out, cells.into_iter());
     }
     out
+}
+
+/// Whether a column holds the owner's own text, which a spreadsheet mustn't take for a formula.
+pub(crate) fn free_text(c: SheetColumn) -> bool {
+    match c {
+        SheetColumn::Entry(Column::ResourceNames | Column::Wbs) => true,
+        SheetColumn::Entry(Column::Custom(f)) => matches!(f.kind(), FieldKind::Text | FieldKind::OutlineCode),
+        _ => false,
+    }
+}
+
+/// Every column's cells, as the sheet shows them.
+pub(crate) struct Cells<'a> {
+    pub sheet: SheetText<'a>,
+    tracking: Tracking<'a>,
+}
+
+impl<'a> Cells<'a> {
+    pub fn new(p: &'a Project, schedule: Option<&'a Schedule>) -> Cells<'a> {
+        Cells { sheet: SheetText::new(p, schedule), tracking: Tracking { p, schedule, outline: Outline::of(p) } }
+    }
+
+    /// A cell of a row (0-based).
+    pub fn text(&self, row: usize, c: SheetColumn) -> String {
+        match c {
+            SheetColumn::Entry(c) => self.sheet.cell(row, c),
+            SheetColumn::Tracking(TrackingColumn::Earned(c)) => self.sheet.earned_cell(Some(row), c),
+            SheetColumn::Tracking(TrackingColumn::Figure(f)) => self.sheet.figure(Some(row), f),
+            SheetColumn::Tracking(c) => self.tracking.cell(row, c),
+        }
+    }
 }
 
 /// The Tracking and Variance columns' cells.

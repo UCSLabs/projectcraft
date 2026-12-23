@@ -797,6 +797,21 @@ fn resource_names_on_a_large_plan_stay_fast() {
     }
 }
 
+/// An Excel workbook of 5,000 tasks and 20,000 assignments, under a second in release.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn exporting_a_large_workbook_is_gated() {
+    let s = Session::new(crowded());
+    let t0 = Instant::now();
+    let bytes = s.exported(projectcraft_engine::interchange::Format::Xlsx, None).unwrap().bytes;
+    let t = t0.elapsed();
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    println!("perf ({build}): export 5,000 tasks and 20,000 assignments as an Excel workbook ({} KB) {t:.2?} (gate: under 1s)", bytes.len() / 1024);
+    if !cfg!(debug_assertions) {
+        assert!(t < Duration::from_secs(1), "the workbook took {t:.2?}, over the 1 s gate");
+    }
+}
+
 /// The most working out the rows to show may take on a large plan, in release: once per change.
 const ROWS_GATE: Duration = Duration::from_millis(250);
 

@@ -53,6 +53,7 @@ pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str]
             Format::Mspdi => &["xml"],
             Format::Csv => &["csv"],
             Format::Mpp => &["mpp"],
+            Format::Xlsx => &["xlsx"],
         },
     }
 }
@@ -400,6 +401,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::SaveAs => tl!("ProjectCraft projects (*.projectcraft)"),
         FileRequest::Export(Format::Mspdi) => tl!("Microsoft Project XML (*.xml): a copy; the project stays as it is"),
         FileRequest::Export(Format::Csv) => tl!("CSV (*.csv): a copy; the project stays as it is"),
+        FileRequest::Export(Format::Xlsx) => tl!("Excel Workbook (*.xlsx): a copy; the project stays as it is"),
         FileRequest::Export(Format::Mpp) => tl!("Microsoft Project (*.mpp): a copy; the project stays as it is"),
     };
     ui.label(RichText::new(kinds).color(t.text_dim));
