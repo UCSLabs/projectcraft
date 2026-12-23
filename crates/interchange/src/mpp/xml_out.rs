@@ -50,6 +50,8 @@ struct TaskLayout {
     effort_driven: (usize, u8),
     hide_bar: (usize, u8),
     ignore_calendars: (usize, u8),
+    can_split: (usize, u8),
+    level_assignments: (usize, u8),
 }
 
 /// How a version stores the finish.
@@ -93,6 +95,8 @@ const TASK14: TaskLayout = TaskLayout {
     effort_driven: (0x0D, 3),
     hide_bar: (0x0C, 7),
     ignore_calendars: (0x11, 5),
+    can_split: (0x10, 1),
+    level_assignments: (0x10, 2),
 };
 
 const TASK12: TaskLayout = TaskLayout {
@@ -127,6 +131,8 @@ const TASK12: TaskLayout = TaskLayout {
     effort_driven: (0x0B, 4),
     hide_bar: (0x0A, 7),
     ignore_calendars: (0x0A, 1),
+    can_split: (0x0D, 1),
+    level_assignments: (0x0D, 2),
 };
 
 struct ResourceLayout {
@@ -285,6 +291,9 @@ pub(crate) fn write(s: &Storage) -> String {
     let project_calendar = props.get(&0x0240_000E).map(|v| utf16(v)).and_then(|name| {
         calendars.iter().find(|c| c.resource < 0 && s.calendars.text(c.uid, CALENDAR | 0x01).as_deref() == Some(name.as_str())).map(|c| c.uid)
     });
+    for (name, text) in &s.properties {
+        o.text(name, text);
+    }
     project(&mut o, &props, project_calendar);
     super::lists::tables(&mut o, s);
     let mut defs = definitions(&s.tasks);
@@ -365,15 +374,31 @@ fn project(o: &mut Out, p: &HashMap<u32, Vec<u8>>, calendar: Option<u32>) {
         o.el("NewTasksAreManual", u16::from(v != 0));
     }
     for (key, name) in [
+        (0x0240_0011, "CurrencySymbolPosition"),
         (0x0240_0017, "NewTaskStartDate"),
+        (0x0240_0019, "TaskUpdatesResource"),
+        (0x0240_001A, "SplitsInProgressTasks"),
         (0x0240_001B, "Autolink"),
         (0x0240_002C, "FYStartDate"),
         (0x0240_0039, "MultipleCriticalPaths"),
         (0x0240_003A, "HonorConstraints"),
+        (0x0240_0042, "EditableActualCosts"),
+        (0x0240_0043, "SpreadPercentComplete"),
+        (0x0240_0044, "SpreadActualCost"),
+        (0x0240_0047, "DefaultFixedCostAccrual"),
         (0x0240_138A, "NewTasksEstimated"),
+        (0x0240_13A0, "MoveCompletedEndsBack"),
+        (0x0240_13A1, "MoveRemainingStartsBack"),
+        (0x0240_13A2, "MoveRemainingStartsForward"),
+        (0x0240_13A3, "MoveCompletedEndsForward"),
         (0x0240_13A9, "DefaultTaskEVMethod"),
     ] {
         if let Some(v) = prop_u16(p, key) {
+            o.el(name, v);
+        }
+    }
+    for (key, name) in [(0x0240_001F, "DefaultStandardRate"), (0x0240_0020, "DefaultOvertimeRate")] {
+        if let Some(v) = p.get(&key).and_then(|v| f64_at(v, 0)) {
             o.el(name, v);
         }
     }
@@ -707,6 +732,11 @@ fn tasks(o: &mut Out, s: &Storage) {
         o.el("Summary", u8::from(bit(&r.meta, l.summary.0, l.summary.1)));
         o.el("EffortDriven", u8::from(bit(&r.meta, l.effort_driven.0, l.effort_driven.1)));
         o.el("HideBar", u8::from(bit(&r.meta, l.hide_bar.0, l.hide_bar.1)));
+        o.el("LevelingCanSplit", u8::from(bit(&r.meta, l.can_split.0, l.can_split.1)));
+        o.el("LevelAssignments", u8::from(bit(&r.meta, l.level_assignments.0, l.level_assignments.1)));
+        if let Some(contact) = s.tasks.text(uid, TASK | 0x70) {
+            o.text("Contact", &contact);
+        }
         o.el("IgnoreResourceCalendar", u8::from(bit(&r.meta, l.ignore_calendars.0, l.ignore_calendars.1)));
         o.el("FixedCost", money(f64_at(f, l.fixed_cost).unwrap_or(0.0)));
         o.el("FixedCostAccrual", u16_at(f, l.accrual).unwrap_or(3));

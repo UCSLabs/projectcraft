@@ -817,6 +817,13 @@ impl FileProject {
         let mut saved = BTreeMap::new();
         let (mut columns, mut units) = (None, None);
         for t in &mut self.tasks {
+            // A break between the work done and the rest, for a file without each day's work.
+            if let (Some(uid), [Some(start), Some(finish), ..], Some((stop, resume))) = (t.uid, t.dates, t.fields.pause())
+                && start < stop
+                && resume < finish
+            {
+                self.res.alone.push((uid, vec![(start, stop), (resume, finish)]));
+            }
             for v in std::mem::take(&mut t.custom) {
                 match (v.id, self.own_field) {
                     (Some(id), Some(own_id)) if id == own_id => {

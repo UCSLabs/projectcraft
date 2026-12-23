@@ -66,6 +66,8 @@ fn explained(name: &str, line: &str) -> bool {
         // (188744339) among the custom ones.
         || (line.contains(".details.email: ") && line.ends_with("!= null"))
         || line.contains("Dropped: Custom fields (")
+        // Written without the author, which the file has.
+        || (["V1", "Sample"].contains(&name) && line.contains("Dropped: Project properties ("))
         // Project 2007's layout is known for its core fields only: not the actual start of a task
         // started at 0%, some actual costs, flags, or assignment baselines.
         || (name == "FixtureA_2007"
@@ -449,6 +451,18 @@ fn an_exported_mpp_imports_as_the_same_project() {
     }
     let empty = model::Project { tasks: vec![], assignments: vec![], ..import(Format::Mpp, &container("   114", &plan())).unwrap().project };
     assert_eq!(losses(&empty), Vec::<String>::new());
+}
+
+/// What someone typed and ProjectCraft doesn't hold is said, as it is from Microsoft Project XML.
+#[test]
+fn settings_not_held_are_reported() {
+    let mut s = and_values(&plan(), "TBkndTask", &[(5, 0x0B40_0070, utf16("Cy"))]);
+    let i = s.iter().position(|(n, _)| n == "Props").unwrap();
+    s[i].1.extend([u32s(&[2, 0x0240_0043, 0]), vec![1, 0]].concat());
+    let n = u32::from_le_bytes(s[i].1[12..16].try_into().unwrap());
+    put(&mut s[i].1, 12, &(n + 1).to_le_bytes());
+    let said: Vec<String> = import(Format::Mpp, &container("   114", &s)).unwrap().report.lines.into_iter().map(|l| l.feature).collect();
+    assert!(["Contact", "Options for entering progress"].iter().all(|f| said.iter().any(|s| s == f)), "{said:?}");
 }
 
 #[test]

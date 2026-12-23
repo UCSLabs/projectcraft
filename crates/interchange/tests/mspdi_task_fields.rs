@@ -399,8 +399,12 @@ fn priority_and_leveling_delay_are_imported() {
 }
 
 #[test]
-fn splits_are_dropped_reported() {
-    dropped("<Stop>2026-03-02T17:00:00</Stop><Resume>2026-03-05T08:00:00</Resume><ResumeValid>1</ResumeValid>", "Split (Stop, Resume)");
+fn a_task_under_way_keeps_its_break() {
+    let paused =
+        "<Start>2026-03-02T08:00:00</Start><Finish>2026-03-05T17:00:00</Finish><Stop>2026-03-02T17:00:00</Stop><Resume>2026-03-05T08:00:00</Resume>";
+    let i = mspdi(&plan(&[(1, "Fit the gate", 16, paused)]));
+    assert_eq!(i.project.tasks[0].splits, [projectcraft_model::Split { after: 480, gap: 960 }]);
+    assert!(others(&i).is_empty());
     // Stopping and resuming at the same moment is no split.
     let same = "<Stop>2026-03-02T17:00:00</Stop><Resume>2026-03-02T17:00:00</Resume>";
     assert!(others(&mspdi(&plan(&[(1, "Fit the gate", 16, same)]))).is_empty());

@@ -19,7 +19,9 @@
 //! Every file is hostile: an unknown code, a missing or unreadable date, and a date further than
 //! [`MAX_DAYS`] days from the project start are each a report line, never an error.
 
-use crate::model::{Calendar, Constraint, Date, MAX_DAYS, MAX_MONEY, Options, Task, TaskType};
+use std::collections::BTreeSet;
+
+use crate::model::{Calendar, Constraint, Date, MAX_DAYS, MAX_MONEY, Moment, Options, Task, TaskType};
 use crate::{Outcome, ReportLine};
 
 use super::number::{self, Read};
@@ -38,6 +40,8 @@ pub(super) struct TaskFields {
     resume: Option<String>,
     fixed_cost: Option<String>,
     fixed_cost_accrual: Option<String>,
+    /// [`Note`] bits of those not held.
+    unheld: u32,
 }
 
 /// Longest text kept of a field; a date or a code is far shorter.
@@ -61,9 +65,20 @@ impl TaskFields {
             "Resume" => self.resume = kept(text),
             "FixedCost" => self.fixed_cost = kept(text),
             "FixedCostAccrual" => self.fixed_cost_accrual = kept(text),
+            "Contact" if !text.trim().is_empty() => self.unheld |= Note::Contact.bit(),
+            "HideBar" if truthy(text) => self.unheld |= Note::HideBar.bit(),
+            // On unless the file says otherwise.
+            "LevelAssignments" | "LevelingCanSplit" if !truthy(text) => self.unheld |= Note::Leveling.bit(),
+            "ExternalTask" if truthy(text) => self.unheld |= Note::External.bit(),
             _ => return false,
         }
         true
+    }
+
+    /// When the work done stopped and what is left resumes, if that is later.
+    pub(super) fn pause(&self) -> Option<(Moment, Moment)> {
+        let at = |t: &Option<String>| t.as_deref().and_then(super::tracking::moment);
+        Some((at(&self.stop)?, at(&self.resume)?)).filter(|(stop, resume)| stop < resume)
     }
 }
 
@@ -79,14 +94,17 @@ enum Note {
     FarDeadline,
     UnknownTaskType,
     FixedWorkEffortDriven,
-    Split,
     FixedCost,
     FixedCostRounded,
     FixedCostAccrual,
+    Contact,
+    HideBar,
+    Leveling,
+    External,
 }
 
 impl Note {
-    const ALL: [Note; 12] = [
+    const ALL: [Note; 15] = [
         Note::UnknownConstraint,
         Note::NoConstraintDate,
         Note::FarConstraintDate,
@@ -95,10 +113,13 @@ impl Note {
         Note::FarDeadline,
         Note::UnknownTaskType,
         Note::FixedWorkEffortDriven,
-        Note::Split,
         Note::FixedCost,
         Note::FixedCostRounded,
         Note::FixedCostAccrual,
+        Note::Contact,
+        Note::HideBar,
+        Note::Leveling,
+        Note::External,
     ];
 
     fn bit(self) -> u32 {
@@ -125,9 +146,6 @@ impl Note {
             Note::FarDeadline => (Converted, "Deadline", "more than 100,000 days from the project start; moved to 100,000 days from it"),
             Note::UnknownTaskType => (Converted, "Task type", "the task type code isn't one of Project's (0 to 2); Fixed Units used"),
             Note::FixedWorkEffortDriven => (Converted, "Effort-driven", "a Fixed Work task is always effort-driven; made effort-driven"),
-            Note::Split => {
-                (Dropped, "Split (Stop, Resume)", "work stops on one date and resumes on a later one; ProjectCraft schedules each task in one piece")
-            }
             Note::FixedCost => {
                 (Converted, "Fixed cost", "negative, unreadable or larger than ProjectCraft holds; 0 or the largest amount (ten billion) used")
             }
@@ -139,6 +157,14 @@ impl Note {
                 "Fixed cost accrual",
                 "accrued at the start or end; ProjectCraft accrues a fixed cost with the share of the task done (prorated) and keeps the fixed cost",
             ),
+            Note::Contact => (Dropped, "Contact", "ProjectCraft holds no contact for a task"),
+            Note::HideBar => (Dropped, "Hide Bar", "ProjectCraft shows every task's bar"),
+            Note::Leveling => (
+                Dropped,
+                "Leveling a task's assignments or splitting it",
+                "turned off for the task; ProjectCraft has these for the whole project, in Leveling Options",
+            ),
+            Note::External => (Dropped, "Task of another plan", "kept as an ordinary task, without its link to the other plan"),
         }
     }
 }
@@ -246,12 +272,6 @@ pub(super) fn apply(f: &TaskFields, t: &mut Task, start: Date, digits: u32, cale
         }
         t.effort_driven = true;
     }
-    if let (Some(stop), Some(resume)) = (f.stop.as_deref(), f.resume.as_deref())
-        && let (Some(s), Some(r)) = (date_of(stop), date_of(resume))
-        && r > s
-    {
-        note(Note::Split);
-    }
     if let Some(text) = f.fixed_cost.as_deref() {
         let (minor, read) = number::cost_within(text, digits, MAX_MONEY);
         match read {
@@ -266,7 +286,7 @@ pub(super) fn apply(f: &TaskFields, t: &mut Task, start: Date, digits: u32, cale
     if has_cost && f.fixed_cost_accrual.as_deref().map(int).is_some_and(|a| matches!(a, Some(1 | 2))) {
         note(Note::FixedCostAccrual);
     }
-    notes
+    notes | f.unheld
 }
 
 /// One line per note, naming the first few tasks that have it.
@@ -298,7 +318,40 @@ pub(super) struct ProjectDefaults {
     autolink: bool,
     new_on_today: bool,
     periods: crate::model::Periods,
+    /// Places in [`UNHELD`] of those the file has.
+    unheld: BTreeSet<usize>,
 }
+
+/// Settings ProjectCraft doesn't hold: the element, the text Project writes when nothing was
+/// chosen, and the line's feature and why.
+const UNHELD: [(&str, &str, &str, &str); 19] = {
+    const DETAILS: (&str, &str) =
+        ("Project properties", "the subject, author, manager, company and category aren't held; a header or footer can say them");
+    const RATES: (&str, &str) = ("Rates and accrual of new resources and costs", "new ones start at 0 and prorated");
+    const STATUS: (&str, &str) =
+        ("Options for entering progress", "ProjectCraft moves no work and spreads no costs to the status date, and works out actual costs itself");
+    [
+        ("Subject", "", DETAILS.0, DETAILS.1),
+        ("Author", "", DETAILS.0, DETAILS.1),
+        ("Manager", "", DETAILS.0, DETAILS.1),
+        ("Company", "", DETAILS.0, DETAILS.1),
+        ("Category", "", DETAILS.0, DETAILS.1),
+        ("CurrencySymbolPosition", "0", "Currency symbol position", "ProjectCraft writes the symbol before the amount"),
+        ("DefaultStandardRate", "0", RATES.0, RATES.1),
+        ("DefaultOvertimeRate", "0", RATES.0, RATES.1),
+        ("DefaultFixedCostAccrual", "3", RATES.0, RATES.1),
+        ("EditableActualCosts", "0", STATUS.0, STATUS.1),
+        ("SpreadActualCost", "0", STATUS.0, STATUS.1),
+        ("SpreadPercentComplete", "0", STATUS.0, STATUS.1),
+        ("TaskUpdatesResource", "1", STATUS.0, STATUS.1),
+        ("SplitsInProgressTasks", "1", STATUS.0, STATUS.1),
+        ("MoveCompletedEndsBack", "0", STATUS.0, STATUS.1),
+        ("MoveCompletedEndsForward", "0", STATUS.0, STATUS.1),
+        ("MoveRemainingStartsBack", "0", STATUS.0, STATUS.1),
+        ("MoveRemainingStartsForward", "0", STATUS.0, STATUS.1),
+        ("AdminProject", "0", "Administrative project", "ProjectCraft has no such kind of plan"),
+    ]
+};
 
 impl ProjectDefaults {
     /// Takes `name`'s text when it is one of these fields; whether it was.
@@ -329,7 +382,19 @@ impl ProjectDefaults {
             "NewTasksEstimated" => self.estimated = truthy(text),
             "NewTasksAreManual" => self.manual = truthy(text),
             "NewTasksEffortDriven" => self.effort_driven = Some(truthy(text)),
-            _ => return false,
+            _ => {
+                let Some(i) = UNHELD.iter().position(|u| u.0 == name) else { return false };
+                let (text, usual) = (text.trim(), UNHELD.get(i).map_or("", |u| u.1));
+                // A flag may be written as a word, and a number with decimals.
+                let same = text.is_empty()
+                    || text == usual
+                    || (matches!(usual, "0" | "1") && text.parse::<f64>().is_ok_and(|v| Ok(v) == usual.parse()))
+                    || (usual == "0" && text == "false")
+                    || (usual == "1" && text == "true");
+                if !same {
+                    self.unheld.insert(i);
+                }
+            }
         }
         true
     }
@@ -350,6 +415,11 @@ impl ProjectDefaults {
                 TaskType::FixedUnits
             }
         };
+        for (_, _, feature, why) in self.unheld.iter().filter_map(|i| UNHELD.get(*i)) {
+            if !lines.iter().any(|l| l.feature == *feature) {
+                lines.push(line(Outcome::Dropped, feature, "Project", why));
+            }
+        }
         o.manual = self.manual;
         o.estimated = self.estimated;
         o.earned_baseline = self.earned_baseline;

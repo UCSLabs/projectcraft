@@ -251,6 +251,33 @@ pub(crate) fn props(b: &[u8]) -> HashMap<u32, Vec<u8>> {
     out
 }
 
+/// The texts of a document property set ([MS-OLEPS] 2.21, its first section), by property number.
+pub(crate) fn document_properties(b: &[u8], wanted: &[(u32, &'static str)]) -> Vec<(&'static str, String)> {
+    let long = |at: usize| u32_at(b, at).and_then(|v| usize::try_from(v).ok());
+    let Some(section) = long(44) else { return Vec::new() };
+    let at = |offset: usize| section.checked_add(offset);
+    let count = at(4).and_then(long).unwrap_or(0).min(MAX_ITEMS);
+    let mut out = Vec::new();
+    for i in 0..count {
+        let entry = at(8 + 8 * i);
+        let Some((id, start)) = entry.and_then(|e| Some((u32_at(b, e)?, at(long(e.checked_add(4)?)?)?))) else { break };
+        let Some((_, name)) = wanted.iter().find(|(n, _)| *n == id) else { continue };
+        let Some(text) = start.checked_add(8).and_then(|from| b.get(from..)) else { continue };
+        let length = start.checked_add(4).and_then(long).unwrap_or(0);
+        let text = match u32_at(b, start) {
+            // lean: read as UTF-8 whatever the code page says; what is shown is only that there is one.
+            Some(30) => String::from_utf8_lossy(text.get(..length).unwrap_or_default()).trim_end_matches('\0').to_owned(),
+            Some(31) => utf16(text.get(..length.saturating_mul(2)).unwrap_or_default()),
+            _ => continue,
+        };
+        // A name given twice is no reason to grow without end.
+        if !text.is_empty() && out.len() < wanted.len() {
+            out.push((*name, text));
+        }
+    }
+    out
+}
+
 /// The rows of a list blob (rate tables, availability): `rowCount` rows of `stride` bytes from +0x0C.
 pub(crate) fn list_rows(b: &[u8], stride: usize) -> Vec<&[u8]> {
     let count = usize::from(u16_at(b, 0).unwrap_or(0));
@@ -301,5 +328,25 @@ mod tests {
         let t = Table::read(&meta, &data, &[], &[], &var, &var_data);
         assert!(t.rows.iter().map(|r| r.fixed.len()).sum::<usize>() <= data.len());
         assert!(t.var.values().map(Vec::len).sum::<usize>() <= var_data.len());
+    }
+
+    #[test]
+    fn document_properties_are_read_and_bounded() {
+        // One section at 48: its size, one property (4, the author) 16 bytes into it, as text of 4 bytes.
+        let mut b = vec![0u8; 44];
+        for v in [48u32, 28, 1, 4, 16, 30, 4] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(b"Bob\0");
+        assert_eq!(document_properties(&b, &[(4, "Author")]), [("Author", "Bob".to_owned())]);
+        assert!(document_properties(&b, &[(3, "Subject")]).is_empty());
+        for cut in 0..b.len() {
+            document_properties(b.get(..cut).unwrap(), &[(4, "Author")]);
+        }
+        for at in 44..b.len() {
+            let mut junk = b.clone();
+            junk[at] = 0xFF;
+            document_properties(&junk, &[(4, "Author")]);
+        }
     }
 }

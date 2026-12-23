@@ -106,6 +106,8 @@ struct FileResource {
     availability: Vec<[Option<String>; 3]>,
     /// Accounts and pronunciations, which ProjectCraft doesn't hold.
     accounts: bool,
+    /// `CanLevel` is 0.
+    no_leveling: bool,
     /// Its custom field values, the one open last, and whether there were more than a resource has.
     custom: Vec<FileValue>,
     custom_over: bool,
@@ -127,6 +129,7 @@ struct FileAssignment {
     /// Its overtime work, and whether some is unreadable or said to be done.
     overtime: i64,
     odd_overtime: bool,
+    hyperlink: bool,
     /// It has custom fields.
     custom: bool,
     /// Its `Delay`, and its `LevelingDelay` with the unit it shows in, in tenths of a minute.
@@ -173,7 +176,7 @@ pub(super) struct Reader {
     /// The UIDs of resources with budget work or cost.
     budgeted: HashSet<i64>,
     /// The work periods of tasks with no resource, by the task's UID.
-    alone: Vec<(i64, Vec<(Moment, Moment)>)>,
+    pub(super) alone: Vec<(i64, Vec<(Moment, Moment)>)>,
     /// Splits read from elsewhere than the periods, by the task's UID.
     pub(super) splits: BTreeMap<i64, Vec<Split>>,
 }
@@ -378,6 +381,7 @@ fn resource_field(r: &mut FileResource, name: &str, text: &str) {
         "IsGeneric" => r.details.generic = truthy(text),
         "IsInactive" => r.details.inactive = truthy(text),
         "IsBudget" => r.details.budget = truthy(text),
+        "CanLevel" => r.no_leveling = !truthy(text),
         "NTAccount" | "Phonetics" => r.accounts |= !text.trim().is_empty(),
         _ => {}
     }
@@ -403,6 +407,7 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "LevelingDelay" => a.leveling_delay = kept(text),
         "LevelingDelayFormat" => a.leveling_delay_format = int(text),
         "Notes" => text.clone_into(&mut a.notes),
+        "Hyperlink" | "HyperlinkAddress" | "HyperlinkSubAddress" => a.hyperlink |= !text.trim().is_empty(),
         "ActualOvertimeWork" => a.odd_overtime |= nonzero_work(),
         "ActualOvertimeCost" => a.odd_overtime |= nonzero(),
         "ActualWork" => a.actual_work = kept(text),
@@ -431,10 +436,11 @@ enum ResNote {
     Availability,
     Details,
     CustomFields,
+    NoLeveling,
 }
 
 impl ResNote {
-    const ALL: [ResNote; 14] = [
+    const ALL: [ResNote; 15] = [
         ResNote::Name,
         ResNote::UnknownType,
         ResNote::MaxUnits,
@@ -449,6 +455,7 @@ impl ResNote {
         ResNote::Availability,
         ResNote::Details,
         ResNote::CustomFields,
+        ResNote::NoLeveling,
     ];
 
     fn bit(self) -> u32 {
@@ -492,6 +499,7 @@ impl ResNote {
             ResNote::Rates => (Dropped, "Cost rates", "rates from the same date as another in their table, or past the 25 a table holds"),
             ResNote::Availability => (Dropped, "Resource availability", "periods that overlap, can't be read or are past the 100 a resource holds"),
             ResNote::CustomFields => (Dropped, "Resource custom fields", crate::custom::DROPPED),
+            ResNote::NoLeveling => (Dropped, "Can't be leveled", "ProjectCraft levels every work resource"),
             ResNote::Details => (Dropped, "Resource details", "accounts, pronunciations, or text longer than ProjectCraft holds"),
         }
     }
@@ -513,10 +521,11 @@ enum AsgNote {
     Baseline,
     Timephased,
     CustomFields,
+    Hyperlink,
 }
 
 impl AsgNote {
-    const ALL: [AsgNote; 12] = [
+    const ALL: [AsgNote; 13] = [
         AsgNote::Contour,
         AsgNote::Units,
         AsgNote::Work,
@@ -529,6 +538,7 @@ impl AsgNote {
         AsgNote::Baseline,
         AsgNote::Timephased,
         AsgNote::CustomFields,
+        AsgNote::Hyperlink,
     ];
 
     fn bit(self) -> u32 {
@@ -577,6 +587,7 @@ impl AsgNote {
                 "a baseline numbered outside 0 to 10 or repeated, an interim plan, one without a start and finish that can be read in order (dropped), timephased values (dropped), or an amount out of range (brought within it)",
             ),
             AsgNote::CustomFields => (Dropped, "Assignment custom fields", "ProjectCraft holds custom fields for tasks and resources only"),
+            AsgNote::Hyperlink => (Dropped, "Assignment hyperlinks", "ProjectCraft holds a hyperlink for a task and a resource only"),
             AsgNote::Timephased => (Dropped, "Assignment timephased data", "ProjectCraft works out each day's work, actual and remaining, itself"),
         };
         (outcome, feature.to_owned(), why)
@@ -775,6 +786,9 @@ pub(super) fn apply(
             n |= ResNote::Availability.bit();
         }
         res.details = r.details.clone();
+        if r.no_leveling && kind == ResourceType::Work {
+            n |= ResNote::NoLeveling.bit();
+        }
         if res.details.fit() || r.accounts {
             n |= ResNote::Details.bit();
         }
@@ -943,7 +957,10 @@ fn assign(
     let mut splits: HashMap<usize, (i64, Vec<Split>)> = HashMap::new();
     for (uid, mut periods) in alone {
         if let Some((row, t)) = task_row.get(&uid).and_then(|&row| Some((row, p.tasks.get(row)?))) {
-            splits.insert(row, (0, p.splits_between(t.id, None, &mut periods)));
+            let own = p.splits_between(t.id, None, &mut periods);
+            if !own.is_empty() {
+                splits.entry(row).or_insert((0, own));
+            }
         }
     }
     for mut a in file {
@@ -1090,18 +1107,23 @@ fn assign(
         let rate_table = u8::try_from(rate_table).ok().filter(|t| *t < 5).unwrap_or(0);
         // As it is scheduled: on the calendar of its longest working assignment, else its own.
         let drives = matches!(units, Units::Work(_)) && work > 0 && length > 0;
+        let told = !a.periods.is_empty();
         let own = p.splits_between(task.id, drives.then_some(rid), &mut a.periods);
         // lean: a delayed resource's breaks are counted from its own start; move them on by the delay
         // if a plan with both turns up.
         let rank = if drives { length.saturating_add(offset) } else { 0 };
         // One worked without a break has a say too: a material's periods don't follow the calendar.
-        if (drives || !own.is_empty()) && splits.get(&row).is_none_or(|(l, _)| rank > *l) {
+        if ((drives && told) || !own.is_empty()) && splits.get(&row).is_none_or(|(l, _)| rank > *l) {
             splits.insert(row, (rank, own));
         }
         let (baselines, noted) = super::tracking::assignment_baselines(&a.baselines, res.kind, p.currency.digits);
-        for (flag, x) in
-            [(a.odd_overtime, AsgNote::Overtime), (a.custom, AsgNote::CustomFields), (noted, AsgNote::Baseline), (a.timephased, AsgNote::Timephased)]
-        {
+        for (flag, x) in [
+            (a.odd_overtime, AsgNote::Overtime),
+            (a.custom, AsgNote::CustomFields),
+            (noted, AsgNote::Baseline),
+            (a.timephased, AsgNote::Timephased),
+            (a.hyperlink, AsgNote::Hyperlink),
+        ] {
             if flag {
                 note(x);
             }

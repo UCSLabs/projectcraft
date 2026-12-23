@@ -53,6 +53,8 @@ pub(crate) struct Storage {
     pub assignments: bin::Table,
     pub calendars: bin::Table,
     pub codes: bin::Table,
+    /// The document properties: the subject, author and so on, by their Project XML names.
+    pub properties: Vec<(&'static str, String)>,
 }
 
 fn stream<F: Read + std::io::Seek>(cf: &mut cfb::CompoundFile<F>, path: &str, budget: &mut usize) -> Vec<u8> {
@@ -93,6 +95,11 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
     };
     // Everything read is capped together at the import limit.
     let mut budget = MAX_IMPORT_BYTES;
+    let mut properties = bin::document_properties(&stream(&mut cf, "/\u{5}SummaryInformation", &mut budget), &[(3, "Subject"), (4, "Author")]);
+    properties.extend(bin::document_properties(
+        &stream(&mut cf, "/\u{5}DocumentSummaryInformation", &mut budget),
+        &[(2, "Category"), (14, "Manager"), (15, "Company")],
+    ));
     Ok(Storage {
         version,
         props: stream(&mut cf, &format!("/{root}/Props"), &mut budget),
@@ -102,6 +109,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
         assignments: table(&mut cf, root, "TBkndAssn", &mut budget),
         calendars: table(&mut cf, root, "TBkndCal", &mut budget),
         codes: table(&mut cf, root, "TBkndOutlCode", &mut budget),
+        properties,
     })
 }
 
