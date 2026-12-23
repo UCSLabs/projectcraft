@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-20 · **Change:** minor (tracking import caps) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-23 · **Change:** minor · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -181,8 +181,8 @@ A malicious or vulnerable dependency, GitHub Action or build step.
   `cargo xtask ci` and a CI job that `ci-ok` requires) fails on a RustSec vulnerability, allows
   only OSI-permissive licences (no GPL, LGPL or AGPL) plus one font licence for one crate, and only
   crates.io as a source (no git dependencies). `Cargo.lock` is committed.
-- **Workflows:** every third-party action is pinned to a full commit SHA, kept current by
-  Dependabot with a week's cooldown (Cargo updates too); checkouts don't keep credentials;
+- **Workflows:** every third-party action is pinned to a full commit SHA, moved by
+  hand (Cargo updates too), with Dependabot alerts for known vulnerabilities; checkouts don't keep credentials;
   workflows get read-only permissions unless a job needs more.
   [zizmor](https://docs.zizmor.sh/) checks the workflows on every change to them, and
   [OpenSSF Scorecard](https://scorecard.dev/) scores the repository weekly.
@@ -220,3 +220,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-10-17 | minor | CSV export: `.csv` names only, atomic write, RFC 4180 quoting, Task Name and Resource Names guarded against formula injection with an apostrophe the import takes off (#104) |
 | 2026-12-20 | minor | Atomic save and macOS quit brought into the repository from craft-libs; git sources no longer allowed |
 | 2026-12-20 | minor | Microsoft Project XML tracking import: baselines capped a task and assignment, actual dates within a century, one schedule for imported progress |
+| 2026-12-23 | minor | Dependabot opens no pull requests: its alerts report known vulnerabilities, and updates to crates and actions are made by hand |
