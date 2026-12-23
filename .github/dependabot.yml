@@ -1,5 +1,5 @@
-# Routine update pull requests are off (each limit below is 0): Dependabot alerts tell us about
-# vulnerable dependencies, and updates are made by hand. The rest is kept for when they come back.
+# Only GitHub Actions get update pull requests, all in one group: Dependabot sends no alerts for
+# actions pinned by SHA. Cargo's are off (limit 0): alerts cover crates, and updates are made by hand.
 #
 # Dependabot keeps the dependencies current. Every third-party `uses:` in .github/workflows is a
 # full commit SHA with its tag as a comment, and Dependabot moves both.
@@ -23,7 +23,7 @@ updates:
       cargo:
         patterns: ["*"]
   - package-ecosystem: github-actions
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 1
     directory: /
     schedule:
       interval: weekly
