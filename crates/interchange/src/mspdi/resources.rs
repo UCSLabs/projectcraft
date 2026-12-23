@@ -1174,6 +1174,7 @@ fn assign(
             overtime,
             notes: crate::model::clean_notes(&a.notes).chars().take(crate::model::MAX_NOTES).collect(),
             actual_cost: None,
+            actual_work: None,
         });
         notes.push(n);
         labels.push((res_index, row));

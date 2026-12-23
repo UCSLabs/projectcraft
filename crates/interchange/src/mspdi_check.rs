@@ -464,6 +464,18 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         let why = "spread evenly over the time it takes at its units, as the task is split too, or the work too little to shape; its amount is kept";
         lines.push(line(Outcome::Converted, "Work typed by day", &rows_named(&p.tasks, &evened), why));
     }
+    // Work done of an assignment's own is every assignment's of the task in the file.
+    if p.assignments.iter().any(|a| a.actual_work.is_some())
+        && let Ok(s) = crate::model::schedule(p)
+    {
+        let mut kept = p.clone();
+        kept.settle_actual_work(&s);
+        for ((a, k), l) in b.assignments.iter_mut().zip(&kept.assignments).zip(&p.assignments) {
+            if a.actual_work == k.actual_work {
+                a.actual_work = l.actual_work;
+            }
+        }
+    }
     let mut minute = 0;
     for (a, l) in b.assignments.iter_mut().zip(&p.assignments) {
         if a.units == l.units && a.work == l.work && a.duration != l.duration && a.duration.abs_diff(l.duration) <= 1 {

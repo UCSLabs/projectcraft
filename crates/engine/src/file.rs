@@ -636,6 +636,7 @@ mod tests {
             overtime: 1,
             notes: "Two\nlines".into(),
             actual_cost: Some(77),
+            actual_work: None,
             baselines: vec![model::AssignmentBaseline {
                 slot: 3,
                 start: model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 },

@@ -597,6 +597,7 @@ fn hostile_staffed() -> Project {
                 overtime: 0,
                 notes: String::new(),
                 actual_cost: None,
+                actual_work: None,
             });
         }
     }
@@ -637,6 +638,7 @@ fn staffed_to_the_cap() -> Project {
                 overtime: 0,
                 notes: String::new(),
                 actual_cost: None,
+                actual_work: None,
             });
         }
     }
@@ -766,6 +768,7 @@ fn crowded() -> Project {
                 overtime: 0,
                 notes: String::new(),
                 actual_cost: None,
+                actual_work: None,
             });
         }
     }

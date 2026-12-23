@@ -932,6 +932,12 @@ impl FileProject {
             let mut s = model::schedule(&p);
             if let Ok(plain) = &s
                 && compare_amounts
+                && tracking::typed_work(&mut p, plain, &actuals)
+            {
+                s = model::schedule(&p);
+            }
+            if let Ok(plain) = &s
+                && compare_amounts
                 && tracking::typed_costs(&mut p, plain, &tracked, &actuals)
             {
                 s = model::schedule(&p);

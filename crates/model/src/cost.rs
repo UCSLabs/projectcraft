@@ -464,6 +464,7 @@ mod tests {
                 overtime: 0,
                 notes: String::new(),
                 actual_cost: None,
+                actual_work: None,
             },
             180,
             &p.options,

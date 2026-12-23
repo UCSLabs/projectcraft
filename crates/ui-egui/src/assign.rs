@@ -149,6 +149,7 @@ fn default_hint(project: &Project, id: ResourceId) -> String {
         overtime: 0,
         notes: String::new(),
         actual_cost: None,
+        actual_work: None,
     };
     project.units_text_full(&a)
 }

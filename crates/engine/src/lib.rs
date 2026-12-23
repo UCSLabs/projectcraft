@@ -2734,7 +2734,7 @@ const COMMANDS: &[CommandSpec] = &[
         schema: || {
             object(
                 json!({
-                    "task": {"type": "integer", "description": "the task's Unique ID; one resource works on it"},
+                    "task": {"type": "integer", "description": "the task's Unique ID; the others' work done on it stays as it is"},
                     "resource": {"type": "integer", "description": "the work resource's Unique ID"},
                     "date": {"type": "string", "format": "date", "description": "a working day of the assignment, YYYY-MM-DD, with the days before it typed already"},
                     "work": {"type": ["number", "string"], "minimum": 0, "description": "the work done that day: hours as a number, or text with a unit (`90m`). What it leaves of the day's work is still to do, after the rest"},

@@ -102,6 +102,10 @@ impl Project {
         if g.percent != Some(0) {
             self.keep_wait(id)?;
         }
+        // The task's progress is every assignment's again.
+        if g.percent.or(g.actual_duration).or(g.remaining_duration).is_some() || g.actual_finish.is_some() {
+            self.assignments.iter_mut().filter(|a| a.task == id).for_each(|a| a.actual_work = None);
+        }
         if let Some(s) = g.actual_start {
             let t = self.task_mut(id)?;
             if t.actual_finish.is_some_and(|f| f < s) && g.actual_finish.is_none() {
@@ -221,6 +225,8 @@ impl Project {
             if let Some(t) = self.tasks.get_mut(row) {
                 t.actual_start = Some(t.actual_start.unwrap_or(start));
                 (t.actual_duration, t.actual_finish) = (done, finish);
+                let id = t.id;
+                self.assignments.iter_mut().filter(|a| a.task == id).for_each(|a| a.actual_work = None);
                 if let Some(w) = s.waits.get(&t.id) {
                     t.splits.clone_from(w);
                 }
@@ -327,6 +333,14 @@ impl Project {
             }
             if t.actual_finish.is_some() && dur > t.actual_duration {
                 t.actual_finish = None;
+            }
+        }
+        // Work done of its own counts while the task is in progress.
+        if self.assignments.iter().any(|a| a.actual_work.is_some()) {
+            let going: std::collections::BTreeSet<TaskId> =
+                self.tasks.iter().filter(|t| t.actual_start.is_some() && !t.is_complete()).map(|t| t.id).collect();
+            for a in &mut self.assignments {
+                a.actual_work = a.actual_work.filter(|_| going.contains(&a.task)).map(|w| w.clamp(0, a.work.max(0)));
             }
         }
     }

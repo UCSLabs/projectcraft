@@ -124,6 +124,10 @@ pub struct Assignment {
     /// Its actual cost, typed in place of the one worked out ([`crate::ActualCosts`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_cost: Option<i64>,
+    /// A work resource's work done, in minutes, where it isn't the task's share of its work
+    /// ([`Project::set_day_actual_work`]): only on a task in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_work: Option<i64>,
 }
 
 impl Assignment {
@@ -403,6 +407,7 @@ impl Project {
                 overtime: 0,
                 notes: String::new(),
                 actual_cost: None,
+                actual_work: None,
             },
             share,
         )
@@ -611,9 +616,13 @@ impl Project {
                         && a.leveling_delay >= 0
                         && (0..a.work.max(1)).contains(&a.overtime)
                         && a.offset() <= MAX_MINUTES
-                        && a.shape.as_ref().is_none_or(crate::Shape::is_sound),
+                        && a.shape.as_ref().is_none_or(crate::Shape::is_sound)
+                        && a.actual_work.is_none_or(|w| (0..=MAX_WORK).contains(&w)),
                 ),
-                _ => (a.work == 0, a.duration == 0 && a.delay == 0 && a.leveling_delay == 0 && a.overtime == 0 && a.shape.is_none()),
+                _ => (
+                    a.work == 0,
+                    a.duration == 0 && a.delay == 0 && a.leveling_delay == 0 && a.overtime == 0 && a.shape.is_none() && a.actual_work.is_none(),
+                ),
             };
             if !(work && duration) {
                 return Err(ModelError::Invalid(format!(
@@ -697,6 +706,7 @@ mod tests {
             overtime: 0,
             notes: String::new(),
             actual_cost: None,
+            actual_work: None,
         }
     }
 
@@ -942,6 +952,7 @@ mod tests {
             overtime: 0,
             notes: String::new(),
             actual_cost: None,
+            actual_work: None,
         };
         for broken in [
             a(9, 1, Units::Work(1)),

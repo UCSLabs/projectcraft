@@ -141,6 +141,35 @@ fn dated_cost(r: &Resource, table: u8, days: &BTreeMap<crate::Date, i64>, minute
     i64::try_from(div_half_even(sum, 60)).unwrap_or(i64::MAX)
 }
 
+impl Project {
+    /// Work done typed for assignments, as a file has it: none where each is the task's share after
+    /// all, else every one of the task's. `s` is this project's schedule.
+    pub fn settle_actual_work(&mut self, s: &Schedule) {
+        let mut typed: BTreeMap<TaskId, bool> = self.assignments.iter().filter(|a| a.actual_work.is_some()).map(|a| (a.task, false)).collect();
+        if typed.is_empty() {
+            return;
+        }
+        let amount = |a: &crate::Assignment| s.assignment_amounts.get(&(a.task, a.resource)).map_or(0, |x| x.actual_work);
+        let shares: BTreeMap<TaskId, Share> = self
+            .tasks
+            .iter()
+            .filter(|t| typed.contains_key(&t.id))
+            .map(|t| (t.id, Share { done: t.actual_duration.into(), all: t.duration.into(), started: true, complete: t.is_complete() }))
+            .collect();
+        let work = |a: &&crate::Assignment| matches!(a.units, Units::Work(_));
+        for a in self.assignments.iter().filter(work) {
+            if let (Some(own), Some(sh)) = (typed.get_mut(&a.task), shares.get(&a.task)) {
+                *own |= sh.of(a.work) != amount(a);
+            }
+        }
+        for a in self.assignments.iter_mut().filter(|a| matches!(a.units, Units::Work(_))) {
+            if let Some(own) = typed.get(&a.task) {
+                a.actual_work = own.then(|| amount(a));
+            }
+        }
+    }
+}
+
 /// One assignment's amounts on a task `share` done, with `duration` its task's working minutes.
 fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration: i64, share: Share, when: Option<&When>) -> Amounts {
     let work = assignment_work(a, duration, &p.options);
@@ -169,7 +198,11 @@ fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration
         AccrueAt::Prorated => match a.units {
             Units::Cost(amount) => share.of(amount),
             // The actual work at its rate, rounded once, as the cost of that much work.
-            _ => price(done, share.of(a.overtime)).saturating_sub(per_use),
+            // The overtime goes with the work done, whoever's share that is.
+            _ => {
+                let overtime = div_half_even(i128::from(a.overtime).saturating_mul(actual_work.into()), i128::from(all.max(1)));
+                price(done, i64::try_from(overtime).unwrap_or(a.overtime)).saturating_sub(per_use)
+            }
         },
     };
     let actual_cost = actual_rate.saturating_add(if share.started { per_use } else { 0 });
@@ -250,7 +283,10 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         } else {
             None
         };
-        let am = assignment_amounts(p, a, r, duration(row, t.id, t.duration), sh, when.as_ref())
+        // One with work done of its own is as far on as that. What is paid at the start or the end
+        // is still the task's, as it is in a file, which has the work done and no more.
+        let its = a.actual_work.filter(|_| sh.started && !sh.complete).map_or(sh, |w| Share { done: i128::from(w), all: i128::from(a.work), ..sh });
+        let am = assignment_amounts(p, a, r, duration(row, t.id, t.duration), its, when.as_ref())
             .spent(p.options.actual_costs.typed(a.actual_cost, sh.complete), a.units);
         if let Some(o) = own.get_mut(row) {
             // A task's work is its work resources' only (a material's is a quantity).

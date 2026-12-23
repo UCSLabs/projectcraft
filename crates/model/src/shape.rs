@@ -170,34 +170,16 @@ impl Project {
     /// Types the work a resource did on `day`. What it leaves of the day's work is still to do,
     /// after the rest (<https://support.microsoft.com/en-us/project/remaining-work-fields>: the work
     /// less the actual work); more than was planned is more work. The days before are typed first.
-    ///
-    /// lean: progress is the task's, so only where one resource works on it; with several it needs
-    /// each assignment to hold its own actual work.
+    /// The others' work done stays as it is, and the task is as far on as all of it together.
     pub fn set_day_actual_work(&mut self, s: &Schedule, task: TaskId, resource: ResourceId, day: Date, work: i64) -> Result<(), ModelError> {
-        let others = self.assignments.iter().any(|a| a.task == task && a.resource != resource && a.work > 0 && matches!(a.units, Units::Work(_)));
-        if others {
-            return Err(ModelError::Invalid("others work on the task too, and its progress is theirs as well: enter its % complete instead".into()));
-        }
-        let mut done = s.assignment_amounts.get(&(task, resource)).map_or(0, |a| a.actual_work);
+        let amount = |r: ResourceId| s.assignment_amounts.get(&(task, r)).map_or(0, |a| a.actual_work);
+        let done = amount(resource);
+        let (mut before, mut was) = (0i64, 0i64);
         let held = self.with_waits(s);
-        let mut before = 0i64;
-        let mut was = 0;
         if let Some(a) = self.assignments.iter().find(|a| a.task == task && a.resource == resource)
             && let Some(minutes) = Spreader::new(held.as_ref(), s).minutes(a, self.resource(resource)?, None)?
         {
             let planned = a.spread(&minutes);
-            // Progress is held to a minute of the task, which can be more than one of its work: what is
-            // that near the end of a day is all of it.
-            let near = self.assignment_work(task, resource) / self.task(task)?.duration.max(1) + 1;
-            let ends = planned.values().scan(0i64, |end, w| {
-                *end = end.saturating_add(*w);
-                Some(*end)
-            });
-            if done > 0
-                && let Some(end) = ends.min_by_key(|end| (end - done).abs()).filter(|end| (end - done).abs() <= near)
-            {
-                done = end;
-            }
             before = planned.range(..day).fold(0, |sum, (_, w)| sum.saturating_add(*w));
             was = done.saturating_sub(before).clamp(0, planned.get(&day).copied().unwrap_or(0));
         }
@@ -208,25 +190,34 @@ impl Project {
             return Ok(());
         }
         self.type_day(s, task, resource, day, work, true)?;
-        let target = done.saturating_sub(was).saturating_add(work);
-        let (all, duration) = (self.assignment_work(task, resource), self.task(task)?.duration.max(0));
-        if target == 0 {
-            // Nothing done, and nothing was before it.
-            return if done > 0 { self.set_progress(task, &crate::Progress { percent: Some(0), ..Default::default() }) } else { Ok(()) };
+        let own = done.saturating_sub(was).saturating_add(work);
+        let mut each: BTreeMap<ResourceId, i64> = BTreeMap::new();
+        let (mut sum, mut all) = (0i64, 0i64);
+        for a in self.assignments.iter().filter(|a| a.task == task && matches!(a.units, Units::Work(_))) {
+            let w = if a.resource == resource { own } else { amount(a.resource) }.clamp(0, a.work.max(0));
+            each.insert(a.resource, w);
+            (sum, all) = (sum.saturating_add(w), all.saturating_add(a.work));
         }
-        // The share of the task that is this much of its work, to the minute.
-        let share = (i128::from(target) * i128::from(duration) * 2 + i128::from(all)) / (i128::from(all) * 2).max(1);
-        let least = if target < all { duration.saturating_sub(1).max(1) } else { duration };
-        let mut share = i64::try_from(share).unwrap_or(duration).clamp(1, least);
-        // Never into the next day's.
-        if share > 1 && i128::from(share) * i128::from(all) * 2 >= (i128::from(target) * 2 + 1) * i128::from(duration) {
-            share -= 1;
+        let duration = self.task(task)?.duration.max(0);
+        let progress = if sum == 0 {
+            if self.task(task)?.actual_start.is_none() {
+                return Ok(());
+            }
+            crate::Progress { percent: Some(0), ..Default::default() }
+        } else if sum >= all {
+            crate::Progress { percent: Some(100), ..Default::default() }
+        } else {
+            let share = crate::div_half_even(i128::from(sum) * i128::from(duration), i128::from(all.max(1)));
+            let share = i64::try_from(share).unwrap_or(duration).min(duration.saturating_sub(1)).max(1);
+            crate::Progress { actual_duration: Some(share), ..Default::default() }
+        };
+        self.set_progress(task, &progress)?;
+        if sum > 0 && sum < all {
+            for a in self.assignments.iter_mut().filter(|a| a.task == task) {
+                a.actual_work = each.get(&a.resource).copied();
+            }
         }
-        self.set_progress(task, &crate::Progress { actual_duration: Some(share), ..Default::default() })
-    }
-
-    fn assignment_work(&self, task: TaskId, resource: ResourceId) -> i64 {
-        self.assignments.iter().find(|a| a.task == task && a.resource == resource).map_or(0, |a| a.work)
+        Ok(())
     }
 
     /// [`Self::set_day_work`], or with `did` [`Self::set_day_actual_work`]'s days.
@@ -285,7 +276,7 @@ impl Project {
         };
         // Nothing on its first days: it starts later.
         let wait = room.iter().take(from).fold(0i64, |sum, (_, m)| sum.saturating_add(*m));
-        if wait > 0 && started {
+        if wait > 0 && started && !did {
             return refuse("the task has started: split it instead");
         }
         let mut parts: Vec<(i64, i64)> = room
@@ -473,7 +464,6 @@ mod tests {
     #[test]
     fn work_done_is_typed_by_day() {
         let (mut p, id, [ann, bob]) = plan();
-        assert!(did(&mut p, id, ann, 5, 8).is_err(), "Bob works on it too");
         p.unassign(id, bob).unwrap();
         assert!(did(&mut p, id, ann, 6, 8).is_err(), "Monday first");
         // 6 hours of Monday's 8: the 2 left come after Thursday.
@@ -500,6 +490,34 @@ mod tests {
         assert_eq!(done(&p, id, ann).0, [(6, 4)]);
     }
 
+    /// Two on a task, each with their own hours: Bob's stay as Ann's are typed.
+    #[test]
+    fn each_has_work_done_of_their_own() {
+        let (mut p, id, [ann, bob]) = plan();
+        did(&mut p, id, ann, 5, 8).unwrap();
+        did(&mut p, id, ann, 6, 8).unwrap();
+        assert_eq!((done(&p, id, ann).0, done(&p, id, bob).0), (vec![(5, 8), (6, 8)], vec![]));
+        // 16 of 64 hours.
+        assert_eq!(p.task(id).unwrap().percent_complete(), 25);
+        // Bob did nothing on Monday: he starts on Tuesday, and Friday is his last day.
+        did(&mut p, id, bob, 5, 0).unwrap();
+        did(&mut p, id, bob, 6, 4).unwrap();
+        assert_eq!(done(&p, id, bob), (vec![(6, 4)], vec![(6, 4), (7, 8), (8, 8), (9, 8), (12, 4)]));
+        assert_eq!(done(&p, id, ann).0, [(5, 8), (6, 8)]);
+        // The task's own % is both's again.
+        p.set_progress(id, &crate::Progress { percent: Some(50), ..Default::default() }).unwrap();
+        assert!(p.assignments.iter().all(|a| a.actual_work.is_none()));
+        // Both all done: complete.
+        let (mut p, id, both) = plan();
+        for r in both {
+            for n in 5..9 {
+                assert!(!p.task(id).unwrap().is_complete());
+                did(&mut p, id, r, n, 8).unwrap();
+            }
+        }
+        assert!(p.task(id).unwrap().is_complete() && p.assignments.iter().all(|a| a.actual_work.is_none()));
+    }
+
     proptest::proptest! {
         /// Work done typed day after day is what was typed, and none is lost.
         #[test]
@@ -517,9 +535,11 @@ mod tests {
                 want.retain(|_, w| *w > 0);
                 let s = schedule(&p).unwrap();
                 let now = crate::day_amounts(&p, &s).unwrap().assignments.get(&(id, ann)).map(|d| d.actual_work.clone()).unwrap_or_default();
-                let near = now.len() == want.len() && now.iter().zip(&want).all(|((d, a), (e, b))| d == e && (a - b).abs() <= 3);
+                let near = now.len() == want.len() && now.iter().zip(&want).all(|((d, a), (e, b))| d == e && a == b);
                 proptest::prop_assert!(near, "{:?} {:?}", now, want);
                 proptest::prop_assert!(p.assignments[0].work >= 4 * 480);
+                let t = p.task(id).unwrap();
+                proptest::prop_assert!(t.is_complete() == (t.actual_duration >= t.duration), "{} of {}", t.actual_duration, t.duration);
             }
         }
 

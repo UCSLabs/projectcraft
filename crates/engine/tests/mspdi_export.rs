@@ -94,6 +94,9 @@ fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
     let mut whole = s0.schedule.as_ref().map_or_else(|_| s0.project.clone(), |s| s0.project.with_waits(s).into_owned());
     // Work typed by day goes out as its duration has since stretched it.
     whole.assignments.iter_mut().for_each(projectcraft_engine::model::Assignment::settle_shape);
+    if let Ok(s) = &s0.schedule {
+        whole.settle_actual_work(s);
+    }
     let e = interchange::export(Format::Mspdi, &s0.project, s0.schedule.as_ref().ok()).unwrap();
     let changed: Vec<_> = e.report.lines.iter().filter(|l| l.outcome == Outcome::ChangedOnExport).collect();
     prop_assert!(changed.is_empty(), "the export check explains every difference:\n{}", e.report.text());

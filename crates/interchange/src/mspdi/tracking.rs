@@ -402,6 +402,24 @@ fn cost_differs(text: Option<&str>, digits: u32, ours: i64) -> bool {
     text.is_some_and(|t| number::cost(t, digits).is_none_or(|(v, _)| v != i128::from(ours)))
 }
 
+/// Takes the file's actual work of assignments where it isn't their task's share, on tasks in
+/// progress. Whether any was.
+pub(super) fn typed_work(p: &mut Project, s: &Schedule, assignments: &[AssignmentActuals]) -> bool {
+    let going: BTreeSet<TaskId> = p.tasks.iter().filter(|t| t.actual_start.is_some() && !t.is_complete()).map(|t| t.id).collect();
+    let file: HashMap<(TaskId, ResourceId), i64> = assignments
+        .iter()
+        .filter(|a| a.kind == ResourceType::Work && going.contains(&a.task))
+        .filter_map(|a| Some(((a.task, a.resource), a.work.as_deref().and_then(duration_minutes)?)))
+        .collect();
+    let ours = |key: &(TaskId, ResourceId)| s.assignment_amounts.get(key).map_or(0, |x| x.actual_work);
+    let own: BTreeSet<TaskId> = file.iter().filter(|(key, w)| **w != ours(key)).map(|(key, _)| key.0).collect();
+    for a in p.assignments.iter_mut().filter(|a| own.contains(&a.task) && matches!(a.units, crate::model::Units::Work(_))) {
+        let key = (a.task, a.resource);
+        a.actual_work = Some(file.get(&key).copied().unwrap_or_else(|| ours(&key)).clamp(0, a.work.max(0)));
+    }
+    !own.is_empty()
+}
+
 /// Takes the file's actual costs where they are typed, not worked out: all of them when the plan
 /// says so, else a complete task's or its assignment's that isn't ProjectCraft's. Whether any was.
 pub(super) fn typed_costs(p: &mut Project, s: &Schedule, file: &[TaskTracking], assignments: &[AssignmentActuals]) -> bool {

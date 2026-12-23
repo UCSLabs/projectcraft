@@ -234,8 +234,8 @@ fn task_and_assignment_baselines_are_imported() {
 
 #[test]
 fn actual_work_and_cost_are_compared_with_ours() {
-    // Half of 4 days at £30/h: 16h and £480 done; the file says otherwise for the task's cost and
-    // the assignment's work.
+    // Half of 4 days at £30/h, by the task; its one assignment has 20h done, which is kept, and is
+    // £600. The task's 16h and £500 and the assignment's £480 aren't that.
     let after = "<Resources><Resource><UID>1</UID><ID>1</ID><Name>Ada Quill</Name><Type>1</Type><StandardRate>30</StandardRate></Resource></Resources>\
 <Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><ActualCost>48000</ActualCost><ActualWork>PT20H0M0S</ActualWork>\
 <Units>1</Units><Work>PT32H0M0S</Work></Assignment></Assignments>";
@@ -244,9 +244,10 @@ fn actual_work_and_cost_are_compared_with_ours() {
     let i = mspdi(&plan_with("", &[(1, "Dig", 32, inside)], after));
     let l = find(&i, "Actual cost");
     assert_eq!((l.outcome, l.place.as_str()), (Outcome::Converted, "ID 1 Dig"));
-    assert!(!i.report.lines.iter().any(|l| l.feature == "Actual work"), "the task's 16h is ours");
-    assert_eq!(find(&i, "Assignment actual work").place, "1 assignment");
-    assert!(!i.report.lines.iter().any(|l| l.feature == "Assignment actual cost"));
+    assert_eq!(i.project.assignments[0].actual_work, Some(1_200));
+    assert_eq!(find(&i, "Actual work").place, "ID 1 Dig");
+    assert!(!i.report.lines.iter().any(|l| l.feature == "Assignment actual work"));
+    assert_eq!(find(&i, "Assignment actual cost").place, "1 assignment");
 }
 
 #[test]
