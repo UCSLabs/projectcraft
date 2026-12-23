@@ -15,7 +15,8 @@
 //! names, same `mods`), `{"browse": "open" | "save" | "export", "dir": "/abs/dir"}` (with `"format": "csv"`
 //! for a CSV export; Microsoft Project XML otherwise) opens the built-in file
 //! browser as when no system dialog can be shown, `{"open": "/abs/file"}` opens a file as Open
-//! does (a `.xml` is imported, with its report), `{"export": "/abs/file.csv"}` exports as a
+//! does (a `.xml` is imported, with its report), `{"pick": "/abs/file"}` answers the file dialog
+//! a click asked for, `{"export": "/abs/file.csv"}` exports as a
 //! picked File › Export name does (`.csv` as CSV, else Microsoft Project XML; a lossy one asks
 //! first), `{"recover": "/abs/dir"}` turns on the
 //! recovery copy with `dir` as the untitled folder (an `untitled.projectcraft.recovery` there is
@@ -71,6 +72,12 @@ fn run() -> Result<(), String> {
                 println!("{id}: {e}");
             }
             harness.run_steps(2);
+        } else if let Some(path) = l.get("pick").and_then(Value::as_str) {
+            // Answers the file dialog a click asked for.
+            if let Some(request) = harness.state_mut().take_file_request() {
+                harness.state_mut().file_picked(request, Some(path.into()));
+            }
+            harness.run_steps(3);
         } else if let Some(label) = l.get("click").and_then(Value::as_str) {
             // The first widget with this label (a toolbar button, a menu, a menu item).
             let last = l.get("last").and_then(Value::as_bool).unwrap_or(false);

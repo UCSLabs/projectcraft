@@ -721,6 +721,10 @@ impl FileProject {
                 t.null = truthy(text);
                 None
             }
+            "ExternalTaskProject" => {
+                t.details.external = (!text.trim().is_empty()).then(|| model::External { plan: text.trim().to_owned(), task: None });
+                None
+            }
             "ManualStart" | "ManualFinish" | "ManualDuration" => {
                 t.own_dates = true;
                 match name {
@@ -895,6 +899,20 @@ impl FileProject {
         let uids: Vec<Option<i64>> = rows.iter().map(|r| r.uid).collect();
         let (resource_lines, actuals) = resources::apply(&mut p, std::mem::take(&mut self.res), &uids, &built, &mut listed);
         lines.extend(resource_lines);
+        // One without a plan, dates or room for another's is an ordinary task.
+        for (t, _) in p.tasks.iter_mut().zip(&rows).filter(|(_, r)| !r.external) {
+            t.details.external = None;
+        }
+        for id in p.bad_external() {
+            if let Some(t) = p.tasks.iter_mut().find(|t| t.id == id) {
+                t.details.external = None;
+            }
+        }
+        let lost: Vec<usize> = p.tasks.iter().zip(&rows).enumerate().filter(|(_, (t, r))| r.external && !t.is_external()).map(|(i, _)| i).collect();
+        if !lost.is_empty() {
+            let why = "kept as an ordinary task, without its link to the other plan";
+            lines.push(line(Outcome::Dropped, "Task of another plan", &rows_named(&p.tasks, &lost), why));
+        }
         let digits = p.currency.digits;
         lines.extend(tracking::apply(&mut p, &tracked, digits));
         // Saved dates of the slots some task holds a baseline in.
@@ -1343,7 +1361,10 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             ignore_resource_calendar: false,
             estimated,
             inactive: t.inactive,
-            manual: t.manual(),
+            // Another plan's is held where it is there.
+            manual: t
+                .manual()
+                .or_else(|| (t.fields.external && t.details.external.is_some()).then_some(model::Manual { start: t.dates[0], finish: t.dates[1] })),
             splits: Vec::new(),
             details: std::mem::take(&mut t.details),
         };
@@ -1370,6 +1391,7 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
         notes.push(t.notes);
         on.push((t.calendar, t.ignore_resources));
         t.row.uid = t.uid;
+        t.row.external = t.fields.external;
         rows.push(std::mem::take(&mut t.row));
         tracked.push(std::mem::take(&mut t.tracking));
     }

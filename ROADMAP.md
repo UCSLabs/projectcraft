@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M36: leveling by the hour) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M37: links between projects) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -95,7 +95,7 @@ Moving a plan between ProjectCraft and Microsoft Project never loses anything si
 
 Gaps, each a line in the import report:
 - [ ] A link on an assignment
-- [ ] Tasks of other plans
+- [x] Tasks of other plans (M37)
 
 ## M6 — Open Microsoft Project files (.mpp) (in progress)
 Open a plan saved in Microsoft Project's own file format (Project 2007 and later) as a new project, with the same import report as Microsoft Project XML; and write one, once Microsoft Project is known to open what ProjectCraft writes. Microsoft Project XML stays the safe way back to Project
@@ -265,6 +265,12 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Manually scheduled tasks leveled when asked
 - [ ] Contours and other plans' work counted by the minute and hour
 
+## M37 — Links between projects
+- [x] A task can follow one of another plan: it gets a row here, held at its dates there, and only the other plan can change it
+- [x] Links Between Projects: what has changed in the other plan, to accept
+- [x] Kept in Microsoft Project XML both ways
+- [ ] The other plan showing the link too; kept in `.mpp`
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -416,6 +422,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M34: actual costs can be typed, in the Tracking table and in Assign Resources' Details; plans from Microsoft Project keep theirs |
 | 2026-12-23 | M35: Task Usage and Resource Usage can show costs and work done in each day, not only the work |
 | 2026-12-23 | M36: Leveling Options look minute by minute or hour by hour too, and can move manually scheduled tasks |
+| 2026-12-23 | M37: a task can follow one of another plan, brought up to date when asked |
 
 ## Revision history
 | Date | Change | Summary |
@@ -545,3 +552,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M34: typed actual costs |
 | 2026-12-23 | minor | M35: costs day by day |
 | 2026-12-23 | minor | M36: leveling by the hour |
+| 2026-12-23 | minor | M37: links between projects |

@@ -29,6 +29,8 @@ pub(crate) struct FileLink {
     pred: Option<i64>,
     kind: Option<i64>,
     cross: bool,
+    /// `CrossProjectName`: the other plan's file, with the task's ID after a backslash.
+    plan: Option<String>,
     /// `LinkLag`: `None` if absent, `Some(None)` if unreadable.
     lag: Option<Option<i64>>,
     format: Option<i64>,
@@ -39,6 +41,8 @@ pub(crate) struct FileLink {
 pub(crate) struct FileRow {
     /// The task's Unique ID in the file.
     pub(crate) uid: Option<i64>,
+    /// Whether it is another plan's task.
+    pub(crate) external: bool,
     links: Vec<FileLink>,
     /// The link being read.
     link: Option<FileLink>,
@@ -72,6 +76,7 @@ impl FileRow {
             "PredecessorUID" => l.pred = int(text),
             "Type" => l.kind = int(text),
             "CrossProject" => l.cross = matches!(text.trim(), "1" | "true"),
+            "CrossProjectName" => l.plan = Some(text.trim().chars().take(1_000).collect()),
             "LinkLag" => l.lag = Some(lag_tenths(text)),
             "LagFormat" => l.format = int(text),
             _ => {}
@@ -88,6 +93,11 @@ impl FileRow {
             _ => {}
         }
     }
+}
+
+/// The plan in a `CrossProjectName`: without the task's ID at its end.
+fn plan_of(name: &str) -> &str {
+    name.rsplit_once('\\').filter(|(_, id)| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).map_or(name, |(plan, _)| plan)
 }
 
 fn int(text: &str) -> Option<i64> {
@@ -148,9 +158,7 @@ impl Note {
             Note::SelfLink => (Dropped, LINKS, "a task can't be its own predecessor; that link is dropped"),
             Note::Repeated => (Dropped, LINKS, "the same predecessor twice; the first link is kept"),
             Note::Summary => (Dropped, LINKS, "a link between a summary task and its own subtask; that link is dropped"),
-            Note::External => {
-                (Dropped, LINKS, "a predecessor in another project; ProjectCraft links tasks within a project, so that link is dropped")
-            }
+            Note::External => (Dropped, LINKS, "a predecessor in another project that the file has no row for; that link is dropped"),
             Note::Loop => (Dropped, LINKS, "a link that would close a loop of links; that link is dropped"),
             Note::BadType => (Converted, "Link type", "not one of FF, FS, SF and SS; finish-to-start used"),
             Note::BadLag => (Converted, "Lag", "unreadable; no lag used"),
@@ -171,6 +179,13 @@ pub(crate) fn links(p: &mut Project, rows: &[FileRow], overflow: usize) -> Vec<R
             row_of.entry(uid).or_insert(i);
         }
     }
+    // The row of each other plan's task, by the plan, when it has only one.
+    let mut others: HashMap<&str, Option<usize>> = HashMap::new();
+    for (i, (t, _)) in p.tasks.iter().zip(rows).enumerate().filter(|(_, (_, r))| r.external) {
+        if let Some(x) = &t.details.external {
+            others.entry(&x.plan).and_modify(|row| *row = None).or_insert(Some(i));
+        }
+    }
     let mut notes = vec![0u32; p.tasks.len()];
     let mut all: Vec<Vec<Link>> = Vec::with_capacity(p.tasks.len());
     for (i, r) in rows.iter().enumerate().take(p.tasks.len()) {
@@ -178,11 +193,17 @@ pub(crate) fn links(p: &mut Project, rows: &[FileRow], overflow: usize) -> Vec<R
         let mut preds = Vec::new();
         let mut kept = HashSet::new();
         for l in &r.links {
+            let mut at = l.pred.and_then(|u| row_of.get(&u)).copied();
+            // To another plan's task: its row here, if the file has it.
             if l.cross {
-                n |= Note::External.bit();
-                continue;
+                let external = |j: &usize| rows.get(*j).is_some_and(|r| r.external);
+                at = at.filter(external).or_else(|| others.get(plan_of(l.plan.as_deref()?)).copied().flatten());
+                if at.is_none() {
+                    n |= Note::External.bit();
+                    continue;
+                }
             }
-            let Some((j, pred)) = l.pred.and_then(|u| row_of.get(&u)).and_then(|&j| p.tasks.get(j).map(|t| (j, t.id))) else {
+            let Some((j, pred)) = at.and_then(|j| p.tasks.get(j).map(|t| (j, t.id))) else {
                 n |= Note::Missing.bit();
                 continue;
             };

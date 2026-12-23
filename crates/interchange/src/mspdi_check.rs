@@ -493,6 +493,15 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
             (u.details.text_colour, u.details.bar_colour) = (t.details.text_colour, t.details.bar_colour);
         }
     }
+    let others: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external()).map(|(row, _)| row).collect();
+    if !others.is_empty() {
+        lines.push(line(Outcome::Converted, "Tasks of other plans", &rows_named(&p.tasks, &others), "updated by name after this, not by Unique ID"));
+        for (u, t) in b.tasks.iter_mut().zip(&p.tasks) {
+            if let (Some(u), Some(t)) = (u.details.external.as_mut(), &t.details.external) {
+                u.task = t.task;
+            }
+        }
+    }
     if b.options.periods.week_start != p.options.periods.week_start {
         lines.push(line(
             Outcome::Converted,

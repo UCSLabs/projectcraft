@@ -56,6 +56,9 @@ pub struct Details {
     /// The colour of its bar, whatever else would colour it; none: the usual one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bar_colour: Option<crate::MarkColour>,
+    /// The plan it is really in: its row here is held at its dates there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external: Option<crate::External>,
 }
 
 /// What the plan says about itself, as Microsoft Project's file properties; its title is
@@ -191,7 +194,8 @@ impl Details {
         }
         let wbs = one_line(&self.wbs);
         keep(&mut self.wbs, wbs, MAX_WBS);
-        fit_line(&mut self.contact, MAX_PROPERTY) || cut
+        let plan = self.external.as_mut().is_some_and(|x| fit_line(&mut x.plan, crate::external::MAX_PLAN));
+        fit_line(&mut self.contact, MAX_PROPERTY) || plan || cut
     }
 
     /// Refuses details no command could have set: for a loaded file.

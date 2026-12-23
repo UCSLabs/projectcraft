@@ -10,6 +10,11 @@ use serde_json::Value;
 use crate::interchange::{self, Format, MAX_IMPORT_BYTES, Report};
 use crate::{CmdError, Session};
 
+/// The name of the file at `path`.
+fn own_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 impl Session {
     /// A new session holding `bytes` imported as `format`, scheduled by ProjectCraft, with its report.
     pub fn import(format: Format, bytes: &[u8]) -> Result<Session, CmdError> {
@@ -76,6 +81,40 @@ impl Session {
         let usage = other.usage().map_err(|e| CmdError::Params(e.to_string()))?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.apply("project.countPlan", |p| Ok(p.count_plan(&name, &other.project, usage)?))
+    }
+
+    /// How the tasks here of the plan at `path` are there now ([`Project::external_changes`]).
+    pub fn external_changes(&self, path: &Path) -> Result<Vec<crate::model::ExternalChange>, CmdError> {
+        let other = Session::open_any(path)?;
+        let s = other.schedule.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
+        Ok(self.project.external_changes(&own_name(path), &other.project, s)?)
+    }
+
+    /// `task.linkExternal` and `project.updateExternal`, one undo step; the other plan is only read.
+    pub(crate) fn external_command(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
+        let path = Path::new(crate::str_param(params, "path")?);
+        let other = Session::open_any(path)?;
+        let s = other.schedule.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
+        let name = own_name(path);
+        self.apply(id, |p| {
+            if id == "project.updateExternal" {
+                return Ok(p.update_external(&name, &other.project, s)?);
+            }
+            let theirs = params.get("predecessor").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+            let theirs = crate::model::TaskId(theirs.ok_or_else(|| CmdError::Params("predecessor is a Unique ID".into()))?);
+            use crate::model::LinkKind;
+            let kind = match params.get("type").and_then(Value::as_str) {
+                Some("SS") => LinkKind::SS,
+                Some("FF") => LinkKind::FF,
+                Some("SF") => LinkKind::SF,
+                _ => LinkKind::FS,
+            };
+            let (lag, unit) = match params.get("lag").and_then(Value::as_str).map(str::trim).filter(|l| !l.is_empty()) {
+                Some(l) => crate::model::parse_lag(l, &p.options)?,
+                None => (0, crate::model::DurationUnit::Days),
+            };
+            Ok(p.link_external(&name, (&other.project, s), theirs, crate::id_param(params)?, (kind, lag, unit))?)
+        })
     }
 
     /// `file.compare`: how the open plan differs from the one at `path`.

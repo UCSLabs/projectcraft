@@ -12,7 +12,8 @@ impl Project {
         let days = date.days_since(self.finish.unwrap_or(self.start));
         let by = |d: Date| d.add_days(days).ok_or_else(|| ModelError::Invalid(format!("moving {d} by {days} days leaves the calendar")));
         let at = |m: Option<Moment>| m.map(|m| Ok(Moment { date: by(m.date)?, ..m })).transpose();
-        for t in &mut self.tasks {
+        // A task of another plan is where that plan has it.
+        for t in self.tasks.iter_mut().filter(|t| !t.is_external()) {
             t.constraint = match t.constraint {
                 c @ (Constraint::Asap | Constraint::AsLateAsPossible) => c,
                 Constraint::StartNoEarlierThan(d) => Constraint::StartNoEarlierThan(by(d)?),

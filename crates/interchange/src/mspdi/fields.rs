@@ -39,6 +39,8 @@ pub(super) struct TaskFields {
     stop: Option<String>,
     resume: Option<String>,
     fixed_cost: Option<String>,
+    /// Whether it is another plan's.
+    pub(super) external: bool,
     /// [`Note`] bits of those not held.
     unheld: u32,
 }
@@ -63,7 +65,7 @@ impl TaskFields {
             "Stop" => self.stop = kept(text),
             "Resume" => self.resume = kept(text),
             "FixedCost" => self.fixed_cost = kept(text),
-            "ExternalTask" if truthy(text) => self.unheld |= Note::External.bit(),
+            "ExternalTask" => self.external = truthy(text),
             _ => return false,
         }
         true
@@ -90,11 +92,10 @@ enum Note {
     FixedWorkEffortDriven,
     FixedCost,
     FixedCostRounded,
-    External,
 }
 
 impl Note {
-    const ALL: [Note; 11] = [
+    const ALL: [Note; 10] = [
         Note::UnknownConstraint,
         Note::NoConstraintDate,
         Note::FarConstraintDate,
@@ -105,7 +106,6 @@ impl Note {
         Note::FixedWorkEffortDriven,
         Note::FixedCost,
         Note::FixedCostRounded,
-        Note::External,
     ];
 
     fn bit(self) -> u32 {
@@ -138,7 +138,6 @@ impl Note {
             Note::FixedCostRounded => {
                 (Converted, "Amounts finer than the currency", "rounded half to even to the currency's smallest unit (the penny for pounds)")
             }
-            Note::External => (Dropped, "Task of another plan", "kept as an ordinary task, without its link to the other plan"),
         }
     }
 }

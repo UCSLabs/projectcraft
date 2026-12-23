@@ -847,6 +847,10 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         w.field("LevelingDelay", t.leveling_delay.saturating_mul(10));
         w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
         links(w, &[("Notes", &t.details.notes)], &t.details.hyperlink);
+        if let Some(x) = &t.details.external {
+            w.flag("ExternalTask", true);
+            w.field("ExternalTaskProject", &x.plan);
+        }
         if t.details.hide_bar {
             w.flag("HideBar", true);
         }

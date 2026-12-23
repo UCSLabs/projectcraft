@@ -192,6 +192,8 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
     // An inactive task counts for nothing but summaries that are inactive too.
     let inactive = p.inactive_rows();
     let off = |row: usize| inactive.get(row).copied().unwrap_or(false);
+    // Nor does a task of another plan for how much of this one is done.
+    let here = |row: usize| p.tasks.get(row).is_some_and(|t| !t.is_external());
     // Each row's duration: a summary's rolled up in this schedule.
     let duration = |row: usize, id: TaskId, own: i64| if summary(row) { s.rolled_up.get(&id).copied().unwrap_or(own) } else { own };
     // Each row's share done: a task's own; a summary's from every non-summary task below it.
@@ -206,7 +208,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         .collect();
     for row in (0..n).rev().filter(|&r| summary(r)) {
         let end = outline.subtree_end(row).min(n);
-        let leaves = ((row + 1)..end).filter(|&r| !summary(r) && (!off(r) || off(row))).filter_map(|r| shares.get(r).copied());
+        let leaves = ((row + 1)..end).filter(|&r| !summary(r) && here(r) && (!off(r) || off(row))).filter_map(|r| shares.get(r).copied());
         let mut sum = Share { done: 0, all: 0, started: false, complete: true };
         for l in leaves {
             sum = sum.with(l);
@@ -292,7 +294,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         });
     }
     let all: Vec<usize> = (0..n).filter(|&r| !off(r)).collect();
-    let leaves = all.iter().filter(|&&r| !summary(r)).filter_map(|&r| shares.get(r).copied());
+    let leaves = all.iter().filter(|&&r| !summary(r) && here(r)).filter_map(|&r| shares.get(r).copied());
     let share = leaves.fold(Share { done: 0, all: 0, started: false, complete: true }, Share::with);
     let dates = || all.iter().filter_map(|&r| s.tasks.get(&p.tasks.get(r)?.id));
     s.project = dates().min_by_key(|d| d.start_at).copied().zip(dates().max_by_key(|d| d.finish_at).copied()).map(|(first, last)| {

@@ -651,6 +651,7 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
             if t.priority >= MAX_PRIORITY
                 || t.duration <= 0
                 || (t.manual.is_some() && !options.manual)
+                || t.is_external()
                 || fixed
                 || summaries.contains(&id)
                 || t.leveling_delay >= MAX_MINUTES

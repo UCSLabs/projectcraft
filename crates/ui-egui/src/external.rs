@@ -1,0 +1,198 @@
+//! Project ▸ Link to Another Plan's Task…, and Project ▸ Links Between Projects…: the tasks of
+//! other plans here, and how they are there now, to take or leave.
+
+use std::path::{Path, PathBuf};
+
+use egui::RichText;
+use projectcraft_engine::Session;
+use projectcraft_engine::model::{ExternalChange, Manual, TaskId};
+use serde_json::json;
+
+use crate::files::FileRequest;
+use crate::theme::Tokens;
+use crate::{App, i18n};
+
+/// The most tasks listed at once; the search finds the others.
+const MAX_LISTED: usize = 200;
+const NAME_WIDTH: f32 = 230.0;
+
+pub(crate) enum ExternalForm {
+    /// Choosing the task of the plan at `path` that `successor` follows.
+    Link { path: PathBuf, successor: TaskId, tasks: Vec<(TaskId, String, String)>, find: String, chosen: Option<TaskId>, kind: usize, lag: String },
+    /// The tasks of other plans, and how those of the plan at the path are there now.
+    List(Option<(PathBuf, Vec<ExternalChange>)>),
+}
+
+const KINDS: [(&str, &str); 4] = [("FS", "Finish-to-Start"), ("SS", "Start-to-Start"), ("FF", "Finish-to-Finish"), ("SF", "Start-to-Finish")];
+
+fn dates(m: &Manual) -> String {
+    let day = |m: Option<projectcraft_engine::model::Moment>| m.map(|m| m.date.to_string()).unwrap_or_default();
+    format!("{} – {}", day(m.start), day(m.finish))
+}
+
+fn name_cell(ui: &mut egui::Ui, name: &str) {
+    ui.scope(|ui| {
+        ui.set_width(NAME_WIDTH);
+        ui.add(egui::Label::new(name).truncate());
+    });
+}
+
+impl App {
+    /// The plan to link to is picked: its tasks are listed to choose from.
+    pub(crate) fn link_to_plan(&mut self, path: &Path) {
+        let Some(successor) = self.sel.cursor else { return };
+        if self.is_open_plan(path) {
+            return;
+        }
+        match Session::open_any(path) {
+            Ok(other) => {
+                let s = other.schedule.as_ref().ok();
+                let day = |id| s.and_then(|s| s.tasks.get(&id)).map_or_else(String::new, |d| format!("{} – {}", d.start, d.finish));
+                let tasks = other.project.tasks.iter().map(|t| (t.id, t.name.clone(), day(t.id))).collect();
+                let (find, lag) = (String::new(), String::new());
+                self.external = Some(ExternalForm::Link { path: path.to_owned(), successor, tasks, find, chosen: None, kind: 0, lag });
+            }
+            Err(e) => self.status = i18n::fmt(tl!("Couldn't open the other plan: {error}"), &[("error", &e.to_string())]),
+        }
+    }
+
+    /// The plan to check the links against is picked.
+    pub(crate) fn check_links_with(&mut self, path: &Path) {
+        if self.is_open_plan(path) {
+            return;
+        }
+        match self.session.external_changes(path) {
+            Ok(list) => self.external = Some(ExternalForm::List(Some((path.to_owned(), list)))),
+            Err(e) => self.status = i18n::fmt(tl!("Couldn't check the links: {error}"), &[("error", &e.to_string())]),
+        }
+    }
+
+    pub(crate) fn external_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.external.take() else { return };
+        let t = Tokens::get(ctx);
+        let modal = egui::Modal::new(egui::Id::unique("external")).show(ctx, |ui| {
+            ui.set_width(680.0_f32.min(ctx.content_rect().width() - 60.0));
+            let height = (ctx.content_rect().height() - 280.0).max(140.0);
+            match &mut form {
+                ExternalForm::Link { .. } => self.link_form(ui, &t, height, &mut form),
+                ExternalForm::List(checked) => self.link_list(ui, &t, height, checked),
+            }
+        });
+        if !modal.inner && !modal.should_close() {
+            self.external = Some(form);
+        }
+    }
+
+    /// Whether it is done.
+    fn link_form(&mut self, ui: &mut egui::Ui, t: &Tokens, height: f32, form: &mut ExternalForm) -> bool {
+        let ExternalForm::Link { path, successor, tasks, find, chosen, kind, lag } = form else { return true };
+        ui.heading(tl!("Link to Another Plan's Task"));
+        let name = self.session.project.task(*successor).map_or("", |t| t.name.as_str());
+        let file = crate::import_report::file_name(path);
+        ui.label(RichText::new(i18n::fmt(tl!("What in {file} must {task} follow?"), &[("file", &file), ("task", name)])).color(t.text_dim));
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let l = ui.label(tl!("Find"));
+            ui.add(egui::TextEdit::singleline(find).desired_width(NAME_WIDTH)).labelled_by(l.id);
+        });
+        let wanted = find.trim().to_lowercase();
+        let matching = tasks.iter().filter(|(_, name, _)| wanted.is_empty() || name.to_lowercase().contains(&wanted));
+        egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
+            for (n, (id, name, dates)) in matching.enumerate() {
+                if n >= MAX_LISTED {
+                    ui.label(RichText::new(tl!("More: type part of a name to find it")).color(t.text_dim));
+                    break;
+                }
+                ui.horizontal(|ui| {
+                    ui.radio_value(chosen, Some(*id), name);
+                    ui.label(RichText::new(dates).color(t.text_dim));
+                });
+            }
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let l = ui.label(tl!("Type"));
+            let shown = KINDS.get(*kind).map_or("", |k| k.1);
+            let combo = egui::ComboBox::from_id_salt("external_kind").selected_text(tl!(shown)).show_ui(ui, |ui| {
+                for (i, (_, name)) in KINDS.iter().enumerate() {
+                    ui.selectable_value(kind, i, tl!(*name));
+                }
+            });
+            combo.response.labelled_by(l.id);
+            let l = ui.label(tl!("Lag"));
+            ui.add(egui::TextEdit::singleline(lag).hint_text("0d").desired_width(60.0)).labelled_by(l.id);
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(chosen.is_some(), egui::Button::new(tl!("Link"))).clicked() {
+                let mut params = json!({"id": successor.0, "path": path.display().to_string(), "type": KINDS.get(*kind).map_or("FS", |k| k.0)});
+                if let (Some(o), Some(id)) = (params.as_object_mut(), *chosen) {
+                    o.insert("predecessor".into(), json!(id.0));
+                    if !lag.trim().is_empty() {
+                        o.insert("lag".into(), json!(lag.trim()));
+                    }
+                }
+                if self.run("task.linkExternal", params) {
+                    self.status = i18n::fmt(tl!("Linked to {file}, at its dates now"), &[("file", &file)]);
+                    return true;
+                }
+            }
+            let cancel = ui.button(tl!("Cancel")).clicked();
+            ui.label(RichText::new(&self.status).color(t.text_dim));
+            cancel
+        })
+        .inner
+    }
+
+    /// Whether it is done.
+    fn link_list(&mut self, ui: &mut egui::Ui, t: &Tokens, height: f32, checked: &mut Option<(PathBuf, Vec<ExternalChange>)>) -> bool {
+        ui.heading(tl!("Links Between Projects"));
+        let text = tl!("Tasks of other plans are held at the dates they had when last looked at. Choose their plan to see what has changed there.");
+        ui.label(RichText::new(text).color(t.text_dim));
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            egui::Grid::new("external").num_columns(4).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+                for h in ["Task Name", "Plan", "Here", "There now"] {
+                    ui.label(RichText::new(tl!(h)).strong());
+                }
+                ui.end_row();
+                for task in self.session.project.tasks.iter().filter(|t| t.is_external()).take(MAX_LISTED) {
+                    let Some(x) = &task.details.external else { continue };
+                    name_cell(ui, &task.name);
+                    ui.label(crate::import_report::file_name(Path::new(&x.plan.replace('\\', "/"))));
+                    ui.label(task.manual.as_ref().map(dates).unwrap_or_default());
+                    let change = checked.as_ref().and_then(|(_, list)| list.iter().find(|c| c.id == task.id));
+                    match change {
+                        None => ui.label(RichText::new(tl!("not checked")).color(t.text_dim)),
+                        Some(c) if c.is_same() => ui.label(tl!("the same")),
+                        Some(ExternalChange { now: None, .. }) => ui.label(RichText::new(tl!("no longer there")).color(t.warning)),
+                        Some(ExternalChange { now: Some((name, there)), .. }) if *name == task.name => ui.label(dates(there)),
+                        Some(ExternalChange { now: Some((name, there)), .. }) => ui.label(format!("{name}, {}", dates(there))),
+                    };
+                    ui.end_row();
+                }
+            });
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(tl!("Check a Plan…")).clicked() {
+                self.file_request = Some(FileRequest::CheckLinks);
+            }
+            let changed = checked.as_ref().filter(|(_, list)| list.iter().any(|c| !c.is_same() && c.now.is_some()));
+            if ui.add_enabled(changed.is_some(), egui::Button::new(tl!("Accept Changes"))).clicked()
+                && let Some((path, _)) = changed
+            {
+                let path = path.clone();
+                if self.run("project.updateExternal", json!({"path": path.display().to_string()})) {
+                    self.check_links_with(&path);
+                    // Shown again as it is now.
+                    if let Some(ExternalForm::List(now)) = self.external.take() {
+                        *checked = now;
+                    }
+                }
+            }
+            ui.button(tl!("Close")).clicked()
+        })
+        .inner
+    }
+}

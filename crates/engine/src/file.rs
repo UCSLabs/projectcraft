@@ -185,6 +185,9 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
     p.check_calendars().map_err(|e| bad(e.to_string()))?;
     p.check_fields().map_err(|e| bad(e.to_string()))?;
     p.check_other_plans().map_err(|e| bad(e.to_string()))?;
+    if let Some(id) = p.bad_external().first() {
+        return Err(bad(format!("task {id} can't be a task of another plan")));
+    }
     p.page.check().map_err(|e| bad(e.to_string()))?;
     p.page_text.check().map_err(|e| bad(e.to_string()))?;
     p.properties.check().map_err(|e| bad(e.to_string()))?;

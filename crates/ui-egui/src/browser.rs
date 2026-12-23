@@ -47,9 +47,14 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 /// The files a request lists: projects, and for Open also the files ProjectCraft imports.
 pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str] {
     match request {
-        FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewWindow | FileRequest::NewFrom => {
-            &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"]
-        }
+        FileRequest::Open
+        | FileRequest::Compare
+        | FileRequest::Pool
+        | FileRequest::OtherPlan
+        | FileRequest::LinkTo
+        | FileRequest::CheckLinks
+        | FileRequest::NewWindow
+        | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"],
         FileRequest::SaveAs => &[EXTENSION],
         FileRequest::Export(f) => match f {
             Format::Mspdi => &["xml"],
@@ -199,7 +204,14 @@ impl FileBrowser {
             return Step::Stay;
         }
         match self.request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewWindow | FileRequest::NewFrom => {
+            FileRequest::Open
+            | FileRequest::Compare
+            | FileRequest::Pool
+            | FileRequest::OtherPlan
+            | FileRequest::LinkTo
+            | FileRequest::CheckLinks
+            | FileRequest::NewWindow
+            | FileRequest::NewFrom => {
                 if path.is_file() {
                     return Step::Pick(path);
                 }
@@ -257,9 +269,14 @@ impl App {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"));
         let name = match request {
-            FileRequest::Open | FileRequest::Compare | FileRequest::Pool | FileRequest::OtherPlan | FileRequest::NewWindow | FileRequest::NewFrom => {
-                String::new()
-            }
+            FileRequest::Open
+            | FileRequest::Compare
+            | FileRequest::Pool
+            | FileRequest::OtherPlan
+            | FileRequest::LinkTo
+            | FileRequest::CheckLinks
+            | FileRequest::NewWindow
+            | FileRequest::NewFrom => String::new(),
             FileRequest::SaveAs => self.save_as_name(),
             FileRequest::Export(f) => self.export_name(f),
         };
@@ -296,6 +313,8 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::Compare => tl!("Compare Projects").to_owned(),
         FileRequest::Pool => tl!("Take Resources from a Pool").to_owned(),
         FileRequest::OtherPlan => tl!("Count Another Plan's Work").to_owned(),
+        FileRequest::LinkTo => tl!("Link to Another Plan's Task").to_owned(),
+        FileRequest::CheckLinks => tl!("Links Between Projects").to_owned(),
         FileRequest::NewFrom => tl!("New from Existing").to_owned(),
         FileRequest::NewWindow => tl!("Open in New Window").to_owned(),
         FileRequest::SaveAs => tl!("Save As").to_owned(),
@@ -413,6 +432,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::OtherPlan => {
             tl!("A plan that shares resources with this one, by name, in any format ProjectCraft opens; it is only read")
         }
+        FileRequest::LinkTo | FileRequest::CheckLinks => tl!("The other plan, in any format ProjectCraft opens; it is only read"),
         FileRequest::Pool => {
             tl!("A plan whose resources to take, in any format ProjectCraft opens; it is only read. Resources both have become the pool's")
         }
@@ -436,6 +456,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             FileRequest::Compare => tl!("Compare"),
             FileRequest::Pool => tl!("Take"),
             FileRequest::OtherPlan => tl!("Count"),
+            FileRequest::LinkTo | FileRequest::CheckLinks => tl!("Choose"),
             FileRequest::NewFrom => tl!("New"),
             FileRequest::SaveAs => tl!("Save"),
             FileRequest::Export(_) => tl!("Export"),

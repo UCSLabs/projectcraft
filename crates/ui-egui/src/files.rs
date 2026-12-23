@@ -42,6 +42,10 @@ pub enum FileRequest {
     Pool,
     /// Resource › Count Another Plan's Work: a plan sharing resources with this one, only read.
     OtherPlan,
+    /// Project › Link to Another Plan's Task: the plan it is in, only read.
+    LinkTo,
+    /// Project › Links Between Projects: a plan to check the links against, only read.
+    CheckLinks,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
 }
@@ -149,6 +153,8 @@ impl App {
             (FileRequest::Compare, Some(p)) => self.compare_with(&p),
             (FileRequest::Pool, Some(p)) => self.take_from_pool(&p),
             (FileRequest::OtherPlan, Some(p)) => self.count_plan(&p),
+            (FileRequest::LinkTo, Some(p)) => self.link_to_plan(&p),
+            (FileRequest::CheckLinks, Some(p)) => self.check_links_with(&p),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,
         }
@@ -164,11 +170,19 @@ impl App {
         };
     }
 
+    /// Whether `path` is the open plan's own file, which the status bar then says.
+    pub(crate) fn is_open_plan(&mut self, path: &Path) -> bool {
+        let real = |p: &Path| p.canonicalize().ok();
+        let own = self.path.as_deref().and_then(real).is_some_and(|own| real(path) == Some(own));
+        if own {
+            self.status = tl!("That is the open plan: choose another").to_owned();
+        }
+        own
+    }
+
     /// Counts the work another plan gives this one's resources, as it is now.
     fn count_plan(&mut self, path: &Path) {
-        let real = |p: &Path| p.canonicalize().ok();
-        if self.path.as_deref().and_then(real).is_some_and(|own| real(path) == Some(own)) {
-            self.status = tl!("That is the open plan: choose another").to_owned();
+        if self.is_open_plan(path) {
             return;
         }
         let file = crate::import_report::file_name(path);

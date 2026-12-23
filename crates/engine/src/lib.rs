@@ -110,6 +110,13 @@ pub struct Group {
     undo: Vec<Project>,
 }
 
+/// The tasks a command's params name.
+fn named_tasks(params: &Value) -> Vec<TaskId> {
+    let given = ["id", "ids", "task", "tasks"].into_iter().filter_map(|k| params.get(k));
+    let each = given.flat_map(|v| v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice));
+    each.filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())).map(TaskId).collect()
+}
+
 /// ponytail: whole-project snapshots for undo; switch to edit records when projects get big.
 const UNDO_DEPTH: usize = 200;
 
@@ -224,6 +231,7 @@ impl Session {
                 return Ok(());
             }
             "project.countPlan" => return self.count_plan_command(params),
+            "task.linkExternal" | "project.updateExternal" => return self.external_command(id, params),
             "file.compare" => return self.compare_command(params),
             "project.takeResources" => return self.take_resources_command(params),
             "file.export" => return self.export_command(params, true),
@@ -233,7 +241,7 @@ impl Session {
             _ => {}
         }
         let today = self.today.filter(|_| matches!(id, "task.add" | "task.insert"));
-        self.apply(id, |p| {
+        self.apply_to(id, &named_tasks(params), |p| {
             // Unique IDs only count up.
             let first = p.next_id;
             (spec.run)(p, params)?;
@@ -266,10 +274,18 @@ impl Session {
     /// Runs `edit` on the project as command `id`, then reschedules: one undo step when it
     /// changed anything. On error, or if it panics, the project is left exactly as it was.
     fn apply(&mut self, id: &str, edit: impl FnOnce(&mut Project) -> Result<(), CmdError>) -> Result<(), CmdError> {
+        self.apply_to(id, &[], edit)
+    }
+
+    /// [`Session::apply`], for an edit that names these tasks.
+    fn apply_to(&mut self, id: &str, named: &[TaskId], edit: impl FnOnce(&mut Project) -> Result<(), CmdError>) -> Result<(), CmdError> {
         let before = self.project.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
             edit(&mut self.project)?;
             self.project.settle_manual(&before);
+            if !matches!(id, "task.linkExternal" | "project.updateExternal") {
+                self.project.keep_external(&before, named)?;
+            }
             // One that can't be scheduled keeps its start; the schedule says why.
             let _ = self.project.settle_start();
             // Else the saved plan would be refused on opening.
@@ -3256,6 +3272,36 @@ const COMMANDS: &[CommandSpec] = &[
         run: |_, _| Ok(()),
     },
     CommandSpec {
+        id: "task.linkExternal",
+        label: "Link to Another Plan's Task",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "path": {"type": "string", "description": "the other plan: a .projectcraft file, or one file.import takes; it is only read"},
+                    "predecessor": {"type": "integer", "description": "the Unique ID there of the task this one follows; it gets a row here, held at its dates there"},
+                    "type": {"type": "string", "enum": ["FS", "SS", "FF", "SF"], "description": "default FS"},
+                    "lag": {"type": "string", "description": "as in task.setPredecessors, such as 2d or -4h; default none"},
+                }),
+                &["id", "path", "predecessor"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.updateExternal",
+        label: "Update Links Between Projects",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"path": {"type": "string", "description": "the plan, of the same file name as when linked, whose tasks here to bring up to date: name, duration and dates; it is only read"}}),
+                &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
         id: "project.countPlan",
         label: "Count Another Plan's Work",
         effect: Effect::Edit,
@@ -3991,6 +4037,19 @@ mod tests {
                 std::fs::write(&path, sample().save_json().unwrap()).unwrap();
                 vec![json!({"path": path.display().to_string()})]
             }
+            "task.linkExternal" | "project.updateExternal" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-linked-{}.projectcraft", std::process::id()));
+                std::fs::write(&path, sample().save_json().unwrap()).unwrap();
+                let path = path.display().to_string();
+                if c.id == "project.updateExternal" {
+                    vec![json!({"path": path})]
+                } else {
+                    vec![
+                        json!({"id": 5, "path": path, "predecessor": 1}),
+                        json!({"id": 5, "path": path, "predecessor": 2, "type": "SS", "lag": "2d"}),
+                    ]
+                }
+            }
             "project.forgetPlan" => vec![json!({"name": "Other.projectcraft"})],
             "file.compare" => vec![json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")})],
             "file.import" => {
@@ -4040,6 +4099,12 @@ mod tests {
         }
         s.run("task.setWbs", &json!({"id": 2, "code": "B-2"})).unwrap();
         let day = Date::from_ymd(2026, 11, 3).unwrap();
+        // A task of another plan, which has moved there since.
+        let mut other = sample();
+        other.run("task.setDuration", &json!({"id": 1, "duration": 9})).unwrap();
+        let name = format!("projectcraft-hostile-linked-{}.projectcraft", std::process::id());
+        let link = (model::LinkKind::FS, 0, model::DurationUnit::Days);
+        s.project.link_external(&name, (&other.project, other.schedule.as_ref().unwrap()), TaskId(1), TaskId(8), link).unwrap();
         s.project.other_plans = vec![model::OtherPlan { name: "Other.projectcraft".into(), work: [(ResourceId(1), vec![(day, 60)])].into() }];
         s
     }

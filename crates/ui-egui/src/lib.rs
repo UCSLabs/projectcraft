@@ -40,6 +40,7 @@ mod compare;
 mod custom_fields;
 mod details;
 mod edit;
+mod external;
 mod field_list;
 mod files;
 mod find;
@@ -470,6 +471,7 @@ pub struct App {
     print_dialog: Option<print::PrintDialog>,
     find: Option<find::FindForm>,
     comparison: Option<compare::Comparison>,
+    external: Option<external::ExternalForm>,
     recurring: Option<recurring::RecurringForm>,
     interim: Option<recurring::InterimForm>,
     go_to: Option<find::GoTo>,
@@ -571,6 +573,7 @@ impl App {
             print_dialog: None,
             find: None,
             comparison: None,
+            external: None,
             recurring: None,
             interim: None,
             go_to: None,
@@ -816,6 +819,17 @@ impl App {
                         self.run("task.respectLinks", json!({"ids": ids}));
                         ui.close();
                     }
+                    let tip = tl!("Make the selected task follow one of another plan");
+                    if ui.add_enabled(can, egui::Button::new(tl!("Link to Another Plan's Task…"))).on_hover_text(tip).clicked() {
+                        self.file_request = Some(files::FileRequest::LinkTo);
+                        ui.close();
+                    }
+                    let any = self.session.project.tasks.iter().any(|t| t.is_external());
+                    let tip = tl!("See how the tasks of other plans are there now, and take the changes");
+                    if ui.add_enabled(any, egui::Button::new(tl!("Links Between Projects…"))).on_hover_text(tip).clicked() {
+                        self.external = Some(external::ExternalForm::List(None));
+                        ui.close();
+                    }
                     if ui
                         .add_enabled(can, egui::Button::new(tl!("Split Task…")))
                         .on_hover_text(tl!("Stop the work part way and resume it later"))
@@ -947,6 +961,7 @@ impl App {
         self.find_window(&ctx);
         self.go_to_dialog(&ctx);
         self.comparison_dialog(&ctx);
+        self.external_dialog(&ctx);
         self.recurring_dialog(&ctx);
         self.interim_dialog(&ctx);
         self.leveling_options(&ctx);
@@ -1682,7 +1697,12 @@ impl App {
                         deadline,
                         name: self.session.project.task(id).map_or("", |t| t.name.as_str()),
                         names: &names,
-                        colour: self.session.project.task(id).ok().and_then(|t| t.details.bar_colour),
+                        colour: self
+                            .session
+                            .project
+                            .task(id)
+                            .ok()
+                            .and_then(|t| t.details.bar_colour.or(t.is_external().then_some(projectcraft_engine::model::MarkColour::Grey))),
                         hidden: self.session.project.task(id).is_ok_and(|t| t.details.hide_bar),
                         baseline: baselines.get(i).copied().flatten(),
                         parts: parts.get(&id).map_or(&[], Vec::as_slice),
@@ -1781,8 +1801,9 @@ impl App {
         let summary = p.gantt.text_colours != Default::default() && p.is_summary(id);
         let dates = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id));
         let own = p.task(id).ok().and_then(|task| p.text_colour(task, dates, summary));
+        let other = p.task(id).ok().and_then(|task| task.details.external.as_ref()).map(|x| x.plan.clone());
         let colour = match own {
-            _ if inactive => t.text_dim,
+            _ if inactive || other.is_some() => t.text_dim,
             // The baseline's grey is too faint to read as text.
             Some(projectcraft_engine::model::MarkColour::Grey) => t.text_dim,
             Some(c) => indicator::fill(&t, c),
@@ -1804,6 +1825,7 @@ impl App {
             ui.painter().rect_stroke(rect.shrink(1.0), 2.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
         }
         let r = match field {
+            _ if other.is_some() => r.on_hover_text(i18n::fmt(tl!("A task of {file}: change it there"), &[("file", &other.unwrap_or_default())])),
             Field::Work => r.on_hover_text(assign::work_lines(&self.session.project, id)),
             Field::Cost => r.on_hover_text(assign::cost_lines(&self.session.project, self.session.schedule.as_ref().ok(), id)),
             Field::Type | Field::EffortDriven if !editable => {
@@ -2776,6 +2798,41 @@ mod tests {
             click(&mut h, &label, Modifiers::NONE);
         }
         assert!(h.state().session.project.other_plans.is_empty());
+    }
+
+    #[test]
+    fn a_task_is_linked_to_another_plan_s_and_brought_up_to_date() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let mut other = projectcraft_engine::sample();
+        other.run("task.rename", &json!({"id": 5, "name": "Lay cables"})).unwrap();
+        let path = std::env::temp_dir().join(format!("projectcraft-linked-{}.projectcraft", std::process::id()));
+        std::fs::write(&path, other.save_json().unwrap()).unwrap();
+        for label in ["Order furniture", "Project", "Link to Another Plan's Task…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::LinkTo));
+        h.state_mut().file_picked(files::FileRequest::LinkTo, Some(path.clone()));
+        h.run_steps(3);
+        for label in ["Lay cables", "Link"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let ghost = h.state().session.project.tasks.iter().find(|t| t.is_external()).unwrap().id;
+        assert!(h.state().session.project.task(TaskId(3)).unwrap().preds.iter().any(|l| l.pred == ghost));
+
+        other.run("task.setDuration", &json!({"id": 5, "duration": 9})).unwrap();
+        std::fs::write(&path, other.save_json().unwrap()).unwrap();
+        for label in ["Project", "Links Between Projects…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.query_by_label("not checked").is_some());
+        click(&mut h, "Check a Plan…", Modifiers::NONE);
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::CheckLinks));
+        h.state_mut().file_picked(files::FileRequest::CheckLinks, Some(path.clone()));
+        h.run_steps(3);
+        click(&mut h, "Accept Changes", Modifiers::NONE);
+        std::fs::remove_file(path).unwrap();
+        assert!(h.query_by_label("the same").is_some());
+        assert_eq!(h.state().session.project.task(ghost).unwrap().duration, 9 * 480);
     }
 
     #[test]

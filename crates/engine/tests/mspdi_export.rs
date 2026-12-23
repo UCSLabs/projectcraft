@@ -121,6 +121,45 @@ proptest! {
     }
 }
 
+/// A task of another plan stays one through Microsoft Project XML, with its link; and a file that
+/// links to it as its own plan's, by the plan's name, is read the same.
+#[test]
+fn a_task_of_another_plan_is_kept() {
+    let mut s = projectcraft_engine::sample();
+    let other = projectcraft_engine::sample();
+    let path = std::env::temp_dir().join(format!("projectcraft-xml-linked-{}.projectcraft", std::process::id()));
+    std::fs::write(&path, other.save_json().unwrap()).unwrap();
+    let done = s.run("task.linkExternal", &serde_json::json!({"id": 3, "path": path.display().to_string(), "predecessor": 5}));
+    std::fs::remove_file(&path).unwrap();
+    done.unwrap();
+    let ghost = s.project.tasks.iter().find(|t| t.is_external()).unwrap().id;
+    let xml = std::env::temp_dir().join(format!("projectcraft-xml-linked-{}.xml", std::process::id()));
+    s.run("file.export", &serde_json::json!({"format": "mspdi", "path": xml.display().to_string()})).unwrap();
+    let text = std::fs::read_to_string(&xml).unwrap();
+    let plan = path.file_name().unwrap().to_string_lossy();
+    let own = format!("<PredecessorUID>{}</PredecessorUID>", ghost.0);
+    assert_eq!(text.matches(&own).count(), 1);
+    let at = text.find(&own).unwrap();
+    let (before, after) = text.split_at(at);
+    let theirs = after.replacen(&own, "<PredecessorUID>-65535</PredecessorUID>", 1).replacen(
+        "<CrossProject>0</CrossProject>",
+        &format!("<CrossProject>1</CrossProject><CrossProjectName>{plan}\\5</CrossProjectName>"),
+        1,
+    );
+    for text in [text.clone(), format!("{before}{theirs}")] {
+        std::fs::write(&xml, text).unwrap();
+        let back = projectcraft_engine::Session::import_file(&xml, None).unwrap();
+        let t = back.project.task(ghost).unwrap();
+        assert_eq!(t.details.external.as_ref().unwrap().plan, plan);
+        assert_eq!(
+            back.project.task(projectcraft_engine::model::TaskId(3)).unwrap().preds,
+            s.project.task(projectcraft_engine::model::TaskId(3)).unwrap().preds
+        );
+        assert_eq!(back.schedule.as_ref().unwrap().finish, s.schedule.as_ref().unwrap().finish);
+    }
+    std::fs::remove_file(&xml).unwrap();
+}
+
 /// Day by day, every plan's costs and work done add up to its amounts exactly.
 #[test]
 fn days_add_up_to_the_amounts() {
