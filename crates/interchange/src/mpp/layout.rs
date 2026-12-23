@@ -100,7 +100,7 @@ const fn flag(field: u32, kind: u32, attributes: u32, number: u32, when: When) -
     Flag { field, kind, attributes, number, when }
 }
 
-const TASK_FLAGS: [Flag; 36] = {
+const TASK_FLAGS: [Flag; 37] = {
     const fn custom(i: usize) -> Flag {
         let (field, byte, bit) = super::xml_out::FLAGS[i];
         flag(field, CUSTOM, 0xA8, i as u32 + 1, First(byte, bit))
@@ -116,6 +116,8 @@ const TASK_FLAGS: [Flag; 36] = {
         flag(0xFC, UNLESS, 0x28, 27, First(0x10, 1)),
         flag(0xFD, UNLESS, 0x28, 28, First(0x10, 2)),
         flag(0x18F, IF, 0x28, 20, First(0x11, 5)),
+        // Its work stops and goes on again: as every split task of a plan made in Project has.
+        flag(0x1C8, IF, 0x1028, 27, First(0x12, 5)),
         flag(0x1DF, IF, 0x1022, 4, Always),
         // Resources work on it, or on it or on tasks under it.
         flag(0x17C, IF, 0x1022, 30, First(0x10, 7)),

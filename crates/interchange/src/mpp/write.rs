@@ -319,7 +319,7 @@ pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven, stops: &Stops) ->
     let mut dates = Dates::default();
     let mut out = Vec::new();
     let calendars = calendar_uids(&root);
-    tasks(&root, length, stops, &mut dates, &mut out);
+    tasks(&root, length, uneven, stops, &mut dates, &mut out);
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars, &mut dates).streams("TBkndRsc", &mut out);
     definitions_of(&root, RESOURCE, "TBkndRsc", &mut out);
@@ -447,13 +447,26 @@ fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
     out
 }
 
-fn tasks(root: &Node, length: i64, stops: &Stops, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
+/// The Unique IDs of the tasks whose work stops and goes on again: that of all the resources on it.
+fn split_tasks(root: &Node, uneven: &Uneven) -> HashSet<u32> {
+    let workers: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("1")).filter_map(|r| r.text("UID")).collect();
+    let mut out: HashMap<u32, bool> = HashMap::new();
+    for a in root.list("Assignments", "Assignment").filter(|a| a.text("ResourceUID").is_some_and(|r| workers.contains(r))) {
+        let Some(key) = a.num("TaskUID").zip(a.num("ResourceUID")) else { continue };
+        let stops = uneven.get(&key).is_some_and(|s| s.done.iter().chain(&s.left).any(|p| p.1 == 0.0));
+        *out.entry(key.0).or_insert(true) &= stops;
+    }
+    out.into_iter().filter_map(|(task, stops)| stops.then_some(task)).collect()
+}
+
+fn tasks(root: &Node, length: i64, uneven: &Uneven, stops: &Stops, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
     let mut table = Table::new(Shape { second: 64, placeholders: 3, uid_at: 4 });
     let tasks: Vec<&Node> = root.list("Tasks", "Task").collect();
     let work = work_by_task(root, &tasks);
     let listed = listed_values(root);
     let worked = worked_tasks(root);
     let above = above(&tasks, &worked);
+    let split = split_tasks(root, uneven);
 
     // Row 0 is the project itself, a fixed-duration summary of everything.
     let top = |f: &dyn Fn(&(&&Node, &(f64, f64))) -> f64| -> f64 {
@@ -530,6 +543,11 @@ fn tasks(root: &Node, length: i64, stops: &Stops, dates: &mut Dates, out: &mut V
         let parent = open.last().map(|(_, uid)| *uid);
         open.push((level, uid));
         r.meta.bit((0x10, 7), worked.contains(&uid));
+        if split.contains(&uid) {
+            r.meta.bit((0x12, 5), true);
+            // Project has its fixed cost here too, then.
+            r.fixed.f64(0x9A, t.float("FixedCost"));
+        }
         r.meta.bit((0x10, 4), worked.contains(&uid) || above.contains(&uid));
         // Work under way stops, and resumes, where what is done of it ends; a summary at its start.
         let [begun, _] = actual;
@@ -1171,8 +1189,11 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
         for (at, v) in [(0x14, work), (0x1C, done), (0x24, work), (0x2C, work - done)] {
             r.fixed.f64(at, v);
         }
+        let cost_resource = costs.contains(&resource);
         r.fixed.put(0x34, &dates.stamp(task.text("Start")));
-        r.fixed.put(0x38, &dates.stamp(task.text("Finish")));
+        // A cost takes no time, as in plans made in Project.
+        // lean: whether this is why Project makes ours 0 waits for a check there.
+        r.fixed.put(0x38, &dates.stamp(task.text(if cost_resource { "Start" } else { "Finish" })));
         let (cost, spent) = (a.float("Cost"), a.float("ActualCost"));
         for (at, v) in [(0x44, cost), (0x4C, spent), (0x54, cost - spent)] {
             r.fixed.f64(at, v);
@@ -1186,7 +1207,6 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
             .map_or((start, start), |(stop, resume)| (dates.stamp(Some(&date_time(*stop))), dates.stamp(Some(&date_time(*resume)))));
         r.fixed.put(0x68, &stop);
         r.fixed.put(0x3C, &resume);
-        let cost_resource = costs.contains(&resource);
         r.meta.bit((0x0A, 3), done > 0.0);
         r.meta2.bit((0x09, 3), !nobody);
         r.meta2.bit((0x08, 4), cost_resource);
@@ -1390,6 +1410,22 @@ mod tests {
         }
         assert!(!d.outside && d.stamp(None) == NA && !d.outside);
         assert!(d.stamp(Some("1983-12-31T08:00:00")) == NA && d.outside);
+    }
+
+    /// One resource's day off among others' work doesn't split the task; a break of them all does.
+    #[test]
+    fn a_task_is_split_when_all_its_resources_stop() {
+        let xml = "<Project><Resources><Resource><UID>1</UID><Type>1</Type></Resource><Resource><UID>2</UID><Type>1</Type></Resource>\
+            <Resource><UID>3</UID><Type>0</Type></Resource></Resources><Assignments>\
+            <Assignment><TaskUID>7</TaskUID><ResourceUID>1</ResourceUID></Assignment><Assignment><TaskUID>7</TaskUID><ResourceUID>2</ResourceUID></Assignment>\
+            <Assignment><TaskUID>7</TaskUID><ResourceUID>3</ResourceUID></Assignment><Assignment><TaskUID>8</TaskUID><ResourceUID>1</ResourceUID></Assignment>\
+            </Assignments></Project>";
+        let mut tree = Tree::default();
+        xml::walk(xml, &mut tree).map_err(|e| ExportError::Mpp(e.to_string())).unwrap();
+        let root = tree.0.pop().unwrap();
+        let stops = || Spread { left: vec![(4_800, 100.0), (4_800, 0.0), (4_800, 100.0)], ..Spread::default() };
+        assert!(split_tasks(&root, &HashMap::from([((7, 1), stops())])).is_empty());
+        assert_eq!(split_tasks(&root, &HashMap::from([((7, 1), stops()), ((7, 2), stops())])), HashSet::from([7]));
     }
 
     /// An odd-length value is padded, and the entry after it still reads.
