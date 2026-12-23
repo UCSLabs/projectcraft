@@ -61,6 +61,12 @@ pub struct Tokens {
     pub bar_baseline: Color32,
     /// The status date's vertical line on the Gantt charts.
     pub status_date: Color32,
+    /// Task Path: bars before the selected task, and those of them that set its start.
+    pub path_before: Color32,
+    pub path_driving: Color32,
+    /// Bars after it, and those of them whose start it sets.
+    pub path_after: Color32,
+    pub path_driven: Color32,
 }
 
 impl Tokens {
@@ -96,6 +102,10 @@ impl Tokens {
             bar_progress: Color32::from_rgb(0x14, 0x2F, 0x55),
             bar_baseline: Color32::from_rgb(0x8C, 0x8C, 0x8C),
             status_date: Color32::from_rgb(0x0E, 0x7C, 0x86),
+            path_before: Color32::from_rgb(0xE9, 0xB3, 0x6A),
+            path_driving: Color32::from_rgb(0xB8, 0x5C, 0x00),
+            path_after: Color32::from_rgb(0xBD, 0xA3, 0xE3),
+            path_driven: Color32::from_rgb(0x6A, 0x35, 0xB5),
         }
     }
 
@@ -131,6 +141,10 @@ impl Tokens {
             bar_progress: Color32::from_rgb(0x0E, 0x22, 0x40),
             bar_baseline: Color32::from_rgb(0x96, 0x96, 0x96),
             status_date: Color32::from_rgb(0x4F, 0xD1, 0xC5),
+            path_before: Color32::from_rgb(0x96, 0x6A, 0x34),
+            path_driving: Color32::from_rgb(0xFF, 0xB0, 0x47),
+            path_after: Color32::from_rgb(0x74, 0x5C, 0x9E),
+            path_driven: Color32::from_rgb(0xC9, 0xA4, 0xFF),
         }
     }
 

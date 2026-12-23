@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M60: links between projects seen from both) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M61: the task path) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -369,8 +369,23 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] By the minute or the hour, a shared resource's work in other plans takes its share of each working day; tasks here go after it or beside it
 - [x] The time of day another plan's work is at (M59)
 
+## M61 — The task path
+
+- [x] The tasks before and after the selected one coloured on the Gantt Chart, and those that set its start or whose start it sets
+- [x] Details says what sets a task's start and goes to it, and warns of a constraint against its links, a missed deadline or a resource with too much to do
+- [ ] The task path on paper
+
+## Still to come from comparing with Microsoft Project
+
+- [ ] Projects inserted in a project (a master project)
+- [ ] Views and tables of one's own, saved under a name
+- [ ] Zoom to the whole project or the selected tasks
+- [ ] How dates are shown, the units durations and work are typed in, and their labels
+- [ ] A cost rate typed as a percentage of the one before
+- [ ] Gridlines, and bold, italic and underlined text
+
 ## Later
-- Milestone trend chart; driving-path view
+- Milestone trend chart
 - XER (Primavera) import — moved after M4
 - M5 — Control channel and MCP server; web build (`apps/projectcraft-web`)
 - M6 — Packaging and releases (as MailCraft: msi, AppImage, deb, rpm, flatpak, dmg)
@@ -544,6 +559,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M58: leveling by the minute or the hour counts a contour on a split task as it is spread, not at full units throughout |
 | 2026-12-23 | M59: counting another plan's work keeps the times it is at, and leveling by the minute or the hour goes round those; a plan counted before has its work spread over each day until it is counted again |
 | 2026-12-23 | M60: Links Between Projects shows the tasks of another plan that follow this one's, each after the task it follows (`project.showFollowers`); they move neither the finish nor the critical path |
+| 2026-12-23 | M61: View › Task Path colours what comes before and after the selected task; Details says what sets its start and what is wrong with where it is; gaps found by comparing with Microsoft Project again listed |
 
 ## Revision history
 | Date | Change | Summary |
@@ -697,3 +713,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M58: leveling uneven work on split tasks |
 | 2026-12-23 | minor | M59: when other plans' work is |
 | 2026-12-23 | minor | M60: links between projects seen from both |
+| 2026-12-23 | minor | M61: the task path |

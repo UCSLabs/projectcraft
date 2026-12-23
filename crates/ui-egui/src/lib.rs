@@ -466,6 +466,9 @@ pub struct App {
     timeline_open: bool,
     /// Whether the details pane shows under the view, and the box of it being typed in.
     details_open: bool,
+    /// Which of the selected task's path is coloured: before it, driving it, after it, driven by it.
+    /// lean: not kept in the file; it follows the selection, which isn't either.
+    task_path: [bool; 4],
     detail: Option<(TaskId, Field, String)>,
     typing: Option<details::Typing>,
     bar_styles: Option<GanttFormat>,
@@ -570,6 +573,7 @@ impl App {
             calendar_month: None,
             timeline_open: false,
             details_open: false,
+            task_path: [false; 4],
             detail: None,
             typing: None,
             bar_styles: None,
@@ -1331,6 +1335,7 @@ impl App {
             }
             ui.add_enabled_ui(self.view.is_gantt(), |ui| {
                 ui.menu_button(tl!("Gantt Bars"), |ui| self.gantt_menu(ui));
+                ui.menu_button(tl!("Task Path"), |ui| self.path_menu(ui)).response.on_hover_text(tl!("Colour the tasks linked to the selected one"));
             });
             let columns = egui::Button::new(tl!("Columns…"));
             let entry = self.view.is_gantt() && self.table == tracking::Table::Entry;
@@ -1373,6 +1378,41 @@ impl App {
                 self.zoom(false);
             }
         });
+    }
+
+    /// View ▸ Task Path: which of the tasks linked to the selected one are coloured.
+    fn path_menu(&mut self, ui: &mut egui::Ui) {
+        let t = Tokens::get(ui.ctx());
+        let [before, driving, after, driven] = &mut self.task_path;
+        for (on, label, tip, colour) in [
+            (before, "Predecessors", "Every task the selected one comes after", t.path_before),
+            (driving, "Driving Predecessors", "Those that set when it starts", t.path_driving),
+            (after, "Successors", "Every task that comes after the selected one", t.path_after),
+            (driven, "Driven Successors", "Those whose start it sets", t.path_driven),
+        ] {
+            ui.horizontal(|ui| {
+                let (swatch, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                ui.painter().rect_filled(swatch, 2.0, colour);
+                ui.checkbox(on, tl!(label)).on_hover_text(tl!(tip));
+            });
+        }
+        if ui.button(tl!("Clear Task Path")).clicked() {
+            self.task_path = [false; 4];
+            ui.close();
+        }
+    }
+
+    /// The colour of a bar on the selected task's path, when that is shown: what decides over the rest.
+    fn path_colour(&self, t: &Tokens, path: Option<&projectcraft_engine::model::TaskPath>, id: TaskId) -> Option<theme::Colour> {
+        let (path, [before, driving, after, driven]) = (path?, self.task_path);
+        let on = |shown: bool, of: &std::collections::BTreeSet<TaskId>| shown && of.contains(&id);
+        match () {
+            () if on(driving, &path.driving) => Some(t.path_driving),
+            () if on(driven, &path.driven) => Some(t.path_driven),
+            () if on(before, &path.predecessors) => Some(t.path_before),
+            () if on(after, &path.successors) => Some(t.path_after),
+            () => None,
+        }
     }
 
     /// View ▸ Gantt Bars: what the bars show.
@@ -1623,6 +1663,7 @@ impl App {
                 ui.end_row();
             }
             let outline = Outline::of(&self.session.project);
+            let path = self.sel.cursor.filter(|_| self.task_path.contains(&true)).and_then(|id| self.session.task_path(id));
             let overallocated = self.session.usage().map(|u| u.overallocated_tasks()).unwrap_or_default();
             // The ID column is the row number; commands get Unique IDs.
             let gutter = if (0..ids.len()).any(|i| outline.is_summary(i)) { FOLD_W } else { 0.0 };
@@ -1710,6 +1751,7 @@ impl App {
                             .task(id)
                             .ok()
                             .and_then(|t| t.details.bar_colour.or(t.is_external().then_some(projectcraft_engine::model::MarkColour::Grey))),
+                        path: self.path_colour(&Tokens::get(ui.ctx()), path.as_deref(), id),
                         hidden: self.session.project.task(id).is_ok_and(|t| t.details.hide_bar),
                         baseline: baselines.get(i).copied().flatten(),
                         parts: parts.get(&id).map_or(&[], Vec::as_slice),
@@ -1908,6 +1950,7 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
         label(f.column().1, &text, align);
     }
     let bar = RowBar {
+        path: None,
         dates: Some(*d),
         shape: Bar::Summary,
         deadline: None,
@@ -2018,6 +2061,8 @@ struct RowBar<'a> {
     baseline: Option<(Moment, Moment)>,
     /// Its own colour, over any other.
     colour: Option<projectcraft_engine::model::MarkColour>,
+    /// Its colour on the selected task's path, over that.
+    path: Option<theme::Colour>,
     /// Left out, with its links.
     hidden: bool,
     /// A split task's stretches; empty for a task worked straight through.
@@ -2078,7 +2123,7 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     // where the work really got to.
     let done = d.complete_through.map_or(x0, |m| x(m).clamp(x0, x1));
     let late = chart.format.late && row.shape == Bar::Task && chart.status.is_some_and(|s| d.is_late(s));
-    let own = row.colour.map(|c| indicator::fill(&t, c));
+    let own = row.path.or(row.colour.map(|c| indicator::fill(&t, c)));
     let summary = own.unwrap_or(styled(kinds.summary, t.bar_summary));
     let colour = match own {
         Some(c) => c,
@@ -2683,6 +2728,43 @@ mod tests {
         h.run_steps(2);
         h.get_by_label("Tom Okafor: Network cabling");
         assert_eq!(start(&h), "2026-11-09", "each drag is one undo step");
+    }
+
+    /// Move day waits for Pack the old office, which waits for Furniture delivered rather than Network
+    /// cabling; Details says so, and goes there.
+    #[test]
+    fn the_task_path_is_coloured_and_details_says_what_sets_a_start() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Move day", Modifiers::NONE);
+        for label in ["Predecessors", "Driving Predecessors", "Driven Successors"] {
+            for menu in ["View", "Task Path"] {
+                click(&mut h, menu, Modifiers::NONE);
+            }
+            h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+            h.run_steps(2);
+        }
+        let t = Tokens::light();
+        let colours = |h: &Harness<App>| {
+            let app = h.state();
+            let path = app.session.task_path(app.sel.cursor.unwrap()).unwrap();
+            (1..=8).map(|id| app.path_colour(&t, Some(&path), TaskId(id))).collect::<Vec<_>>()
+        };
+        let (some, drives) = (Some(t.path_before), Some(t.path_driving));
+        assert_eq!(colours(&h), [drives, some, drives, drives, some, drives, None, Some(t.path_driven)]);
+        for label in ["View", "Task Path", "Clear Task Path", "View", "Details"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state().task_path, [false; 4]);
+        h.get_by_label("Its start is set by its link to");
+        h.get_by_role_and_label(egui::accesskit::Role::Link, "Pack the old office").click();
+        h.run_steps(3);
+        assert_eq!(h.state().sel.cursor, Some(TaskId(6)));
+        h.get_by_role_and_label(egui::accesskit::Role::Link, "Furniture delivered");
+        // Worked out again when the plan changes.
+        assert!(h.state_mut().run("task.setPredecessors", json!({"id": 6, "text": "5"})));
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Link, "Network cabling");
+        assert_eq!(h.state().session.task_path(TaskId(6)).unwrap().driving.len(), 3);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! sheet is) with its assignments, whose units can be typed and which can be removed.
 
 use egui::{RichText, Ui};
-use projectcraft_engine::model::{Assignment, ResourceId, TaskId, Units};
+use projectcraft_engine::model::{Assignment, Driver, ResourceId, TaskId, Units};
 use serde_json::json;
 
 use crate::resource_sheet::{RField, cell_text};
@@ -143,9 +143,46 @@ impl App {
         let p = &self.session.project;
         let rows: Vec<(String, Assignment)> =
             p.assignments_of(id).map(|a| (p.resource(a.resource).map(|r| r.name.clone()).unwrap_or_default(), a.clone())).collect();
+        self.why_there(ui, id);
         self.assignments(ui, tl!("Resource Name"), &rows);
         if let Some((field, text)) = done {
             self.commit(id, field, text);
+        }
+    }
+
+    /// What sets the task's start, and what is wrong with where it is: Microsoft Project's Task Inspector.
+    fn why_there(&mut self, ui: &mut Ui, id: TaskId) {
+        let Some(d) = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id)).copied() else { return };
+        let t = Tokens::get(ui.ctx());
+        let (text, by) = match d.driver {
+            Driver::Link(by) => (tl!("Its start is set by its link to"), Some(by)),
+            Driver::ParentSummary(by) => (tl!("Its start is set by the links or constraint of its summary"), Some(by)),
+            Driver::ProjectStart => (tl!("Its start is set by the start of the project"), None),
+            Driver::Constraint => (tl!("Its start is set by its constraint"), None),
+            Driver::LevelingDelay => (tl!("Its start is set by its leveling delay"), None),
+            Driver::ActualStart => (tl!("It has started: its actual start is kept"), None),
+            Driver::Manual => (tl!("It is manually scheduled: its dates are as typed"), None),
+        };
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(text);
+            if let Some(by) = by
+                && let Ok(name) = self.session.project.task(by).map(|t| t.name.clone())
+                && ui.link(name).on_hover_text(tl!("Go to that task")).clicked()
+            {
+                self.sel.select_only(by);
+                self.reveal = Some(by);
+            }
+        });
+        let over = self.session.usage().is_ok_and(|u| u.overallocated_tasks().contains(&id));
+        for (wrong, text) in [
+            (d.constraint_conflict, tl!("Its constraint goes against its links")),
+            (d.deadline_missed, tl!("It finishes after its deadline")),
+            (over, tl!("A resource on it has too much to do while it runs")),
+        ] {
+            if wrong {
+                ui.label(RichText::new(text).color(t.warning));
+            }
         }
     }
 

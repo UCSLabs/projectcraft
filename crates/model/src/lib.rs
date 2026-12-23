@@ -33,6 +33,8 @@ mod formula;
 mod gantt;
 mod indicator;
 mod page_setup;
+mod path;
+pub use path::TaskPath;
 mod pool;
 mod recurring;
 pub use clipboard::Clip;

@@ -14,8 +14,9 @@ mod file;
 mod import;
 mod templates;
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -89,6 +90,8 @@ pub struct Session {
     day_amounts: OnceCell<Result<model::DayAmounts, ModelError>>,
     /// The rows the task sheet shows, worked out as `usage` is ([`Session::rows`]).
     rows: OnceCell<model::ShownRows>,
+    /// The path of the task last asked about ([`Session::task_path`]).
+    path: RefCell<Option<(TaskId, Rc<model::TaskPath>)>>,
     /// What the import that made this project converted or dropped ([`Session::import_report`]).
     import_report: Option<interchange::Report>,
     /// What the last Level All did ([`Session::level_report`]).
@@ -131,6 +134,7 @@ impl Session {
             usage: OnceCell::new(),
             day_amounts: OnceCell::new(),
             rows: OnceCell::new(),
+            path: RefCell::new(None),
             import_report: None,
             level_report: None,
             export_report: None,
@@ -185,6 +189,7 @@ impl Session {
         self.usage = OnceCell::new();
         self.day_amounts = OnceCell::new();
         self.rows = OnceCell::new();
+        self.path = RefCell::new(None);
         self.work_out_fields();
     }
 
@@ -199,6 +204,19 @@ impl Session {
     pub fn day_amounts(&self) -> Result<&model::DayAmounts, ModelError> {
         let schedule = self.schedule.as_ref().map_err(Clone::clone);
         self.day_amounts.get_or_init(|| model::day_amounts(&self.project, schedule?)).as_ref().map_err(Clone::clone)
+    }
+
+    /// The tasks before and after `id` through the links; worked out once for the task last asked
+    /// about. None when there is no schedule.
+    pub fn task_path(&self, id: TaskId) -> Option<Rc<model::TaskPath>> {
+        let schedule = self.schedule.as_ref().ok()?;
+        let mut last = self.path.borrow_mut();
+        if let Some((_, path)) = last.as_ref().filter(|(of, _)| *of == id) {
+            return Some(path.clone());
+        }
+        let path = Rc::new(self.project.task_path(schedule, id));
+        *last = Some((id, path.clone()));
+        Some(path)
     }
 
     /// The rows the task sheet shows: filtered, sorted, grouped and folded; worked out once per
