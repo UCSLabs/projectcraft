@@ -93,6 +93,16 @@ pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: 
             *t = t.replace("[Start]", &dates.0.to_string()).replace("[Finish]", &dates.1.to_string());
         }
     }
+    let made_by = [("[Author]", &p.properties.author), ("[Manager]", &p.properties.manager), ("[Company]", &p.properties.company)];
+    let made_by = made_by.map(|(code, text)| (code, text.clone()));
+    if p.page_text.header.iter().chain(&p.page_text.footer).any(|t| made_by.iter().any(|(code, _)| t.contains(code))) {
+        let text = &mut p.to_mut().page_text;
+        for t in text.header.iter_mut().chain(&mut text.footer) {
+            for (code, name) in &made_by {
+                *t = t.replace(code, name);
+            }
+        }
+    }
     let Some(most) = p.page.fit.map(usize::from) else { return scaled(&p, schedule, what, columns) };
     let mut p = p.into_owned();
     p.page.fit = None;

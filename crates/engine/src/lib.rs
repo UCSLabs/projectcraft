@@ -924,7 +924,12 @@ fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
         out.push(ResourceField::Proposed(b == "Proposed"));
     }
     type Mark = fn(bool) -> ResourceField;
-    for (k, f) in [("generic", ResourceField::Generic as Mark), ("inactive", ResourceField::Inactive), ("budget", ResourceField::Budget)] {
+    for (k, f) in [
+        ("generic", ResourceField::Generic as Mark),
+        ("inactive", ResourceField::Inactive),
+        ("budget", ResourceField::Budget),
+        ("canLevel", ResourceField::CanLevel),
+    ] {
         out.extend(v.get(k).and_then(Value::as_bool).map(f));
     }
     if let Some(s) = text("notes") {
@@ -1825,6 +1830,63 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.setDetails",
+        label: "Task Details",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to set"),
+                    "contact": {"type": "string", "maxLength": model::MAX_PROPERTY, "description": "who to ask about the task; empty clears it"},
+                    "hideBar": {"type": "boolean", "description": "leaves its bar out of the Gantt Chart and the Calendar"},
+                    "fixedCostAccrual": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when its fixed cost is spent: when it starts, when it ends, or with the share of it done (Prorated)"},
+                }),
+                &["ids"],
+            )
+        },
+        run: |p, v| {
+            let accrual = v.get("fixedCostAccrual").and_then(Value::as_str).map(model::AccrueAt::from_name).transpose()?;
+            for id in ids_param(v)? {
+                if let Some(text) = v.get("contact").and_then(Value::as_str) {
+                    p.set_contact(id, text)?;
+                }
+                let d = &mut p.task_mut(id)?.details;
+                d.hide_bar = v.get("hideBar").and_then(Value::as_bool).unwrap_or(d.hide_bar);
+                d.fixed_cost_accrual = accrual.unwrap_or(d.fixed_cost_accrual);
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "project.setProperties",
+        label: "Project Properties",
+        effect: Effect::Edit,
+        schema: || {
+            let line = |what: &str| json!({"type": "string", "maxLength": model::MAX_PROPERTY, "description": format!("{what}; empty clears it, absent: as it is")});
+            object(
+                json!({
+                    "subject": line("what the plan is about"),
+                    "author": line("who made it"),
+                    "manager": line("who runs it"),
+                    "company": line("whose it is"),
+                    "category": line("any word to sort plans by"),
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut all = p.properties.clone();
+            for (name, text) in all.parts() {
+                if let Some(t) = v.get(name.to_lowercase()).and_then(Value::as_str) {
+                    *text = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                }
+            }
+            all.check()?;
+            p.properties = all;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "task.setOnTimeline",
         label: "Display on Timeline",
         effect: Effect::Edit,
@@ -2272,6 +2334,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "generic": {"type": "boolean", "description": "a role, not a person"},
                     "inactive": {"type": "boolean", "description": "keeps its assignments and can't be given new ones"},
                     "budget": {"type": "boolean", "description": "marked as a budget resource"},
+                    "canLevel": {"type": "boolean", "description": "work resources: whether leveling may delay its work; true unless set"},
                     "notes": {"type": "string", "maxLength": model::MAX_NOTES},
                     "hyperlink": object(json!({"address": {"type": "string"}, "display": {"type": "string"}, "subAddress": {"type": "string"}}), &["address"]),
                 }),
@@ -3748,6 +3811,8 @@ mod tests {
             }
             "task.setEarnedValue" => vec![json!({"ids": [2, 4], "physicalPercent": 40, "byPhysicalPercent": true})],
             "task.setColours" => vec![json!({"ids": [2, 4], "colour": "Blue"}), json!({"ids": [2], "bar": "Amber"})],
+            "task.setDetails" => vec![json!({"ids": [2, 4], "contact": "Cy", "hideBar": true, "fixedCostAccrual": "End"})],
+            "project.setProperties" => vec![json!({"author": "Ann", "company": "Sheds Ltd"})],
             "task.setOnTimeline" => vec![json!({"ids": [2, 4], "show": true})],
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
             "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],

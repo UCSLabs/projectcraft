@@ -187,6 +187,7 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
     p.check_other_plans().map_err(|e| bad(e.to_string()))?;
     p.page.check().map_err(|e| bad(e.to_string()))?;
     p.page_text.check().map_err(|e| bad(e.to_string()))?;
+    p.properties.check().map_err(|e| bad(e.to_string()))?;
     let mut ids = HashSet::with_capacity(p.tasks.len());
     for t in &p.tasks {
         if t.id.0 == 0 || !ids.insert(t.id) {
@@ -528,6 +529,9 @@ mod tests {
                     custom: custom(),
                     earned_by: model::EarnedBy { physical: true, percent: 40 },
                     on_timeline: true,
+                    contact: "Cy".into(),
+                    hide_bar: true,
+                    fixed_cost_accrual: AccrueAt::End,
                     text_colour: Some(model::MarkColour::Blue),
                     bar_colour: Some(model::MarkColour::Amber),
                     ..Default::default()
@@ -585,6 +589,7 @@ mod tests {
                     custom: custom(),
                     generic: true,
                     notes: "Two\nlines".into(),
+                    no_leveling: true,
                     ..Default::default()
                 },
                 calendar: model::ResourceCalendar::new(
@@ -653,6 +658,7 @@ mod tests {
             scale: 70,
             fit: Some(3),
         };
+        p.properties = model::Properties { author: "Ann".into(), company: "Sheds".into(), ..Default::default() };
         p.page_text = model::PageText { header: ["Draft", "", "[View]"].map(str::to_owned), ..Default::default() };
         p.resource_columns = [model::CustomField::all().next().unwrap()].into();
         p.arrangement = model::Arrangement {

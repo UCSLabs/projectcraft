@@ -205,6 +205,8 @@ pub enum ResourceField {
     Generic(bool),
     Inactive(bool),
     Budget(bool),
+    /// Whether leveling may delay its work.
+    CanLevel(bool),
     Notes(String),
     Hyperlink(crate::Hyperlink),
 }
@@ -228,6 +230,7 @@ impl ResourceField {
             ResourceField::Generic(_) => "Generic",
             ResourceField::Inactive(_) => "Inactive",
             ResourceField::Budget(_) => "Budget",
+            ResourceField::CanLevel(_) => "Can Level",
             ResourceField::Notes(_) => "Notes",
             ResourceField::Hyperlink(_) => "Hyperlink",
         }
@@ -580,6 +583,7 @@ impl Project {
                 ResourceField::Generic(b) => r.details.generic = *b,
                 ResourceField::Inactive(b) => r.details.inactive = *b,
                 ResourceField::Budget(b) => r.details.budget = *b,
+                ResourceField::CanLevel(b) => r.details.no_leveling = !*b,
                 ResourceField::Notes(s) => r.details.notes.clone_from(s),
                 ResourceField::Hyperlink(h) => r.details.hyperlink = h.clone(),
             }

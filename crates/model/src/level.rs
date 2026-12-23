@@ -280,6 +280,7 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
     // Each work resource to level, with its calendar, for its room each day: levelling changes neither.
     let chosen = |r: &crate::Resource| {
         r.kind == ResourceType::Work
+            && !r.details.no_leveling
             && (options.proposed || !r.details.proposed)
             && (options.resources.is_empty() || options.resources.contains(&r.id))
     };
@@ -745,6 +746,11 @@ mod tests {
         p.resource_mut(ann).unwrap().details.proposed = true;
         assert_eq!(p.level().unwrap().delayed, [TaskId(4)]);
         assert_eq!(with(&mut p, |o| o.proposed = true).delayed.len(), 2);
+        // One that can't be leveled never.
+        p.resource_mut(ann).unwrap().details.no_leveling = true;
+        assert_eq!(with(&mut p, |o| o.proposed = true).delayed, [TaskId(4)]);
+        p.resource_mut(ann).unwrap().details.no_leveling = false;
+        with(&mut p, |o| o.proposed = true);
         // Kept delays stay, and aren't counted as this time's.
         assert!(with(&mut p, |o| o.keep_delays = true).delayed.is_empty());
         assert_eq!(p.tasks.iter().filter(|t| t.leveling_delay > 0).count(), 2);

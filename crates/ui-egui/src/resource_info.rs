@@ -126,6 +126,7 @@ fn changes(had: &ResourceDetails, now: &ResourceDetails) -> Map<String, Value> {
     put(now.generic != had.generic, "generic", json!(now.generic));
     put(now.inactive != had.inactive, "inactive", json!(now.inactive));
     put(now.budget != had.budget, "budget", json!(now.budget));
+    put(now.no_leveling != had.no_leveling, "canLevel", json!(!now.no_leveling));
     put(now.notes != had.notes, "notes", json!(now.notes));
     let link = &now.hyperlink;
     put(*link != had.hyperlink, "hyperlink", json!({"address": link.address, "display": link.text, "subAddress": link.sub_address}));
@@ -196,6 +197,10 @@ impl App {
                 ui.checkbox(&mut d.budget, tl!("Budget"));
                 ui.checkbox(&mut d.inactive, tl!("Inactive")).on_hover_text(tl!("Keeps its work and can't be given more"));
                 if kind == ResourceType::Work {
+                    let mut can = !d.no_leveling;
+                    if ui.checkbox(&mut can, tl!("Can be leveled")).on_hover_text(tl!("Leveling may delay its work")).changed() {
+                        d.no_leveling = !can;
+                    }
                     availability(ui, &mut form.periods, &max_units, t.text_dim);
                 }
             }

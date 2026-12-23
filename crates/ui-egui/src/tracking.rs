@@ -4,7 +4,7 @@
 //! refused one changes nothing.
 
 use egui::RichText;
-use projectcraft_engine::model::{CalendarId, Details, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
+use projectcraft_engine::model::{AccrueAt, CalendarId, Details, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
 use projectcraft_engine::time::Date;
 use serde_json::json;
 
@@ -313,6 +313,21 @@ impl App {
                     ui.label(RichText::new(tl!("blank: the outline number")).color(t.text_dim));
                 });
                 ui.horizontal(|ui| {
+                    let label = ui.label(tl!("Fixed cost accrues"));
+                    let now = &mut form.details.fixed_cost_accrual;
+                    egui::ComboBox::from_id_salt("fixed_cost_accrual")
+                        .selected_text(tl!(now.name()))
+                        .show_ui(ui, |ui| {
+                            for a in AccrueAt::ALL {
+                                ui.selectable_value(now, a, tl!(a.name()));
+                            }
+                        })
+                        .response
+                        .labelled_by(label.id)
+                        .on_hover_text(tl!("When the task's fixed cost counts as spent"));
+                });
+                ui.checkbox(&mut form.details.hide_bar, tl!("Hide bar")).on_hover_text(tl!("Leaves it out of the Gantt Chart and the Calendar"));
+                ui.horizontal(|ui| {
                     let label = ui.label(tl!("Physical % complete"));
                     let by = &mut form.details.earned_by;
                     ui.add(egui::DragValue::new(&mut by.percent).range(0..=100).suffix("%")).labelled_by(label.id);
@@ -333,6 +348,9 @@ impl App {
                         }
                         ui.end_row();
                     }
+                    let l = ui.label(tl!("Contact"));
+                    ui.add(egui::TextEdit::singleline(&mut form.details.contact).desired_width(220.0)).labelled_by(l.id);
+                    ui.end_row();
                     for (label, text) in &dates {
                         let l = ui.label(tl!(label));
                         ui.label(text.as_str()).labelled_by(l.id);
@@ -384,6 +402,10 @@ impl App {
                 if *link != had.hyperlink {
                     let params = json!({"id": id, "address": link.address, "display": link.text, "subAddress": link.sub_address});
                     changes.push(("task.setHyperlink", params));
+                }
+                if (&d.contact, d.hide_bar, d.fixed_cost_accrual) != (&had.contact, had.hide_bar, had.fixed_cost_accrual) {
+                    let params = json!({"ids": [id], "contact": d.contact, "hideBar": d.hide_bar, "fixedCostAccrual": d.fixed_cost_accrual.name()});
+                    changes.push(("task.setDetails", params));
                 }
                 if d.earned_by != had.earned_by {
                     let by = d.earned_by;
@@ -846,6 +868,44 @@ impl App {
             }
         }
         self.project_dates = Some(form);
+    }
+
+    /// Project Properties: what the plan says about itself. OK runs `project.setProperties`.
+    pub(crate) fn properties_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut form) = self.properties.take() else { return };
+        let t = Tokens::get(ctx);
+        let (mut ok, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("project_properties")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(tl!("Project Properties"));
+            ui.label(RichText::new(tl!("Kept with the plan; a header or footer can show the author, manager and company")).color(t.text_dim));
+            ui.add_space(4.0);
+            egui::Grid::new("project_properties").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                for (name, text) in form.parts() {
+                    let label = ui.label(tl!(name));
+                    ui.add(egui::TextEdit::singleline(text).desired_width(270.0)).labelled_by(label.id);
+                    ui.end_row();
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ok = ui.button(tl!("OK")).clicked();
+                cancel = ui.button(tl!("Cancel")).clicked();
+            });
+            if !self.status.is_empty() {
+                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+            }
+        });
+        if cancel || modal.should_close() {
+            return;
+        }
+        if ok {
+            let params: serde_json::Map<_, _> = form.parts().into_iter().map(|(n, text)| (n.to_lowercase(), json!(text))).collect();
+            if form == self.session.project.properties || self.run("project.setProperties", params.into()) {
+                return;
+            }
+        }
+        self.properties = Some(form);
     }
 
     pub(crate) fn status_date_dialog(&mut self, ctx: &egui::Context) {

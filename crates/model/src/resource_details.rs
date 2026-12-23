@@ -26,6 +26,9 @@ pub struct ResourceDetails {
     /// Marked as a budget resource; its budget work and cost aren't held yet.
     #[serde(skip_serializing_if = "is_false")]
     pub budget: bool,
+    /// Leveling leaves its work where it is.
+    #[serde(skip_serializing_if = "is_false")]
+    pub no_leveling: bool,
     /// Plain text; lines end in `\n`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub notes: String,

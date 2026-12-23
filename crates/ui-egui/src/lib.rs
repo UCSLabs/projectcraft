@@ -486,6 +486,8 @@ pub struct App {
     split: Option<tracking::SplitForm>,
     /// Project Information, while open.
     project_dates: Option<tracking::ProjectDatesForm>,
+    /// Project Properties, while open.
+    properties: Option<projectcraft_engine::model::Properties>,
     /// Today, from the shell's clock: where the Status Date picker starts and when a baseline is
     /// saved. The project itself never reads the clock; `None` (tests, screenshots) leaves both out.
     pub today: Option<Date>,
@@ -547,6 +549,7 @@ impl App {
             update: None,
             status_date: None,
             project_dates: None,
+            properties: None,
             split: None,
             move_project: None,
             level_form: Default::default(),
@@ -693,6 +696,12 @@ impl App {
                 ui.menu_button(tl!("Project"), |ui| {
                     if ui.button(tl!("Project Information…")).on_hover_text(tl!("The date the project is scheduled from")).clicked() {
                         self.open_project_dates();
+                        ui.close();
+                    }
+                    if ui.button(tl!("Project Properties…")).on_hover_text(tl!("Its subject, author, manager, company and category")).clicked() {
+                        self.commit_editing();
+                        self.status.clear();
+                        self.properties = Some(self.session.project.properties.clone());
                         ui.close();
                     }
                     if ui
@@ -911,6 +920,7 @@ impl App {
         self.update_project_dialog(&ctx);
         self.status_date_dialog(&ctx);
         self.project_dates_dialog(&ctx);
+        self.properties_dialog(&ctx);
         self.split_dialog(&ctx);
         self.move_project_dialog(&ctx);
         self.resource_information(&ctx);
@@ -949,6 +959,7 @@ impl App {
             || self.update.is_some()
             || self.status_date.is_some()
             || self.project_dates.is_some()
+            || self.properties.is_some()
             || self.split.is_some()
             || self.move_project.is_some()
             || self.level_form.open
@@ -1648,6 +1659,7 @@ impl App {
                         name: self.session.project.task(id).map_or("", |t| t.name.as_str()),
                         names: &names,
                         colour: self.session.project.task(id).ok().and_then(|t| t.details.bar_colour),
+                        hidden: self.session.project.task(id).is_ok_and(|t| t.details.hide_bar),
                         baseline: baselines.get(i).copied().flatten(),
                         parts: parts.get(&id).map_or(&[], Vec::as_slice),
                     },
@@ -1842,7 +1854,17 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
         let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
         label(f.column().1, &text, align);
     }
-    let bar = RowBar { dates: Some(*d), shape: Bar::Summary, deadline: None, name: &p.name, names: "", colour: None, baseline: None, parts: &[] };
+    let bar = RowBar {
+        dates: Some(*d),
+        shape: Bar::Summary,
+        deadline: None,
+        name: &p.name,
+        names: "",
+        colour: None,
+        hidden: false,
+        baseline: None,
+        parts: &[],
+    };
     gantt_bar(ui, chart, &bar);
 }
 
@@ -1943,6 +1965,8 @@ struct RowBar<'a> {
     baseline: Option<(Moment, Moment)>,
     /// Its own colour, over any other.
     colour: Option<projectcraft_engine::model::MarkColour>,
+    /// Left out, with its links.
+    hidden: bool,
     /// A split task's stretches; empty for a task worked straight through.
     parts: &'a [(Moment, Moment)],
 }
@@ -1990,7 +2014,7 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     if let Some(x) = chart.status_x {
         p.vline(rect.left() + x, full.y_range(), Stroke::new(1.5, t.status_date));
     }
-    let d = row.dates?;
+    let d = row.dates.filter(|_| !row.hidden)?;
     // Calendar days, so weekends show as gaps; within a day, at the moment's share of its working
     // time (see `timescale::moment_x`). Kept within the chart, whatever a file's dates.
     let x = |m: Moment| rect.left() + timescale::moment_x(chart.scale, chart.calendar, m).clamp(0.0, chart.w);
@@ -3781,6 +3805,27 @@ mod tests {
         let l = h.state().session.project.lookup(FieldTable::Task, field).unwrap();
         assert!(l.only_listed && l.mask.len() == 1 && l.values.len() == 2);
         assert!(h.state().field_names.is_some(), "back to the names");
+    }
+
+    /// Project ▸ Project Properties… keeps who made the plan; Task Information hides a bar.
+    #[test]
+    fn a_plan_says_who_made_it_and_a_task_hides_its_bar() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Project Properties…", Modifiers::NONE);
+        h.get_by_label("Author").focus();
+        h.run();
+        h.get_by_label("Author").type_text("Ann Lee");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert_eq!(h.state().session.project.properties.author, "Ann Lee");
+        h.state_mut().sel.select_only(TaskId(2));
+        h.state_mut().open_task_information();
+        h.run();
+        for label in ["Advanced", "Hide bar", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.state().session.project.task(TaskId(2)).unwrap().details.hide_bar);
     }
 
     /// Project ▸ Project Information… schedules from a finish date, and OK on the start goes back.

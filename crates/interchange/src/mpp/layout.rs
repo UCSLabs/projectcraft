@@ -326,13 +326,18 @@ pub(super) fn document_type(class: [u8; 16]) -> Vec<u8> {
     b
 }
 
-/// The title and program Windows shows for the file, as an OLE property set.
-pub(super) fn summary(title: &str) -> [(String, Vec<u8>); 2] {
+/// The title, who made it and the program, which Windows shows for the file, as OLE property
+/// sets; `text` gives a Project XML element's.
+pub(super) fn summary<'a>(text: &dyn Fn(&str) -> &'a str) -> [(String, Vec<u8>); 2] {
     const SUMMARY: [u8; 16] = [0xE0, 0x85, 0x9F, 0xF2, 0xF9, 0x4F, 0x68, 0x10, 0xAB, 0x91, 0x08, 0x00, 0x2B, 0x27, 0xB3, 0xD9];
     const DOCUMENT: [u8; 16] = [0x02, 0xD5, 0xCD, 0xD5, 0x9C, 0x2E, 0x1B, 0x10, 0x93, 0x97, 0x08, 0x00, 0x2B, 0x2C, 0xF9, 0xAE];
+    let given =
+        |all: &[(u32, &str)]| -> Vec<(u32, &'a str)> { all.iter().map(|(id, name)| (*id, text(name))).filter(|(_, t)| !t.is_empty()).collect() };
+    let first = [vec![(2, text("Title"))], given(&[(3, "Subject"), (4, "Author")]), vec![(18, "ProjectCraft")]].concat();
+    let second = [given(&[(2, "Category"), (14, "Manager")]), vec![(15, text("Company"))]].concat();
     [
-        ("\u{5}SummaryInformation".to_owned(), property_set(SUMMARY, &[(2, title), (18, "ProjectCraft")])),
-        ("\u{5}DocumentSummaryInformation".to_owned(), property_set(DOCUMENT, &[(15, "")])),
+        ("\u{5}SummaryInformation".to_owned(), property_set(SUMMARY, &first)),
+        ("\u{5}DocumentSummaryInformation".to_owned(), property_set(DOCUMENT, &second)),
     ]
 }
 

@@ -391,7 +391,7 @@ impl<'a> Bars<'a> {
                 page.line(vec![(x0, middle), (start, middle)], 1.0, styled(format.colours.baseline, BASELINE));
             }
         }
-        if d.finish < self.origin || after(d.start) {
+        if task.details.hide_bar || d.finish < self.origin || after(d.start) {
             return None;
         }
         let summary = cells.sheet.is_summary(row);

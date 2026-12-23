@@ -86,7 +86,7 @@ pub use base_calendar::{BaseCalendar, CalendarId, CalendarOf, MAX_CALENDARS, New
 pub use baseline::{AssignmentBaseline, BASELINE_SLOTS, Baseline, check_baselines};
 pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
 pub use cost::{Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, assignment_cost, div_half_even};
-pub use details::{Details, Hyperlink, MAX_DETAIL, MAX_NOTES, MAX_WBS, clean_notes};
+pub use details::{Details, Hyperlink, MAX_DETAIL, MAX_NOTES, MAX_PROPERTY, MAX_WBS, Properties, clean_notes};
 pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work, parse_working_duration, split_estimate};
 pub use level::{DEFAULT_PRIORITY, LevelBasis, LevelOptions, LevelOrder, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority};
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
@@ -764,6 +764,9 @@ pub struct Project {
     /// The head and foot of each printed page.
     #[serde(default, skip_serializing_if = "PageText::is_default")]
     pub page_text: PageText,
+    /// Its subject, author and so on.
+    #[serde(default, skip_serializing_if = "Properties::is_empty")]
+    pub properties: Properties,
     /// The work other plans give this one's resources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_plans: Vec<OtherPlan>,
@@ -812,6 +815,7 @@ impl Project {
             other_plans: Vec::new(),
             page: PageSetup::default(),
             page_text: PageText::default(),
+            properties: Properties::default(),
             resource_columns: BTreeSet::new(),
             arrangement: Arrangement::default(),
             wbs: WbsCodes::default(),

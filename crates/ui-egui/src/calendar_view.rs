@@ -59,7 +59,7 @@ impl App {
             return;
         };
         let outline = Outline::of(p);
-        let rows = self.session.rows().tasks().filter(|r| !outline.is_summary(*r)).filter_map(|r| p.tasks.get(r));
+        let rows = self.session.rows().tasks().filter(|r| !outline.is_summary(*r)).filter_map(|r| p.tasks.get(r)).filter(|t| !t.details.hide_bar);
         let tasks: Vec<_> = rows.filter_map(|task| schedule.tasks.get(&task.id).map(|d| (task, d))).collect();
         let spans: Vec<(Date, Date)> = tasks.iter().map(|(_, d)| (d.start, d.finish)).collect();
 

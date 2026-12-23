@@ -449,7 +449,7 @@ fn fixed_costs_are_imported_and_hostile_ones_clamped() {
     assert_eq!(fixed, [109950, 0, MAX_MONEY]);
     let l = find(&i, "Fixed cost");
     assert_eq!((l.outcome, l.place.as_str()), (Outcome::Converted, "ID 2 Fill, ID 3 Level"));
-    assert_eq!(find(&i, "Fixed cost accrual").place, "ID 2 Fill");
+    assert_eq!(i.project.tasks[1].details.fixed_cost_accrual, projectcraft_model::AccrueAt::Start);
 }
 
 proptest::proptest! {

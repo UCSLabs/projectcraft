@@ -302,7 +302,7 @@ pub(crate) fn write(mspdi: &str, length: i64) -> Result<Vec<u8>, ExportError> {
     out.extend([("Props14".to_string(), props(&[])), ("   114/Props".to_string(), props(&settings))]);
     out.extend(layout::empty_streams());
     out.push(("\u{1}CompObj".to_string(), layout::document_type(CLASS)));
-    out.extend(layout::summary(root.text("Title").unwrap_or("")));
+    out.extend(layout::summary(&|name| root.text(name).unwrap_or("")));
     if dates.outside {
         return Err(ExportError::DatesOutside);
     }
@@ -450,6 +450,7 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
         let actual = [dates.stamp(t.text("ActualStart")), dates.stamp(t.text("ActualFinish"))];
         span(&mut r.fixed, ends, spans, actual);
         r.fixed.u16(0x8C, t.num("Type").unwrap_or(0));
+        r.fixed.u16(0xA6, t.num("FixedCostAccrual").unwrap_or(3));
         r.fixed.u16(0xA4, t.num("DurationFormat").unwrap_or(7));
         r.fixed.put(0xB6, &dates.on_day(t.text("Deadline")));
         let level = t.num("OutlineLevel").unwrap_or(1);
@@ -458,6 +459,7 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
             ((0x09, 6), "Critical"),
             ((0x0A, 1), "Milestone"),
             ((0x0C, 3), "Summary"),
+            ((0x0C, 7), "HideBar"),
             ((0x0D, 3), "EffortDriven"),
             ((0x11, 5), "IgnoreResourceCalendar"),
         ] {
@@ -487,6 +489,9 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
         table.text(uid, TASK | 0x10, t.text("WBS"));
         if let Some(notes) = t.text("Notes") {
             table.var.push((uid, TASK | 0x0F, rtf(notes)));
+        }
+        if let Some(contact) = t.text("Contact") {
+            table.var.push((uid, TASK | 0x70, utf16(contact)));
         }
         if let Some(percent) = t.num::<u16>("PhysicalPercentComplete").filter(|p| *p > 0) {
             table.var.push((uid, TASK | 0x045F, percent.to_le_bytes().to_vec()));
@@ -623,13 +628,13 @@ fn finish_task(
         for at in [0x42, 0xB6] {
             r.fixed.put(at, &NA);
         }
+        r.fixed.u16(0xA6, 3);
     }
     // No split.
     for at in [0x80, 0x84, 0x88, 0xAE] {
         r.fixed.put(at, &NA);
     }
     r.fixed.u32(0xB2, calendar.unwrap_or(u32::MAX));
-    r.fixed.u16(0xA6, 3);
     r.fixed.u16(0xA2, 8);
     // The project itself is under nothing.
     r.fixed.u32(0x8E, if uid == 0 { u32::MAX } else { parent.unwrap_or(0) });

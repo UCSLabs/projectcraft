@@ -212,7 +212,11 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         .iter()
         .zip(&shares)
         .map(|(t, sh)| {
-            let actual = sh.of(t.fixed_cost);
+            let actual = match t.details.fixed_cost_accrual {
+                AccrueAt::Start if sh.started => t.fixed_cost,
+                AccrueAt::Start | AccrueAt::End if !sh.complete => 0,
+                _ => sh.of(t.fixed_cost),
+            };
             Amounts { cost: t.fixed_cost, actual_cost: actual, remaining_cost: t.fixed_cost.saturating_sub(actual), ..Amounts::default() }
         })
         .collect();

@@ -53,7 +53,7 @@ const MAX_STORED_EXCEPTIONS: usize = 2 * model::MAX_EXCEPTIONS;
 /// Calendars named one to a report line before the rest share a line.
 const NAMED_CALENDARS: usize = 50;
 /// Tasks named in one report line before "and n more".
-const NAMED_IN_LINE: usize = 3;
+pub(crate) const NAMED_IN_LINE: usize = 3;
 
 /// Whether the root element is MSPDI's: `Project`, in the MSPDI namespace or none.
 fn root_is_mspdi(name: &str, ns: Option<&str>) -> Result<(), ImportError> {
@@ -137,7 +137,7 @@ impl Note {
             Note::Recurring => {
                 (Dropped, "Recurring task", "the recurrence is dropped; its occurrences are imported as ordinary tasks under a summary task")
             }
-            Note::Details => (Converted, "Notes, hyperlink or WBS", "longer than ProjectCraft holds; cut to fit"),
+            Note::Details => (Converted, "Notes, hyperlink, WBS or contact", "longer than ProjectCraft holds; cut to fit"),
             Note::CustomFields => (Dropped, "Custom fields", custom::DROPPED),
             Note::Priority => (Converted, "Priority", "unreadable or outside 0 to 1,000; brought within it (500 if unreadable)"),
             Note::LevelingDelay => (
@@ -274,6 +274,7 @@ impl FileCalendar {
 struct Fields {
     name: Option<String>,
     title: Option<String>,
+    properties: model::Properties,
     start: Option<String>,
     calendar_uid: Option<i64>,
     minutes_per_day: Option<i64>,
@@ -675,7 +676,11 @@ impl FileProject {
             }
             "StatusDate" => f.status_date = text_field(text),
             _ => {
-                f.defaults.read(name, text);
+                if let Some((_, own)) = f.properties.parts().into_iter().find(|(n, _)| *n == name) {
+                    text.clone_into(own);
+                } else {
+                    f.defaults.read(name, text);
+                }
             }
         }
     }
@@ -757,6 +762,22 @@ impl FileProject {
                 } = text.to_owned();
                 None
             }
+            "Contact" => {
+                text.clone_into(&mut t.details.contact);
+                None
+            }
+            "HideBar" => {
+                t.details.hide_bar = truthy(text);
+                None
+            }
+            "FixedCostAccrual" => {
+                t.details.fixed_cost_accrual = match int(text) {
+                    Some(1) => model::AccrueAt::Start,
+                    Some(2) => model::AccrueAt::End,
+                    _ => model::AccrueAt::Prorated,
+                };
+                None
+            }
             "PhysicalPercentComplete" => {
                 t.details.earned_by.percent = int(text).and_then(|n| u8::try_from(n.clamp(0, 100)).ok()).unwrap_or(0);
                 None
@@ -799,6 +820,10 @@ impl FileProject {
         }
         let mut p = Project::new(name.unwrap_or_else(|| "Imported project".into()), start.unwrap_or(Date::EPOCH));
         p.status_date = f.status_date.as_deref().and_then(date_of);
+        p.properties = f.properties.clone();
+        if p.properties.fit() {
+            lines.push(line(Outcome::Converted, "Project properties", "Project", "longer than ProjectCraft holds; cut to fit"));
+        }
         p.options = options(f, &mut lines);
         f.defaults.apply(&mut p.options, &mut lines);
         p.finish = f.finish.as_deref().filter(|_| f.from_finish).and_then(date_of);

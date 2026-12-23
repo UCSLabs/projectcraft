@@ -39,7 +39,6 @@ pub(super) struct TaskFields {
     stop: Option<String>,
     resume: Option<String>,
     fixed_cost: Option<String>,
-    fixed_cost_accrual: Option<String>,
     /// [`Note`] bits of those not held.
     unheld: u32,
 }
@@ -64,9 +63,6 @@ impl TaskFields {
             "Stop" => self.stop = kept(text),
             "Resume" => self.resume = kept(text),
             "FixedCost" => self.fixed_cost = kept(text),
-            "FixedCostAccrual" => self.fixed_cost_accrual = kept(text),
-            "Contact" if !text.trim().is_empty() => self.unheld |= Note::Contact.bit(),
-            "HideBar" if truthy(text) => self.unheld |= Note::HideBar.bit(),
             // On unless the file says otherwise.
             "LevelAssignments" | "LevelingCanSplit" if !truthy(text) => self.unheld |= Note::Leveling.bit(),
             "ExternalTask" if truthy(text) => self.unheld |= Note::External.bit(),
@@ -96,15 +92,12 @@ enum Note {
     FixedWorkEffortDriven,
     FixedCost,
     FixedCostRounded,
-    FixedCostAccrual,
-    Contact,
-    HideBar,
     Leveling,
     External,
 }
 
 impl Note {
-    const ALL: [Note; 15] = [
+    const ALL: [Note; 12] = [
         Note::UnknownConstraint,
         Note::NoConstraintDate,
         Note::FarConstraintDate,
@@ -115,9 +108,6 @@ impl Note {
         Note::FixedWorkEffortDriven,
         Note::FixedCost,
         Note::FixedCostRounded,
-        Note::FixedCostAccrual,
-        Note::Contact,
-        Note::HideBar,
         Note::Leveling,
         Note::External,
     ];
@@ -152,17 +142,10 @@ impl Note {
             Note::FixedCostRounded => {
                 (Converted, "Amounts finer than the currency", "rounded half to even to the currency's smallest unit (the penny for pounds)")
             }
-            Note::FixedCostAccrual => (
-                Dropped,
-                "Fixed cost accrual",
-                "accrued at the start or end; ProjectCraft accrues a fixed cost with the share of the task done (prorated) and keeps the fixed cost",
-            ),
-            Note::Contact => (Dropped, "Contact", "ProjectCraft holds no contact for a task"),
-            Note::HideBar => (Dropped, "Hide Bar", "ProjectCraft shows every task's bar"),
             Note::Leveling => (
                 Dropped,
                 "Leveling a task's assignments or splitting it",
-                "turned off for the task; ProjectCraft has these for the whole project, in Leveling Options",
+                "turned off for the task; ProjectCraft's leveling delays whole tasks and never splits one, whatever this says",
             ),
             Note::External => (Dropped, "Task of another plan", "kept as an ordinary task, without its link to the other plan"),
         }
@@ -281,11 +264,6 @@ pub(super) fn apply(f: &TaskFields, t: &mut Task, start: Date, digits: u32, cale
         }
         t.fixed_cost = minor;
     }
-    // 1 start, 2 end, 3 prorated (Project's default); only of a task with a fixed cost.
-    let has_cost = f.fixed_cost.as_deref().and_then(|t| number::cost(t, digits)).is_some_and(|(v, _)| v != 0);
-    if has_cost && f.fixed_cost_accrual.as_deref().map(int).is_some_and(|a| matches!(a, Some(1 | 2))) {
-        note(Note::FixedCostAccrual);
-    }
     notes | f.unheld
 }
 
@@ -324,18 +302,11 @@ pub(super) struct ProjectDefaults {
 
 /// Settings ProjectCraft doesn't hold: the element, the text Project writes when nothing was
 /// chosen, and the line's feature and why.
-const UNHELD: [(&str, &str, &str, &str); 19] = {
-    const DETAILS: (&str, &str) =
-        ("Project properties", "the subject, author, manager, company and category aren't held; a header or footer can say them");
+const UNHELD: [(&str, &str, &str, &str); 14] = {
     const RATES: (&str, &str) = ("Rates and accrual of new resources and costs", "new ones start at 0 and prorated");
     const STATUS: (&str, &str) =
         ("Options for entering progress", "ProjectCraft moves no work and spreads no costs to the status date, and works out actual costs itself");
     [
-        ("Subject", "", DETAILS.0, DETAILS.1),
-        ("Author", "", DETAILS.0, DETAILS.1),
-        ("Manager", "", DETAILS.0, DETAILS.1),
-        ("Company", "", DETAILS.0, DETAILS.1),
-        ("Category", "", DETAILS.0, DETAILS.1),
         ("CurrencySymbolPosition", "0", "Currency symbol position", "ProjectCraft writes the symbol before the amount"),
         ("DefaultStandardRate", "0", RATES.0, RATES.1),
         ("DefaultOvertimeRate", "0", RATES.0, RATES.1),

@@ -130,8 +130,9 @@ impl Default for PageText {
 
 impl PageText {
     /// The project's name, what is printed (or the task sheet's dates), the page's number, how
-    /// many there are, the project's start and finish, and its status date.
-    pub const CODES: [&'static str; 7] = ["[Project]", "[View]", "[Page]", "[Pages]", "[Start]", "[Finish]", "[Status Date]"];
+    /// many there are, the project's start and finish, its status date, and who made and runs it.
+    pub const CODES: [&'static str; 10] =
+        ["[Project]", "[View]", "[Page]", "[Pages]", "[Start]", "[Finish]", "[Status Date]", "[Author]", "[Manager]", "[Company]"];
 
     pub fn is_default(&self) -> bool {
         *self == PageText::default()

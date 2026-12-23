@@ -140,6 +140,13 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         lines.push(line(Outcome::Dropped, "Fiscal year", "Project", why));
         p.to_mut().options.periods.fiscal_by_start = false;
     }
+    // lean: the file's place for the mark isn't known.
+    let kept: Vec<String> = p.resources.iter().filter(|r| r.details.no_leveling).map(|r| r.name.clone()).collect();
+    if !kept.is_empty() {
+        let place = crate::mspdi::named_list(kept.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), kept.len(), "more resource");
+        lines.push(line(Outcome::Dropped, "Can't be leveled", &place, "not written; Microsoft Project XML keeps it"));
+        p.to_mut().resources.iter_mut().for_each(|r| r.details.no_leveling = false);
+    }
     custom_fields(&mut p, &mut lines);
     // lean: the file's place for the definition isn't known.
     if !p.wbs.is_default() {

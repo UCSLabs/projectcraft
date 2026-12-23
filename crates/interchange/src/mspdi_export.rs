@@ -232,6 +232,13 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     w.field("SaveVersion", SAVE_VERSION);
     let name = text(&p.name);
     w.field("Title", if name.is_empty() { UNNAMED } else { name.as_str() });
+    let d = &p.properties;
+    for (name, value) in [("Subject", &d.subject), ("Category", &d.category), ("Company", &d.company), ("Manager", &d.manager), ("Author", &d.author)]
+    {
+        if !value.is_empty() {
+            w.field(name, text(value));
+        }
+    }
     w.flag("ScheduleFromStart", p.finish.is_none());
     let (from, _) = day_bounds(p, p.start);
     w.field("StartDate", date_time(Moment { date: p.start, minute: from }));
@@ -745,6 +752,9 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("ManualDuration", duration(t.duration));
         }
         w.field("Type", task_type_code(t.task_type));
+        if !t.details.contact.is_empty() {
+            w.field("Contact", text(&t.details.contact));
+        }
         if let (Some(code), Some(number)) = (codes.get(row), numbers.get(row)) {
             w.field("WBS", text(code));
             w.field("OutlineNumber", number);
@@ -765,6 +775,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("TotalSlack", d.slack.saturating_mul(10));
         }
         w.field("FixedCost", cost(t.fixed_cost, p.currency.digits));
+        w.field("FixedCostAccrual", accrue_code(t.details.fixed_cost_accrual));
         w.field("PercentComplete", dates.map_or_else(|| t.percent_complete(), |d| d.percent_complete));
         w.field("Cost", cost(costs.get(&t.id).copied().unwrap_or(0), p.currency.digits));
         progress(w, p, t, dates);
@@ -785,6 +796,9 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         w.field("LevelingDelay", t.leveling_delay.saturating_mul(10));
         w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
         links(w, &[("Notes", &t.details.notes)], &t.details.hyperlink);
+        if t.details.hide_bar {
+            w.flag("HideBar", true);
+        }
         w.field("PhysicalPercentComplete", t.details.earned_by.percent);
         w.field("EarnedValueMethod", u8::from(t.details.earned_by.physical));
         for l in &t.preds {
@@ -891,6 +905,9 @@ fn resources(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.field("Group", text(&r.group));
         links(w, &[("EmailAddress", &d.email)], &d.hyperlink);
         w.field("MaxUnits", decimal(i64::from(p.max_units(r)), 4, false));
+        if d.no_leveling {
+            w.flag("CanLevel", false);
+        }
         w.field("AccrueAt", accrue_code(r.accrue_at));
         w.field("StandardRate", decimal(r.standard_rate, digits, true));
         // Per hour, or per unit of a material's label.

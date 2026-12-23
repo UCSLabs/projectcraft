@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M4b complete: the field map) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M27: a plan's and a task's details) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -94,9 +94,7 @@ Moving a plan between ProjectCraft and Microsoft Project never loses anything si
 - [x] A map of every Microsoft Project field and what happens to it each way (`crates/interchange/tests/field_map.rs`), with the gaps listed here until closed
 
 Gaps, each a line in the import report:
-- [ ] A plan's subject, author, manager, company and category
-- [ ] A task's contact, Hide Bar, when its fixed cost accrues, and its own leveling options
-- [ ] A work resource that can't be leveled; a link on an assignment
+- [ ] A task's own leveling options; a link on an assignment
 - [ ] Rates and accrual for new resources and costs; where the currency symbol goes
 - [ ] Options for entering progress: moving work and spreading costs to the status date
 - [ ] Budget work and cost; tasks of other plans
@@ -219,6 +217,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A material's days no longer split a task when a Microsoft Project XML file is imported
 - [ ] Splits still to come checked against a file from Microsoft Project
 - [ ] Outline codes, splits and contours go out
+
+## M27 — A plan's and a task's details
+- [x] Project Properties: subject, author, manager, company and category, for headers and footers too
+- [x] A task's contact, Hide Bar, and when its fixed cost accrues
+- [x] A person whose work leveling leaves alone
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -361,6 +364,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M25: a window for each plan; the same plan can't be open in two, and untitled plans keep separate recovery copies |
 | 2026-12-23 | M26: outline codes, assignment notes, breaks, options and earned value settings come in from a `.mpp`; all but the codes and breaks go out |
 | 2026-12-23 | M4b complete: the field map; settings ProjectCraft doesn't hold are said on import, and a break between Stop and Resume is kept |
+| 2026-12-23 | M27: Project Properties (`project.setProperties`), a task's contact, hidden bar and fixed cost accrual (`task.setDetails`), and Can be leveled |
 
 ## Revision history
 | Date | Change | Summary |
@@ -480,3 +484,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M25: windows |
 | 2026-12-23 | minor | M26: more from a `.mpp` |
 | 2026-12-23 | minor | M4b complete: the field map |
+| 2026-12-23 | minor | M27: a plan's and a task's details |

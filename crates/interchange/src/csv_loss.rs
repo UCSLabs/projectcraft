@@ -149,11 +149,7 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
         .map(|(r, _)| r)
         .collect();
     if !rows.is_empty() {
-        lines.push(line(
-            "Notes, hyperlinks, WBS codes and physical % complete",
-            &rows_named(&p.tasks, &rows),
-            "a CSV import reads no columns for them",
-        ));
+        lines.push(line("Notes, hyperlinks, WBS codes and other details", &rows_named(&p.tasks, &rows), "a CSV import reads no columns for them"));
     }
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.details.custom.is_empty()).map(|(r, _)| r).collect();
     if !rows.is_empty() {
@@ -172,6 +168,9 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     }
     if p.assignments.iter().any(|a| !a.baselines.is_empty()) {
         lines.push(line("Assignment baselines", "Project", "a CSV has a row a task, none for assignments"));
+    }
+    if !p.properties.is_empty() {
+        lines.push(line("Project properties", "Project", "a CSV has no project fields"));
     }
     if !p.baselines_saved.is_empty() {
         lines.push(line("Baseline saved dates", "Project", "a CSV has no project fields"));

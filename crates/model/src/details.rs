@@ -10,6 +10,8 @@ pub const MAX_NOTES: usize = 32_000;
 /// Most characters of a link's text, address or sub-address, and of a WBS code.
 pub const MAX_DETAIL: usize = 2_000;
 pub const MAX_WBS: usize = 255;
+/// Most characters of a project property, and of a task's contact.
+pub const MAX_PROPERTY: usize = 255;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -27,6 +29,15 @@ pub struct Details {
     pub custom: crate::FieldValues,
     #[serde(skip_serializing_if = "crate::EarnedBy::is_default")]
     pub earned_by: crate::EarnedBy,
+    /// Who to ask about the task.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub contact: String,
+    /// Its bar isn't drawn, in the Gantt Chart or the Calendar.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub hide_bar: bool,
+    /// When its fixed cost is spent; it moves the actual cost, never the cost.
+    #[serde(skip_serializing_if = "is_prorated")]
+    pub fixed_cost_accrual: crate::AccrueAt,
     /// Shown on the Timeline.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub on_timeline: bool,
@@ -36,6 +47,68 @@ pub struct Details {
     /// The colour of its bar, whatever else would colour it; none: the usual one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bar_colour: Option<crate::MarkColour>,
+}
+
+fn is_prorated(a: &crate::AccrueAt) -> bool {
+    *a == crate::AccrueAt::Prorated
+}
+
+/// What the plan says about itself, as Microsoft Project's file properties; its title is
+/// [`Project::name`]. One line each.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Properties {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub manager: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub company: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub category: String,
+}
+
+impl Properties {
+    pub fn is_empty(&self) -> bool {
+        *self == Properties::default()
+    }
+
+    /// Each property's name, and its text to change.
+    pub fn parts(&mut self) -> [(&'static str, &mut String); 5] {
+        [
+            ("Subject", &mut self.subject),
+            ("Author", &mut self.author),
+            ("Manager", &mut self.manager),
+            ("Company", &mut self.company),
+            ("Category", &mut self.category),
+        ]
+    }
+
+    /// Cleaned, and cut to what the model holds. Whether anything was cut.
+    pub fn fit(&mut self) -> bool {
+        self.parts().into_iter().fold(false, |cut, (_, t)| fit_line(t, MAX_PROPERTY) || cut)
+    }
+
+    /// Refuses properties no command could have set: for a loaded file.
+    pub fn check(&self) -> Result<(), ModelError> {
+        let mut fitted = self.clone();
+        if fitted.fit() || fitted != *self {
+            return Err(ModelError::Invalid(format!("a project property is one line of at most {MAX_PROPERTY} characters")));
+        }
+        Ok(())
+    }
+}
+
+/// Makes `text` one line of at most `most` characters; whether it was cut.
+fn fit_line(text: &mut String, most: usize) -> bool {
+    *text = one_line(text);
+    let long = text.chars().count() > most;
+    if long {
+        *text = text.chars().take(most).collect::<String>().trim().to_owned();
+    }
+    long
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -113,14 +186,16 @@ impl Details {
         }
         let wbs = one_line(&self.wbs);
         keep(&mut self.wbs, wbs, MAX_WBS);
-        cut
+        fit_line(&mut self.contact, MAX_PROPERTY) || cut
     }
 
     /// Refuses details no command could have set: for a loaded file.
     pub fn check(&self) -> Result<(), ModelError> {
         let mut fitted = self.clone();
         if fitted.fit() || fitted != *self {
-            return Err(ModelError::Invalid("its notes, hyperlink or WBS code is too long, or has control characters or blanks at its ends".into()));
+            return Err(ModelError::Invalid(
+                "its notes, hyperlink, WBS code or contact is too long, or has control characters or blanks at its ends".into(),
+            ));
         }
         if self.earned_by.percent > 100 {
             return Err(ModelError::Invalid("physical % complete is 0 to 100".into()));
@@ -153,6 +228,14 @@ impl Project {
         let text = clean_notes(text);
         within(&text, MAX_NOTES, "the note")?;
         self.task_mut(id)?.details.notes = text;
+        Ok(())
+    }
+
+    /// Sets a task's contact; empty clears it.
+    pub fn set_contact(&mut self, id: TaskId, text: &str) -> Result<(), ModelError> {
+        let text = one_line(text);
+        within(&text, MAX_PROPERTY, "the contact")?;
+        self.task_mut(id)?.details.contact = text;
         Ok(())
     }
 
@@ -199,5 +282,31 @@ mod tests {
         }
         let mut d = Details { notes: "n".repeat(MAX_NOTES + 5), ..Details::default() };
         assert!(d.check().is_err() && d.fit() && d.check().is_ok());
+    }
+
+    /// Pour costs 100.00 on top, half done: prorated half is spent, all of it from the start, or
+    /// none until the end.
+    #[test]
+    fn a_fixed_cost_is_spent_when_it_accrues() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let id = p.add_task("Pour", 960).unwrap();
+        p.set_fixed_cost(id, 10_000).unwrap();
+        let spent = |p: &Project| crate::schedule(p).unwrap().tasks[&id].amounts.actual_cost;
+        for (percent, want) in [(0, [0, 0, 0]), (50, [10_000, 0, 5_000]), (100, [10_000; 3])] {
+            p.set_progress(id, &crate::Progress { percent: Some(percent), ..Default::default() }).unwrap();
+            for (accrual, want) in crate::AccrueAt::ALL.into_iter().zip(want) {
+                p.task_mut(id).unwrap().details.fixed_cost_accrual = accrual;
+                assert_eq!(spent(&p), want, "{percent}% {accrual:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn properties_are_one_line_each() {
+        let mut d = Properties { author: " Ann\n Lee ".into(), company: "x".repeat(300), ..Properties::default() };
+        assert!(d.check().is_err());
+        assert!(d.fit());
+        assert_eq!((d.author.as_str(), d.company.len()), ("Ann  Lee", MAX_PROPERTY));
+        assert!(d.check().is_ok());
     }
 }

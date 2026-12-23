@@ -106,8 +106,6 @@ struct FileResource {
     availability: Vec<[Option<String>; 3]>,
     /// Accounts and pronunciations, which ProjectCraft doesn't hold.
     accounts: bool,
-    /// `CanLevel` is 0.
-    no_leveling: bool,
     /// Its custom field values, the one open last, and whether there were more than a resource has.
     custom: Vec<FileValue>,
     custom_over: bool,
@@ -381,7 +379,7 @@ fn resource_field(r: &mut FileResource, name: &str, text: &str) {
         "IsGeneric" => r.details.generic = truthy(text),
         "IsInactive" => r.details.inactive = truthy(text),
         "IsBudget" => r.details.budget = truthy(text),
-        "CanLevel" => r.no_leveling = !truthy(text),
+        "CanLevel" => r.details.no_leveling = !truthy(text),
         "NTAccount" | "Phonetics" => r.accounts |= !text.trim().is_empty(),
         _ => {}
     }
@@ -436,11 +434,10 @@ enum ResNote {
     Availability,
     Details,
     CustomFields,
-    NoLeveling,
 }
 
 impl ResNote {
-    const ALL: [ResNote; 15] = [
+    const ALL: [ResNote; 14] = [
         ResNote::Name,
         ResNote::UnknownType,
         ResNote::MaxUnits,
@@ -455,7 +452,6 @@ impl ResNote {
         ResNote::Availability,
         ResNote::Details,
         ResNote::CustomFields,
-        ResNote::NoLeveling,
     ];
 
     fn bit(self) -> u32 {
@@ -499,7 +495,6 @@ impl ResNote {
             ResNote::Rates => (Dropped, "Cost rates", "rates from the same date as another in their table, or past the 25 a table holds"),
             ResNote::Availability => (Dropped, "Resource availability", "periods that overlap, can't be read or are past the 100 a resource holds"),
             ResNote::CustomFields => (Dropped, "Resource custom fields", crate::custom::DROPPED),
-            ResNote::NoLeveling => (Dropped, "Can't be leveled", "ProjectCraft levels every work resource"),
             ResNote::Details => (Dropped, "Resource details", "accounts, pronunciations, or text longer than ProjectCraft holds"),
         }
     }
@@ -786,9 +781,8 @@ pub(super) fn apply(
             n |= ResNote::Availability.bit();
         }
         res.details = r.details.clone();
-        if r.no_leveling && kind == ResourceType::Work {
-            n |= ResNote::NoLeveling.bit();
-        }
+        // Project writes 0 for a material or a cost, which leveling never moves.
+        res.details.no_leveling &= kind == ResourceType::Work;
         if res.details.fit() || r.accounts {
             n |= ResNote::Details.bit();
         }

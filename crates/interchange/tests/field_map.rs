@@ -22,6 +22,11 @@ const MAPS: [Map; 4] = [
     Map {
         at: "project",
         kept: &[
+            "Category=Garden",
+            "Company=Acme",
+            "Manager=Ann",
+            "Author=Bob",
+            "Subject=Sheds",
             "StartDate=2026-02-02T08:00:00",
             "Title=Shed plan",
             "FYStartDate=4",
@@ -49,15 +54,11 @@ const MAPS: [Map; 4] = [
         ],
         reported: &[
             "AdminProject=1",
-            "Author=Bob",
-            "Category=Garden",
-            "Company=Acme",
             "CurrencySymbolPosition=1",
             "DefaultFixedCostAccrual=1",
             "DefaultOvertimeRate=15",
             "DefaultStandardRate=12",
             "EditableActualCosts=1",
-            "Manager=Ann",
             "MoveCompletedEndsBack=1",
             "MoveCompletedEndsForward=1",
             "MoveRemainingStartsBack=1",
@@ -65,7 +66,6 @@ const MAPS: [Map; 4] = [
             "SplitsInProgressTasks=0",
             "SpreadActualCost=1",
             "SpreadPercentComplete=1",
-            "Subject=Sheds",
             "TaskUpdatesResource=0",
         ],
         silent: &[
@@ -107,6 +107,9 @@ const MAPS: [Map; 4] = [
     Map {
         at: "task",
         kept: &[
+            "FixedCostAccrual=1",
+            "HideBar=1",
+            "Contact=Cy",
             "Type=1",
             "IsNull=1",
             "WBS=X.9",
@@ -136,9 +139,7 @@ const MAPS: [Map; 4] = [
             "ActualOvertimeCost=1",
             "ActualWork=1",
             "ActualCost=50",
-            "Contact=Cy",
             "ExternalTask=1",
-            "HideBar=1",
             "IsSubproject=1",
             "LevelAssignments=0",
             "LevelingCanSplit=0",
@@ -146,8 +147,8 @@ const MAPS: [Map; 4] = [
         ],
         silent: &[
             (
-                "Said with something else: DurationFormat, CalendarUID, FixedCost, IsSubproject, ExternalTask",
-                &["Estimated=1", "IgnoreResourceCalendar=1", "FixedCostAccrual=1", "SubprojectName=x.mpp", "ExternalTaskProject=x.mpp"],
+                "Said with something else: DurationFormat, CalendarUID, IsSubproject, ExternalTask",
+                &["Estimated=1", "IgnoreResourceCalendar=1", "SubprojectName=x.mpp", "ExternalTaskProject=x.mpp"],
             ),
             ("Worked out", &["PercentWorkComplete=50", "PreLeveledStart=2026-01-05T08:00:00"]),
             ("About the file, not the plan", &["CreateDate=2025-01-01T08:00:00", "NoteContainsObjects=1"]),
@@ -198,6 +199,7 @@ const MAPS: [Map; 4] = [
     Map {
         at: "resource",
         kept: &[
+            "CanLevel=0",
             "Type=0",
             "IsNull=1",
             "Initials=ZZ",
@@ -221,7 +223,7 @@ const MAPS: [Map; 4] = [
             "IsCostResource=1",
             "IsBudget=1",
         ],
-        reported: &["CanLevel=0", "NTAccount=ACME/ann", "Phonetics=an"],
+        reported: &["NTAccount=ACME/ann", "Phonetics=an"],
         silent: &[
             ("The current row of AvailabilityPeriods", &["AvailableFrom=2026-01-07T08:00:00", "AvailableTo=2026-02-07T08:00:00"]),
             ("How a rate is shown", &["OvertimeRateFormat=3", "StandardRateFormat=3"]),

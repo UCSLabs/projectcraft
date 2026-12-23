@@ -67,7 +67,7 @@ fn explained(name: &str, line: &str) -> bool {
         || (line.contains(".details.email: ") && line.ends_with("!= null"))
         || line.contains("Dropped: Custom fields (")
         // Written without the author, which the file has.
-        || (["V1", "Sample"].contains(&name) && line.contains("Dropped: Project properties ("))
+        || (["V1", "Sample"].contains(&name) && line.starts_with(".properties: "))
         // Project 2007's layout is known for its core fields only: not the actual start of a task
         // started at 0%, some actual costs, flags, or assignment baselines.
         || (name == "FixtureA_2007"
@@ -456,13 +456,30 @@ fn an_exported_mpp_imports_as_the_same_project() {
 /// What someone typed and ProjectCraft doesn't hold is said, as it is from Microsoft Project XML.
 #[test]
 fn settings_not_held_are_reported() {
-    let mut s = and_values(&plan(), "TBkndTask", &[(5, 0x0B40_0070, utf16("Cy"))]);
+    let mut s = plan();
     let i = s.iter().position(|(n, _)| n == "Props").unwrap();
     s[i].1.extend([u32s(&[2, 0x0240_0043, 0]), vec![1, 0]].concat());
     let n = u32::from_le_bytes(s[i].1[12..16].try_into().unwrap());
     put(&mut s[i].1, 12, &(n + 1).to_le_bytes());
     let said: Vec<String> = import(Format::Mpp, &container("   114", &s)).unwrap().report.lines.into_iter().map(|l| l.feature).collect();
-    assert!(["Contact", "Options for entering progress"].iter().all(|f| said.iter().any(|s| s == f)), "{said:?}");
+    assert!(["Options for entering progress"].iter().all(|f| said.iter().any(|s| s == f)), "{said:?}");
+}
+
+#[test]
+fn a_plan_s_and_a_task_s_details_survive_an_mpp() {
+    let mut p = import(Format::Mpp, &container("   114", &plan())).unwrap().project;
+    p.properties =
+        model::Properties {
+            subject: "Sheds".into(), author: "Zoë".into(), manager: "Ann".into(), company: "Acme".into(), category: "Garden".into()
+        };
+    let d = &mut p.tasks[0].details;
+    (d.contact, d.hide_bar, d.fixed_cost_accrual) = ("Cy".into(), true, model::AccrueAt::End);
+    assert_eq!(losses(&p), Vec::<String>::new());
+    let back = import(Format::Mpp, &export(Format::Mpp, &p, model::schedule(&p).ok().as_ref()).unwrap().bytes).unwrap().project;
+    assert_eq!((&back.properties, &back.tasks[0].details), (&p.properties, &p.tasks[0].details));
+    // Where it keeps this isn't known, so it is said.
+    p.resources[0].details.no_leveling = true;
+    assert_eq!(losses(&p), ["Dropped Can't be leveled"]);
 }
 
 #[test]
