@@ -123,6 +123,15 @@ pub(crate) fn import_separated(bytes: &[u8], sep: Option<u8>) -> Result<Import, 
     Ok(Import { project: p, report: Report { direction: Direction::Import, format: Format::Csv, tasks: count, lines } })
 }
 
+/// Whether a row of headings has Task Name among them; and Outline Level.
+pub(crate) fn names_tasks(headings: &[String]) -> bool {
+    headings.iter().any(|h| Field::of(h) == Some(Field::Name))
+}
+
+pub(crate) fn has_levels(headings: &[String]) -> bool {
+    headings.iter().any(|h| Field::of(h) == Some(Field::OutlineLevel))
+}
+
 /// The separator: a semicolon when the heading row has more of them than commas.
 fn separator(text: &str) -> u8 {
     let (mut commas, mut semicolons, mut quoted) = (0usize, 0usize, false);
@@ -361,7 +370,7 @@ struct Sheet {
     past: usize,
 }
 
-const NOT_READ: &str = "ProjectCraft doesn't read this column from CSV yet";
+const NOT_READ: &str = "ProjectCraft doesn't read this column yet";
 const DATES: &str = "ProjectCraft works out every task's dates; the file's are not used";
 const REPEATED: &str = "the same column again; the first is read";
 
@@ -684,7 +693,7 @@ fn currency(rows: &[Row], lines: &mut Vec<ReportLine>) -> Option<model::Currency
         Outcome::Converted,
         "Currency",
         "Project",
-        &format!("a CSV has no currency; the amounts' symbol, {}, is read as {}", c.symbol, c.code),
+        &format!("the file names no currency; the amounts' symbol, {}, is read as {}", c.symbol, c.code),
     ));
     Some(c)
 }

@@ -1828,12 +1828,9 @@ impl App {
                         deadline,
                         name: self.session.project.task(id).map_or("", |t| t.name.as_str()),
                         names: &names,
-                        colour: self
-                            .session
-                            .project
-                            .task(id)
-                            .ok()
-                            .and_then(|t| t.details.bar_colour.or((t.is_external() && !t.is_inserted()).then_some(projectcraft_engine::model::MarkColour::Grey))),
+                        colour: self.session.project.task(id).ok().and_then(|t| {
+                            t.details.bar_colour.or((t.is_external() && !t.is_inserted()).then_some(projectcraft_engine::model::MarkColour::Grey))
+                        }),
                         path: self.path_colour(&Tokens::get(ui.ctx()), path.as_deref(), id),
                         hidden: self.session.project.task(id).is_ok_and(|t| t.details.hide_bar),
                         baseline: baselines.get(i).copied().flatten(),

@@ -67,10 +67,14 @@ impl Dialogs {
             | FileRequest::Followers
             | FileRequest::NewWindow
             | FileRequest::NewFrom => dialog
-                .add_filter("ProjectCraft project, Microsoft Project, XML, CSV or text", &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"])
+                .add_filter(
+                    "ProjectCraft project, Microsoft Project, XML, Excel, CSV or text",
+                    &[EXTENSION, "mpp", "mpt", "xml", "xlsx", "xlsm", "csv", "txt"],
+                )
                 .add_filter("ProjectCraft project", &[EXTENSION])
                 .add_filter("Microsoft Project", &["mpp", "mpt"])
                 .add_filter("Microsoft Project XML", &["xml"])
+                .add_filter("Excel Workbook", &["xlsx", "xlsm"])
                 .add_filter("CSV", &["csv"])
                 .add_filter("Text", &["txt"]),
             FileRequest::SaveAs => dialog.add_filter("ProjectCraft project", &[EXTENSION]),

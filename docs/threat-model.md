@@ -137,7 +137,14 @@ have produced.
   the next (`crates/interchange/src/csv_export.rs`). Limit: a spreadsheet that strips the
   apostrophe and saves again writes the bare text; and other programs that read the CSV must
   apply their own guard.
-- **Excel workbooks and PDFs** are written, never read. Free text goes into a workbook only as
+- **Excel workbooks** are read as hostile (`crates/interchange/src/xlsx_import.rs`,
+  `crates/interchange/src/zip.rs`): all the parts read may unpack to 100 MB together, so a small file
+  can't fill the memory; each part's checksum is checked; the XML goes through the same guarded
+  reader as Microsoft Project's (no DTD, no entities, a depth limit); rows, columns and sheets are
+  capped at what a spreadsheet holds; the cells then pass the CSV importer's limits. No formula is
+  worked out, no macro is read and no link is followed. Arbitrary and damaged workbooks are tested
+  (`crates/interchange/tests/xlsx.rs`).
+- **Excel workbooks and PDFs, written.** Free text goes into a workbook only as
   escaped string cells, which a spreadsheet never runs as a formula
   (`crates/interchange/src/xlsx.rs`), and into a PDF only in hexadecimal, so it can't end its
   string or add an operator; a PDF holds no script, link or date
@@ -276,3 +283,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-23 | minor | Pasted text read and checked as a file is |
 | 2026-12-23 | minor | Formulas in custom fields: what they can't reach, and their caps |
 | 2026-12-23 | minor | Autosave, the recovery copy and one window for a plan |
+| 2026-12-23 | minor | Reading Excel workbooks |

@@ -19,7 +19,7 @@ usage:
   projectcraft-cli export SOURCE --format mpp OUT.mpp        write a Microsoft Project file (experimental)
       [--no-loss]                                            refuse (write nothing) if the file would lose anything
 
-SOURCE is --sample, a .projectcraft FILE, or --import FILE: Microsoft Project .mpp or XML, or a .csv
+SOURCE is --sample, a .projectcraft FILE, or --import FILE: Microsoft Project .mpp or XML, an .xlsx or a .csv
 (Task Name column required), imported as a new project (its import report goes to stderr; --save
 writes a .projectcraft, never the import). An export's report, of what the file loses or changes,
 goes to stderr.
@@ -111,9 +111,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
                         if path
                             .extension()
                             .and_then(|e| e.to_str())
-                            .is_some_and(|e| ["xml", "csv", "txt", "mpp", "mpt"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+                            .is_some_and(|e| ["xml", "csv", "txt", "mpp", "mpt", "xlsx", "xlsm"].iter().any(|x| e.eq_ignore_ascii_case(x)))
                         {
-                            return Err(format!("--save {v}: ProjectCraft saves .projectcraft files, not Microsoft Project files, XML or CSV"));
+                            return Err(format!(
+                                "--save {v}: ProjectCraft saves .projectcraft files, not Microsoft Project files, workbooks, XML or CSV"
+                            ));
                         }
                         s.save_to(path).map_err(|e| e.to_string())?;
                         sweep(path);

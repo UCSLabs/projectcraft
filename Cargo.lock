@@ -2667,6 +2667,7 @@ name = "projectcraft-interchange"
 version = "0.0.1"
 dependencies = [
  "cfb",
+ "miniz_oxide 0.9.1",
  "projectcraft-model",
  "proptest",
  "quick-xml",

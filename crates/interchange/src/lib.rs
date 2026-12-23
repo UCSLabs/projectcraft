@@ -42,6 +42,7 @@ mod table;
 mod usage_print;
 pub mod views;
 mod xlsx;
+mod xlsx_import;
 mod xml;
 mod zip;
 
@@ -79,7 +80,7 @@ impl Format {
     pub const ALL: [Format; 6] = [Format::Mspdi, Format::Csv, Format::Txt, Format::Mpp, Format::Xlsx, Format::Pdf];
 
     /// The formats ProjectCraft imports.
-    pub const IMPORTS: [Format; 4] = [Format::Mspdi, Format::Csv, Format::Txt, Format::Mpp];
+    pub const IMPORTS: [Format; 5] = [Format::Mspdi, Format::Csv, Format::Txt, Format::Mpp, Format::Xlsx];
 
     /// Its short name, as the `file.import` command's `format` param takes it.
     pub fn code(self) -> &'static str {
@@ -269,7 +270,7 @@ pub enum ImportError {
     CsvNotUtf8,
     #[error("the file has no `Task Name` column; its first row must name the columns, one of them Task Name")]
     NoTaskName,
-    #[error("ProjectCraft doesn't open Excel workbooks; save the sheet from the spreadsheet as CSV UTF-8 and import that")]
+    #[error("the file isn't an Excel workbook (.xlsx or .xlsm) ProjectCraft can read: it is damaged, or has a password")]
     Workbook,
     #[error("a PDF holds pages to read, not a plan ProjectCraft can open")]
     Pages,
@@ -385,7 +386,7 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Import, ImportError> {
         Format::Csv => csv::import(bytes),
         Format::Txt => csv::import_text(bytes),
         Format::Mpp => mpp::import(bytes),
-        Format::Xlsx => Err(ImportError::Workbook),
+        Format::Xlsx => xlsx_import::import(bytes),
         Format::Pdf => Err(ImportError::Pages),
     }
 }
@@ -395,6 +396,9 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Import, ImportError> {
 pub fn detect(bytes: &[u8]) -> Option<Format> {
     if mpp::detect(bytes) {
         return Some(Format::Mpp);
+    }
+    if bytes.starts_with(b"PK\x03\x04") {
+        return Some(Format::Xlsx);
     }
     mspdi::detect(bytes).then_some(Format::Mspdi)
 }

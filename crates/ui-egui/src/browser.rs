@@ -56,7 +56,7 @@ pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str]
         | FileRequest::Insert
         | FileRequest::Followers
         | FileRequest::NewWindow
-        | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "csv", "txt"],
+        | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "xlsx", "xlsm", "csv", "txt"],
         FileRequest::SaveAs => &[EXTENSION],
         FileRequest::Export(f) => match f {
             Format::Mspdi => &["xml"],
@@ -433,7 +433,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
     let kinds = match b.request {
         FileRequest::Open | FileRequest::NewWindow => {
             tl!(
-                "ProjectCraft projects (*.projectcraft), and Microsoft Project files (*.mpp), Microsoft Project XML (*.xml), CSV (*.csv) and text (*.txt), imported as a new project"
+                "ProjectCraft projects (*.projectcraft), and Microsoft Project files (*.mpp), Microsoft Project XML (*.xml), Excel workbooks (*.xlsx), CSV (*.csv) and text (*.txt), imported as a new project"
             )
         }
         FileRequest::NewFrom => tl!("A plan or a template to start from, in any format ProjectCraft opens; it is only read"),

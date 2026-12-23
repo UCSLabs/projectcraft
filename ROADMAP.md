@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M69: master projects) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M70: Excel import) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -150,7 +150,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] PDF of the task sheet and its Gantt bars, page setup and preview
 - [x] Print the Resource Sheet and Calendar
 - [x] Reports: Project, Cost and Resource Overviews; Critical, Late and Upcoming Tasks; Milestones
-- [ ] Excel workbook import
+- [x] Excel workbook import (M70)
 
 ## M13 — Everyday editing
 - [x] Cut, copy and paste tasks, also to and from spreadsheets; Fill Down
@@ -571,6 +571,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M67: a colour behind the text of each kind of task or of tasks of one's choice, on screen and on paper |
 | 2026-12-23 | M68: tables and views of one's own, saved with the project under a name; a saved table's columns can be exported and printed |
 | 2026-12-23 | M69: another plan inserted whole under a summary task, as it was when last looked at; links to its tasks last through an update |
+| 2026-12-23 | M70: an Excel workbook (`.xlsx`, `.xlsm`) opens as a new project: its first sheet with a Task Name column |
 
 ## Revision history
 | Date | Change | Summary |
@@ -733,3 +734,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M67: highlight |
 | 2026-12-23 | minor | M68: saved views and tables |
 | 2026-12-23 | minor | M69: master projects |
+| 2026-12-23 | minor | M70: Excel import |

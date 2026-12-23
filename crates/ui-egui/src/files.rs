@@ -20,7 +20,7 @@ pub const MAX_RECENT: usize = 10;
 /// The extension of a ProjectCraft project.
 pub const EXTENSION: &str = "projectcraft";
 /// The extensions of Microsoft Project XML and CSV, which Open imports.
-pub const IMPORT_EXTENSIONS: &[&str] = &["xml", "csv", "txt", "mpp", "mpt"];
+pub const IMPORT_EXTENSIONS: &[&str] = &["xml", "csv", "txt", "mpp", "mpt", "xlsx", "xlsm"];
 
 /// Whether Open imports `path` (Microsoft Project XML or CSV) rather than opening it as a project.
 pub fn is_import(path: &Path) -> bool {

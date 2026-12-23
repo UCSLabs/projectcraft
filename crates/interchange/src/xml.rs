@@ -11,6 +11,10 @@ use crate::{ImportError, MAX_DEPTH, MAX_IMPORT_BYTES};
 pub(crate) trait Visitor {
     /// An element opens. `path` holds its local name and its ancestors', the root first.
     fn open(&mut self, path: &[String]) -> Result<(), ImportError>;
+    /// The same element's start tag, right after: for a format that keeps values in attributes.
+    fn attributes(&mut self, _path: &[String], _tag: &BytesStart) -> Result<(), ImportError> {
+        Ok(())
+    }
     /// It closes, with the text directly inside it (entities resolved).
     fn close(&mut self, path: &[String], text: &str) -> Result<(), ImportError>;
 }
@@ -99,6 +103,7 @@ pub(crate) fn walk(text: &str, v: &mut impl Visitor) -> Result<(), ImportError> 
                 path.push(local_name(e)?);
                 buf.clear();
                 v.open(&path)?;
+                v.attributes(&path, e)?;
                 if matches!(event, Event::Empty(_)) {
                     v.close(&path, "")?;
                     path.pop();

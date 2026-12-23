@@ -40,13 +40,17 @@ impl Session {
             Some("txt") => Some(Format::Txt),
             // A template is a Microsoft Project file by another name.
             Some("mpp" | "mpt") => Some(Format::Mpp),
+            Some("xlsx" | "xlsm") => Some(Format::Xlsx),
             _ => None,
         };
         let format = format.or_else(|| interchange::detect(&bytes)).or(by_name).ok_or_else(|| {
-            CmdError::Io(format!("{}: not a file ProjectCraft can import (it imports Microsoft Project files and XML, CSV and text)", path.display()))
+            CmdError::Io(format!(
+                "{}: not a file ProjectCraft can import (it imports Microsoft Project files and XML, Excel workbooks, CSV and text)",
+                path.display()
+            ))
         })?;
         let mut s = Session::import(format, &bytes).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))?;
-        if matches!(format, Format::Csv | Format::Txt)
+        if matches!(format, Format::Csv | Format::Txt | Format::Xlsx)
             && let Some(stem) = path
                 .file_stem()
                 .map(|n| n.to_string_lossy().chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned())
