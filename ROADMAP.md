@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M56: links on assignments) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M57: baseline budgets typed) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -361,7 +361,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Setting a baseline of the entire project saves each budget and its days; clearing it removes them
 - [x] Baseline Budget Work and Baseline Budget Cost on the project summary row, in the Resource Sheet and by day in Resource Usage
 - [x] Budgets typed by day move with the project; a plan started over has no money spent
-- [ ] Typing over a budget's baseline
+- [x] Typing over a budget's baseline (M57)
 
 ## M54 — Leveling round other plans
 
@@ -539,6 +539,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M54: leveling by the minute or the hour goes round the work other plans give a shared resource, as leveling by the day does |
 | 2026-12-23 | M55: work typed by day and since stretched is spread in whole minutes everywhere, so its cost over a change of pay rate is the same after Microsoft Project XML |
 | 2026-12-23 | M56: a hyperlink on an assignment, in Assign Resources beside its notes (`assignment.set`), and kept in Microsoft Project XML both ways |
+| 2026-12-23 | M57: a day of a budget as the baseline saved it can be typed over in Resource Usage (`resource.setDayBudget` with `baseline`) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -688,3 +689,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M54: leveling round other plans |
 | 2026-12-23 | patch | M55: typed days in whole minutes |
 | 2026-12-23 | minor | M56: links on assignments |
+| 2026-12-23 | minor | M57: baseline budgets typed |

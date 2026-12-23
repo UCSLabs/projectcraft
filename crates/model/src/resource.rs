@@ -532,6 +532,35 @@ impl Project {
         Ok(())
     }
 
+    /// The same for that budget as baseline `slot` saved it; what is budgeted now stays. One no
+    /// baseline saved begins with that day.
+    pub fn set_day_baseline_budget(&mut self, id: ResourceId, slot: u8, day: crate::Date, text: &str) -> Result<(), ModelError> {
+        crate::baseline::check_slot(slot)?;
+        let r = self.resource(id)?;
+        if !r.details.budget {
+            return Err(ModelError::Invalid(format!("{} isn't a budget resource", r.name)));
+        }
+        let (amount, most) = (self.budget_of(r.kind, text)?, crate::max_budget(r.kind));
+        let mut saved = r.details.budget_baselines.get(&slot).cloned().unwrap_or_default();
+        if saved.days.is_empty() && saved.amount > 0 {
+            return Err(ModelError::Invalid("this baseline kept only the whole budget, not its days".into()));
+        }
+        saved.days.insert(day, amount);
+        saved.days.retain(|_, n| *n != 0);
+        crate::actual_cost::check_days(&saved.days)?;
+        saved.amount = crate::actual_cost::sum(&saved.days);
+        if saved.amount > most {
+            return Err(ModelError::Invalid("the budget is more than one resource holds".into()));
+        }
+        let all = &mut self.resource_mut(id)?.details.budget_baselines;
+        if saved.amount == 0 {
+            all.remove(&slot);
+        } else {
+            all.insert(slot, saved);
+        }
+        Ok(())
+    }
+
     /// The 1-based row a resource is on in the Resource Sheet: its ID, which renumbers.
     pub fn resource_row_of(&self, id: ResourceId) -> Option<usize> {
         self.resources.iter().position(|r| r.id == id).map(|i| i.saturating_add(1))
@@ -813,6 +842,17 @@ mod tests {
         assert_eq!(by_day.budget(p.resource(ids[2]).unwrap(), crate::DayFigure::BaselineBudgetWork), None);
         let sheet = SheetText::new(&p, Some(&s));
         assert_eq!([Figure::BaselineBudgetWork, Figure::BaselineBudgetCost].map(|f| sheet.figure(None, f)), ["100h", "£1,200.50"]);
+        // Typed over: a day of it, and not what is budgeted now.
+        let mut typed = p.clone();
+        typed.set_day_baseline_budget(ids[2], 0, first, "£300").unwrap();
+        let day = b.days[&first];
+        assert_eq!(saved(&typed).unwrap().amount, 120_050 - day + 30_000);
+        assert_eq!(typed.resource(ids[2]).unwrap().details.budget_amount, p.resource(ids[2]).unwrap().details.budget_amount);
+        typed.set_day_baseline_budget(ids[2], 3, first, "£5").unwrap();
+        assert_eq!(typed.resource(ids[2]).unwrap().details.budget_baselines[&3].amount, 500);
+        typed.set_day_baseline_budget(ids[2], 3, first, "").unwrap();
+        assert!(!typed.resource(ids[2]).unwrap().details.budget_baselines.contains_key(&3));
+        assert!(typed.set_day_baseline_budget(ids[2], 11, first, "£5").is_err() && typed.set_day_baseline_budget(ids[2], 0, first, "x").is_err());
         let mut cleared = p.clone();
         cleared.clear_baseline(0, None).unwrap();
         assert_eq!(saved(&cleared), None);

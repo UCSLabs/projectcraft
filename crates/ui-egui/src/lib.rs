@@ -2935,6 +2935,20 @@ mod tests {
         h.run_steps(3);
         let d = &h.state().session.project.resource(id).unwrap().details;
         assert!(d.budget_days.values().any(|n| *n == 25_000), "{} {:?}", h.state().status, d.budget_days);
+        // And as the baseline saved it, which leaves that alone.
+        let now = d.budget_amount;
+        assert!(h.state_mut().run("baseline.set", json!({"slot": 0})));
+        h.state_mut().usage_figures = vec![projectcraft_engine::model::DayFigure::BaselineBudgetCost];
+        h.run_steps(3);
+        h.get_by_label("Baseline budget by day: Hire").click();
+        h.run_steps(3);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.get_by_label_contains("Baseline budget on 2026-").type_text("£75");
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let d = &h.state().session.project.resource(id).unwrap().details;
+        assert!(d.budget_baselines[&0].days.values().any(|n| *n == 7_500) && d.budget_amount == now, "{}", h.state().status);
     }
 
     /// Actual cost is typed by day only where it can be: here, once the plan's are typed.

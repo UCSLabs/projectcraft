@@ -382,8 +382,8 @@ impl App {
                     DayFigure::Work | DayFigure::ActualWork => row.works,
                     DayFigure::ActualCost => p.options.actual_costs.by_hand || p.task(of.0).is_ok_and(|t| t.is_complete()),
                     DayFigure::Cost | DayFigure::CumulativeCost => false,
-                    DayFigure::BudgetWork | DayFigure::BudgetCost => true,
-                    DayFigure::BaselineBudgetWork | DayFigure::BaselineBudgetCost => false,
+                    _ if figure.is_budget() => true,
+                    _ => false,
                 };
                 if let Some(of) = row.of.filter(can_type) {
                     typed = typed.take().or(day_cell(ui, p, scale, rect, (of, figure), row, &mut edit));
@@ -396,7 +396,10 @@ impl App {
             // Emptied is none.
             let work = if text.trim().is_empty() { "0" } else { text.trim() };
             if figure.is_budget() {
-                let params = serde_json::json!({"resource": resource.0, "date": day.to_string(), "amount": text.trim()});
+                let mut params = serde_json::json!({"resource": resource.0, "date": day.to_string(), "amount": text.trim()});
+                if figure.is_baseline_budget() {
+                    params["baseline"] = 0.into();
+                }
                 self.run("resource.setDayBudget", params);
                 return;
             }
@@ -454,7 +457,8 @@ fn day_cell(
     let mut done = None;
     let r = ui.interact(clip, ui.scope_id().with(("day_work", of.0.0, of.1.0, figure.name())), Sense::click());
     let name = match figure {
-        DayFigure::BudgetWork | DayFigure::BudgetCost => tl!("Budget by day: {name}"),
+        _ if figure.is_baseline_budget() => tl!("Baseline budget by day: {name}"),
+        _ if figure.is_budget() => tl!("Budget by day: {name}"),
         DayFigure::ActualCost => tl!("Actual cost by day: {name}"),
         DayFigure::ActualWork => tl!("Actual work by day: {name}"),
         _ => tl!("Work by day: {name}"),
@@ -462,7 +466,8 @@ fn day_cell(
     let name = crate::i18n::fmt(name, &[("name", &row.name)]);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     let r = r.on_hover_text(match figure {
-        DayFigure::BudgetWork | DayFigure::BudgetCost => tl!("Click a day to type its budget; the other days keep theirs"),
+        _ if figure.is_baseline_budget() => tl!("Click a day to change what the baseline saved for it; the budget now stays"),
+        _ if figure.is_budget() => tl!("Click a day to type its budget; the other days keep theirs"),
         DayFigure::ActualCost => tl!("Click a day to type what it cost; the other days keep theirs"),
         DayFigure::ActualWork => tl!("Click a day to type the work done; what is left of the day comes after the rest"),
         _ => tl!("Click a day to type its work; none splits this work there"),
@@ -474,7 +479,7 @@ fn day_cell(
         let work: i64 = row.days.iter().filter_map(|d| d.get(day)).fold(0, |a, w| a.saturating_add(*w));
         let text = match figure {
             _ if work <= 0 => String::new(),
-            DayFigure::BudgetWork | DayFigure::BudgetCost => row.budget.map_or_else(String::new, |r| p.budget_part_text(r, work)),
+            _ if figure.is_budget() => row.budget.map_or_else(String::new, |r| p.budget_part_text(r, work)),
             DayFigure::ActualCost => p.currency.format(work),
             _ => assign::work_text(work, p),
         };
@@ -487,7 +492,8 @@ fn day_cell(
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell(*x0, x1.max(x0 + 40.0))));
         let r = child.add_sized(child.max_rect().size(), egui::TextEdit::singleline(&mut e.text).margin(egui::Margin::symmetric(2, 0)));
         let name = match figure {
-            DayFigure::BudgetWork | DayFigure::BudgetCost => tl!("Budget on {date}"),
+            _ if figure.is_baseline_budget() => tl!("Baseline budget on {date}"),
+            _ if figure.is_budget() => tl!("Budget on {date}"),
             DayFigure::ActualCost => tl!("Actual cost on {date}"),
             _ => tl!("Work on {date}"),
         };
