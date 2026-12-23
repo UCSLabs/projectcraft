@@ -22,7 +22,7 @@ pub(super) enum Read {
 /// A cost as Project's XML writes it, in hundredths of the currency whatever its decimal places
 /// (`25000` is £250.00; a rate is a plain amount, for [`scaled`]), in minor units of a currency
 /// with `digits` places. As [`scaled`] otherwise.
-pub(super) fn cost(text: &str, digits: u32) -> Option<(i128, bool)> {
+pub(crate) fn cost(text: &str, digits: u32) -> Option<(i128, bool)> {
     shifted(text, i64::from(digits) - 2)
 }
 
@@ -33,7 +33,7 @@ pub(super) fn cost_within(text: &str, digits: u32, max: i64) -> (i64, Read) {
 
 /// `text` in whole units of `10^-places` (`"42.37"` with 2 places is 4237), and whether it was
 /// rounded (half to even) to get there. A huge value saturates; `None` when unreadable.
-pub(super) fn scaled(text: &str, places: u32) -> Option<(i128, bool)> {
+pub(crate) fn scaled(text: &str, places: u32) -> Option<(i128, bool)> {
     shifted(text, i64::from(places))
 }
 

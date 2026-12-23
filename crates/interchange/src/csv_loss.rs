@@ -139,9 +139,19 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     if !rows.is_empty() {
         lines.push(line("Inactive tasks", &rows_named(&p.tasks, &rows), "a CSV has no column for it; they import as active tasks"));
     }
-    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.details.is_empty()).map(|(r, _)| r).collect();
+    let rows: Vec<usize> = p
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !crate::model::Details { custom: Default::default(), ..t.details.clone() }.is_empty())
+        .map(|(r, _)| r)
+        .collect();
     if !rows.is_empty() {
         lines.push(line("Notes, hyperlinks and WBS codes", &rows_named(&p.tasks, &rows), "a CSV has no columns for them"));
+    }
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.details.custom.is_empty()).map(|(r, _)| r).collect();
+    if !rows.is_empty() {
+        lines.push(line("Custom fields", &rows_named(&p.tasks, &rows), "a CSV has no columns for them"));
     }
     if p.assignments.iter().any(|a| !a.contour.is_flat() || a.rate_table > 0 || a.offset() > 0 || a.overtime > 0 || !a.notes.is_empty()) {
         let why = "work contours, cost rate tables, delays, overtime and notes: a CSV has a row a task, none for assignments";

@@ -260,6 +260,26 @@ fn overtime_is_kept_as_part_of_the_work() {
     find(&i, "Overtime work");
 }
 
+/// A resource's custom fields come in with their names; an assignment's are reported.
+#[test]
+fn resource_custom_fields_come_in_and_assignment_ones_are_reported() {
+    let v = |id: u32, value: &str| format!("<ExtendedAttribute><FieldID>{id}</FieldID><Value>{value}</Value></ExtendedAttribute>");
+    let def = "<ExtendedAttributes><ExtendedAttribute><FieldID>205520904</FieldID><FieldName>Text1</FieldName><Alias>Team</Alias>\
+<Formula>[Name]</Formula></ExtendedAttribute></ExtendedAttributes>";
+    let who = assignment(1, 1, &v(255_852_623, "x"));
+    let i = mspdi(&plan(def, &[(1, "A", 8)], &resource(1, "Ann", &(v(205_520_904, "North") + &v(205_521_019, "250"))), &who));
+    let p = &i.project;
+    let shown: Vec<String> = p.resources[0]
+        .details
+        .custom
+        .iter()
+        .map(|(f, v)| format!("{}={}", p.field_name(projectcraft_interchange::model::FieldTable::Resource, *f), p.field_text(v)))
+        .collect();
+    assert_eq!(shown, ["Team=North", "Cost1=£2.50"]);
+    find(&i, "Assignment custom fields");
+    find(&i, "Formulas");
+}
+
 #[test]
 fn the_currency_comes_in_with_its_decimal_places() {
     let extra = "<CurrencySymbol>¥</CurrencySymbol><CurrencyDigits>0</CurrencyDigits><CurrencyCode>JPY</CurrencyCode>";

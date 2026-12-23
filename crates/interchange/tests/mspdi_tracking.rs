@@ -310,10 +310,10 @@ fn the_tracked_parity_fixture_imports_without_a_line() {
     assert_eq!(s.tasks[&TaskId(1)].percent_complete, 56);
 }
 
-/// What MSPDI has no field for round-trips through ProjectCraft's own custom field (Text30,
-/// aliased `ProjectCraft`): Milestone marks the flag can't tell from the duration, and when each
-/// baseline was saved. Another custom field is still reported dropped; a file without the
-/// definition (as one from Microsoft Project) reads the field as any other custom field.
+/// What MSPDI has no field for round-trips through ProjectCraft's own custom field (the last
+/// text field not in use, aliased `ProjectCraft`): Milestone marks the flag can't tell from the duration, and when each
+/// baseline was saved. Other custom fields stay; a file without the definition (as one from Microsoft
+/// Project) reads the field as any other.
 #[test]
 fn milestone_marks_and_baseline_saved_dates_round_trip_through_our_own_field() {
     let mut p = mspdi(&plan(&[(1, "Review", 8, ""), (2, "Handover", 0, ""), (3, "Build", 16, "")])).project;
@@ -337,15 +337,25 @@ fn milestone_marks_and_baseline_saved_dates_round_trip_through_our_own_field() {
     let xml = projectcraft_interchange::export(Format::Mspdi, &plain, None).unwrap().text();
     assert!(!xml.contains("ExtendedAttribute"));
 
-    // Another field beside ours is still dropped; ours without its definition is just a field.
+    // Another field beside ours is kept; ours without its definition is just a field.
     let own = "<ExtendedAttribute><FieldID>188744016</FieldID><Value>milestone=yes</Value></ExtendedAttribute>";
     let other = "<ExtendedAttribute><FieldID>188743731</FieldID><Value>Garden</Value></ExtendedAttribute>";
     let def = "<ExtendedAttributes><ExtendedAttribute><FieldID>188744016</FieldID><FieldName>Text30</FieldName>\
 <Alias>ProjectCraft</Alias></ExtendedAttribute></ExtendedAttributes>";
     let i = mspdi(&plan_with(def, &[(1, "Review", 8, &format!("{own}{other}"))], ""));
     assert_eq!(i.project.tasks[0].milestone, Some(true));
-    assert_eq!(find(&i, "Custom fields").place, "ID 1 Review");
+    let shown = |i: &projectcraft_interchange::Import| i.project.tasks[0].details.custom.keys().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(shown(&i), ["Text1"]);
     let i = mspdi(&plan(&[(1, "Review", 8, own)]));
     assert_eq!(i.project.tasks[0].milestone, None);
-    assert_eq!(find(&i, "Custom fields").outcome, Outcome::Dropped);
+    assert_eq!(shown(&i), ["Text30"]);
+
+    // With Text30 in use, ours moves down to the next one free, and both come back.
+    let mut p = i.project;
+    p.tasks[0].milestone = Some(true);
+    p.set_field_name(model::FieldTable::Task, model::CustomField::from_name("Text29").unwrap(), "Site").unwrap();
+    let xml = projectcraft_interchange::export(Format::Mspdi, &p, None).unwrap().text();
+    assert!(xml.contains("<FieldName>Text28</FieldName>"));
+    let back = mspdi(&xml).project;
+    assert_eq!((back.tasks[0].milestone, &back.tasks[0].details, &back.task_fields), (Some(true), &p.tasks[0].details, &p.task_fields));
 }

@@ -1,0 +1,422 @@
+//! Custom fields: a fixed set of spare fields on every task and resource, as Microsoft Project's
+//! Text1 to Finish10, for a plan's own data. Each can be given a name. A value is kept in its
+//! field's own type and none of it moves a date.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::details::{one_line, within};
+use crate::resource::{fixed_text, parse_fixed};
+use crate::{Date, DurationUnit, MAX_MINUTES, MAX_MONEY, ModelError, Project, ResourceId, TaskId, duration_text, parse_duration};
+
+/// Most characters of a text value and of a field's own name.
+pub const MAX_FIELD_TEXT: usize = 255;
+pub const MAX_FIELD_NAME: usize = 100;
+/// Number fields hold four decimal places.
+const NUMBER_DIGITS: u32 = 4;
+/// The largest number: a million million, in ten-thousandths.
+pub const MAX_FIELD_NUMBER: i64 = 10_000_000_000_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FieldKind {
+    Text,
+    Number,
+    Flag,
+    Cost,
+    Duration,
+    Date,
+    Start,
+    Finish,
+}
+
+impl FieldKind {
+    pub const ALL: [FieldKind; 8] = [
+        FieldKind::Text,
+        FieldKind::Number,
+        FieldKind::Flag,
+        FieldKind::Cost,
+        FieldKind::Duration,
+        FieldKind::Date,
+        FieldKind::Start,
+        FieldKind::Finish,
+    ];
+    pub const NAMES: [&'static str; 8] = ["Text", "Number", "Flag", "Cost", "Duration", "Date", "Start", "Finish"];
+
+    pub fn name(self) -> &'static str {
+        FieldKind::NAMES.get(self as usize).copied().unwrap_or("Text")
+    }
+
+    /// How many fields of this kind there are.
+    pub fn count(self) -> u8 {
+        match self {
+            FieldKind::Text => 30,
+            FieldKind::Number | FieldKind::Flag => 20,
+            _ => 10,
+        }
+    }
+}
+
+/// One custom field: Text1, Number20. Written to files by that name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct CustomField {
+    kind: FieldKind,
+    /// 1 to the kind's count.
+    number: u8,
+}
+
+impl CustomField {
+    pub fn new(kind: FieldKind, number: u8) -> Option<CustomField> {
+        (1..=kind.count()).contains(&number).then_some(CustomField { kind, number })
+    }
+
+    pub fn kind(self) -> FieldKind {
+        self.kind
+    }
+
+    pub fn number(self) -> u8 {
+        self.number
+    }
+
+    /// Every field, by kind and number.
+    pub fn all() -> impl Iterator<Item = CustomField> {
+        FieldKind::ALL.into_iter().flat_map(|kind| (1..=kind.count()).map(move |number| CustomField { kind, number }))
+    }
+
+    /// The field called `text`, in any case.
+    pub fn from_name(text: &str) -> Option<CustomField> {
+        let text = text.trim();
+        let digits = text.find(|c: char| c.is_ascii_digit())?;
+        let (name, number) = text.split_at_checked(digits)?;
+        if number.starts_with('0') {
+            return None;
+        }
+        let kind = FieldKind::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(name))?;
+        CustomField::new(kind, number.parse().ok()?)
+    }
+}
+
+impl std::fmt::Display for CustomField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}{}", self.kind.name(), self.number)
+    }
+}
+
+impl From<CustomField> for String {
+    fn from(f: CustomField) -> String {
+        f.to_string()
+    }
+}
+
+impl TryFrom<String> for CustomField {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<CustomField, String> {
+        CustomField::from_name(&text).ok_or_else(|| format!("no custom field {:?}", text.chars().take(40).collect::<String>()))
+    }
+}
+
+/// What a field holds. A field with nothing in it, and a flag that is No, has no value at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldValue {
+    /// One line.
+    Text(String),
+    /// Ten-thousandths.
+    Number(i64),
+    Yes,
+    /// Minor units; may be negative.
+    Cost(i64),
+    /// Minutes, with the unit typed.
+    Duration(i64, DurationUnit),
+    Date(Date),
+}
+
+pub type FieldValues = BTreeMap<CustomField, FieldValue>;
+
+impl FieldValue {
+    /// Refuses a value of another type than `field`'s, or out of range.
+    pub fn check(&self, field: CustomField) -> Result<(), ModelError> {
+        let bad = |why: &str| Err(ModelError::Invalid(format!("{field}: {why}")));
+        match (field.kind, self) {
+            (FieldKind::Text, FieldValue::Text(t)) => {
+                if t.is_empty() || one_line(t) != *t {
+                    return bad("a text is one line, with no blank at its ends");
+                }
+                within(t, MAX_FIELD_TEXT, &field.to_string())
+            }
+            (FieldKind::Number, FieldValue::Number(n)) if n.unsigned_abs() <= MAX_FIELD_NUMBER.unsigned_abs() => Ok(()),
+            (FieldKind::Cost, FieldValue::Cost(n)) if n.unsigned_abs() <= MAX_MONEY.unsigned_abs() => Ok(()),
+            (FieldKind::Number | FieldKind::Cost, FieldValue::Number(_) | FieldValue::Cost(_)) => bad("the amount is out of range"),
+            (FieldKind::Flag, FieldValue::Yes) => Ok(()),
+            (FieldKind::Duration, FieldValue::Duration(m, u)) if (0..=MAX_MINUTES).contains(m) && !u.is_percent() => Ok(()),
+            (FieldKind::Date | FieldKind::Start | FieldKind::Finish, FieldValue::Date(_)) => Ok(()),
+            _ => bad("the value is of another type, or out of range"),
+        }
+    }
+}
+
+/// Refuses values no command could have set: for a loaded file.
+pub(crate) fn check_values(values: &FieldValues) -> Result<(), ModelError> {
+    values.iter().try_for_each(|(f, v)| v.check(*f))
+}
+
+/// How a project has set a field up.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FieldSetup {
+    /// Its own name, shown in place of Text1; empty for none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+/// Whose fields: tasks and resources each have the whole set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FieldTable {
+    Task,
+    Resource,
+}
+
+impl FieldTable {
+    pub const NAMES: [&'static str; 2] = ["Task", "Resource"];
+
+    pub fn from_name(text: &str) -> Result<FieldTable, ModelError> {
+        crate::resource::pick(
+            text.trim(),
+            &[FieldTable::Task, FieldTable::Resource],
+            |t| if t == FieldTable::Task { "Task" } else { "Resource" },
+            "table",
+        )
+    }
+}
+
+/// A number with a sign, up to `digits` decimal places.
+fn signed(text: &str, digits: u32, most: i64) -> Option<i64> {
+    let t: String = text.trim().chars().filter(|c| *c != ',').collect();
+    let (minus, t) = t.strip_prefix('-').map_or((false, t.as_str()), |t| (true, t));
+    parse_fixed(t, digits, i64::MAX).filter(|n| *n <= most).map(|n| if minus { -n } else { n })
+}
+
+impl Project {
+    pub fn fields(&self, table: FieldTable) -> &BTreeMap<CustomField, FieldSetup> {
+        match table {
+            FieldTable::Task => &self.task_fields,
+            FieldTable::Resource => &self.resource_fields,
+        }
+    }
+
+    /// What a field is called: its own name, else Text1.
+    pub fn field_name(&self, table: FieldTable, field: CustomField) -> String {
+        self.fields(table).get(&field).filter(|s| !s.name.is_empty()).map_or_else(|| field.to_string(), |s| s.name.clone())
+    }
+
+    /// The field called `text`: Text1, or its own name.
+    pub fn field_named(&self, table: FieldTable, text: &str) -> Result<CustomField, ModelError> {
+        let t = text.trim().to_lowercase();
+        CustomField::from_name(&t)
+            .or_else(|| self.fields(table).iter().find(|(_, s)| !t.is_empty() && s.name.to_lowercase() == t).map(|(f, _)| *f))
+            .ok_or_else(|| {
+                ModelError::Invalid(format!(
+                    "no custom field {:?}: use Text1 to Text30, Number1 to Number20 and so on, or a field's own name",
+                    t.chars().take(40).collect::<String>()
+                ))
+            })
+    }
+
+    /// Gives a field its own name; empty, or its original name, takes it away.
+    pub fn set_field_name(&mut self, table: FieldTable, field: CustomField, name: &str) -> Result<(), ModelError> {
+        let name = one_line(name);
+        let clear = name.is_empty() || CustomField::from_name(&name) == Some(field);
+        let mut fields = self.fields(table).clone();
+        let setup = fields.entry(field).or_default();
+        setup.name = if clear { String::new() } else { name };
+        if *setup == FieldSetup::default() {
+            fields.remove(&field);
+        }
+        check_fields(&fields)?;
+        match table {
+            FieldTable::Task => self.task_fields = fields,
+            FieldTable::Resource => self.resource_fields = fields,
+        }
+        Ok(())
+    }
+
+    /// A value as typed; none when it is empty or No.
+    pub fn parse_field(&self, field: CustomField, text: &str) -> Result<Option<FieldValue>, ModelError> {
+        let t = one_line(text);
+        if t.is_empty() {
+            return Ok(None);
+        }
+        let bad = |why: &str| ModelError::Invalid(format!("{field}: {:?} is not {why}", t.chars().take(40).collect::<String>()));
+        let value = match field.kind {
+            FieldKind::Text => FieldValue::Text(t),
+            FieldKind::Number => {
+                FieldValue::Number(signed(&t, NUMBER_DIGITS, MAX_FIELD_NUMBER).ok_or_else(|| bad("a number of up to four decimal places"))?)
+            }
+            FieldKind::Flag => match t.to_lowercase().as_str() {
+                "yes" | "true" | "1" => FieldValue::Yes,
+                "no" | "false" | "0" => return Ok(None),
+                _ => return Err(bad("Yes or No")),
+            },
+            FieldKind::Cost => {
+                let (minus, rest) = t.strip_prefix('-').map_or((false, t.as_str()), |r| (true, r));
+                let n = self.currency.parse(rest)?;
+                FieldValue::Cost(if minus { -n } else { n })
+            }
+            FieldKind::Duration => {
+                let (m, u) = parse_duration(&t, &self.options)?;
+                FieldValue::Duration(m, u)
+            }
+            FieldKind::Date | FieldKind::Start | FieldKind::Finish => FieldValue::Date(t.parse().map_err(|_| bad("a date (YYYY-MM-DD)"))?),
+        };
+        value.check(field)?;
+        Ok(Some(value))
+    }
+
+    /// A value as shown, which [`Project::parse_field`] reads back.
+    pub fn field_text(&self, value: &FieldValue) -> String {
+        match value {
+            FieldValue::Text(t) => t.clone(),
+            FieldValue::Number(n) => {
+                let t = fixed_text(*n, NUMBER_DIGITS);
+                if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_owned() } else { t }
+            }
+            FieldValue::Yes => "Yes".to_owned(),
+            FieldValue::Cost(n) => self.currency.format(*n),
+            FieldValue::Duration(m, u) => duration_text(*m, *u, &self.options),
+            FieldValue::Date(d) => d.to_string(),
+        }
+    }
+
+    /// Sets a task's field, or clears it.
+    pub fn set_task_field(&mut self, id: TaskId, field: CustomField, value: Option<FieldValue>) -> Result<(), ModelError> {
+        put(&mut self.task_mut(id)?.details.custom, field, value)
+    }
+
+    /// Sets a resource's field, or clears it.
+    pub fn set_resource_field(&mut self, id: ResourceId, field: CustomField, value: Option<FieldValue>) -> Result<(), ModelError> {
+        put(&mut self.resource_mut(id)?.details.custom, field, value)
+    }
+
+    /// Refuses names no command could have given: for a loaded file.
+    pub fn check_fields(&self) -> Result<(), ModelError> {
+        check_fields(&self.task_fields)?;
+        check_fields(&self.resource_fields)
+    }
+}
+
+fn put(values: &mut FieldValues, field: CustomField, value: Option<FieldValue>) -> Result<(), ModelError> {
+    match value {
+        Some(v) => {
+            v.check(field)?;
+            values.insert(field, v);
+        }
+        None => {
+            values.remove(&field);
+        }
+    }
+    Ok(())
+}
+
+fn check_fields(fields: &BTreeMap<CustomField, FieldSetup>) -> Result<(), ModelError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for (f, s) in fields.iter().filter(|(_, s)| !s.name.is_empty()) {
+        within(&s.name, MAX_FIELD_NAME, "a field's name")?;
+        if one_line(&s.name) != s.name {
+            return Err(ModelError::Invalid(format!("{f}'s name has control characters or blanks at its ends")));
+        }
+        if CustomField::from_name(&s.name).is_some() || !seen.insert(s.name.to_lowercase()) {
+            return Err(ModelError::Invalid(format!("another field is called {:?}", s.name)));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Currency, FieldTable::Task as T, ResourceType};
+
+    fn f(name: &str) -> CustomField {
+        CustomField::from_name(name).unwrap()
+    }
+
+    fn plan() -> (Project, TaskId) {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let id = p.add_task("Dig", 480).unwrap();
+        (p, id)
+    }
+
+    #[test]
+    fn there_are_120_fields_each_with_its_name() {
+        assert_eq!(CustomField::all().count(), 30 + 20 + 20 + 5 * 10);
+        assert!(CustomField::all().all(|x| CustomField::from_name(&x.to_string()) == Some(x)));
+        for bad in ["", "Text", "Text0", "Text01", "Text31", "Number21", "Cost11", "Text999", "Text1x", "é1", "7"] {
+            assert_eq!(CustomField::from_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn values_read_back_as_shown() {
+        let (p, _) = plan();
+        for (field, typed, shown) in [
+            ("Text1", " Ann \n Lee ", "Ann   Lee"),
+            ("Number2", "-1,234.5", "-1234.5"),
+            ("Number2", "10", "10"),
+            ("Flag3", "true", "Yes"),
+            ("Duration1", "1.5w", "1.5w"),
+            ("Finish10", "2026-02-28", "2026-02-28"),
+        ] {
+            let v = p.parse_field(f(field), typed).unwrap().unwrap();
+            assert_eq!(p.field_text(&v), shown);
+            assert_eq!(p.parse_field(f(field), shown).unwrap(), Some(v));
+        }
+        let cost = p.parse_field(f("Cost1"), "-12.50").unwrap().unwrap();
+        assert_eq!(cost, FieldValue::Cost(-1_250));
+        assert_eq!(p.parse_field(f("Cost1"), &p.field_text(&cost)).unwrap(), Some(cost));
+        for (field, none) in [("Text1", "  "), ("Flag1", "no"), ("Number1", "")] {
+            assert_eq!(p.parse_field(f(field), none).unwrap(), None);
+        }
+        for (field, bad) in [
+            ("Number1", "1.23456"),
+            ("Number1", "--1"),
+            ("Number1", "9999999999999"),
+            ("Flag1", "perhaps"),
+            ("Cost1", "ten"),
+            ("Date1", "2026-02-30"),
+            ("Duration1", "50%"),
+            ("Text1", &"x".repeat(256)),
+        ] {
+            assert!(p.parse_field(f(field), bad).is_err(), "{field} {bad}");
+        }
+    }
+
+    #[test]
+    fn a_field_can_have_its_own_name() {
+        let (mut p, id) = plan();
+        p.set_field_name(T, f("Text1"), " Site ").unwrap();
+        assert_eq!((p.field_name(T, f("Text1")), p.field_named(T, "site").unwrap()), ("Site".into(), f("Text1")));
+        assert!(p.field_named(FieldTable::Resource, "Site").is_err(), "resources name their own");
+        for bad in ["Text1", "number2", "SITE", &"x".repeat(101)] {
+            assert!(p.set_field_name(T, f("Text2"), bad).is_err(), "{bad}");
+        }
+        p.set_field_name(T, f("Text1"), "text1").unwrap();
+        assert!(p.task_fields.is_empty());
+        p.set_task_field(id, f("Text1"), Some(FieldValue::Text("North".into()))).unwrap();
+        assert!(p.set_task_field(id, f("Number1"), Some(FieldValue::Yes)).is_err(), "another type");
+        p.set_task_field(id, f("Text1"), None).unwrap();
+        assert!(p.tasks[0].details.is_empty());
+    }
+
+    #[test]
+    fn costs_follow_the_currency_s_decimal_places() {
+        let (mut p, id) = plan();
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        p.set_task_field(id, f("Cost1"), Some(FieldValue::Cost(-1_250))).unwrap();
+        p.set_resource_field(ann, f("Cost1"), Some(FieldValue::Cost(300))).unwrap();
+        p.set_currency(Currency { digits: 0, ..p.currency.clone() }).unwrap();
+        assert_eq!(p.tasks[0].details.custom[&f("Cost1")], FieldValue::Cost(-12));
+        assert_eq!(p.resources[0].details.custom[&f("Cost1")], FieldValue::Cost(3));
+    }
+}

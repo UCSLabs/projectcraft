@@ -31,6 +31,9 @@ pub struct ResourceDetails {
     pub notes: String,
     #[serde(skip_serializing_if = "Hyperlink::is_empty")]
     pub hyperlink: Hyperlink,
+    /// Its custom fields that have a value.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::FieldValues,
 }
 
 impl ResourceDetails {
@@ -57,6 +60,6 @@ impl ResourceDetails {
         if fitted.fit() || fitted != *self {
             return Err(ModelError::Invalid("its details are too long, or have control characters or blanks at their ends".into()));
         }
-        Ok(())
+        crate::custom::check_values(&self.custom)
     }
 }

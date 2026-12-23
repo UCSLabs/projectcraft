@@ -1,5 +1,5 @@
 //! What ProjectCraft keeps that MSPDI has no field for, carried in one task text custom field of
-//! its own (Text30, aliased `ProjectCraft`), so a ProjectCraft round trip keeps it:
+//! its own (the last text field the plan doesn't use, aliased `ProjectCraft`), so a ProjectCraft round trip keeps it:
 //!
 //! - a task's Milestone mark when it is set (`milestone=yes` or `milestone=no`): MSPDI's
 //!   `Milestone` flag can't tell a mark from a task that is a milestone by its duration;
@@ -16,10 +16,7 @@
 
 use crate::model::{BASELINE_SLOTS, Columns, Date, UnitsFormat};
 
-/// Text30 (Task), as the `PjField` enumeration numbers it
-/// (<https://learn.microsoft.com/office/vba/api/project.pjfield>).
-pub(crate) const FIELD_ID: i64 = 188_744_016;
-pub(crate) const FIELD_NAME: &str = "Text30";
+/// Its name, by which an import finds it.
 pub(crate) const ALIAS: &str = "ProjectCraft";
 /// A Text custom field holds at most 255 characters; a longer value isn't ours.
 const MAX_LEN: usize = 255;

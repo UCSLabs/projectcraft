@@ -27,7 +27,7 @@
 //!   summary's rolled up), its `PercentComplete`, `ActualCost` and `ActualWork` as worked out,
 //!   and its `Baseline`s (`Number` 0 to 10, start, finish, duration, work, cost). A Milestone
 //!   mark and when each baseline was saved, which the schema has no field for, go in a task
-//!   custom field of ProjectCraft's own (Text30, aliased `ProjectCraft`: [`crate::mspdi::own`]),
+//!   custom field of ProjectCraft's own (the last text field not in use, aliased `ProjectCraft`: [`crate::mspdi::own`]),
 //!   defined only when some task has a value.
 //! - Each resource with its Unique ID and row: name, type (`Type` 0 material, 1 work; a cost
 //!   resource is `IsCostResource`), initials, group, material label, Max Units (`1` is 100%),
@@ -46,10 +46,12 @@
 
 use std::fmt::Write as _;
 
+use crate::custom;
 use crate::model::{
     AccrueAt, CalendarException, Constraint, DayItem, DurationUnit, LinkKind, MINUTES_IN_DAY, Moment, Nth, Outline, Project, Recurrence, Resource,
     ResourceCalendar, ResourceType, Rules, Schedule, TaskDates, TaskType, Units, WorkWeek, WorkingTime, assignment_work,
 };
+use crate::model::{CustomField, FieldKind, FieldTable, FieldValue, FieldValues};
 use crate::mspdi::{NAMESPACE, own};
 
 /// The schema version written: Project 2007's, the one Microsoft documents.
@@ -68,15 +70,7 @@ pub(crate) fn export(p: &Project, schedule: Option<&Schedule>) -> String {
     w.depth = 1;
     project_fields(&mut w, p, schedule);
     let own = own_values(p);
-    if own.iter().any(Option::is_some) {
-        w.open("ExtendedAttributes");
-        w.open("ExtendedAttribute");
-        w.field("FieldID", own::FIELD_ID);
-        w.field("FieldName", own::FIELD_NAME);
-        w.field("Alias", own::ALIAS);
-        w.close("ExtendedAttribute");
-        w.close("ExtendedAttributes");
-    }
+    definitions(&mut w, p, &own);
     calendars(&mut w, p);
     tasks(&mut w, p, schedule, &own);
     resources(&mut w, p);
@@ -158,7 +152,7 @@ pub(crate) fn text(s: &str) -> String {
 }
 
 /// `2026-11-02T08:00:00`; minute 1440 is the end of the day, `T24:00:00`.
-fn date_time(m: Moment) -> String {
+pub(crate) fn date_time(m: Moment) -> String {
     format!("{}T{:02}:{:02}:00", m.date, m.minute / 60, m.minute % 60)
 }
 
@@ -169,7 +163,7 @@ fn clock(minute: u16) -> String {
 }
 
 /// Working minutes as an `xs:duration` in hours and minutes: `PT16H0M0S`, `-PT1H30M0S`.
-fn duration(minutes: i64) -> String {
+pub(crate) fn duration(minutes: i64) -> String {
     let sign = if minutes < 0 { "-" } else { "" };
     let m = minutes.unsigned_abs();
     format!("{sign}PT{}H{}M0S", m / 60, m % 60)
@@ -194,7 +188,7 @@ fn decimal(value: i64, places: u32, keep: bool) -> String {
 
 /// An amount of a currency with `digits` places as Project's XML writes a cost: in hundredths of
 /// the currency (£250.00 is `25000`), whatever its places. Rates are plain amounts ([`decimal`]).
-fn cost(value: i64, digits: u32) -> String {
+pub(crate) fn cost(value: i64, digits: u32) -> String {
     match digits.checked_sub(2) {
         Some(finer) => decimal(value, finer, false),
         None => decimal(value.saturating_mul(10i64.pow(2 - digits)), 0, false),
@@ -511,6 +505,57 @@ fn constraint(p: &Project, c: Constraint) -> (u8, Option<Moment>) {
     }
 }
 
+/// The text field ProjectCraft's own values go in: the last one the project's tasks don't use;
+/// none when they use all thirty.
+pub(crate) fn own_field(p: &Project) -> Option<CustomField> {
+    let used: std::collections::BTreeSet<CustomField> = p.tasks.iter().flat_map(|t| t.details.custom.keys().copied()).collect();
+    let mut texts = (1..=FieldKind::Text.count()).rev().filter_map(|n| CustomField::new(FieldKind::Text, n));
+    texts.find(|f| !used.contains(f) && !p.task_fields.contains_key(f))
+}
+
+/// The custom fields in use or given a name, ProjectCraft's own first: an import takes the first
+/// so called, so it is also written when a field has been given its name.
+fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
+    let named_so = p.task_fields.values().chain(p.resource_fields.values()).any(|s| s.name == own::ALIAS);
+    let own = own_field(p).filter(|_| named_so || own.iter().any(Option::is_some));
+    let mut rows: Vec<(FieldTable, CustomField, &str)> = own.map(|f| (FieldTable::Task, f, own::ALIAS)).into_iter().collect();
+    for (table, custom) in [
+        (FieldTable::Task, p.tasks.iter().map(|t| &t.details.custom).collect::<Vec<_>>()),
+        (FieldTable::Resource, p.resources.iter().map(|r| &r.details.custom).collect()),
+    ] {
+        let named = p.fields(table);
+        let used: std::collections::BTreeSet<CustomField> = custom.into_iter().flat_map(|c| c.keys().copied()).chain(named.keys().copied()).collect();
+        rows.extend(used.into_iter().map(|f| (table, f, named.get(&f).map_or("", |s| s.name.as_str()))));
+    }
+    if rows.is_empty() {
+        return;
+    }
+    w.open("ExtendedAttributes");
+    for (table, field, name) in rows {
+        w.open("ExtendedAttribute");
+        w.field("FieldID", custom::field_id(table, field));
+        w.field("FieldName", field);
+        if !name.is_empty() {
+            w.field("Alias", text(name));
+        }
+        w.close("ExtendedAttribute");
+    }
+    w.close("ExtendedAttributes");
+}
+
+/// A task's or resource's custom fields.
+fn custom_values(w: &mut Writer, p: &Project, table: FieldTable, values: &FieldValues) {
+    for (field, value) in values {
+        w.open("ExtendedAttribute");
+        w.field("FieldID", custom::field_id(table, *field));
+        w.field("Value", text(&custom::value_text(p, *field, value, |d| day_bounds(p, d))));
+        if let FieldValue::Duration(_, unit) = value {
+            w.field("DurationFormat", format_code(*unit));
+        }
+        w.close("ExtendedAttribute");
+    }
+}
+
 /// Each task's value of ProjectCraft's own field ([`own`]): its Milestone mark (a summary has
 /// none), then the project's entries (when each baseline slot was saved, the columns, the units
 /// format) on the first tasks.
@@ -526,6 +571,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         return;
     }
     let outline = Outline::of(p);
+    let own_field = own_field(p);
     let costs = p.cost_by_task(schedule);
     let (codes, numbers, inactive) = (p.wbs_codes(), outline.numbers(), p.inactive_rows());
     w.open("Tasks");
@@ -600,9 +646,10 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("LagFormat", format_code(l.lag_unit));
             w.close("PredecessorLink");
         }
-        if let Some(v) = own.get(row).cloned().flatten() {
+        custom_values(w, p, FieldTable::Task, &t.details.custom);
+        if let Some((v, field)) = own.get(row).cloned().flatten().zip(own_field) {
             w.open("ExtendedAttribute");
-            w.field("FieldID", own::FIELD_ID);
+            w.field("FieldID", custom::field_id(FieldTable::Task, field));
             w.field("Value", v);
             w.close("ExtendedAttribute");
         }
@@ -711,6 +758,7 @@ fn resources(w: &mut Writer, p: &Project) {
         }
         w.flag("IsCostResource", r.kind == ResourceType::Cost);
         w.flag("IsBudget", d.budget);
+        custom_values(w, p, FieldTable::Resource, &d.custom);
         if !r.availability.is_empty() {
             w.open("AvailabilityPeriods");
             for a in &r.availability {

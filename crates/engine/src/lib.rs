@@ -25,7 +25,7 @@ pub use projectcraft_time as time;
 pub use export::check_export_path;
 pub use file::{FORMAT_VERSION, TempSweep, create_private_dir_all, sweep_stale_temps, write_private};
 
-use model::{CalendarOf, Date, ModelError, Project, ResourceField, ResourceId, Schedule, TaskId, Usage};
+use model::{CalendarOf, Date, FieldTable, ModelError, Project, ResourceField, ResourceId, Schedule, TaskId, Usage};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CmdError {
@@ -618,6 +618,20 @@ fn resource_ids_param(v: &Value) -> Result<Vec<ResourceId>, CmdError> {
                 .ok_or_else(|| CmdError::Params("`ids` must be Unique IDs (whole numbers)".into()))
         })
         .collect()
+}
+
+fn field_name() -> Value {
+    json!({"type": "string", "description": "a custom field: Text1 to Text30, Number1 to Number20, Flag1 to Flag20, or Cost, Duration, Date, Start and Finish 1 to 10; or the name it was given"})
+}
+
+fn field_value() -> Value {
+    json!({"type": ["string", "number", "boolean"], "description": "of the field's type: a line of text, a number, true or false, an amount of money, a duration (3d) or a date (YYYY-MM-DD); absent or empty clears it"})
+}
+
+/// The value given for `field`, read as if typed.
+fn field_param(p: &Project, field: model::CustomField, v: &Value) -> Result<Option<model::FieldValue>, CmdError> {
+    let text = v.get("value").map_or_else(String::new, |x| x.as_str().map_or_else(|| x.to_string(), str::to_owned));
+    Ok(p.parse_field(field, &text)?)
 }
 
 /// Leveling Options, those not given as Level All has them.
@@ -1323,6 +1337,52 @@ const COMMANDS: &[CommandSpec] = &[
         run: |p, v| {
             let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
             Ok(p.set_hyperlink(id_param(v)?, &model::Hyperlink { text: text("display"), address: text("address"), sub_address: text("subAddress") })?)
+        },
+    },
+    CommandSpec {
+        id: "task.setField",
+        label: "Custom Fields",
+        effect: Effect::Edit,
+        schema: || object(json!({"ids": ids_for("the tasks to set it on"), "field": field_name(), "value": field_value()}), &["ids", "field"]),
+        run: |p, v| {
+            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let value = field_param(p, field, v)?;
+            for id in ids_param(v)? {
+                p.set_task_field(id, field, value.clone())?;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "resource.setField",
+        label: "Custom Fields",
+        effect: Effect::Edit,
+        schema: || object(json!({"id": resource_id(""), "field": field_name(), "value": field_value()}), &["id", "field"]),
+        run: |p, v| {
+            let field = p.field_named(FieldTable::Resource, str_param(v, "field")?)?;
+            let value = field_param(p, field, v)?;
+            Ok(p.set_resource_field(resource_param(v)?, field, value)?)
+        },
+    },
+    CommandSpec {
+        id: "project.setFieldName",
+        label: "Rename Field",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
+                    "field": field_name(),
+                    "name": {"type": "string", "description": format!("up to {} characters, not another field's; absent or empty takes its own name away", model::MAX_FIELD_NAME)},
+                }),
+                &["field"],
+            )
+        },
+        run: |p, v| {
+            let table =
+                v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task);
+            let field = p.field_named(table, str_param(v, "field")?)?;
+            Ok(p.set_field_name(table, field, v.get("name").and_then(Value::as_str).unwrap_or(""))?)
         },
     },
     CommandSpec {
@@ -2609,6 +2669,15 @@ mod tests {
             ],
             "assignment.add" => vec![json!({"task": 4, "resource": 4, "units": "5 boxes"}), json!({"tasks": [4, 5], "resource": 1, "units": "50%"})],
             "project.level" => vec![json!({}), json!({"order": "Priority, Standard", "start": "2026-11-02", "resources": [1]})],
+            "task.setField" => vec![
+                json!({"ids": [2, 5], "field": "Text1", "value": "North"}),
+                json!({"ids": [2], "field": "number20", "value": -1.25}),
+                json!({"ids": [2], "field": "Flag1", "value": true}),
+            ],
+            "resource.setField" => vec![json!({"id": 1, "field": "Cost1", "value": "12.50"})],
+            "project.setFieldName" => {
+                vec![json!({"table": "Resource", "field": "Text1", "name": "Team"}), json!({"field": "Date2", "name": "Signed off"})]
+            }
             "resource.setAvailability" => vec![
                 json!({"id": 2, "periods": [{"to": "2026-11-06", "units": 50}, {"from": "2026-11-09", "units": 37.5}]}),
                 json!({"id": 2, "periods": [{"units": 50}]}),

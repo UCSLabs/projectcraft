@@ -38,6 +38,32 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
 
 /// `p` as an `.mpp` can hold its calendars, with a line about what that changes: the format has
 /// no exception every few days, so each such day is written by itself.
+/// lean: where the file keeps a resource's flags, and the unit a custom duration shows in, aren't
+/// known.
+fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
+    use crate::model::{DurationUnit, FieldValue, FieldValues};
+    let odd = |v: &FieldValue| matches!(v, FieldValue::Duration(_, u) if *u != DurationUnit::Days);
+    let any = |on: &dyn Fn(&FieldValues) -> bool| p.tasks.iter().any(|t| on(&t.details.custom)) || p.resources.iter().any(|r| on(&r.details.custom));
+    let units = any(&|c| c.values().any(odd));
+    let flags = p.resources.iter().any(|r| r.details.custom.values().any(|v| *v == FieldValue::Yes));
+    if units {
+        lines.push(line(Outcome::Converted, "Custom durations", "Project", "the same time, shown in days"));
+    }
+    if flags {
+        lines.push(line(Outcome::Dropped, "Resource flags", "Project", "not written; Microsoft Project XML keeps them"));
+    }
+    if units || flags {
+        let p = p.to_mut();
+        p.resources.iter_mut().for_each(|r| r.details.custom.retain(|_, v| *v != FieldValue::Yes));
+        let all = p.tasks.iter_mut().map(|t| &mut t.details.custom).chain(p.resources.iter_mut().map(|r| &mut r.details.custom));
+        for v in all.flat_map(|c| c.values_mut()) {
+            if let FieldValue::Duration(_, u) = v {
+                *u = DurationUnit::Days;
+            }
+        }
+    }
+}
+
 pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<ReportLine>) {
     let skips = |e: &CalendarException| matches!(e.recurrence, Recurrence::Daily { every } if every > 1);
     let bases = || std::iter::once(&p.calendar).chain(p.calendars.iter().map(|c| &c.calendar)).map(|c| c.rules());
@@ -52,6 +78,7 @@ pub(crate) fn for_mpp(p: &Project) -> (std::borrow::Cow<'_, Project>, Vec<Report
         lines.push(line(Outcome::Dropped, "New tasks have estimated durations", "Project", "the option isn't written; tasks keep their own marks"));
         p.to_mut().options.estimated = false;
     }
+    custom_fields(&mut p, &mut lines);
     // lean: how the file holds a break in the work is read but not yet proven for writing.
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.splits.is_empty()).map(|(i, _)| i).collect();
     if !rows.is_empty() {
@@ -356,12 +383,23 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Dropped, "Milestone mark", &rows_named(&p.tasks, &summaries), "a summary task has no Milestone mark in the file"));
     }
     // They ride on the tasks, in ProjectCraft's own field: a plan without tasks drops them.
-    if p.tasks.is_empty() && b.columns != p.columns && b.columns == Columns::default() {
-        lines.push(line(Outcome::Dropped, "Task sheet columns", "Project", "a plan without tasks has nowhere in the file for them"));
+    let nowhere = p.tasks.is_empty() || crate::mspdi_export::own_field(p).is_none();
+    if nowhere && b.columns != p.columns && b.columns == Columns::default() {
+        lines.push(line(
+            Outcome::Dropped,
+            "Task sheet columns",
+            "Project",
+            "a plan without tasks, or using every text field, has nowhere in the file for them",
+        ));
         b.columns = p.columns.clone();
     }
-    if p.tasks.is_empty() && b.options.units_format != p.options.units_format && b.options.units_format == Options::default().units_format {
-        lines.push(line(Outcome::Dropped, "Units format", "Project", "a plan without tasks has nowhere in the file for it"));
+    if nowhere && b.options.units_format != p.options.units_format && b.options.units_format == Options::default().units_format {
+        lines.push(line(
+            Outcome::Dropped,
+            "Units format",
+            "Project",
+            "a plan without tasks, or using every text field, has nowhere in the file for it",
+        ));
         b.options.units_format = p.options.units_format;
     }
     if p.show_summary && !b.show_summary {

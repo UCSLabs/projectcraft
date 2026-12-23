@@ -8,7 +8,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::xml_out::FLAGS;
 use super::{container, layout};
+use crate::custom::field_of;
+use crate::model::FieldKind;
 use crate::mspdi::duration_ms;
 use crate::xml::{self, Visitor};
 use crate::{ExportError, ImportError};
@@ -290,7 +293,8 @@ pub(crate) fn write(mspdi: &str, length: i64) -> Result<Vec<u8>, ExportError> {
     let calendars = calendar_uids(&root);
     tasks(&root, length, &mut dates, &mut out);
     links(&root).streams("TBkndCons", &mut out);
-    resources(&root, &calendars).streams("TBkndRsc", &mut out);
+    resources(&root, &calendars, &mut dates).streams("TBkndRsc", &mut out);
+    definitions_of(&root, RESOURCE, "TBkndRsc", &mut out);
     assignments(&root, &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
@@ -454,6 +458,11 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
             let length = t.tenths("ManualDuration").map_or(NA, u32::to_le_bytes);
             [dates.stamp(t.text("ManualStart")), dates.stamp(t.text("ManualFinish")), length]
         });
+        for a in t.all("ExtendedAttribute").filter(|a| a.text("Value") == Some("1")) {
+            if let Some((_, byte, bit)) = FLAGS.iter().find(|(n, _, _)| a.num("FieldID") == Some(TASK | n)) {
+                r.meta.bit((*byte, *bit), true);
+            }
+        }
         finish_task(&mut table, r, uid, id, parent, calendar, t.text("Active") != Some("0"), manual);
         if let Some(c) = calendar {
             table.var.push((uid, TASK | 0x0478, guid(CALENDAR, c).to_vec()));
@@ -466,10 +475,7 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
         if let Some(link) = hyperlink(t) {
             table.var.push((uid, TASK | 0xD7, link));
         }
-        for a in t.all("ExtendedAttribute") {
-            // ProjectCraft's own field, a text one.
-            table.text(uid, a.num("FieldID").unwrap_or(0), a.text("Value"));
-        }
+        custom_values(&mut table, dates, uid, t);
         for b in t.all("Baseline") {
             let [start, finish, cost, work, duration, format] = super::xml_out::baseline_fields(b.num("Number").unwrap_or(0));
             for (field, v) in [
@@ -485,9 +491,33 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
         }
     }
     table.streams("TBkndTask", out);
-    let own: Vec<&Node> = root.list("ExtendedAttributes", "ExtendedAttribute").collect();
-    if !own.is_empty() {
-        out.push(("   114/TBkndTask/Props".to_string(), props(&[(0x0440_0001, false, definitions(&own))])));
+    definitions_of(root, TASK, "TBkndTask", out);
+}
+
+/// The definitions of a table's custom fields that have a name, if any.
+fn definitions_of(root: &Node, table: u32, name: &str, out: &mut Vec<(String, Vec<u8>)>) {
+    let its = |d: &&Node| d.num::<u32>("FieldID").is_some_and(|id| id & 0xFFFF_0000 == table) && d.text("Alias").is_some();
+    let named: Vec<&Node> = root.list("ExtendedAttributes", "ExtendedAttribute").filter(its).collect();
+    if !named.is_empty() {
+        out.push((format!("   114/{name}/Props"), props(&[(0x0440_0001, false, definitions(&named))])));
+    }
+}
+
+/// A task's or resource's custom fields but its flags, each as its kind is stored.
+fn custom_values(table: &mut Table, dates: &mut Dates, uid: u32, n: &Node) {
+    for a in n.all("ExtendedAttribute") {
+        let Some((id, (_, field))) = a.num::<u32>("FieldID").and_then(|id| Some((id, field_of(i64::from(id))?))) else { continue };
+        let bytes = match field.kind() {
+            FieldKind::Text => {
+                table.text(uid, id, a.text("Value"));
+                continue;
+            }
+            FieldKind::Flag => continue,
+            FieldKind::Number | FieldKind::Cost => a.float("Value").to_le_bytes().to_vec(),
+            FieldKind::Duration => a.tenths("Value").unwrap_or(0).to_le_bytes().to_vec(),
+            FieldKind::Date | FieldKind::Start | FieldKind::Finish => dates.stamp(a.text("Value")).to_vec(),
+        };
+        table.var.push((uid, id, bytes));
     }
 }
 
@@ -652,7 +682,7 @@ fn calendar_uids(root: &Node) -> BTreeMap<u32, u32> {
         .collect()
 }
 
-fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
+fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { meta: 37, meta2: 51, second: 40, placeholders: 3 });
     // Cost, work and actual work by resource.
     let mut totals: HashMap<&str, [f64; 3]> = HashMap::new();
@@ -715,6 +745,7 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>) -> Table {
         if let Some(link) = hyperlink(n) {
             table.var.push((uid, RESOURCE | 0x88, link));
         }
+        custom_values(&mut table, dates, uid, n);
         // Written when empty too: a resource without any gets its name's first letter.
         table.var.push((uid, RESOURCE | 0x02, utf16(n.text("Initials").unwrap_or(""))));
     }

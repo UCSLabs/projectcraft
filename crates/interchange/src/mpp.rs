@@ -103,8 +103,19 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
 }
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
-    let xml = xml_out::write(&read(bytes)?);
+    let storage = read(bytes)?;
+    let xml = xml_out::write(&storage);
     let mut import = mspdi::import(xml.as_bytes())?;
     import.report.format = Format::Mpp;
+    // lean: where these are kept isn't known, so whether there are any can't be told.
+    let named = import.project.resource_fields.keys().any(|f| f.kind() == crate::model::FieldKind::Flag);
+    for (unread, feature, why) in [
+        (storage.version == Version::Mpp12, "Flag fields", "Flag1 to Flag20 aren't read from a Project 2007 file; check any the plan uses"),
+        (named, "Resource flags", "a resource's Flag1 to Flag20 aren't read from this kind of file; Microsoft Project XML has them"),
+    ] {
+        if unread {
+            import.report.lines.push(mspdi::line(crate::Outcome::Dropped, feature, "Project", why));
+        }
+    }
     Ok(import)
 }

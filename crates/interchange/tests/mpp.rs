@@ -314,6 +314,48 @@ fn an_exported_mpp_imports_as_the_same_project() {
     assert_eq!(losses(&empty), Vec::<String>::new());
 }
 
+/// Every custom field of a task and a resource, but a resource's flags, which the report drops.
+#[test]
+fn custom_fields_survive_an_mpp() {
+    use model::{CustomField, FieldKind, FieldTable, FieldValue as V};
+    let mut p = import(Format::Mpp, &container("   114", &plan())).unwrap().project;
+    let ann = p.add_resource(Some("Zoe"), model::ResourceType::Work, None).unwrap();
+    let task = p.tasks[0].id;
+    for f in CustomField::all() {
+        let n = i64::from(f.number());
+        let v = match f.kind() {
+            FieldKind::Text => V::Text(format!("Bay {n} £")),
+            FieldKind::Number => V::Number(-12_345 * n),
+            FieldKind::Flag => V::Yes,
+            FieldKind::Cost => V::Cost(-101 * n),
+            FieldKind::Duration => V::Duration(90 * n, model::DurationUnit::Days),
+            _ => V::Date(p.start.add_days(n).unwrap()),
+        };
+        // One text field is left for ProjectCraft's own.
+        if f.to_string() != "Text30" {
+            p.set_task_field(task, f, Some(v.clone())).unwrap();
+        }
+        if f.kind() != FieldKind::Flag {
+            p.set_resource_field(ann, f, Some(v)).unwrap();
+        }
+    }
+    let text1 = CustomField::from_name("Text1").unwrap();
+    p.set_field_name(FieldTable::Task, text1, "Site").unwrap();
+    p.set_field_name(FieldTable::Resource, text1, "Team").unwrap();
+    let back = import(Format::Mpp, &export(Format::Mpp, &p, None).unwrap().bytes).unwrap().project;
+    assert_eq!(back.tasks[0].details.custom, p.tasks[0].details.custom);
+    assert_eq!(back.resources.last().unwrap().details.custom, p.resources.last().unwrap().details.custom);
+    assert_eq!((&back.task_fields, &back.resource_fields), (&p.task_fields, &p.resource_fields));
+    // A named resource flag says some may be there, unread; a 2007 file always does for a task's.
+    let flag = CustomField::from_name("Flag1").unwrap();
+    p.set_field_name(FieldTable::Resource, flag, "Driver").unwrap();
+    let says = |bytes: &[u8], what: &str| import(Format::Mpp, bytes).unwrap().report.lines.iter().any(|l| l.feature == what);
+    assert!(says(&export(Format::Mpp, &p, None).unwrap().bytes, "Resource flags"));
+    assert!(says(&container("   112", &plan()), "Flag fields") && !says(&container("   114", &plan()), "Flag fields"));
+    p.set_resource_field(ann, CustomField::from_name("Flag1").unwrap(), Some(V::Yes)).unwrap();
+    assert!(losses(&p).contains(&"Dropped Resource flags".to_owned()));
+}
+
 /// Records name each other by GUID as well as by Unique ID: Microsoft Project opened a file without
 /// them as an empty plan.
 #[test]

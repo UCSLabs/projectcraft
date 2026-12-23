@@ -21,6 +21,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::custom::{self, FileValue, field_of};
+use crate::model::FieldTable;
 use crate::model::{
     self, Calendar, Constraint, Currency, DEFAULT_CURRENCY_CODE, Date, DurationUnit, MAX_CURRENCY_DIGITS, MAX_MINUTES, MAX_OUTLINE_LEVEL, MAX_TASKS,
     MINUTES_IN_DAY, Options, Outline, Project, Task, TaskId, TaskType, WorkingTime,
@@ -31,7 +33,7 @@ use crate::{Direction, Format, Import, ImportError, Outcome, Report, ReportLine}
 
 mod calendars;
 mod fields;
-mod number;
+pub(crate) mod number;
 pub(crate) mod own;
 mod resources;
 mod tracking;
@@ -131,7 +133,7 @@ impl Note {
                 (Dropped, "Recurring task", "the recurrence is dropped; its occurrences are imported as ordinary tasks under a summary task")
             }
             Note::Details => (Converted, "Notes, hyperlink or WBS", "longer than ProjectCraft holds; cut to fit"),
-            Note::CustomFields => (Dropped, "Custom fields", "ProjectCraft doesn't hold custom fields yet"),
+            Note::CustomFields => (Dropped, "Custom fields", custom::DROPPED),
             Note::OutlineCodes => (Dropped, "Outline codes", "ProjectCraft doesn't hold custom outline codes yet"),
             Note::Priority => (Converted, "Priority", "unreadable or outside 0 to 1,000; brought within it (500 if unreadable)"),
             Note::LevelingDelay => (
@@ -172,9 +174,8 @@ struct FileTask {
     leveling_delay_format: Option<i64>,
     /// Progress, the Milestone flag and baselines ([`tracking`]).
     tracking: tracking::TaskTracking,
-    /// Its custom field values (`FieldID`, `Value`), the one open last; a few kept, to find
-    /// ProjectCraft's own ([`own`]) once the definitions are known.
-    custom: Vec<(Option<i64>, String)>,
+    /// Its custom field values, the one open last, ProjectCraft's own ([`own`]) among them.
+    custom: Vec<FileValue>,
     /// `Active` is 0.
     inactive: bool,
     /// `Manual` is 1, with its `Start` and `Finish`, then `ManualStart` and `ManualFinish`; and
@@ -303,8 +304,9 @@ struct FileProject {
     /// The resources and assignments ([`resources`]).
     res: resources::Reader,
     custom_fields: usize,
-    /// The custom field definition open: its `FieldID` and `Alias`.
-    definition: Option<(Option<i64>, String)>,
+    /// The custom field definition open, and those read.
+    definition: Option<FileDefinition>,
+    definitions: Vec<FileDefinition>,
     /// ProjectCraft's own field's `FieldID` ([`own`]), when the file defines it.
     own_field: Option<i64>,
     outline_codes: usize,
@@ -325,13 +327,24 @@ fn child<'a>(path: &'a [String], pattern: &[&str]) -> Option<&'a str> {
     }
 }
 
+/// A custom field's definition as the file has it.
+#[derive(Debug, Default)]
+struct FileDefinition {
+    id: Option<i64>,
+    alias: String,
+    formula: bool,
+    list: bool,
+}
+
 const TASK: &[&str] = &["Project", "Tasks", "Task"];
 const LINK: &[&str] = &["Project", "Tasks", "Task", "PredecessorLink"];
 const TASK_BASELINE: &[&str] = &["Project", "Tasks", "Task", "Baseline"];
 const TASK_CUSTOM: &[&str] = &["Project", "Tasks", "Task", "ExtendedAttribute"];
 const DEFINITION: &[&str] = &["Project", "ExtendedAttributes", "ExtendedAttribute"];
 /// Custom field values read from one task; a task with more has the rest reported dropped.
-const MAX_CUSTOM: usize = 64;
+pub(super) const MAX_CUSTOM: usize = 160;
+/// Custom field definitions read; a file has at most one a field.
+const MAX_DEFINITIONS: usize = 1_000;
 const CALENDAR: &[&str] = &["Project", "Calendars", "Calendar"];
 const WEEKDAY: &[&str] = &["Project", "Calendars", "Calendar", "WeekDays", "WeekDay"];
 const WORKING_TIME: &[&str] = &["Project", "Calendars", "Calendar", "WeekDays", "WeekDay", "WorkingTimes", "WorkingTime"];
@@ -381,7 +394,7 @@ impl Visitor for FileProject {
                     None
                 }
                 "ExtendedAttribute" if task.custom.len() < MAX_CUSTOM => {
-                    task.custom.push((None, String::new()));
+                    task.custom.push(FileValue::default());
                     None
                 }
                 "ExtendedAttribute" | "EnterpriseExtendedAttribute" => Some(Note::CustomFields),
@@ -413,7 +426,7 @@ impl Visitor for FileProject {
                 }
             }
         } else if is(path, DEFINITION) {
-            self.definition = Some((None, String::new()));
+            self.definition = Some(FileDefinition::default());
         } else if child(path, &["Project", "OutlineCodes"]) == Some("OutlineCode") {
             self.outline_codes = self.outline_codes.saturating_add(1);
         }
@@ -448,23 +461,22 @@ impl Visitor for FileProject {
                 b.read(name, text);
             }
         } else if let Some(name) = child(path, TASK_CUSTOM) {
-            if let Some((id, value)) = self.task.as_mut().and_then(|t| t.custom.last_mut()) {
-                match name {
-                    "FieldID" => *id = int(text),
-                    "Value" => text.trim().clone_into(value),
-                    _ => {}
-                }
+            if let Some(v) = self.task.as_mut().and_then(|t| t.custom.last_mut()) {
+                v.read(name, text);
             }
         } else if is(path, DEFINITION) {
             match self.definition.take() {
-                Some((Some(id), alias)) if alias == own::ALIAS && self.own_field.is_none() => self.own_field = Some(id),
+                Some(d) if d.id.is_some() && d.alias == own::ALIAS && self.own_field.is_none() => self.own_field = d.id,
+                Some(d) if d.id.and_then(field_of).is_some() && self.definitions.len() < MAX_DEFINITIONS => self.definitions.push(d),
                 _ => self.custom_fields = self.custom_fields.saturating_add(1),
             }
         } else if let Some(name) = child(path, DEFINITION) {
-            if let Some((id, alias)) = self.definition.as_mut() {
+            if let Some(d) = self.definition.as_mut() {
                 match name {
-                    "FieldID" => *id = int(text),
-                    "Alias" => text.trim().clone_into(alias),
+                    "FieldID" => d.id = int(text),
+                    "Alias" => text.trim().clone_into(&mut d.alias),
+                    "Formula" => d.formula = !text.trim().is_empty(),
+                    "ValueList" => d.list = true,
                     _ => {}
                 }
             }
@@ -772,10 +784,10 @@ impl FileProject {
         let mut saved = BTreeMap::new();
         let (mut columns, mut units) = (None, None);
         for t in &mut self.tasks {
-            for (id, value) in std::mem::take(&mut t.custom) {
-                match (id, self.own_field) {
+            for v in std::mem::take(&mut t.custom) {
+                match (v.id, self.own_field) {
                     (Some(id), Some(own_id)) if id == own_id => {
-                        let o = own::parse(&value);
+                        let o = own::parse(&v.value);
                         for (slot, d) in &o.saved {
                             saved.entry(*slot).or_insert(*d);
                         }
@@ -787,10 +799,12 @@ impl FileProject {
                         }
                         t.tracking.own_mark = Some(o.mark);
                     }
+                    _ if v.keep(&p, FieldTable::Task, &mut t.details.custom) => {}
                     _ => t.note(Note::CustomFields),
                 }
             }
         }
+        self.field_names(&mut p, &mut lines);
         let (tasks, task_lines, on, rows, tracked) = tasks(std::mem::take(&mut self.tasks), &p.options, p.start, p.currency.digits, &p.calendar)?;
         lines.extend(task_lines);
         let resource_calendars = self.res.calendar_uids();
@@ -832,6 +846,29 @@ impl FileProject {
         Ok(Import { project: p, report: Report { direction: Direction::Import, format: Format::Mspdi, tasks: count, lines } })
     }
 
+    /// The names the file gives its custom fields, and what else it says of them.
+    fn field_names(&self, p: &mut Project, lines: &mut Vec<ReportLine>) {
+        let mut unnamed = 0usize;
+        for d in &self.definitions {
+            if let Some((table, field)) = d.id.and_then(field_of)
+                && !d.alias.is_empty()
+                && p.set_field_name(table, field, &d.alias).is_err()
+            {
+                unnamed = unnamed.saturating_add(1);
+            }
+        }
+        let count = |on: fn(&FileDefinition) -> bool| self.definitions.iter().filter(|d| on(d)).count();
+        for (n, outcome, feature, why) in [
+            (unnamed, Outcome::Dropped, "Custom field names", "another field's name, or too long; the field keeps its original name"),
+            (count(|d| d.formula), Outcome::Converted, "Formulas", "the values they last gave are kept, as if typed"),
+            (count(|d| d.list), Outcome::Dropped, "Lookup tables", "the lists aren't held yet; the values chosen from them are kept"),
+        ] {
+            if n > 0 {
+                lines.push(line(outcome, feature, &plural(n, "field"), why));
+            }
+        }
+    }
+
     /// The project's custom field definitions, as report lines.
     fn collections(&self) -> Vec<ReportLine> {
         let mut out = Vec::new();
@@ -840,7 +877,7 @@ impl FileProject {
                 Outcome::Dropped,
                 "Custom field definitions",
                 &plural(self.custom_fields, "field"),
-                "ProjectCraft doesn't hold custom fields yet",
+                "enterprise or assignment fields, or outline codes, which ProjectCraft doesn't hold",
             ));
         }
         if self.outline_codes > 0 {

@@ -22,6 +22,9 @@ pub struct Details {
     /// A code typed over the outline number; empty for the outline number.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub wbs: String,
+    /// Its custom fields that have a value.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub custom: crate::FieldValues,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -53,7 +56,7 @@ impl Hyperlink {
 }
 
 /// One line of text: control characters as spaces, none at its ends.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).filter(|c| !is_noncharacter(*c)).collect::<String>().trim().to_owned()
 }
 
@@ -108,7 +111,7 @@ impl Details {
         if fitted.fit() || fitted != *self {
             return Err(ModelError::Invalid("its notes, hyperlink or WBS code is too long, or has control characters or blanks at its ends".into()));
         }
-        Ok(())
+        crate::custom::check_values(&self.custom)
     }
 }
 

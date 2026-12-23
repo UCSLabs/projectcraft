@@ -149,6 +149,11 @@ pub fn generated(seed: u64) -> Session {
             p.set_hyperlink(id, &model::Hyperlink { text: part(&mut rng), address: part(&mut rng), sub_address: part(&mut rng) }).unwrap();
             p.set_wbs(id, if rng.chance(50) { "CIV-1" } else { "1.1.x" }).unwrap();
         }
+        if rng.chance(20) {
+            for (f, v) in custom(&mut rng, start) {
+                p.set_task_field(id, f, Some(v)).unwrap();
+            }
+        }
         let ty = *rng.pick(&[TaskType::FixedUnits, TaskType::FixedDuration, TaskType::FixedWork]);
         let _ = p.set_task_type(id, Some(ty), Some(rng.chance(50)));
         // Links to earlier rows that aren't this row's summaries.
@@ -180,6 +185,12 @@ pub fn generated(seed: u64) -> Session {
         let finish = start.add_days(rng.signed(40) + 60);
         let _ = p.schedule_from_finish(finish);
     }
+    if rng.chance(30) {
+        let field = |n: &str| model::CustomField::from_name(n).unwrap();
+        p.set_field_name(model::FieldTable::Task, field("Text30"), "Site & <gate>").unwrap();
+        p.set_field_name(model::FieldTable::Task, field("Cost4"), if rng.chance(20) { "ProjectCraft" } else { "Retention" }).unwrap();
+        p.set_field_name(model::FieldTable::Resource, field("Flag10"), "Driver").unwrap();
+    }
     let mut people: Vec<ResourceId> = Vec::new();
     for k in 0..rng.below(6) {
         let kind = *rng.pick(&[ResourceType::Work, ResourceType::Work, ResourceType::Material, ResourceType::Cost]);
@@ -206,6 +217,9 @@ pub fn generated(seed: u64) -> Session {
                 hyperlink: model::Hyperlink { text: "Site".into(), address: "https://example.org/?a&b".into(), sub_address: "x".into() },
                 ..Default::default()
             };
+        }
+        if rng.chance(30) {
+            r.details.custom = custom(&mut rng, start);
         }
         if kind != ResourceType::Cost && rng.chance(30) {
             let row = |rng: &mut Lcg, from: Option<Date>| model::RateRow {
@@ -391,4 +405,25 @@ fn calendars(rng: &mut Lcg, p: &mut Project) {
         }
         c.set_work_weeks(week.into_iter().collect()).unwrap();
     }
+}
+
+/// A few custom fields with values, of any kind.
+fn custom(rng: &mut Lcg, start: Date) -> model::FieldValues {
+    use model::{CustomField, FieldKind, FieldValue as V};
+    let all: Vec<CustomField> = CustomField::all().collect();
+    (0..rng.below(6))
+        .map(|_| {
+            let f = *rng.pick(&all);
+            let unit = *rng.pick(&[DurationUnit::Minutes, DurationUnit::Days, DurationUnit::Weeks, DurationUnit::ElapsedHours]);
+            let v = match f.kind() {
+                FieldKind::Text => V::Text("Ops <east> & \"west\" 😀".into()),
+                FieldKind::Number => V::Number(rng.signed(1_000_000_000)),
+                FieldKind::Flag => V::Yes,
+                FieldKind::Cost => V::Cost(rng.signed(1_000_000)),
+                FieldKind::Duration => V::Duration(rng.below(100_000) as i64, unit),
+                _ => V::Date(start.add_days(rng.signed(400)).unwrap()),
+            };
+            (f, v)
+        })
+        .collect()
 }

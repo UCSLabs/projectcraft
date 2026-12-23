@@ -14,7 +14,9 @@ mod calendar_rules;
 mod contour;
 pub use contour::Contour;
 mod cost;
+mod custom;
 mod details;
+pub use custom::{CustomField, FieldKind, FieldSetup, FieldTable, FieldValue, FieldValues, MAX_FIELD_NAME, MAX_FIELD_NUMBER, MAX_FIELD_TEXT};
 mod duration;
 mod from_finish;
 mod inactive;
@@ -711,6 +713,11 @@ pub struct Project {
     /// reads the clock). A slot saved without a date, or not saved, has none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub baselines_saved: BTreeMap<u8, Date>,
+    /// The custom fields given a name, for tasks and for resources.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_fields: BTreeMap<CustomField, FieldSetup>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resource_fields: BTreeMap<CustomField, FieldSetup>,
 }
 
 fn is_first_id(n: &u32) -> bool {
@@ -738,6 +745,8 @@ impl Project {
             show_summary: false,
             status_date: None,
             baselines_saved: BTreeMap::new(),
+            task_fields: BTreeMap::new(),
+            resource_fields: BTreeMap::new(),
         }
     }
 

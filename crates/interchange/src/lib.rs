@@ -24,6 +24,7 @@
 mod csv;
 mod csv_export;
 mod csv_loss;
+mod custom;
 mod links;
 mod mpp;
 mod mspdi;

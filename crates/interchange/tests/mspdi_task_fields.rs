@@ -329,8 +329,40 @@ fn notes_hyperlinks_wbs_and_estimates_are_imported() {
 }
 
 #[test]
-fn custom_fields_are_dropped_reported() {
-    dropped("<ExtendedAttribute><FieldID>188743731</FieldID><Value>Garden</Value></ExtendedAttribute>", "Custom fields");
+fn custom_fields_are_imported() {
+    let v = |id: u32, value: &str| format!("<ExtendedAttribute><FieldID>{id}</FieldID><Value>{value}</Value></ExtendedAttribute>");
+    // Text1, Number1, Cost1 (hundredths), Flag1, Flag2 (No), Duration1 and Finish1.
+    let all = [
+        v(188_743_731, "Garden"),
+        v(188_743_767, "101.5"),
+        v(188_743_786, "1001"),
+        v(188_743_752, "1"),
+        v(188_743_753, "0"),
+        v(188_743_783, "PT12H0M0S"),
+        v(188_743_733, "2026-03-09T17:00:00"),
+    ];
+    let i = mspdi(&plan(&[(1, "Dig", 8, &all.concat())]));
+    let p = &i.project;
+    let shown: Vec<String> = p.tasks[0].details.custom.iter().map(|(f, v)| format!("{f}={}", p.field_text(v))).collect();
+    assert_eq!(shown, ["Text1=Garden", "Number1=101.5", "Flag1=Yes", "Cost1=£10.01", "Duration1=1.5d", "Finish1=2026-03-09"]);
+    assert!(others(&i).is_empty(), "{:#?}", others(&i));
+}
+
+/// What doesn't fit is brought within the field or left out, and the report says so: a long text, a
+/// number too fine or too large, an unreadable date, and an outline code's field.
+#[test]
+fn custom_values_that_do_not_fit_are_reported() {
+    for (id, value, kept) in [
+        (188_743_731, "x".repeat(300), Some("x".repeat(255))),
+        (188_743_767, "1.23456".into(), Some("1.2346".into())),
+        (188_743_767, "1e300".into(), Some("1000000000000".into())),
+        (188_743_945, "soon".into(), None),
+        (188_744_096, "EMEA.UK".into(), None),
+    ] {
+        let i = mspdi(&plan(&[(1, "Dig", 8, &format!("<ExtendedAttribute><FieldID>{id}</FieldID><Value>{value}</Value></ExtendedAttribute>"))]));
+        assert_eq!(find(&i, "Custom fields").outcome, Outcome::Dropped);
+        assert_eq!(i.project.tasks[0].details.custom.values().next().map(|v| i.project.field_text(v)), kept);
+    }
 }
 
 #[test]

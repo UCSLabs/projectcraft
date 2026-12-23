@@ -3,6 +3,7 @@
 //! (durations in hours, minutes and seconds; lags and slack in tenths of a minute; money as
 //! Project's XML writes it).
 
+use crate::model::{CustomField, FieldKind, FieldTable};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
@@ -550,29 +551,15 @@ pub(super) fn baseline_fields(n: u32) -> [u32; 6] {
     }
 }
 
-/// How a custom field's value is stored.
-#[derive(Clone, Copy)]
-enum Kind {
-    Text,
-    Number,
-    Cost,
-    Duration,
-    Date,
-}
-
-/// Task custom fields (layout spec appendix A) by field number, with how each is stored. Flags
-/// are bits, read apart ([`FLAGS`]).
-fn custom_fields() -> impl Iterator<Item = (u32, Kind)> {
-    let text = [51, 54, 57, 60, 63, 66, 67, 68, 69, 70].into_iter().chain(317..=336).map(|n| (n, Kind::Text));
-    let number = (87..=91).chain(302..=316).map(|n| (n, Kind::Number));
-    let cost = (106..=108).chain(258..=264).map(|n| (n, Kind::Cost));
-    let duration = (103..=105).chain(275..=281).map(|n| (n, Kind::Duration));
-    let date = (265..=274).chain([52, 55, 58, 61, 64, 53, 56, 59, 62, 65]).chain(282..=291).map(|n| (n, Kind::Date));
-    text.chain(number).chain(cost).chain(duration).chain(date)
+/// A table's custom fields but the flags, by field number. A task's flags are bits, read apart
+/// ([`FLAGS`]); where a resource's are isn't known.
+fn custom_fields(table: FieldTable) -> impl Iterator<Item = (u32, FieldKind)> {
+    let fields = CustomField::all().filter(|f| f.kind() != FieldKind::Flag);
+    fields.filter_map(move |f| Some((u32::try_from(crate::custom::field_id(table, f)).ok()?, f.kind())))
 }
 
 /// Flag1–20: field number, and the bit in the FixedMeta item (byte, bit).
-const FLAGS: [(u32, usize, u8); 20] = {
+pub(super) const FLAGS: [(u32, usize, u8); 20] = {
     let mut out = [(0u32, 0usize, 0u8); 20];
     let mut i = 0;
     while i < 20 {
@@ -584,13 +571,24 @@ const FLAGS: [(u32, usize, u8); 20] = {
     out
 };
 
-fn custom_value(kind: Kind, v: &[u8]) -> Option<String> {
+fn custom_value(kind: FieldKind, v: &[u8]) -> Option<String> {
     match kind {
-        Kind::Text => Some(utf16(v)).filter(|t| !t.is_empty()),
-        Kind::Number => f64_at(v, 0).map(|n| n.to_string()),
-        Kind::Cost => f64_at(v, 0).map(money),
-        Kind::Duration => u32_at(v, 0).filter(|&d| d != u32::MAX).map(|d| pt_tenths(i64::from(d))),
-        Kind::Date => stamp_at(v, 0).map(Stamp::iso),
+        FieldKind::Text => Some(utf16(v)).filter(|t| !t.is_empty()),
+        FieldKind::Number => f64_at(v, 0).map(|n| n.to_string()),
+        FieldKind::Cost => f64_at(v, 0).map(money),
+        FieldKind::Duration => u32_at(v, 0).filter(|&d| d != u32::MAX).map(|d| pt_tenths(i64::from(d))),
+        FieldKind::Date | FieldKind::Start | FieldKind::Finish => stamp_at(v, 0).map(Stamp::iso),
+        FieldKind::Flag => None,
+    }
+}
+
+/// A row's custom fields: field ID and value.
+fn custom_values(o: &mut Out, values: impl Iterator<Item = (u32, String)>) {
+    for (id, v) in values {
+        o.open("ExtendedAttribute");
+        o.el("FieldID", id);
+        o.text("Value", &v);
+        o.close("ExtendedAttribute");
     }
 }
 
@@ -730,16 +728,9 @@ fn tasks(o: &mut Out, s: &Storage) {
             o.el("FieldID", TASK | 0x01A0);
             o.close("OutlineCode");
         }
-        let mut custom: Vec<(u32, String)> =
-            custom_fields().filter_map(|(n, kind)| Some((n, custom_value(kind, s.tasks.var(uid, TASK | n)?)?))).collect();
+        custom_values(o, custom_fields(FieldTable::Task).filter_map(|(id, kind)| Some((id, custom_value(kind, s.tasks.var(uid, id)?)?))));
         if s.version == Version::Mpp14 {
-            custom.extend(FLAGS.iter().filter(|&&(_, byte, b)| bit(&r.meta, byte, b)).map(|&(n, _, _)| (n, "1".to_string())));
-        }
-        for (n, v) in custom {
-            o.open("ExtendedAttribute");
-            o.el("FieldID", TASK | n);
-            o.text("Value", &v);
-            o.close("ExtendedAttribute");
+            custom_values(o, FLAGS.iter().filter(|&&(_, byte, b)| bit(&r.meta, byte, b)).map(|&(n, _, _)| (TASK | n, "1".to_string())));
         }
         // Project 2007 keeps Baseline in the fixed record.
         let fixed_baseline = (s.version == Version::Mpp12).then_some(f.as_slice());
@@ -964,6 +955,7 @@ fn resources(o: &mut Out, s: &Storage, start: Option<Stamp>) -> HashMap<u32, u8>
         if let Some(v) = s.resources.var(uid, RESOURCE | 0x02) {
             o.text("Initials", &utf16(v));
         }
+        custom_values(o, custom_fields(FieldTable::Resource).filter_map(|(id, kind)| Some((id, custom_value(kind, s.resources.var(uid, id)?)?))));
         for (field, name) in [(0x03, "Group"), (0x0A, "Code"), (0x23, "EmailAddress"), (0x12B, "MaterialLabel")] {
             if let Some(v) = text(field) {
                 o.text(name, &v);

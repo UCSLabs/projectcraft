@@ -183,6 +183,7 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
         return Err(bad(format!("more than {} calendar exceptions", model::MAX_EXCEPTIONS)));
     }
     p.check_calendars().map_err(|e| bad(e.to_string()))?;
+    p.check_fields().map_err(|e| bad(e.to_string()))?;
     let mut ids = HashSet::with_capacity(p.tasks.len());
     for t in &p.tasks {
         if t.id.0 == 0 || !ids.insert(t.id) {
@@ -510,7 +511,7 @@ mod tests {
                 inactive: false,
                 manual: None,
                 splits: Vec::new(),
-                details: model::Details { notes: "Ask first\nThen dig".into(), wbs: "CIV-2".into(), ..Default::default() },
+                details: model::Details { notes: "Ask first\nThen dig".into(), wbs: "CIV-2".into(), custom: custom(), ..Default::default() },
             },
             Task {
                 id: TaskId(5),
@@ -561,6 +562,7 @@ mod tests {
                 details: model::ResourceDetails {
                     email: "zoe@example.org".into(),
                     code: "C1".into(),
+                    custom: custom(),
                     generic: true,
                     notes: "Two\nlines".into(),
                     ..Default::default()
@@ -604,7 +606,57 @@ mod tests {
         }];
         p.baselines_saved = [(0, Date::from_ymd(2026, 3, 1).unwrap()), (10, Date::from_ymd(2026, 3, 2).unwrap())].into();
         p.status_date = Some(Date::from_ymd(2026, 3, 20).unwrap());
+        p.task_fields = [(model::CustomField::from_name("Text1").unwrap(), model::FieldSetup { name: "Site".into() })].into();
+        p.resource_fields = [(model::CustomField::from_name("Flag20").unwrap(), model::FieldSetup { name: "Driver".into() })].into();
         p
+    }
+
+    /// A custom field of each type.
+    fn custom() -> model::FieldValues {
+        use model::FieldValue as V;
+        let day = V::Date(Date::from_ymd(2026, 3, 9).unwrap());
+        let all = [
+            ("Text30", V::Text("North".into())),
+            ("Number1", V::Number(-12_500)),
+            ("Flag20", V::Yes),
+            ("Cost10", V::Cost(-5)),
+            ("Duration1", V::Duration(90, model::DurationUnit::Hours)),
+            ("Date1", day.clone()),
+            ("Start2", day.clone()),
+            ("Finish3", day),
+        ];
+        all.into_iter().map(|(n, v)| (model::CustomField::from_name(n).unwrap(), v)).collect()
+    }
+
+    #[test]
+    fn custom_fields_are_checked_on_load() {
+        let text = Session::new(full()).save_json().unwrap();
+        let file: Value = serde_json::from_str(&text).unwrap();
+        let load = |change: &dyn Fn(&mut Value)| {
+            let mut v = file.clone();
+            change(&mut v);
+            Session::load_json(&v.to_string())
+        };
+        assert!(load(&|_| ()).is_ok());
+        for (field, value) in [
+            ("Text31", json!({"text": "x"})),
+            ("Text1", json!({"text": " x"})),
+            ("Text1", json!({"text": ""})),
+            ("Text1", json!({"text": "x".repeat(256)})),
+            ("Text1", json!({"number": 1})),
+            ("Number1", json!({"number": i64::MIN})),
+            ("Cost1", json!({"cost": i64::MAX})),
+            ("Duration1", json!({"duration": [-1, "d"]})),
+            ("Duration1", json!({"duration": [1, "%"]})),
+        ] {
+            assert!(load(&|v| v["tasks"][0]["details"]["custom"] = json!({field: value})).is_err(), "{field} {value}");
+            assert!(load(&|v| v["resources"][0]["details"]["custom"] = json!({field: value})).is_err(), "{field} {value}");
+        }
+        for names in
+            [json!({"Text1": {"name": "Text2"}}), json!({"Text1": {"name": "A"}, "Text2": {"name": "a"}}), json!({"Text1": {"name": "x\ny"}})]
+        {
+            assert!(load(&|v| v["resource_fields"] = names.clone()).is_err(), "{names}");
+        }
     }
 
     #[test]

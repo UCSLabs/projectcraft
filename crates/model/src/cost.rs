@@ -262,6 +262,12 @@ impl Project {
                     row.cost_per_use = scale(row.cost_per_use)?;
                 }
             }
+            let details = p.tasks.iter_mut().map(|t| &mut t.details.custom).chain(p.resources.iter_mut().map(|r| &mut r.details.custom));
+            for v in details.flat_map(|c| c.values_mut()) {
+                if let crate::FieldValue::Cost(n) = v {
+                    *n = scale(n.saturating_abs())?.saturating_mul(n.signum());
+                }
+            }
             for a in &mut p.assignments {
                 if let Units::Cost(m) = a.units {
                     a.units = Units::Cost(scale(m)?);
