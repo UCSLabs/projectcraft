@@ -1167,7 +1167,10 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
             o.text("Notes", &notes);
         }
         let timephased = s.assignments.var(uid, ASSIGNMENT | 0x31);
-        o.el("WorkContour", timephased.and_then(|b| u8_at(b, 0x1C)).unwrap_or(0));
+        // An even stretch with a break in it is Contoured in the file; its break says it all.
+        let contour = timephased.and_then(|b| u8_at(b, 0x1C)).unwrap_or(0);
+        let even = timephased.is_some_and(is_even);
+        o.el("WorkContour", if contour == 8 && even { 0 } else { contour });
         let base = |field: u32| s.assignments.var(uid, ASSIGNMENT | field).and_then(|v| f64_at(v, 0)).filter(|&v| v != 0.0);
         let (work, cost) = (base(0x10), base(0x20));
         if work.is_some() || cost.is_some() {
@@ -1188,9 +1191,9 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         // Of one under way too, when what is left is the rest of its contour and nothing waits.
         let rest = |b: &[u8]| {
             let waits = stamp_at(f, l.stop) < stamp_at(f, l.resume);
-            !waits && durations.get(&task).is_some_and(|&(all, left)| is_rest_of_contour(b, all, left))
+            !waits && (even || durations.get(&task).is_some_and(|&(all, left)| is_rest_of_contour(b, all, left)))
         };
-        let told = timephased.is_some_and(|b| u8_at(b, 0x1C).is_some_and(|c| (1..8).contains(&c)) && stops(b).is_none() && (!begun || rest(b)));
+        let told = timephased.is_some_and(|b| (even || (1..8).contains(&contour)) && stops(b).is_none() && (!begun || rest(b)));
         if !told && timephased.and_then(|b| u16_at(b, 0)).is_some_and(|rows| rows > 0) {
             // For one under way, the periods it was and will be worked in: between them it stops.
             let at = |at: usize| stamp_at(f, at);
@@ -1246,6 +1249,14 @@ fn durations(s: &Storage, l: &TaskLayout) -> HashMap<u32, (i64, i64)> {
     let minutes = |r: &Row, at: usize| u32_at(&r.fixed, at).filter(|&d| d != u32::MAX).map(|d| i64::from(d) / 10);
     let of = |r: &Row| Some((u32_at(&r.fixed, l.uid)?, (minutes(r, l.duration)?, minutes(r, l.remaining_duration)?)));
     s.tasks.records(l.size).filter_map(of).collect()
+}
+
+/// Whether the work of a remaining-work blob goes at one rate whenever it goes on.
+fn is_even(b: &[u8]) -> bool {
+    let count = usize::from(u16_at(b, 0).unwrap_or(0));
+    let rows = b.get(0x28..).unwrap_or_default().as_chunks::<28>().0.iter().take(count);
+    let mut rates = rows.map(|r| f64_at(r, 12).unwrap_or(0.0)).filter(|rate| *rate > 0.0);
+    rates.next().is_some_and(|first| rates.all(|rate| (rate - first).abs() < first * 1e-6))
 }
 
 /// Whether the stretches of a remaining-work blob are what its contour leaves of a task of

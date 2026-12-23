@@ -109,9 +109,11 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
             add(end - done, share);
             done = end;
         }
-        let mut under_way = None;
-        if t.actual_start.is_some() {
-            let Some(stop) = s.and_then(|s| s.tasks.get(&a.task)).and_then(|d| d.complete_through) else { continue };
+        let under_way = t.actual_start.is_some();
+        if under_way {
+            if s.and_then(|s| s.tasks.get(&a.task)).is_none_or(|d| d.complete_through.is_none()) {
+                continue;
+            }
             // What is left: without what is done, and the break it stops for now.
             let mut done = t.actual_duration.saturating_mul(10);
             pieces.retain_mut(|(length, share)| {
@@ -126,17 +128,24 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
                 }
                 *length > 0
             });
-            // Stopped at its break, which is its only one: from the end of the first stretch to the
-            // next, on the calendar its breaks are counted in.
-            let parts = s.and_then(|s| s.segments.get(&a.task)).map(Vec::as_slice);
-            under_way = Some(match parts {
-                Some([(_, stop), (resume, _), ..]) if splits.iter().any(|s| s.after == t.actual_duration) => (*stop, *resume),
-                _ => (stop, stop),
-            });
         }
         out.insert((a.task.0, a.resource.0), (a.contour.code(), pieces, under_way));
     }
     out
+}
+
+/// Where what is done of each task under way stops and the rest starts.
+pub(crate) fn stops(p: &Project, s: Option<&crate::model::Schedule>) -> crate::mpp::Stops {
+    let Some(s) = s else { return Default::default() };
+    let stop = |t: &Task| {
+        let stop = s.tasks.get(&t.id)?.complete_through?;
+        // At a break: from the end of the stretch before it to the next, on the calendar its breaks
+        // are counted in.
+        let at_break = t.splits.iter().position(|s| s.after == t.actual_duration);
+        let parts = at_break.and_then(|k| s.segments.get(&t.id)?.get(k..k + 2));
+        Some((t.id.0, if let Some([(_, stop), (resume, _)]) = parts { (*stop, *resume) } else { (stop, stop) }))
+    };
+    p.tasks.iter().filter_map(stop).collect()
 }
 
 /// Nor a budget as a baseline saved it.

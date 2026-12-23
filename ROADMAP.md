@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M73: cost per use) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M74: `.mpp` export) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -575,6 +575,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M71: a `.mpp` export says what each of its rows holds, which Microsoft Project needs to find task names |
 | 2026-12-23 | M72: a `.mpp` export lists every field its rows have, which Microsoft Project works out the size of a row's index from; the command line no longer stops with an error when its output is cut short (`\| head`) |
 | 2026-12-23 | M73: fix: a work resource's cost per use is charged for each unit assigned (three people at 300%: three times), as Microsoft Project does; it was charged once. A material's is still charged once |
+| 2026-12-23 | M74: a `.mpp` export opens in Microsoft Project with its tasks' names, and says when each assignment's work is, how long tasks nobody works on last, where work under way stops, which resources are materials and costs, and the outline code values tasks have |
 
 ## Revision history
 | Date | Change | Summary |
@@ -741,3 +742,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | patch | M71: `.mpp` export |
 | 2026-12-23 | patch | M72: `.mpp` export, command line output |
 | 2026-12-23 | patch | M73: cost per use |
+| 2026-12-23 | patch | M74: `.mpp` export |

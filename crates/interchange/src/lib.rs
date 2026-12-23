@@ -181,7 +181,12 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
             let (held, changed) = mspdi_check::for_mpp(&waits, schedule);
             let whole = schedule.and_then(|s| s.project.as_ref());
             let length = whole.map_or(0, |d| d.actual_duration.saturating_add(d.remaining_duration));
-            let bytes = mpp::write(&mspdi_export::export(&held, schedule), length, &mspdi_check::uneven(&held, schedule))?;
+            let bytes = mpp::write(
+                &mspdi_export::export(&held, schedule),
+                length,
+                &mspdi_check::uneven(&held, schedule),
+                &mspdi_check::stops(&held, schedule),
+            )?;
             let mut lines = mspdi_check::check_mpp(&held, &bytes);
             lines.extend(changed);
             Ok(Export { bytes, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } })

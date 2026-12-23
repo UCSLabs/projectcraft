@@ -58,7 +58,13 @@ const CODES: Layout = Layout {
     prefix: 0x1640_0000,
     fixed: &[(0x00, Long), (0x01, Long), (0x0B, Short), (0x0D, Long)],
     second: &[(0x13, Guid), (0x15, Short), (0x19, Guid)],
-    flags: &[flag(0x02, UNLESS, 0x1020, 0, Empty), flag(0x04, UNLESS, 0x1020, 0, Always)],
+    // Whether others are under it, and whether it is a value and not the table's own first row.
+    flags: &[
+        flag(0x02, UNLESS, 0x1020, 0, Empty),
+        flag(0x03, IF, 0x1020, 2, First(0x08, 3)),
+        flag(0x04, UNLESS, 0x1020, 0, Always),
+        flag(0x06, IF, 0x1028, 3, First(0x08, 6)),
+    ],
     empty_at: 2,
     second_from: 0x13,
 };
@@ -94,7 +100,7 @@ const fn flag(field: u32, kind: u32, attributes: u32, number: u32, when: When) -
     Flag { field, kind, attributes, number, when }
 }
 
-const TASK_FLAGS: [Flag; 34] = {
+const TASK_FLAGS: [Flag; 36] = {
     const fn custom(i: usize) -> Flag {
         let (field, byte, bit) = super::xml_out::FLAGS[i];
         flag(field, CUSTOM, 0xA8, i as u32 + 1, First(byte, bit))
@@ -111,6 +117,9 @@ const TASK_FLAGS: [Flag; 34] = {
         flag(0xFD, UNLESS, 0x28, 28, First(0x10, 2)),
         flag(0x18F, IF, 0x28, 20, First(0x11, 5)),
         flag(0x1DF, IF, 0x1022, 4, Always),
+        // Resources work on it, or on it or on tasks under it.
+        flag(0x17C, IF, 0x1022, 30, First(0x10, 7)),
+        flag(0x179, IF, 0x1022, 25, First(0x10, 4)),
         custom(0),
         custom(1),
         custom(2),
@@ -244,7 +253,10 @@ const LAYOUTS: [Layout; 5] = [
         second: &[(0x2D8, Guid), (0x2DA, Number), (0x2D9, Guid)],
         flags: &[
             flag(0x51, IF, 0x1020, 0, Empty),
+            // A work resource has both of these; and whether leveling may delay its work.
             flag(0xA3, UNLESS, 0x28, 19, First(0x0C, 2)),
+            flag(0x12A, IF, 0x28, 15, First(0x0C, 4)),
+            flag(0x13C, IF, 0x1028, 20, First(0x0C, 6)),
             flag(0x2DF, IF, 0x28, 23, Second(0x08, 4)),
             flag(0x2F0, IF, 0x28, 24, Second(0x08, 6)),
             flag(0x2AE, CUSTOM, 0x80EA, 0, Second(0x23, 7)),
@@ -299,6 +311,11 @@ const LAYOUTS: [Layout; 5] = [
             flag(0x53, UNLESS, 0x1020, 10, Always),
             flag(0x54, UNLESS, 0x1020, 11, Always),
             flag(0x10D, IF, 0x1028, 10, Always),
+            flag(0x118, IF, 0x1028, 12, Always),
+            // Work is done; it has a resource; that is a cost resource.
+            flag(0x29, IF, 0x1028, 1, First(0x0A, 3)),
+            flag(0x305, IF, 0x1028, 11, Second(0x09, 3)),
+            flag(0x284, IF, 0x1028, 16, Second(0x08, 4)),
             flag(0x283, IF, 0x1028, 3, Always),
             flag(0x298, UNLESS, 0x1020, 18, Always),
         ],
@@ -492,11 +509,14 @@ fn variable(field: u32) -> [u32; 3] {
     match (field >> 16, n) {
         (0x0B40, 0x0E) => return [4, 0xC8, TEXT],
         (0x0B40, 0x0F) | (0x0C40, 0x14) | (0x0F40, 0x47) => return [4, 0xCA, BLOCK],
-        (0x0B40, 0xD7) | (0x0C40, 0x3D..=0x41 | 0x88 | 0x114) | (0x0F40, 0x31) | (0x1640, 0x16) => return [4, 0x10CA, BLOCK],
+        (0x0B40, 0xD7) | (0x0C40, 0x3D..=0x41 | 0x88 | 0x114) | (0x0F40, 0x31 | 0x32 | 0x28C) | (0x1640, 0x16) => return [4, 0x10CA, BLOCK],
         (0x0B40, 0x478) => return value(0xE0, Guid),
         (0x0B40, 0x45F | 0x462) => return value(0x80EA, Short),
         (0x0C40, 0x12B) => return [4, 0x8A, TEXT],
         (0x0C40, 0x2BB) => return value(0x80A8, Short),
+        (0x0B40, 0xA4 | 0xA5 | 0xA8..=0xAA) => return value(0xE2, Amount),
+        (0x0B40, 0x563 | 0x564) => return value(0x10E8, Date),
+        (0x0F40, 0x299) => return value(0xE2, Guid),
         (0x0F40, _) => return value(0xE8, Amount),
         (0x0D40, 0x08) => return [0, 0x104A, BLOCK],
         (0x1640, 0x17) => return value(0x10A8, Number),

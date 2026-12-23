@@ -757,6 +757,43 @@ fn the_index_says_what_each_row_holds() {
     }
 }
 
+/// Every assignment says how its work goes, an even one too, and where it stops and resumes; a task
+/// nobody works on has one of nobody's, as long as it is. Microsoft Project showed no work on any
+/// day, and a delivery of ten days as a milestone, without them.
+#[test]
+fn every_assignment_says_when_its_work_is() {
+    let xml = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/garden-studio.xml");
+    let p = import(Format::Mspdi, &std::fs::read(xml).unwrap()).unwrap().project;
+    let bytes = export(Format::Mpp, &p, model::schedule(&p).ok().as_ref()).unwrap().bytes;
+    let mut cf = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+    let mut read = |name: &str| {
+        let mut b = Vec::new();
+        std::io::Read::read_to_end(&mut cf.open_stream(format!("/   114/{name}")).unwrap(), &mut b).unwrap();
+        b
+    };
+    let (tasks, rows) = (read("TBkndTask/FixedData"), read("TBkndAssn/FixedData"));
+    let (index, values) = (read("TBkndAssn/VarMeta"), read("TBkndAssn/Var2Data"));
+    let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let float = |b: &[u8], at: usize| f64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+    let durations: std::collections::HashMap<u32, (u32, u32)> =
+        tasks[48..].chunks(202).map(|t| (word(t, 4), (word(t, 0x54), word(t, 0x58)))).collect();
+    let mut nobody = 0;
+    for a in rows.chunks(110) {
+        let (uid, task, resource) = (word(a, 0), word(a, 4), word(a, 8) as i32);
+        let at = index[24..].chunks(12).find(|i| (word(i, 0), word(i, 8)) == (uid, 0x0F40_0031)).unwrap_or_else(|| panic!("{uid} has no work"));
+        let blob = &values[word(at, 4) as usize + 4..];
+        assert!([0x3C, 0x68].iter().all(|at| word(a, *at) != u32::MAX), "{uid} stops and resumes");
+        assert_eq!(float(blob, 0x10), float(a, 0x2C), "{uid}: what is left");
+        if resource < 0 {
+            nobody += 1;
+            let (whole, left) = durations[&task];
+            assert_eq!(float(a, 0x14), f64::from(whole) * 100.0, "task {task}");
+            assert_eq!(word(blob, 0x18), left * 8, "task {task}");
+        }
+    }
+    assert!(nobody > 0);
+}
+
 /// A date of zero is one in 1983: Microsoft Project showed a project whose tasks had it as their
 /// actual finish as finishing on the day it starts.
 #[test]

@@ -311,18 +311,19 @@ pub(super) fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
 
 /// The `.mpp` file of a project's Microsoft Project XML.
 /// `length`: the whole project's working minutes, which the XML hasn't.
-pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven) -> Result<Vec<u8>, ExportError> {
+/// `stops`: where the work done on each task under way ends, and where the rest starts.
+pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven, stops: &Stops) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
     let root = tree.0.pop().unwrap_or_default();
     let mut dates = Dates::default();
     let mut out = Vec::new();
     let calendars = calendar_uids(&root);
-    tasks(&root, length, &mut dates, &mut out);
+    tasks(&root, length, stops, &mut dates, &mut out);
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars, &mut dates).streams("TBkndRsc", &mut out);
     definitions_of(&root, RESOURCE, "TBkndRsc", &mut out);
-    assignments(&root, uneven, &mut dates).streams("TBkndAssn", &mut out);
+    assignments(&root, uneven, stops, &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
     let codes = codes(&root, &mut out);
@@ -446,10 +447,12 @@ fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
     out
 }
 
-fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
+fn tasks(root: &Node, length: i64, stops: &Stops, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
     let mut table = Table::new(Shape { second: 64, placeholders: 3, uid_at: 4 });
     let tasks: Vec<&Node> = root.list("Tasks", "Task").collect();
     let work = work_by_task(root, &tasks);
+    let worked = worked_tasks(root);
+    let above = above(&tasks, &worked);
 
     // Row 0 is the project itself, a fixed-duration summary of everything.
     let top = |f: &dyn Fn(&(&&Node, &(f64, f64))) -> f64| -> f64 {
@@ -468,7 +471,9 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
     for flag in [(0x0C, 3), (0x10, 1), (0x10, 2)] {
         r.meta.bit(flag, true);
     }
-    finish_task(&mut table, r, 0, 0, None, None, true, None);
+    r.second.u16(0x3E, 7);
+    r.meta.bit((0x10, 4), !worked.is_empty());
+    finish_task(&mut table, r, 0, 0, None, None, true, None, [NA; 3]);
     table.text(0, TASK | 0x0E, root.text("Title"));
 
     let mut open: Vec<(u32, u32)> = Vec::new();
@@ -502,6 +507,8 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
         r.fixed.put(0xB6, &dates.on_day(t.text("Deadline")));
         let level = t.num("OutlineLevel").unwrap_or(1);
         r.fixed.u16(0xAC, level);
+        // The format of a typed duration, which every task has.
+        r.second.u16(0x3E, if t.yes("Manual") { t.num("DurationFormat").unwrap_or(7) } else { 7 });
         for (flag, name) in [
             ((0x09, 6), "Critical"),
             ((0x0A, 1), "Milestone"),
@@ -521,6 +528,15 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
         }
         let parent = open.last().map(|(_, uid)| *uid);
         open.push((level, uid));
+        r.meta.bit((0x10, 7), worked.contains(&uid));
+        r.meta.bit((0x10, 4), worked.contains(&uid) || above.contains(&uid));
+        // Work under way stops, and resumes, where what is done of it ends; a summary at its start.
+        let [begun, _] = actual;
+        let stop = match stops.get(&uid) {
+            _ if begun == NA => [NA; 3],
+            Some((stop, resume)) if !t.yes("Summary") => [dates.stamp(Some(&date_time(*resume))), dates.stamp(Some(&date_time(*stop))), begun],
+            _ => [begun, begun, if t.yes("Summary") { NA } else { begun }],
+        };
         let calendar = t.num::<u32>("CalendarUID");
         let manual = t.yes("Manual").then(|| {
             let length = t.tenths("ManualDuration").map_or(NA, u32::to_le_bytes);
@@ -531,7 +547,7 @@ fn tasks(root: &Node, length: i64, dates: &mut Dates, out: &mut Vec<(String, Vec
                 r.meta.bit((*byte, *bit), true);
             }
         }
-        finish_task(&mut table, r, uid, id, parent, calendar, t.text("Active") != Some("0"), manual);
+        finish_task(&mut table, r, uid, id, parent, calendar, t.text("Active") != Some("0"), manual, stop);
         if let Some(c) = calendar {
             table.var.push((uid, TASK | 0x0478, guid(CALENDAR, c).to_vec()));
         }
@@ -670,6 +686,23 @@ fn span(f: &mut Record, [start, finish]: [[u8; 4]; 2], [actual, whole, left]: [u
     f.put(0x7C, &actual_finish);
 }
 
+/// The summaries over any of the tasks `worked`, by Unique ID.
+fn above(tasks: &[&Node], worked: &HashSet<u32>) -> HashSet<u32> {
+    let (mut open, mut out) = (Vec::<(u32, u32)>::new(), HashSet::new());
+    for t in tasks {
+        let (level, uid) = (t.num("OutlineLevel").unwrap_or(1), t.num("UID").unwrap_or(0));
+        while open.last().is_some_and(|(l, _)| *l >= level) {
+            open.pop();
+        }
+        if worked.contains(&uid) {
+            // Up to the first already known: so are all over it.
+            out.extend(open.iter().rev().map(|(_, uid)| *uid).take_while(|uid| !out.contains(uid)).collect::<Vec<_>>());
+        }
+        open.push((level, uid));
+    }
+    out
+}
+
 /// The fields every task record has.
 fn finish_task(
     table: &mut Table,
@@ -680,6 +713,8 @@ fn finish_task(
     calendar: Option<u32>,
     active: bool,
     manual: Option<[[u8; 4]; 3]>,
+    // Where the rest of the work resumes, where what is done stops, and its actual start.
+    stop: [[u8; 4]; 3],
 ) {
     r.fixed.put(0, &u32s(&[id, uid]));
     if uid == 0 {
@@ -689,8 +724,16 @@ fn finish_task(
         r.fixed.u16(0xA6, 3);
     }
     // No split.
-    for at in [0x80, 0x84, 0x88, 0xAE] {
-        r.fixed.put(at, &NA);
+    r.fixed.put(0x80, &NA);
+    for (at, v) in [0x84, 0x88, 0xAE].into_iter().zip(stop) {
+        r.fixed.put(at, &v);
+    }
+    // Zeros, and dates that only an inactive task has: every row keeps them.
+    for field in [0xA4, 0xA5, 0xA8, 0xA9, 0xAA] {
+        table.var.push((uid, TASK | field, vec![0; 8]));
+    }
+    for field in [0x563, 0x564] {
+        table.var.push((uid, TASK | field, NA.to_vec()));
     }
     r.fixed.u32(0xB2, calendar.unwrap_or(u32::MAX));
     r.fixed.u16(0xA2, 8);
@@ -758,6 +801,8 @@ fn definitions(fields: &[&Node]) -> Vec<u8> {
 /// they are for.
 fn codes(root: &Node, out: &mut Vec<(String, Vec<u8>)>) -> Vec<u32> {
     let mut table = Table::new(Shape { second: 34, placeholders: 3, uid_at: 0 });
+    let values = root.list("OutlineCodes", "OutlineCode").flat_map(|l| l.list("Values", "Value"));
+    let parents: HashSet<u32> = values.filter_map(|v| v.num("ParentValueID")).filter(|id| *id > 0).collect();
     let mut add = |id: u32, level: u16, parent: i32, value: [u8; 16], kind: u16, list: [u8; 16], n: Option<&Node>| {
         let mut r = table.row(14);
         r.fixed.put(0, &u32s(&[id, id]));
@@ -766,6 +811,8 @@ fn codes(root: &Node, out: &mut Vec<(String, Vec<u8>)>) -> Vec<u32> {
         r.second.put(0, &value);
         r.second.u16(0x10, kind);
         r.second.put(0x12, &list);
+        r.meta.bit((0x08, 3), parents.contains(&id));
+        r.meta.bit((0x08, 6), n.is_some());
         table.rows.push(r);
         table.var.push((id, CODE | 0x17, f64::from(id).to_le_bytes().to_vec()));
         if let Some(n) = n {
@@ -876,7 +923,10 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> 
             r.fixed.put(at, &NA);
         }
         let cost_resource = n.yes("IsCostResource");
-        r.meta.bit((0x0C, 2), n.yes("Type") && !cost_resource);
+        for bit in [2, 4] {
+            r.meta.bit((0x0C, bit), n.yes("Type") && !cost_resource);
+        }
+        r.meta.bit((0x0C, 6), n.text("CanLevel") != Some("0"));
         r.meta2.bit((0x08, 4), cost_resource);
         r.meta2.bit((0x08, 6), n.yes("IsBudget"));
         r.meta2.bit((0x23, 7), n.yes("IsGeneric"));
@@ -973,10 +1023,13 @@ fn rate_rows(rows: &[&Node]) -> Vec<u8> {
     list_blob(&rows.iter().enumerate().map(row).collect::<Vec<_>>())
 }
 
+/// By Unique ID of the task, for those with work done.
+pub(crate) type Stops = HashMap<u32, (Moment, Moment)>;
+
 /// How the work of an assignment goes that isn't an even stretch, by its task's and its resource's
 /// Unique ID: its contour's code, and one after the other the tenths of a working minute and the percentage of
-/// its units, 0 in a break. Of one under way, what is left, with when it stopped and resumes.
-pub(crate) type Uneven = HashMap<(u32, u32), (u8, Vec<(i64, i64)>, Option<(Moment, Moment)>)>;
+/// its units, 0 in a break. Of one under way (the last), what is left.
+pub(crate) type Uneven = HashMap<(u32, u32), (u8, Vec<(i64, i64)>, bool)>;
 
 /// The remaining work of an assignment (layout §9.4): a row a stretch, from its start in 1/80 of a
 /// working minute, with the work done by its end and its rate.
@@ -995,6 +1048,8 @@ pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, i64
         at += piece.0;
     }
     let total = u32::try_from(at * 8).unwrap_or(u32::MAX);
+    // An even stretch with a break in it is one edited by hand (8).
+    let contour = if contour == 0 && pieces.iter().any(|p| p.1 == 0) { 8 } else { contour };
     // The most it is worked at in what is left.
     let most = pieces.iter().map(|p| p.1).max().unwrap_or(100);
     let mut b = Record::new(0x28);
@@ -1008,24 +1063,82 @@ pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, i64
     [b.0, rows, total.to_le_bytes().to_vec()].concat()
 }
 
-fn assignments(root: &Node, uneven: &Uneven, dates: &mut Dates) -> Table {
+/// [`timephased`] of an even stretch: `length` in 1/80 minutes. Its one row isn't counted, unless
+/// it is what is left of work under way.
+fn even(units: f64, left: f64, length: f64, under_way: bool) -> Vec<u8> {
+    // The rate it is worked at, by the time it takes: a material's isn't its units.
+    let peak = if length > 0.0 { left / length * 12_800.0 } else { units * 160_000.0 };
+    let total = length.round().clamp(0.0, u32::MAX.into()) as u32;
+    let mut b = Record::new(0x48);
+    b.u16(0, u16::from(under_way));
+    b.u16(2, 32);
+    b.u32(4, 0x2C);
+    b.f64(8, peak);
+    b.f64(0x10, left);
+    b.u32(0x18, total);
+    b.u32(0x20, u32::from(!under_way));
+    if left > 0.0 {
+        b.f64(0x2C, left);
+        b.f64(0x34, peak);
+    }
+    b.u32(0x44, total);
+    b.0
+}
+
+/// The work done of an assignment, over `length` 1/80 minutes: one even row.
+fn worked_so_far(done: f64, length: f64) -> Vec<u8> {
+    let rate = if length > 0.0 { done / length * 800.0 } else { 0.0 };
+    let total = length.round().clamp(0.0, u32::MAX.into()) as u32;
+    let mut b = Record::new(0x38);
+    b.u16(0, 1);
+    b.u16(2, 24);
+    b.u32(4, 0x24);
+    b.f64(8, rate);
+    b.f64(0x10, done);
+    b.u32(0x18, total);
+    b.f64(0x24, done);
+    b.f64(0x2C, rate);
+    b.u32(0x34, total);
+    b.0
+}
+
+/// How the cost of a cost resource is spread, as Project keeps one not yet spent.
+fn spread_cost(any: bool) -> Vec<u8> {
+    let one = if any { 0x3FF0_0000 } else { 0 };
+    u32s(&[0x0004_0001, 0x10, 0, 0, 0, one, 2, 0, 0, 0, 2, 0, 0, 0, 0x340A_75F7])
+}
+
+/// The tasks work resources, materials and costs are assigned to, by Unique ID.
+fn worked_tasks(root: &Node) -> HashSet<u32> {
+    let assigned = root.list("Assignments", "Assignment").filter(|a| a.num::<i32>("ResourceUID").is_some_and(|r| r > 0));
+    assigned.filter_map(|a| a.num("TaskUID")).collect()
+}
+
+fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { second: 48, placeholders: 0, uid_at: 0 });
     let by_uid: HashMap<&str, &Node> = root.list("Tasks", "Task").filter_map(|t| Some((t.text("UID")?, t))).collect();
     let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
+    let costs: HashSet<i32> = root.list("Resources", "Resource").filter(|r| r.yes("IsCostResource")).filter_map(|r| r.num("UID")).collect();
     let empty = Node::default();
     let mut uid = 0u32;
     let mut assigned: HashSet<&str> = HashSet::new();
     let mut add = |table: &mut Table, task: &Node, resource: i32, a: &Node, is_material: bool| {
         uid += 1;
-        let mut blob = None;
         let mut r = table.row(110);
         r.fixed.put(0, &u32s(&[uid, task.num("UID").unwrap_or(0)]));
         r.fixed.put(0x08, &resource.to_le_bytes());
         let units = if resource == UNASSIGNED { 1.0 } else { a.float("Units") };
         r.fixed.f64(0x0C, units * 10_000.0);
         // A material's work is its quantity, an hour each.
-        let work = if is_material { units * 60_000.0 } else { a.work("Work") };
-        let done = a.work("ActualWork");
+        // Nobody's work is the task's duration: Project shows a task of none as a milestone.
+        let nobody = resource == UNASSIGNED;
+        let tenths = |name: &str| f64::from(task.tenths(name).unwrap_or(0));
+        let work = match () {
+            () if is_material => units * 60_000.0,
+            () if nobody => tenths("Duration") * 100.0,
+            () => a.work("Work"),
+        };
+        let done = if nobody { tenths("ActualDuration") * 100.0 } else { a.work("ActualWork") };
         for (at, v) in [(0x14, work), (0x1C, done), (0x24, work), (0x2C, work - done)] {
             r.fixed.f64(at, v);
         }
@@ -1037,22 +1150,40 @@ fn assignments(root: &Node, uneven: &Uneven, dates: &mut Dates) -> Table {
         }
         r.fixed.u16(0x5C, 7);
         r.fixed.u16(0x5E, a.num("CostRateTable").unwrap_or(0));
-        r.fixed.put(0x3C, &NA);
-        r.fixed.put(0x68, &NA);
+        // Where what is done stops and the rest starts: at its start, before there is any.
+        let start = dates.stamp(task.text("Start"));
+        let (stop, resume) = stops
+            .get(&task.num("UID").unwrap_or(0))
+            .map_or((start, start), |(stop, resume)| (dates.stamp(Some(&date_time(*stop))), dates.stamp(Some(&date_time(*resume)))));
+        r.fixed.put(0x68, &stop);
+        r.fixed.put(0x3C, &resume);
+        let cost_resource = costs.contains(&resource);
+        r.meta.bit((0x0A, 3), done > 0.0);
+        r.meta2.bit((0x09, 3), !nobody);
+        r.meta2.bit((0x08, 4), cost_resource);
         let key = task.num("UID").zip(u32::try_from(resource).ok());
-        if let Some((contour, pieces, under_way)) = key.and_then(|k| uneven.get(&k)) {
+        let blob = if let Some((contour, pieces, under_way)) = key.and_then(|k| uneven.get(&k)) {
             let (mut units, mut left) = (units, work);
-            if let Some((stop, resume)) = under_way {
-                r.fixed.put(0x68, &dates.stamp(Some(&date_time(*stop))));
-                r.fixed.put(0x3C, &dates.stamp(Some(&date_time(*resume))));
+            if *under_way {
                 // The work left over the time left: the done part is the task's share, not the
                 // contour's.
                 left = work - done;
                 let area: i64 = pieces.iter().map(|(length, share)| length * share).sum();
                 units = left / (area.max(1) as f64);
             }
-            blob = Some(timephased(units, left, *contour, pieces));
-        }
+            timephased(units, left, *contour, pieces)
+        } else {
+            let left = (work - done).max(0.0);
+            // A material, and nobody, take what is left of the task.
+            let length = if is_material || nobody {
+                tenths("RemainingDuration") * 8.0
+            } else if units > 0.0 {
+                left * 0.08 / units
+            } else {
+                0.0
+            };
+            even(units, left, length, done > 0.0)
+        };
         r.second.put(0, &guid(ASSIGNMENT, uid));
         r.second.put(0x10, &guid(TASK, task.num("UID").unwrap_or(0)));
         // Nobody's, for one without a resource.
@@ -1065,9 +1196,14 @@ fn assignments(root: &Node, uneven: &Uneven, dates: &mut Dates) -> Table {
             table.var.push((uid, ASSIGNMENT | 0x10, b.work("Work").to_le_bytes().to_vec()));
             table.var.push((uid, ASSIGNMENT | 0x20, b.float("Cost").to_le_bytes().to_vec()));
         }
-        if let Some(blob) = blob {
-            table.var.push((uid, ASSIGNMENT | 0x31, blob));
+        table.var.push((uid, ASSIGNMENT | 0x31, blob));
+        if done > 0.0 {
+            table.var.push((uid, ASSIGNMENT | 0x32, worked_so_far(done, tenths("ActualDuration") * 8.0)));
         }
+        if cost_resource {
+            table.var.push((uid, ASSIGNMENT | 0x28C, spread_cost(cost > 0.0)));
+        }
+        table.var.push((uid, ASSIGNMENT | 0x299, vec![0; 16]));
         if let Some(notes) = a.text("Notes") {
             table.var.push((uid, ASSIGNMENT | 0x47, rtf(notes)));
         }
