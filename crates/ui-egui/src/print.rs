@@ -46,7 +46,7 @@ impl App {
             self.commit(id, field, text);
         }
         let page = self.session.project.page;
-        let day = |d: Option<projectcraft_engine::time::Date>| d.map_or_else(String::new, |d| d.to_string());
+        let day = |d: Option<projectcraft_engine::time::Date>| d.map_or_else(String::new, crate::dates::show);
         let text = &self.session.project.page_text;
         let texts = text.header.iter().chain(&text.footer).cloned().collect();
         let mut dialog =
@@ -57,7 +57,7 @@ impl App {
 
     fn lay_out(&self, dialog: &mut PrintDialog) {
         let p = &self.session.project;
-        let printed = report::pages(p, self.session.schedule.as_ref().ok(), self.printout, &self.table.columns(p), &self.usage_figures);
+        let printed = report::pages(p, self.session.schedule.as_ref().ok(), self.printout, &self.table.columns(p), &self.usage_figures, self.dates.0);
         dialog.at = dialog.at.min(printed.pages.len().saturating_sub(1));
         (dialog.pages, dialog.left_off) = (printed.pages, printed.left_off);
     }
@@ -236,7 +236,7 @@ fn setup(ui: &mut egui::Ui, page: &PageSetup, what: Printout, d: &mut PrintDialo
                 let label = ui.label(name);
                 let edit = egui::TextEdit::singleline(text).hint_text(tl!("Whole plan")).desired_width(100.0);
                 if ui.add(edit).labelled_by(label.id).lost_focus() {
-                    change = Some(json!({key: text.trim()}));
+                    change = Some(json!({key: crate::dates::typed(text)}));
                 }
             });
         }

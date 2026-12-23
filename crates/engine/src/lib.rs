@@ -3516,6 +3516,7 @@ fn export_schema() -> Value {
             "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml, .csv, .txt, .xlsx or .pdf); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
             "print": {"type": "string", "enum": interchange::Printout::NAMES, "description": "pdf only: what to print; absent: the Task Sheet with its bars"},
             "figures": {"type": "string", "description": "Task Usage and Resource Usage only: what to print of each day, some of Work, Actual Work, Cost, Actual Cost, Cumulative Cost, with commas between; Work if absent"},
+            "dates": {"type": "string", "enum": model::DateFormat::ALL.map(|(_, k)| k), "description": "pdf only: how dates are written, such as iso (2026-11-04), day (04/11/2026), month (11/04/2026) or day-month (4 Nov 2026); iso if absent"},
             "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv, txt, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
         }),
         &["format", "path"],

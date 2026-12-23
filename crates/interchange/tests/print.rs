@@ -9,7 +9,7 @@ fn pages(
     what: Printout,
     columns: &[projectcraft_interchange::SheetColumn],
 ) -> projectcraft_interchange::print::Printed {
-    projectcraft_interchange::report::pages(p, s, what, columns, &[])
+    projectcraft_interchange::report::pages(p, s, what, columns, &[], model::DateFormat::Iso)
 }
 
 fn texts(page: &projectcraft_interchange::page::Page) -> Vec<&str> {
@@ -115,6 +115,12 @@ fn a_plan_is_scaled_or_fitted_and_carries_its_own_headers() {
     for want in ["Issue 2 [draft]".to_owned(), format!("1/{whole}"), "2026-01-05 to [Finish".to_owned(), "Status date 2026-01-14".to_owned()] {
         assert!(t.contains(&want.as_str()), "{want}: {t:?}");
     }
+    // The same page with its dates another way.
+    let format = model::DateFormat::DayMonth;
+    let page = projectcraft_interchange::report::pages(&p, Some(&s), Printout::Tasks, &Table::Entry.columns(&p), &[], format).pages.remove(0);
+    let t = texts(&page);
+    assert!(t.contains(&"Status date 14 Jan 2026") && t.contains(&"5 Jan 2026 to [Finish"), "{t:?}");
+    assert!(!t.iter().any(|t| t.contains("2026-0")), "{t:?}");
 }
 
 /// Two tasks a day each for Ann, on the same day: 16 hours, twice what she can do.
@@ -211,7 +217,7 @@ fn usage_prints_the_figures_chosen() {
     p.set_fixed_cost(dig, 4_000).unwrap();
     let s = model::schedule(&p).unwrap();
     let print = |what, figures: &[DayFigure]| {
-        let pages = projectcraft_interchange::report::pages(&p, Some(&s), what, &[], figures).pages;
+        let pages = projectcraft_interchange::report::pages(&p, Some(&s), what, &[], figures, model::DateFormat::Iso).pages;
         texts(&pages[0]).into_iter().map(str::to_owned).collect::<Vec<_>>()
     };
     let count = |t: &[String], x: &str| t.iter().filter(|y| *y == x).count();

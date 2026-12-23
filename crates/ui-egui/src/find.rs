@@ -266,7 +266,7 @@ impl App {
         self.sel.select_only(task);
         (self.reveal, self.reveal_date) = (Some(task), Some(date));
         let name = self.session.project.resource(resource).map_or_else(|_| String::new(), |r| r.name.clone());
-        self.status = i18n::fmt(tl!("{name} has too much to do from {date}"), &[("name", &name), ("date", &date.to_string())]);
+        self.status = i18n::fmt(tl!("{name} has too much to do from {date}"), &[("name", &name), ("date", &crate::dates::show(date))]);
     }
 
     /// Shows a task by its row's ID, or the chart at a date.
@@ -283,7 +283,8 @@ impl App {
             self.reveal = Some(id);
             return Ok(());
         }
-        let date: Date = text.parse().map_err(|_| tl!("Type a task's ID, or a date as YYYY-MM-DD").to_owned())?;
+        let date: Date = crate::dates::read(text)
+            .ok_or_else(|| i18n::fmt(tl!("Type a task's ID, or a date as {example}"), &[("example", &crate::dates::hint())]))?;
         self.reveal_date = Some(date);
         Ok(())
     }

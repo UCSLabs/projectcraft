@@ -26,7 +26,7 @@ pub(crate) enum ExternalForm {
 const KINDS: [(&str, &str); 4] = [("FS", "Finish-to-Start"), ("SS", "Start-to-Start"), ("FF", "Finish-to-Finish"), ("SF", "Start-to-Finish")];
 
 fn dates(m: &Manual) -> String {
-    let day = |m: Option<projectcraft_engine::model::Moment>| m.map(|m| m.date.to_string()).unwrap_or_default();
+    let day = |m: Option<projectcraft_engine::model::Moment>| m.map(|m| crate::dates::show(m.date)).unwrap_or_default();
     format!("{} – {}", day(m.start), day(m.finish))
 }
 
@@ -47,7 +47,7 @@ impl App {
         match Session::open_any(path) {
             Ok(other) => {
                 let s = other.schedule.as_ref().ok();
-                let day = |id| s.and_then(|s| s.tasks.get(&id)).map_or_else(String::new, |d| format!("{} – {}", d.start, d.finish));
+                let day = |id| s.and_then(|s| s.tasks.get(&id)).map_or_else(String::new, |d| crate::dates::span(d.start, d.finish));
                 let tasks = other.project.tasks.iter().map(|t| (t.id, t.name.clone(), day(t.id))).collect();
                 let (find, lag) = (String::new(), String::new());
                 self.external = Some(ExternalForm::Link { path: path.to_owned(), successor, tasks, find, chosen: None, kind: 0, lag });

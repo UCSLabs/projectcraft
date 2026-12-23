@@ -102,7 +102,7 @@ impl App {
                 if r.clicked() || r.double_clicked() {
                     clicked = Some((task.id, r.double_clicked()));
                 }
-                r.on_hover_text(format!("{}\n{} – {}", task.name, d.start, d.finish));
+                r.on_hover_text(format!("{}\n{}", task.name, crate::dates::span(d.start, d.finish)));
                 let ground = if d.inactive {
                     t.pressed
                 } else if d.critical {

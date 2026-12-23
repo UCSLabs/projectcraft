@@ -3,7 +3,7 @@
 //! show; nothing is worked out here but the length of a bar.
 
 use crate::csv_export::Cells;
-use crate::model::{Amounts, Column, Date, DayFigure, Figure, ModelError, Project, ResourceFigure, ResourceType, Schedule};
+use crate::model::{Amounts, Column, Date, DateFormat, DayFigure, Figure, ModelError, Project, ResourceFigure, ResourceType, Schedule};
 use crate::page::{Page, Rgb, text_width};
 use crate::print::{BAR, CRITICAL, DIM, HEADING, INK, Place, Printed, RULE, SHADE, SIZE, SUMMARY, WHITE, cell, sheet};
 use crate::table::{SheetColumn, TrackingColumn};
@@ -82,15 +82,26 @@ impl Printout {
 }
 
 /// The pages of `what`, scaled or fitted as the page setup says; the task sheet's with `columns`.
-pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure]) -> Printed {
+pub fn pages(
+    p: &Project,
+    schedule: Option<&Schedule>,
+    what: Printout,
+    columns: &[SheetColumn],
+    figures: &[DayFigure],
+    format: DateFormat,
+) -> Printed {
     let mut p = std::borrow::Cow::Borrowed(p);
     let dates = schedule.and_then(|s| s.project.as_ref()).map_or((p.start, p.start), |d| (d.start, d.finish));
-    let dated = |t: &String| t.contains("[Start]") || t.contains("[Finish]");
+    let status = p.status_date.map_or_else(String::new, |d| format!("Status date {}", format.text(d)));
+    let dates = [("[Start]", format.text(dates.0)), ("[Finish]", format.text(dates.1)), ("[Status Date]", status)];
+    let dated = |t: &String| dates.iter().any(|(code, _)| t.contains(code));
     if p.page_text.header.iter().chain(&p.page_text.footer).any(dated) {
         // The same on every page, so once.
         let text = &mut p.to_mut().page_text;
         for t in text.header.iter_mut().chain(&mut text.footer) {
-            *t = t.replace("[Start]", &dates.0.to_string()).replace("[Finish]", &dates.1.to_string());
+            for (code, date) in &dates {
+                *t = t.replace(code, date);
+            }
         }
     }
     let made_by = [("[Author]", &p.properties.author), ("[Manager]", &p.properties.manager), ("[Company]", &p.properties.company)];
@@ -103,18 +114,18 @@ pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: 
             }
         }
     }
-    let Some(most) = p.page.fit.map(usize::from) else { return scaled(&p, schedule, what, columns, figures) };
+    let Some(most) = p.page.fit.map(usize::from) else { return scaled(&p, schedule, what, columns, figures, format) };
     let mut p = p.into_owned();
     p.page.fit = None;
     p.page.scale = 100;
-    let whole = scaled(&p, schedule, what, columns, figures);
+    let whole = scaled(&p, schedule, what, columns, figures, format);
     if whole.pages.len() <= most {
         return whole;
     }
     // The largest that does it, halving what is left to try.
     let (mut low, mut high) = (crate::model::PageSetup::MIN_SCALE, 100u8);
     p.page.scale = low;
-    let mut best = scaled(&p, schedule, what, columns, figures);
+    let mut best = scaled(&p, schedule, what, columns, figures, format);
     if best.pages.len() > most {
         best.left_off.push(format!("everything on {most} pages"));
         return best;
@@ -122,7 +133,7 @@ pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: 
     while high.saturating_sub(low) > 1 {
         let middle = low.saturating_add(high.saturating_sub(low) / 2);
         p.page.scale = middle;
-        let next = scaled(&p, schedule, what, columns, figures);
+        let next = scaled(&p, schedule, what, columns, figures, format);
         if next.pages.len() <= most {
             (low, best) = (middle, next);
         } else {
@@ -132,8 +143,8 @@ pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: 
     best
 }
 
-fn scaled(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure]) -> Printed {
-    let mut out = laid_out(p, schedule, what, columns, figures);
+fn scaled(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure], format: DateFormat) -> Printed {
+    let mut out = laid_out(p, schedule, what, columns, figures, format);
     let k = p.page.factor();
     if p.page.scale != 100 {
         out.pages.iter_mut().for_each(|page| page.scale(k));
@@ -141,22 +152,22 @@ fn scaled(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[S
     out
 }
 
-fn laid_out(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure]) -> Printed {
+fn laid_out(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn], figures: &[DayFigure], format: DateFormat) -> Printed {
     let blocks = match (what, schedule) {
-        (Printout::Tasks, _) => return sheet(p, schedule, columns),
+        (Printout::Tasks, _) => return sheet(p, schedule, columns, format),
         (Printout::Resources, _) => {
             let (headings, rows) = resources(p, schedule);
             vec![Block::table("", &headings, &[6, 7, 8, 9, 10, 11], rows)]
         }
         (_, None) => vec![Block::Note("The plan can't be scheduled, so there are no dates or totals to print.".to_owned())],
         (Printout::Calendar, Some(s)) => return calendar(p, s),
-        (Printout::NetworkDiagram, Some(s)) => return crate::views::network(p, s),
-        (Printout::TeamPlanner, Some(s)) => return crate::views::team(p, s),
+        (Printout::NetworkDiagram, Some(s)) => return crate::views::network(p, s, format),
+        (Printout::TeamPlanner, Some(s)) => return crate::views::team(p, s, format),
         (Printout::TaskUsage | Printout::ResourceUsage, Some(s)) => {
             return crate::usage_print::usage(p, s, what == Printout::TaskUsage, what.name(), figures);
         }
         (Printout::ResourceGraph, Some(s)) => return crate::usage_print::graph(p, s, what.name()),
-        (_, Some(s)) => Report { p, s, cells: Cells::new(p, schedule) }.blocks(what),
+        (_, Some(s)) => Report { p, s, cells: Cells::dated(p, schedule, format) }.blocks(what),
     };
     flow(p, what.name(), &blocks)
 }
@@ -571,7 +582,6 @@ fn filled(p: &Project, text: &str, title: &str, number: usize, count: usize) -> 
             "View" => out.push_str(title),
             "Page" => out.push_str(&number.to_string()),
             "Pages" => out.push_str(&count.to_string()),
-            "Status Date" => out.push_str(&p.status_date.map_or_else(String::new, |d| format!("Status date {d}"))),
             _ => {
                 out.push('[');
                 rest = after;

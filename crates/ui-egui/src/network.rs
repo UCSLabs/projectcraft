@@ -78,7 +78,7 @@ impl App {
             };
             ui.painter().rect(r, round, ground, Stroke::new(if summary { 2.0 } else { 1.5 }, edge), egui::StrokeKind::Inside);
             let mut y = r.top() + 6.0;
-            let dates = d.map_or_else(String::new, |d| format!("{} – {}", d.start, d.finish));
+            let dates = d.map_or_else(String::new, |d| crate::dates::span(d.start, d.finish));
             let id = format!("{} {}  ·  {}", tl!("ID"), a.row.saturating_add(1), sheet.cell(a.row, projectcraft_engine::model::Column::Duration));
             for (text, colour, style) in [
                 (task.name.clone(), t.text, egui::TextStyle::Body),

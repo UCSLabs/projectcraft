@@ -221,6 +221,7 @@ impl App {
                 o.insert("print".into(), self.printout.name().into());
                 let figures: Vec<&str> = self.usage_figures.iter().map(|f| f.name()).collect();
                 o.insert("figures".into(), figures.join(", ").into());
+                o.insert("dates".into(), self.dates.0.key().into());
             }
         }
         params
@@ -599,6 +600,9 @@ impl App {
             if ui.add(egui::Button::new(tl!("Print…")).shortcut_text(ui.ctx().format_shortcut(&PRINT))).clicked() {
                 self.open_print(self.view_printout());
             }
+            ui.menu_button(tl!("Dates Shown As"), |ui| self.dates_menu(ui))
+                .response
+                .on_hover_text(tl!("For every plan opened here; files are the same whatever this is"));
             self.autosave_toggle(ui);
         });
     }

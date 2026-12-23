@@ -33,6 +33,10 @@ pub enum FieldKind {
 }
 
 impl FieldKind {
+    pub fn is_date(self) -> bool {
+        matches!(self, FieldKind::Date | FieldKind::Start | FieldKind::Finish)
+    }
+
     pub const ALL: [FieldKind; 9] = [
         FieldKind::Text,
         FieldKind::Number,

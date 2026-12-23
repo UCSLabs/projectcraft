@@ -282,8 +282,8 @@ impl App {
                 } else {
                     ui.label(work);
                 }
-                ui.label(dates.map_or_else(String::new, |d| d.0.to_string()));
-                ui.label(dates.map_or_else(String::new, |d| d.1.to_string()));
+                ui.label(dates.map_or_else(String::new, |d| crate::dates::show(d.0)));
+                ui.label(dates.map_or_else(String::new, |d| crate::dates::show(d.1)));
                 ui.label(p.currency.format(p.assignment_cost(a, s)));
                 let button = ui.small_button(tl!("Remove"));
                 button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {name}", tl!("Remove"))));

@@ -48,7 +48,7 @@ impl App {
         self.commit_editing();
         let start = self.session.project.start;
         let mut rule = ExceptionForm::default();
-        (rule.date, rule.repeat) = (start.to_string(), Repeat::Weekly);
+        (rule.date, rule.repeat) = (crate::dates::show(start), Repeat::Weekly);
         if let Some(d) = rule.days.get_mut(usize::from(start.weekday())) {
             *d = true;
         }
@@ -66,10 +66,11 @@ impl App {
             ui.add_space(4.0);
             let rule = &mut form.rule;
             egui::Grid::new("recurring_fields").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                let hint = crate::dates::hint();
                 for (label, text, hint, width) in [
                     ("Name", &mut rule.name, "", 260.0),
                     ("Duration", &mut form.duration, "1h", 80.0),
-                    ("From", &mut rule.date, tl!("YYYY-MM-DD"), 110.0),
+                    ("From", &mut rule.date, hint.as_str(), 110.0),
                     ("To", &mut rule.finish, tl!("project finish"), 110.0),
                     ("End after", &mut rule.occurrences, tl!("no limit"), 80.0),
                 ] {

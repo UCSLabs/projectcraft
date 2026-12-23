@@ -38,6 +38,7 @@ mod browser;
 mod calendar_view;
 mod compare;
 mod custom_fields;
+mod dates;
 mod details;
 mod edit;
 mod external;
@@ -206,8 +207,23 @@ impl Field {
         }
     }
 
+    /// Whether its cells are dates.
+    fn is_date(self) -> bool {
+        match self {
+            Field::Custom(f) => f.kind().is_date(),
+            Field::Figure(f) => matches!(f, Figure::LateStart | Figure::LateFinish),
+            Field::Start | Field::Finish | Field::Deadline => true,
+            _ => matches!(self, Field::ActualStart | Field::ActualFinish | Field::BaselineStart | Field::BaselineFinish),
+        }
+    }
+
     /// Its heading and width.
     fn column(self) -> (&'static str, f32) {
+        let (name, width) = self.usual_column();
+        (name, if self.is_date() { dates::column_width(width) } else { width })
+    }
+
+    fn usual_column(self) -> (&'static str, f32) {
         if let Field::Custom(f) = self {
             return (f.name(), 100.0);
         }
@@ -233,7 +249,7 @@ impl Field {
 /// ([`SheetText`], which a CSV export writes too) in the interface language, and whether it can be
 /// typed in. The tracking columns come from the project and `schedule` ([`tracking::cell`]).
 pub(crate) fn shown_cell(sheet: &SheetText, project: &Project, schedule: Option<&Schedule>, row: usize, field: Field) -> (String, bool) {
-    match field.hideable() {
+    let (text, editable) = match field.hideable() {
         None if field == Field::Name => (sheet.name(row).to_owned(), true),
         None => tracking::cell(sheet, project, schedule, row, field),
         Some(c) => {
@@ -245,7 +261,8 @@ pub(crate) fn shown_cell(sheet: &SheetText, project: &Project, schedule: Option<
             };
             (text, sheet.editable(row, c))
         }
-    }
+    };
+    (if field.is_date() { dates::restyle(text) } else { text }, editable)
 }
 
 /// Typed Effort Driven text: yes or no (or the start of either, or true, false, 1, 0), any case.
@@ -394,6 +411,8 @@ pub struct App {
     status: String,
     /// Light, dark or the system's; put into egui on the next frame.
     pub appearance: egui::ThemePreference,
+    /// How dates are shown, and whether that changed since the shell last asked.
+    dates: (projectcraft_engine::model::DateFormat, bool),
     themed: Option<egui::ThemePreference>,
     /// The project as last opened or saved; differing from it means unsaved changes.
     saved: projectcraft_engine::model::Project,
@@ -530,6 +549,7 @@ impl App {
             clicked: None,
             status,
             appearance: egui::ThemePreference::System,
+            dates: Default::default(),
             themed: None,
             saved,
             recent: Vec::new(),
@@ -665,6 +685,7 @@ impl App {
             theme::apply(&ctx, self.appearance);
             self.themed = Some(self.appearance);
         }
+        self.use_date_format();
         // Formulas may ask what day it is; a project just opened hasn't been told.
         self.session.set_today(self.today);
         self.file_keys(&ctx);
@@ -920,7 +941,7 @@ impl App {
                     let p = &self.session.project;
                     i18n::fmt(
                         tl!("Start {start} · Finish {finish} · Cost {cost}"),
-                        &[("start", &p.start.to_string()), ("finish", &s.finish.to_string()), ("cost", &p.currency.format(p.total_cost(Some(s))))],
+                        &[("start", &dates::show(p.start)), ("finish", &dates::show(s.finish)), ("cost", &p.currency.format(p.total_cost(Some(s))))],
                     )
                 }
                 Ok(_) => self.status.clone(),
@@ -1177,6 +1198,7 @@ impl App {
         if self.cell_text(id, field).as_deref() == Some(text.as_str()) {
             return;
         }
+        let text = if field.is_date() { dates::typed(&text) } else { text };
         match field {
             Field::Name => {
                 self.run("task.rename", json!({"id": id.0, "name": text}));
@@ -1710,7 +1732,7 @@ impl App {
                 let i = match r {
                     ShownRow::Task(i) => *i,
                     ShownRow::Group { level, title, .. } => {
-                        group_heading(ui, title, *level, fields.len());
+                        group_heading(ui, &dates::heading(title), *level, fields.len());
                         continue;
                     }
                 };
@@ -1982,6 +2004,7 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
     for (&f, earned) in fields.iter().zip(earned) {
         let align = if f.amount() { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER };
         let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
+        let text = if f.is_date() { dates::restyle(text) } else { text };
         label(f.column().1, &text, align);
     }
     let bar = RowBar {
@@ -2249,7 +2272,7 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
         BarText::ResourceNames => row.names.to_owned(),
         BarText::PercentComplete => format!("{}%", d.percent_complete),
         BarText::Name => row.name.to_owned(),
-        BarText::Dates => format!("{} – {}", d.start, d.finish),
+        BarText::Dates => dates::span(d.start, d.finish),
         BarText::None => String::new(),
     };
     if !label.is_empty() {
@@ -2600,6 +2623,31 @@ mod tests {
         h.run_steps(3);
         assert_eq!(timescale::Preset::of(h.state().usage_day_w), timescale::Preset::Weeks);
         assert_eq!(h.state().session.project, before);
+    }
+
+    /// File, Dates Shown As: the sheet shows and takes dates that way, the plan is as it was, and the
+    /// shell is told once.
+    #[test]
+    fn dates_are_shown_and_typed_as_chosen() {
+        use egui_kittest::kittest::Queryable;
+        let app = App::new(projectcraft_engine::sample(), None);
+        let before = app.session.project.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(2);
+        for label in ["File", "Dates Shown As", "Mon 02/11/26"] {
+            h.get_by_label(label).click();
+            h.run_steps(3);
+        }
+        assert_eq!(h.state().session.project, before);
+        let format = projectcraft_engine::model::DateFormat::WeekdayDay;
+        assert_eq!((h.state_mut().take_date_format_changed(), h.state_mut().take_date_format_changed()), (Some(format), None));
+        assert!(h.query_by_label_contains("Start Mon 02/11/26 · Finish Fri 20/11/26").is_some());
+        h.state().use_date_format();
+        assert_eq!(h.state().cell_text(TaskId(1), Field::Start).as_deref(), Some("Mon 02/11/26"));
+        for (text, deadline) in [("4/12/26", Some("2026-12-04")), ("2026-12-07", Some("2026-12-07")), ("soon", Some("2026-12-07")), ("", None)] {
+            h.state_mut().commit(TaskId(2), Field::Deadline, text.to_owned());
+            assert_eq!(h.state().session.project.tasks[1].deadline.map(|d| d.to_string()).as_deref(), deadline, "{text}");
+        }
     }
 
     #[test]
@@ -3256,7 +3304,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("projectcraft-print-{}.pdf", std::process::id()));
         h.state_mut().set_table(tracking::Table::Cost);
         h.state_mut().file_picked(files::FileRequest::Export(pdf), Some(path.clone()));
-        let printed = |h: &Harness<App>, what| h.state().session.printed(what, tracking::Table::Cost, &[]).bytes;
+        let printed = |h: &Harness<App>, what| h.state().session.printed(what, tracking::Table::Cost, &[], Default::default()).bytes;
         use projectcraft_engine::interchange::Printout;
         assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::Tasks), "the table shown is printed");
         // A report opens in the same dialog, and is what is saved from it.

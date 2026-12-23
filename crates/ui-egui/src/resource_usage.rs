@@ -497,7 +497,7 @@ fn day_cell(
             DayFigure::ActualCost => tl!("Actual cost on {date}"),
             _ => tl!("Work on {date}"),
         };
-        let name = crate::i18n::fmt(name, &[("date", &e.day.to_string())]);
+        let name = crate::i18n::fmt(name, &[("date", &crate::dates::show(e.day))]);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &name));
         if std::mem::take(&mut e.new) {
             r.request_focus();

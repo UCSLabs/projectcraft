@@ -98,7 +98,7 @@ impl App {
                 if r.clicked() || r.double_clicked() {
                     clicked = Some((task.id, r.double_clicked()));
                 }
-                r.on_hover_text(format!("{}\n{} – {}", task.name, d.start, d.finish));
+                r.on_hover_text(format!("{}\n{}", task.name, crate::dates::span(d.start, d.finish)));
                 let colour = if d.critical { t.bar_critical } else { t.bar };
                 if d.milestone {
                     let c = pos2((band.left() + scale.x(d.finish) + scale.day_w).clamp(band.left() + 6.0, band.right() - 6.0), bar.center().y);

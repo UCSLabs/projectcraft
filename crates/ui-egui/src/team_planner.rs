@@ -104,7 +104,7 @@ impl App {
                     held = Some((w.task, who, bar, r.drag_stopped()));
                     pulled = if r.drag_started() { Vec2::ZERO } else { pulled } + r.drag_delta();
                 } else {
-                    r.on_hover_text(format!("{}\n{} – {}", task.name, d.start, d.finish));
+                    r.on_hover_text(format!("{}\n{}", task.name, crate::dates::span(d.start, d.finish)));
                 }
                 let colour = if d.inactive {
                     t.text_disabled

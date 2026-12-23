@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M63: units typed in) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M64: date formats) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -381,7 +381,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [ ] Views and tables of one's own, saved under a name
 - [x] Zoom to the whole project or the selected tasks (M62)
 - [x] The units durations and work are typed in (M63)
-- [ ] How dates are shown, and the labels of units
+- [x] How dates are shown and typed (M64)
+- [ ] The labels of units
 - [ ] Bold, italic and underlined text
 
 ## Later
@@ -562,6 +563,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M61: View › Task Path colours what comes before and after the selected task; Details says what sets its start and what is wrong with where it is; gaps found by comparing with Microsoft Project again listed |
 | 2026-12-23 | M62: View › Timescale › Zoom to Entire Project and Zoom to Selected Tasks |
 | 2026-12-23 | M63: Project Options sets the unit durations and work are typed in, and work is shown in; kept in Microsoft Project XML and `.mpp` |
+| 2026-12-23 | M64: dates are shown, typed and printed in one of 13 formats, chosen in File ▸ Dates Shown As; files and commands keep `YYYY-MM-DD` |
 
 ## Revision history
 | Date | Change | Summary |
@@ -718,3 +720,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M61: the task path |
 | 2026-12-23 | minor | M62: zoom to fit |
 | 2026-12-23 | minor | M63: units typed in |
+| 2026-12-23 | minor | M64: date formats |

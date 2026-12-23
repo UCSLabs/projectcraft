@@ -103,7 +103,7 @@ pub use external::{External, ExternalChange};
 pub use level::{DEFAULT_PRIORITY, LevelBasis, LevelOptions, LevelOrder, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority};
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
 pub use progress::{MAX_ACTUAL_DAYS, Progress};
-pub use projectcraft_time::Date;
+pub use projectcraft_time::{Date, DateFormat};
 pub use resource::{
     AccrueAt, DEFAULT_CURRENCY_SYMBOL, DEFAULT_MINOR_DIGITS, FULL_TIME, MAX_MONEY, MAX_RESOURCE_TEXT, MAX_RESOURCES, MAX_UNITS, Resource,
     ResourceField, ResourceId, ResourceType, UNITS_PER_PERCENT, check_money, check_name, format_money, material_rate_text, parse_material_rate,

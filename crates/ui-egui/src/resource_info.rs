@@ -82,7 +82,8 @@ fn rate_params(rows: &[RateText], work: bool, c: &Currency) -> Result<Vec<Value>
         let [standard, overtime, per_use] = now;
         let mut v = json!({"standardRate": standard, "overtimeRate": overtime, "costPerUse": per_use});
         if above.is_some() {
-            let from: Date = r.from.trim().parse().map_err(|_| format!("{}: type the effective date as YYYY-MM-DD", r.from.trim()))?;
+            let from: Date =
+                crate::dates::read(&r.from).ok_or_else(|| format!("{}: type the effective date as {}", r.from.trim(), crate::dates::hint()))?;
             v["from"] = json!(from.to_string());
         }
         above = Some(now);
@@ -93,7 +94,7 @@ fn rate_params(rows: &[RateText], work: bool, c: &Currency) -> Result<Vec<Value>
 
 /// A resource's availability periods, as text.
 fn period_texts(r: &Resource, f: UnitsFormat) -> Vec<[String; 3]> {
-    let day = |d: Option<Date>| d.map(|d| d.to_string()).unwrap_or_default();
+    let day = |d: Option<Date>| d.map(crate::dates::show).unwrap_or_default();
     r.availability.iter().map(|a| [day(a.from), day(a.to), units_text_as(a.units, f)]).collect()
 }
 
@@ -105,7 +106,7 @@ fn period_params(rows: &[[String; 3]], f: UnitsFormat) -> Result<Vec<Value>, Str
         let mut v = json!({"units": crate::resource_sheet::percent(u)?});
         for (key, text) in [("from", from.trim()), ("to", to.trim())] {
             if !text.is_empty() {
-                let day: Date = text.parse().map_err(|_| format!("{text}: type the date as YYYY-MM-DD"))?;
+                let day: Date = crate::dates::read(text).ok_or_else(|| format!("{text}: type the date as {}", crate::dates::hint()))?;
                 v[key] = json!(day.to_string());
             }
         }

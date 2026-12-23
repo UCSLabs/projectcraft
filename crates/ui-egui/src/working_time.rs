@@ -12,8 +12,8 @@ use projectcraft_engine::model::{
 use projectcraft_engine::time::Date;
 use serde_json::{Value, json};
 
-use crate::App;
 use crate::theme::{self, Tokens};
+use crate::{App, dates};
 
 /// Weekday names for the working-times picker, Monday first.
 const DAY_NAMES: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -116,8 +116,8 @@ impl ExceptionForm {
         let mut f = ExceptionForm {
             index: Some(index),
             name: e.name.clone(),
-            date: e.start.to_string(),
-            finish: e.finish.to_string(),
+            date: dates::show(e.start),
+            finish: dates::show(e.finish),
             working: !e.times.is_empty(),
             times: times_text(&e.times),
             occurrences: e.occurrences.map(|n| n.to_string()).unwrap_or_default(),
@@ -142,7 +142,7 @@ impl ExceptionForm {
 
     /// The command's params, or why they can't be made.
     pub(crate) fn params(&self) -> Result<Value, &'static str> {
-        let mut p = json!({"date": self.date.trim(), "working": self.working});
+        let mut p = json!({"date": dates::typed(&self.date), "working": self.working});
         let times = if self.working { listed_times(&self.times)? } else { Vec::new() };
         if !times.is_empty() {
             p["times"] = json!(times);
@@ -151,7 +151,7 @@ impl ExceptionForm {
             p["name"] = json!(self.name.trim());
         }
         if !self.finish.trim().is_empty() {
-            p["finish"] = json!(self.finish.trim());
+            p["finish"] = json!(dates::typed(&self.finish));
         }
         if !self.occurrences.trim().is_empty() {
             let n: u32 = self.occurrences.trim().parse().map_err(|_| tl!("Enter the number of occurrences as a whole number."))?;
@@ -515,9 +515,9 @@ impl App {
                         Some(d) => {
                             let on = day(project, (base, base_name), resource, d);
                             let text = match on.times {
-                                [] => tl!("{day} is non-working.").replace("{day}", &d.to_string()),
+                                [] => tl!("{day} is non-working.").replace("{day}", &dates::show(d)),
                                 times => {
-                                    tl!("Working times for {day}: {times}").replace("{day}", &d.to_string()).replace("{times}", &times_text(times))
+                                    tl!("Working times for {day}: {times}").replace("{day}", &dates::show(d)).replace("{times}", &times_text(times))
                                 }
                             };
                             ui.add(egui::Label::new(text).wrap());
@@ -823,7 +823,7 @@ fn exceptions_tab(
                         ui.set_width(130.0);
                         ui.add(egui::Label::new(e.name.as_str()).truncate()).on_hover_text(e.name.as_str());
                     });
-                    ui.label(if e.start == e.finish { e.start.to_string() } else { format!("{} – {}", e.start, e.finish) });
+                    ui.label(if e.start == e.finish { dates::show(e.start) } else { dates::span(e.start, e.finish) });
                     ui.label(RichText::new(recurrence_text(e)).color(t.text_dim));
                     ui.label(if e.times.is_empty() { tl!("Non-working").to_owned() } else { times_text(&e.times) });
                     ui.horizontal(|ui| {
@@ -862,7 +862,7 @@ fn exceptions_tab(
     };
     ui.horizontal(|ui| {
         text(ui, "Name", &mut form.name, "", 130.0);
-        text(ui, "Date", &mut form.date, tl!("YYYY-MM-DD"), 98.0);
+        text(ui, "Date", &mut form.date, &dates::hint(), 98.0);
         text(ui, "Finish", &mut form.finish, tl!("same day"), 98.0);
     });
     ui.horizontal(|ui| {
@@ -986,14 +986,14 @@ fn work_weeks_tab(ui: &mut egui::Ui, form: &mut WorkWeekForm, rules: &Rules, on:
         egui::Grid::new("work_weeks").striped(true).num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
             for (i, w) in rules.work_weeks().iter().enumerate() {
                 ui.label(w.name.as_str());
-                ui.label(format!("{} – {}", w.start, w.finish));
+                ui.label(dates::span(w.start, w.finish));
                 ui.horizontal(|ui| {
                     if ui.small_button(tl!("Edit")).clicked() {
                         *form = WorkWeekForm {
                             index: Some(i),
                             name: w.name.clone(),
-                            start: w.start.to_string(),
-                            finish: w.finish.to_string(),
+                            start: dates::show(w.start),
+                            finish: dates::show(w.finish),
                             days: std::array::from_fn(|d| match w.week.get(d).and_then(Option::as_ref) {
                                 None => (DayChoice::Default, String::new()),
                                 Some(t) if t.is_empty() => (DayChoice::Off, String::new()),
@@ -1016,9 +1016,10 @@ fn work_weeks_tab(ui: &mut egui::Ui, form: &mut WorkWeekForm, rules: &Rules, on:
     });
     ui.add_space(8.0);
     ui.label(RichText::new(if form.index.is_some() { tl!("Change work week") } else { tl!("New work week") }).strong());
+    let day = dates::hint();
     ui.horizontal(|ui| {
         for (label, value, hint, width) in
-            [("Name", &mut form.name, "", 130.0), ("Start", &mut form.start, "YYYY-MM-DD", 98.0), ("Finish", &mut form.finish, "YYYY-MM-DD", 98.0)]
+            [("Name", &mut form.name, "", 130.0), ("Start", &mut form.start, day.as_str(), 98.0), ("Finish", &mut form.finish, day.as_str(), 98.0)]
         {
             let l = ui.label(tl!(label));
             ui.add(egui::TextEdit::singleline(value).hint_text(tl!(hint)).desired_width(width)).labelled_by(l.id);
@@ -1081,5 +1082,5 @@ fn typed_week(form: &WorkWeekForm) -> Result<Value, &'static str> {
         };
         days.insert((*day).to_owned(), json!(times));
     }
-    Ok(json!({"name": form.name.trim(), "start": form.start.trim(), "finish": form.finish.trim(), "days": days}))
+    Ok(json!({"name": form.name.trim(), "start": dates::typed(&form.start), "finish": dates::typed(&form.finish), "days": days}))
 }

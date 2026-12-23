@@ -25,7 +25,7 @@ pub(crate) struct FieldRows {
 
 /// A value as the tab and the sheet show it: a flag is always Yes or No.
 fn text(p: &Project, values: &FieldValues, f: CustomField) -> String {
-    values.get(&f).map_or_else(|| if f.kind() == FieldKind::Flag { "No" } else { NONE }.to_owned(), |v| p.field_text(v))
+    values.get(&f).map_or_else(|| if f.kind() == FieldKind::Flag { "No" } else { NONE }.to_owned(), |v| crate::dates::field(f, p.field_text(v)))
 }
 
 /// A table's name, as commands take it.
@@ -99,8 +99,8 @@ impl FieldRows {
                         }
                     } else {
                         let hint = match f.kind() {
-                            FieldKind::Date | FieldKind::Start | FieldKind::Finish => "YYYY-MM-DD",
-                            _ => NONE,
+                            k if k.is_date() => crate::dates::hint(),
+                            _ => String::new(),
                         };
                         ui.horizontal(|ui| {
                             ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(200.0)).labelled_by(l.id);
@@ -119,11 +119,11 @@ impl FieldRows {
     }
 
     /// The fields whose text changed.
-    pub fn changes(&self) -> impl Iterator<Item = (CustomField, &str)> {
+    pub fn changes(&self) -> impl Iterator<Item = (CustomField, String)> {
         let blank = |f: CustomField| if f.kind() == FieldKind::Flag { "No" } else { NONE };
         self.rows.iter().filter_map(move |(f, now)| {
             let had = self.had.iter().find(|h| h.0 == *f).map_or(blank(*f), |h| h.1.as_str());
-            (had != now).then_some((*f, now.as_str()))
+            (had != now).then(|| (*f, if f.kind().is_date() { crate::dates::typed(now) } else { now.clone() }))
         })
     }
 }
@@ -136,7 +136,7 @@ fn choose(ui: &mut egui::Ui, p: &Project, table: FieldTable, f: CustomField, val
             ui.set_min_width(220.0);
             egui::ScrollArea::vertical().max_height(240.0).min_scrolled_height(160.0).show(ui, |ui| {
                 for (whole, v) in l.whole(f).iter().zip(&l.values) {
-                    let text = p.field_text(whole);
+                    let text = crate::dates::field(f, p.field_text(whole));
                     let shown = if v.description.is_empty() { text.clone() } else { format!("{text}: {}", v.description) };
                     if ui.button(shown).clicked() {
                         *value = text;
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(rows.changes().count(), 0);
         rows.rows[0].1.clear();
         rows.rows[1].1 = "Yes".into();
-        assert_eq!(rows.changes().collect::<Vec<_>>(), [(f("Text1"), ""), (f("Flag2"), "Yes")]);
+        assert_eq!(rows.changes().collect::<Vec<_>>(), [(f("Text1"), String::new()), (f("Flag2"), "Yes".to_owned())]);
         assert_eq!(label(&p, FieldTable::Task, f("Flag2")), "Signed off (Flag2)");
     }
 }

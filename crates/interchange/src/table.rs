@@ -110,6 +110,22 @@ impl SheetColumn {
             SheetColumn::Tracking(c) => c.name(),
         }
     }
+
+    /// Whether its cells are dates.
+    pub fn is_date(self) -> bool {
+        match self {
+            SheetColumn::Entry(Column::Custom(f)) => f.kind().is_date(),
+            SheetColumn::Entry(c) => matches!(c, Column::Start | Column::Finish | Column::Deadline),
+            SheetColumn::Tracking(c) => matches!(
+                c,
+                TrackingColumn::ActualStart
+                    | TrackingColumn::ActualFinish
+                    | TrackingColumn::BaselineStart
+                    | TrackingColumn::BaselineFinish
+                    | TrackingColumn::Figure(Figure::LateStart | Figure::LateFinish)
+            ),
+        }
+    }
 }
 
 /// A table of the task sheet.

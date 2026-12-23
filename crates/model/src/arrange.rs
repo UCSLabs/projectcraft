@@ -79,6 +79,10 @@ impl RowField {
         RowField::OWN.into_iter().find(|f| f.name().eq_ignore_ascii_case(t)).or_else(|| Column::from_name(t).map(RowField::Column))
     }
 
+    pub fn is_date(self) -> bool {
+        matches!(self.kind(), Kind::Date)
+    }
+
     fn kind(self) -> Kind {
         match self {
             RowField::Id | RowField::Column(Column::Priority) => Kind::Count,

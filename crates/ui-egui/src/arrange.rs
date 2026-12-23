@@ -58,7 +58,12 @@ impl ArrangeForm {
         let a = &p.arrangement;
         let lists = a.filter.iter().flat_map(|f| &f.any).enumerate();
         let tests = lists.flat_map(|(i, l)| {
-            l.iter().enumerate().map(move |(k, t)| TestRow { or: i > 0 && k == 0, field: t.field, compare: t.compare, value: t.value.clone() })
+            l.iter().enumerate().map(move |(k, t)| TestRow {
+                or: i > 0 && k == 0,
+                field: t.field,
+                compare: t.compare,
+                value: crate::dates::row_field(t.field, t.value.clone()),
+            })
         });
         ArrangeForm {
             tests: tests.collect(),
@@ -74,7 +79,7 @@ impl ArrangeForm {
     fn filter(&self) -> Value {
         let mut any: Vec<Vec<Value>> = Vec::new();
         for t in &self.tests {
-            let test = json!({"field": t.field.name(), "test": t.compare.name(), "value": t.value});
+            let test = json!({"field": t.field.name(), "test": t.compare.name(), "value": if t.field.is_date() { crate::dates::typed(&t.value) } else { t.value.clone() }});
             match any.last_mut().filter(|_| !t.or) {
                 Some(l) => l.push(test),
                 None => any.push(vec![test]),
@@ -228,7 +233,7 @@ impl App {
             let values = sheet.values(f);
             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                 for v in values.iter().take(MAX_VALUES) {
-                    let shown = if v.is_empty() { tl!("No Value") } else { v.as_str() };
+                    let shown = if v.is_empty() { tl!("No Value").to_owned() } else { crate::dates::row_field(f, v.clone()) };
                     if ui.add(egui::Button::new(shown).truncate()).clicked() {
                         let tests = json!([[{"field": f.name(), "test": Compare::Equals.name(), "value": v}]]);
                         run = Some(("view.setFilter", json!({"any": tests})));

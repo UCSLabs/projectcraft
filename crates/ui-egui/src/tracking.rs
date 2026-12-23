@@ -541,7 +541,7 @@ pub(crate) fn slot_name(slot: u8) -> String {
 fn slot_text(p: &Project, slot: u8) -> String {
     let name = slot_name(slot);
     match p.baselines_saved.get(&slot) {
-        Some(d) => i18n::fmt(tl!("{name} (last saved {date})"), &[("name", &name), ("date", &d.to_string())]),
+        Some(d) => i18n::fmt(tl!("{name} (last saved {date})"), &[("name", &name), ("date", &crate::dates::show(*d))]),
         None if p.baseline_used(slot, None) => i18n::fmt(tl!("{name} (saved)"), &[("name", &name)]),
         None => i18n::fmt(tl!("{name} (not set)"), &[("name", &name)]),
     }
@@ -678,7 +678,7 @@ impl App {
             ui.add_space(4.0);
             match status {
                 Some(d) => {
-                    ui.label(i18n::fmt(tl!("Update work as complete through {date}, the status date."), &[("date", &d.to_string())]));
+                    ui.label(i18n::fmt(tl!("Update work as complete through {date}, the status date."), &[("date", &crate::dates::show(d))]));
                     ui.label(RichText::new(tl!("Progress already entered is never lowered.")).color(t.text_dim));
                     ui.add_space(4.0);
                     ui.radio_value(&mut form.how, UpdateHow::Progress, tl!("Set 0% to 100% complete"));
@@ -756,7 +756,7 @@ impl App {
                     .id_salt("move_project_date")
                     .calendar_week(false)
                     .highlight_weekends(false)
-                    .format("%Y-%m-%d");
+                    .format(crate::dates::pattern());
                 ui.add(picker).labelled_by(label.id);
             });
             ui.checkbox(&mut form.deadlines, tl!("Move deadlines"));
@@ -810,8 +810,11 @@ impl App {
             egui::Grid::new("split_task_days").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                 for (label, id, date) in [("Work stops on", "split_stop", &mut form.stop), ("Work resumes on", "split_resume", &mut form.resume)] {
                     let label = ui.label(tl!(label));
-                    let picker =
-                        egui_extras::DatePickerButton::new(date).id_salt(id).calendar_week(false).highlight_weekends(false).format("%Y-%m-%d");
+                    let picker = egui_extras::DatePickerButton::new(date)
+                        .id_salt(id)
+                        .calendar_week(false)
+                        .highlight_weekends(false)
+                        .format(crate::dates::pattern());
                     ui.add(picker).labelled_by(label.id);
                     ui.end_row();
                 }
@@ -874,7 +877,7 @@ impl App {
                     .id_salt("project_date_picker")
                     .calendar_week(false)
                     .highlight_weekends(false)
-                    .format("%Y-%m-%d");
+                    .format(crate::dates::pattern());
                 ui.add(picker).labelled_by(label.id);
             });
             ui.add_space(8.0);
@@ -957,7 +960,7 @@ impl App {
                     .id_salt("status_date_picker")
                     .calendar_week(false)
                     .highlight_weekends(false)
-                    .format("%Y-%m-%d");
+                    .format(crate::dates::pattern());
                 ui.add(picker).labelled_by(label.id);
                 if let Some(d) = today
                     && ui.button(tl!("Today")).clicked()

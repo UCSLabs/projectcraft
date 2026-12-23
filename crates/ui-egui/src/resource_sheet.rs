@@ -127,7 +127,7 @@ pub(crate) fn cell_text(r: &Resource, field: RField, p: &Project) -> Option<Stri
             let id = r.base.unwrap_or(p.calendar_id);
             p.calendar_names().find(|(c, _)| *c == id).map(|(_, n)| n.to_owned()).unwrap_or_default()
         }
-        RField::Custom(f) => r.details.custom.get(&f).map(|v| p.field_text(v)).unwrap_or_default(),
+        RField::Custom(f) => r.details.custom.get(&f).map(|v| crate::dates::field(f, p.field_text(v))).unwrap_or_default(),
         _ => return None,
     })
 }
@@ -161,7 +161,10 @@ pub(crate) fn typed(id: ResourceId, field: RField, text: &str, p: &Project) -> R
             let (calendar, _) = found.ok_or_else(|| tl!("There is no base calendar called that.").to_owned())?;
             Ok(("resource.setBaseCalendar", json!({"id": id.0, "calendar": calendar.0})))
         }
-        RField::Custom(f) => Ok(("resource.setField", json!({"id": id.0, "field": f.name(), "value": text}))),
+        RField::Custom(f) => Ok((
+            "resource.setField",
+            json!({"id": id.0, "field": f.name(), "value": if f.kind().is_date() { crate::dates::typed(text) } else { text.to_owned() }}),
+        )),
         RField::Figure(_) | RField::Peak => Err(tl!("Worked out from its assignments").to_owned()),
         RField::AccrueAt => set("accrueAt", json!(AccrueAt::from_name(text).map_err(|e| e.to_string())?.name())),
     }
@@ -199,7 +202,7 @@ impl App {
         let custom = |f: &CustomField| Shown {
             field: RField::Custom(*f),
             heading: p.field_name(FieldTable::Resource, *f),
-            width: 100.0,
+            width: if f.kind().is_date() { crate::dates::column_width(100.0) } else { 100.0 },
             right: matches!(f.kind(), FieldKind::Cost | FieldKind::Number),
         };
         match self.resources.table {
@@ -510,7 +513,7 @@ impl App {
                         RField::Custom(f) if fields.errors.contains(&(i, f)) => Some(model::FORMULA_ERROR.to_owned()),
                         RField::Custom(f) => {
                             let values = fields.rows.get(&i).unwrap_or(&r.details.custom);
-                            Some(values.get(&f).map(|v| self.session.project.field_text(v)).unwrap_or_default())
+                            Some(values.get(&f).map(|v| crate::dates::field(f, self.session.project.field_text(v))).unwrap_or_default())
                         }
                         f => cell_text(&r, f, &self.session.project),
                     };

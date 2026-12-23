@@ -46,6 +46,9 @@ impl eframe::App for Shell {
         if let Some(on) = self.app.take_start_screen_changed() {
             settings::save_start_screen(on);
         }
+        if let Some(format) = self.app.take_date_format_changed() {
+            settings::save_date_format(format);
+        }
     }
 
     /// Runs before `ui`, and also while the window is minimized or hidden, when `ui` does not:
@@ -82,6 +85,7 @@ fn main() -> eframe::Result {
     app.windows = true;
     app.recent = settings::load_recent();
     app.show_start_screen(settings::load_start_screen());
+    app.show_dates_as(settings::load_date_format());
     if sample || path.is_some() || import.is_some() {
         app.close_start_screen();
     }

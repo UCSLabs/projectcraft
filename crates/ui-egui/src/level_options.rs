@@ -39,7 +39,7 @@ impl LevelForm {
         if self.range {
             for (key, text) in [("start", self.from.trim()), ("finish", self.to.trim())] {
                 if !text.is_empty() {
-                    let day: Date = text.parse().map_err(|_| format!("{text}: type the date as YYYY-MM-DD"))?;
+                    let day: Date = crate::dates::read(text).ok_or_else(|| format!("{text}: type the date as {}", crate::dates::hint()))?;
                     v[key] = json!(day.to_string());
                 }
             }
@@ -125,7 +125,7 @@ impl App {
                     if name == "Level to" {
                         ui.label(tl!("to"));
                     }
-                    let e = ui.add_enabled(form.range, egui::TextEdit::singleline(text).hint_text("YYYY-MM-DD").desired_width(110.0));
+                    let e = ui.add_enabled(form.range, egui::TextEdit::singleline(text).hint_text(crate::dates::hint()).desired_width(110.0));
                     e.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tl!(name)));
                 }
             });

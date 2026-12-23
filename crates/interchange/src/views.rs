@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap, HashMap};
 
 use crate::csv_export::Cells;
-use crate::model::{Column, LinkKind, Moment, Outline, Project, ResourceId, ResourceType, Schedule, TaskId};
+use crate::model::{Column, DateFormat, LinkKind, Moment, Outline, Project, ResourceId, ResourceType, Schedule, TaskId};
 use crate::page::{Mark, Page, Rgb, text_width};
 use crate::print::{BAR, Bars, CRITICAL, DIM, HEADING, INK, Printed, RULE, SIZE, SUMMARY, WHITE, own};
 use crate::report::frame;
@@ -131,7 +131,7 @@ fn clip(a: (f32, f32), b: (f32, f32), width: f32, height: f32) -> Option<[(f32, 
 }
 
 /// The Network Diagram, across as many pages as it takes: the pages down, then those to the right.
-pub(crate) fn network(p: &Project, s: &Schedule) -> Printed {
+pub(crate) fn network(p: &Project, s: &Schedule, dates: DateFormat) -> Printed {
     let cells = Cells::new(p, Some(s));
     let rows: Vec<usize> = cells.sheet.rows().tasks().collect();
     let places = layout(p, &rows);
@@ -214,7 +214,7 @@ pub(crate) fn network(p: &Project, s: &Schedule) -> Printed {
         let id = format!("ID {} · {}", a.row.saturating_add(1), cells.sheet.cell(a.row, Column::Duration));
         page.text((x0 + 6.0, y0 + 24.5), room, 7.0, false, DIM, &id);
         if let Some(d) = d {
-            page.text((x0 + 6.0, y0 + 35.0), room - 8.0, 7.0, false, DIM, &format!("{} – {}", d.start, d.finish));
+            page.text((x0 + 6.0, y0 + 35.0), room - 8.0, 7.0, false, DIM, &format!("{} – {}", dates.text(d.start), dates.text(d.finish)));
         }
     }
     for (i, page) in pages.iter_mut().enumerate() {
@@ -237,10 +237,10 @@ struct Strip<'a> {
 
 /// The Team Planner: a row for each work resource, its assignments over the days, and the tasks
 /// nobody is assigned to.
-pub(crate) fn team(p: &Project, s: &Schedule) -> Printed {
+pub(crate) fn team(p: &Project, s: &Schedule, dates: DateFormat) -> Printed {
     let (width, height, margin) = p.page.points();
     let (left, right, top) = (margin, width - margin, margin + 20.0);
-    let bars = Bars::new(p, s, left + NAME_W, right);
+    let bars = Bars::new(p, s, left + NAME_W, right, dates);
     let outline = Outline::of(p);
     let mut assigned = BTreeSet::new();
     let mut rows: Vec<(Option<ResourceId>, &str, Vec<(TaskId, Moment, Moment)>)> =
@@ -363,9 +363,9 @@ mod tests {
             p.task_mut(w[1]).unwrap().preds.push(link(w[0]));
         }
         let s = crate::model::schedule(&p).unwrap();
-        let plain = network(&p, &s).pages;
+        let plain = network(&p, &s, crate::model::DateFormat::Iso).pages;
         p.task_mut(ids[11]).unwrap().preds.push(link(ids[0]));
-        let joined = network(&p, &crate::model::schedule(&p).unwrap()).pages;
+        let joined = network(&p, &crate::model::schedule(&p).unwrap(), crate::model::DateFormat::Iso).pages;
         assert_eq!((plain.len(), joined.len()), (3, 3));
         let lines = |page: &Page| page.marks.iter().filter(|m| matches!(m, Mark::Line { .. })).count();
         assert!(plain.iter().zip(&joined).all(|(a, b)| lines(b) > lines(a)));

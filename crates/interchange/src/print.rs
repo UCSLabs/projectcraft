@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::csv_export::Cells;
-use crate::model::{BarText, Column, Date, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
+use crate::model::{BarText, Column, Date, DateFormat, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
 use crate::page::{Page, Rgb, link_path, text_width};
 use crate::table::{SheetColumn, TrackingColumn};
 
@@ -62,10 +62,11 @@ pub(crate) fn amounts(c: SheetColumn) -> bool {
 }
 
 /// The plan's pages, its sheet with `columns` after ID and Task Name.
-pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Printed {
+pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn], dates: DateFormat) -> Printed {
     let (width, height, margin) = p.page.points();
     let (left, right) = (margin, width - margin);
-    let cells = Cells::new(p, schedule);
+    let format = dates;
+    let cells = Cells::dated(p, schedule, format);
     let shown = cells.sheet.rows();
     let grouped = shown.rows.iter().any(|r| matches!(r, ShownRow::Group { .. }));
     let mut lines: Vec<Line> = shown
@@ -119,7 +120,7 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
     let left_off = headings.iter().skip(places.len()).map(|h| (*h).to_owned()).collect();
     let (size, row_h) = (SIZE * scale, ROW * scale);
 
-    let bars = schedule.filter(|_| chart).map(|s| Bars::new(p, s, x + 4.0, right));
+    let bars = schedule.filter(|_| chart).map(|s| Bars::new(p, s, x + 4.0, right, format));
     let signs = if bars.is_some() && p.page.legend { signs(p, right - left) } else { Vec::new() };
     let (top, bottom) = (margin + 20.0, height - margin - 14.0 - SIGN_H * signs.len() as f32);
     let first = top + 26.0;
@@ -127,7 +128,8 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
     let count = lines.len().div_ceil(per_page).max(1);
     let mut chunks = lines.chunks(per_page);
     let mut pages = Vec::with_capacity(count);
-    let dates = schedule.and_then(|s| s.project.as_ref()).map_or_else(String::new, |d| format!("{} – {}", d.start, d.finish));
+    let dates =
+        schedule.and_then(|s| s.project.as_ref()).map_or_else(String::new, |d| format!("{} – {}", format.text(d.start), format.text(d.finish)));
     for number in 1..=count {
         let lines = chunks.next().unwrap_or_default();
         let mut page = Page::new(width, height);
@@ -292,17 +294,18 @@ pub(crate) struct Bars<'a> {
     pub day_w: f32,
     left: f32,
     right: f32,
+    dates: DateFormat,
 }
 
 impl<'a> Bars<'a> {
-    pub fn new(p: &'a Project, s: &'a Schedule, left: f32, right: f32) -> Bars<'a> {
+    pub fn new(p: &'a Project, s: &'a Schedule, left: f32, right: f32, dates: DateFormat) -> Bars<'a> {
         let whole = s.project.as_ref();
         let origin = p.page.from.unwrap_or_else(|| whole.map_or(p.start, |d| d.start.min(p.start)));
         let last = p.page.to.unwrap_or_else(|| whole.map_or(origin, |d| d.finish));
         let days = last.days_since(origin).saturating_add(1).clamp(1, MAX_CHART_DAYS);
         // A chart of the whole plan keeps room after the last bar for its text.
         let days = if p.page.to.is_none() { days.saturating_add(days / 5).saturating_add(2) } else { days };
-        Bars { p, s, origin, days, day_w: (right - left).max(1.0) / days as f32, left, right }
+        Bars { p, s, origin, days, day_w: (right - left).max(1.0) / days as f32, left, right, dates }
     }
 
     /// Whether any day from `from` to `to` is on the chart.
@@ -437,7 +440,7 @@ impl<'a> Bars<'a> {
             BarText::ResourceNames => self.p.resource_names(task.id),
             BarText::PercentComplete => format!("{}%", d.percent_complete),
             BarText::Name => task.name.clone(),
-            BarText::Dates => format!("{} – {}", d.start, d.finish),
+            BarText::Dates => format!("{} – {}", self.dates.text(d.start), self.dates.text(d.finish)),
             BarText::None => String::new(),
         };
         let x = x1 + 7.0;
