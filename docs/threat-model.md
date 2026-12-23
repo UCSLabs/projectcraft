@@ -116,10 +116,10 @@ have produced.
   `crates/interchange/tests/csv.rs`), and `file.import` is in
   `hostile_params_never_panic`.
 - **An export never overwrites a project:** `file.export` only takes a name with the format's
-  extension (`.xml`, `.csv` or `.mpp`), so never a `.projectcraft` or the project's own file; it is
+  extension (`.xml`, `.csv`, `.xlsx`, `.pdf` or `.mpp`), so never a `.projectcraft` or the project's own file; it is
   written atomically, all text is XML-escaped and characters XML can't hold are dropped
   (`crates/engine/src/export.rs`, `crates/interchange/src/mspdi_export.rs`), and `file.export` is
-  in `hostile_params_never_panic` with both formats.
+  in `hostile_params_never_panic` with every format.
 - **CSV formula injection** (CWE-1236): a CSV the owner exports may be opened by someone else in
   a spreadsheet, and a plan may hold text from elsewhere (an imported file, a script driving the
   commands). A spreadsheet runs a cell starting with `=`, `+`, `-` or `@` (or a tab or carriage
@@ -132,6 +132,12 @@ have produced.
   the next (`crates/interchange/src/csv_export.rs`). Limit: a spreadsheet that strips the
   apostrophe and saves again writes the bare text; and other programs that read the CSV must
   apply their own guard.
+- **Excel workbooks and PDFs** are written, never read. Free text goes into a workbook only as
+  escaped string cells, which a spreadsheet never runs as a formula
+  (`crates/interchange/src/xlsx.rs`), and into a PDF only in hexadecimal, so it can't end its
+  string or add an operator; a PDF holds no script, link or date
+  (`crates/interchange/src/pdf.rs`). Both are tested with hostile names. Limit: a workbook or a
+  PDF of a plan holds the names of its people and its costs like any other copy of it.
 
 ### Hostile command parameters
 
@@ -254,3 +260,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-22 | minor | Resources can hold an email address and notes (personal data), kept from imported files |
 | 2026-12-22 | minor | Availability, rates, delays, overtime and assignment notes capped; levelling options bounded |
 | 2026-12-23 | minor | Custom fields, lists, outline codes, roll-ups and WBS codes capped; outline and WBS codes guarded in a CSV |
+| 2026-12-23 | minor | Excel workbooks and PDFs: free text can't become a formula or a PDF operator |
