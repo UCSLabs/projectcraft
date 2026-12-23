@@ -71,6 +71,30 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
     }
 }
 
+/// Two tasks a day each for Ann, on the same day: 16 hours, twice what she can do.
+#[test]
+fn the_usage_views_print_work_in_columns_that_fit() {
+    let mut p = model::Project::new("Fit-out", "2026-01-05".parse().unwrap());
+    let ann = p.add_resource(Some("Ann"), model::ResourceType::Work, None).unwrap();
+    for name in ["Strip", "Paint"] {
+        let t = p.add_task(name, 480).unwrap();
+        p.assign(t, ann, None).unwrap();
+    }
+    let shown = |p: &model::Project, what| {
+        let all = pages(p, Some(&model::schedule(p).unwrap()), what, &Table::Entry.columns(p));
+        assert!(all.left_off.is_empty(), "{:?}", all.left_off);
+        all.pages.iter().flat_map(texts).map(str::to_owned).collect::<Vec<_>>()
+    };
+    let has = |all: &[String], want: &[&str]| want.iter().for_each(|w| assert!(all.iter().any(|t| t == w), "{w}: {all:?}"));
+    has(&shown(&p, Printout::ResourceUsage), &["Resource Usage", "Ann", "Strip", "Paint", "16h", "8h", "5"]);
+    has(&shown(&p, Printout::TaskUsage), &["Task Name", "Strip", "Ann", "8h"]);
+    has(&shown(&p, Printout::ResourceGraph), &["Ann", "Peak 200%", "200%"]);
+    // Three years of work: by the quarter, and nothing lost.
+    p.tasks[0].duration = 480 * 750;
+    p.set_assignment_work(p.tasks[0].id, ann, 480 * 750).unwrap();
+    has(&shown(&p, Printout::ResourceUsage), &["Q1", "Q4", "2028", "6008h"]);
+}
+
 #[test]
 fn the_legend_names_what_the_bars_show_and_the_project_has_its_row() {
     let mut p = plan(8);

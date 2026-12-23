@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M21: assignment work) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M22: usage views on paper) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -190,6 +190,10 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## M21 — Assignment work
 - [x] One assignment's work, typed in the Task Form and the Resource Form
 
+## M22 — Usage views on paper
+- [x] Resource Usage, Task Usage and the Resource Graph, printed and as PDF
+- [x] An export to Microsoft Project XML says which dates Project can't hold
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -325,6 +329,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M20.1: resources taken from a pool (`project.takeResources`) |
 | 2026-12-23 | M20 complete: another plan's work counted (`project.countPlan`), in overallocation, levelling, Resource Usage and Resource Graph |
 | 2026-12-23 | M21: one assignment's work (`assignment.setWork`), typed in both forms |
+| 2026-12-23 | M22: Resource Usage, Task Usage and Resource Graph on paper; dates outside 1984 to 2149 reported on export |
 
 ## Revision history
 | Date | Change | Summary |
@@ -438,3 +443,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M20.1: resources from a pool |
 | 2026-12-23 | minor | M20 complete |
 | 2026-12-23 | minor | M21: assignment work |
+| 2026-12-23 | minor | M22: usage views on paper |

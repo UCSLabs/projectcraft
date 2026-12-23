@@ -18,6 +18,9 @@ pub enum Printout {
     Calendar,
     NetworkDiagram,
     TeamPlanner,
+    TaskUsage,
+    ResourceUsage,
+    ResourceGraph,
     ProjectOverview,
     CostOverview,
     ResourceOverview,
@@ -28,12 +31,15 @@ pub enum Printout {
 }
 
 impl Printout {
-    pub const ALL: [Printout; 12] = [
+    pub const ALL: [Printout; 15] = [
         Printout::Tasks,
         Printout::Resources,
         Printout::Calendar,
         Printout::NetworkDiagram,
         Printout::TeamPlanner,
+        Printout::TaskUsage,
+        Printout::ResourceUsage,
+        Printout::ResourceGraph,
         Printout::ProjectOverview,
         Printout::CostOverview,
         Printout::ResourceOverview,
@@ -42,12 +48,15 @@ impl Printout {
         Printout::UpcomingTasks,
         Printout::Milestones,
     ];
-    pub const NAMES: [&'static str; 12] = [
+    pub const NAMES: [&'static str; 15] = [
         "Task Sheet",
         "Resource Sheet",
         "Calendar",
         "Network Diagram",
         "Team Planner",
+        "Task Usage",
+        "Resource Usage",
+        "Resource Graph",
         "Project Overview",
         "Cost Overview",
         "Resource Overview",
@@ -68,7 +77,7 @@ impl Printout {
 
     /// Whether it is a report, not a view of the plan.
     pub fn is_report(self) -> bool {
-        !matches!(self, Printout::Tasks | Printout::Resources | Printout::Calendar | Printout::NetworkDiagram | Printout::TeamPlanner)
+        Printout::ALL.iter().position(|p| *p == self) >= Printout::ALL.iter().position(|p| *p == Printout::ProjectOverview)
     }
 }
 
@@ -84,6 +93,8 @@ pub fn pages(p: &Project, schedule: Option<&Schedule>, what: Printout, columns: 
         (Printout::Calendar, Some(s)) => return calendar(p, s),
         (Printout::NetworkDiagram, Some(s)) => return crate::views::network(p, s),
         (Printout::TeamPlanner, Some(s)) => return crate::views::team(p, s),
+        (Printout::TaskUsage | Printout::ResourceUsage, Some(s)) => return crate::usage_print::usage(p, s, what == Printout::TaskUsage, what.name()),
+        (Printout::ResourceGraph, Some(s)) => return crate::usage_print::graph(p, s, what.name()),
         (_, Some(s)) => Report { p, s, cells: Cells::new(p, schedule) }.blocks(what),
     };
     flow(p, what.name(), &blocks)
@@ -252,7 +263,8 @@ impl Report<'_> {
             Printout::Milestones => {
                 vec![self.tasks("", &[finish, Entry(Column::Deadline), Tracking(TrackingColumn::FinishVariance), done], |row| self.milestone(row))]
             }
-            Printout::Tasks | Printout::Resources | Printout::Calendar | Printout::NetworkDiagram | Printout::TeamPlanner => Vec::new(),
+            // The views: printed by themselves.
+            _ => Vec::new(),
         }
     }
 

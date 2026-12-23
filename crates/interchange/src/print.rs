@@ -474,7 +474,7 @@ fn d_plus(left: f32, days: i64, day_w: f32) -> f32 {
 
 /// A row of the timescale.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Unit {
+pub(crate) enum Unit {
     Day,
     Week,
     Month,
@@ -483,7 +483,7 @@ enum Unit {
 }
 
 impl Unit {
-    const ALL: [Unit; 5] = [Unit::Day, Unit::Week, Unit::Month, Unit::Quarter, Unit::Year];
+    pub const ALL: [Unit; 5] = [Unit::Day, Unit::Week, Unit::Month, Unit::Quarter, Unit::Year];
 
     /// Its days, at the least.
     fn days(self) -> f32 {
@@ -506,7 +506,7 @@ impl Unit {
         }
     }
 
-    fn over(self) -> Option<Unit> {
+    pub fn over(self) -> Option<Unit> {
         match self {
             Unit::Day => Some(Unit::Week),
             Unit::Week => Some(Unit::Month),
@@ -516,7 +516,7 @@ impl Unit {
     }
 
     /// The start of the one `d` is in.
-    fn start(self, d: Date, periods: Periods) -> Date {
+    pub fn start(self, d: Date, periods: Periods) -> Date {
         let (y, m, _) = d.ymd();
         match self {
             Unit::Day => d,
@@ -527,7 +527,7 @@ impl Unit {
         }
     }
 
-    fn next(self, d: Date, step: i32) -> Option<Date> {
+    pub fn next(self, d: Date, step: i32) -> Option<Date> {
         let (y, m, _) = d.ymd();
         let month = |more: u32| if m + more > 12 { Date::from_ymd(y + 1, m + more - 12, 1) } else { Date::from_ymd(y, m + more, 1) };
         match self {
@@ -539,7 +539,7 @@ impl Unit {
         }
     }
 
-    fn label(self, d: Date, periods: Periods) -> String {
+    pub fn label(self, d: Date, periods: Periods) -> String {
         const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let (_, m, day) = d.ymd();
         let month = usize::try_from(m).ok().and_then(|m| MONTHS.get(m.checked_sub(1)?)).copied().unwrap_or("");

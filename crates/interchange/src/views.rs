@@ -225,7 +225,7 @@ pub(crate) fn network(p: &Project, s: &Schedule) -> Printed {
 
 const NAME_W: f32 = 120.0;
 const LANE_H: f32 = 13.0;
-const OVER: Rgb = Rgb(250, 218, 218);
+pub(crate) const OVER: Rgb = Rgb(250, 218, 218);
 
 /// One line of the Team Planner: whose it is, and the tasks on it with where they run.
 struct Strip<'a> {

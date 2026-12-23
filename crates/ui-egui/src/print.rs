@@ -27,7 +27,10 @@ impl App {
     /// What the view showing prints as.
     pub(crate) fn view_printout(&self) -> Printout {
         match self.view {
-            crate::View::ResourceSheet | crate::View::ResourceUsage | crate::View::ResourceGraph => Printout::Resources,
+            crate::View::ResourceSheet => Printout::Resources,
+            crate::View::ResourceUsage => Printout::ResourceUsage,
+            crate::View::TaskUsage => Printout::TaskUsage,
+            crate::View::ResourceGraph => Printout::ResourceGraph,
             crate::View::TeamPlanner => Printout::TeamPlanner,
             crate::View::Network => Printout::NetworkDiagram,
             crate::View::Calendar => Printout::Calendar,
@@ -161,7 +164,7 @@ fn setup(ui: &mut egui::Ui, page: &PageSetup, what: Printout, d: &mut PrintDialo
             change = Some(json!({"margin": margin}));
         }
     });
-    if !matches!(what, Printout::Tasks | Printout::Calendar | Printout::TeamPlanner) {
+    if what.is_report() || matches!(what, Printout::Resources | Printout::NetworkDiagram) {
         return change;
     }
     let mut chart = page.chart;

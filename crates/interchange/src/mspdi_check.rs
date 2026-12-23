@@ -33,7 +33,9 @@ use crate::{Format, Outcome, ReportLine};
 /// The lines of what a Microsoft Project XML `text` of `p` loses or changes, measured by
 /// importing it again.
 pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
-    check_as(Format::Mspdi, p, text.as_bytes())
+    let mut lines = check_as(Format::Mspdi, p, text.as_bytes());
+    lines.extend(outside_dates(p));
+    lines
 }
 
 /// `p` as an `.mpp` can hold its calendars, with a line about what that changes: the format has
@@ -391,6 +393,21 @@ pub(crate) fn check_mpp(p: &Project, file: &[u8]) -> Vec<ReportLine> {
     lines
 }
 
+/// A line naming the tasks with a date Microsoft Project can't hold.
+fn outside_dates(p: &Project) -> Option<ReportLine> {
+    let (first, last) = crate::model::rule_dates();
+    let out = |d: Date| d < first || d > last;
+    let s = crate::model::schedule(p).ok();
+    let task = |t: &Task| {
+        let dates = s.as_ref().and_then(|s| s.tasks.get(&t.id));
+        dates.is_some_and(|d| out(d.start) || out(d.finish)) || t.deadline.is_some_and(out) || t.constraint.date().is_some_and(out)
+    };
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| task(t)).map(|(i, _)| i).collect();
+    let place = if rows.is_empty() { "Project".to_owned() } else { rows_named(&p.tasks, &rows) };
+    let why = format!("written as they are, but Microsoft Project holds dates from {first} to {last} only");
+    (out(p.start) || !rows.is_empty()).then(|| line(Outcome::Dropped, "Dates Project can't hold", &place, &why))
+}
+
 fn check_as(format: Format, p: &Project, file: &[u8]) -> Vec<ReportLine> {
     let back = match crate::import(format, file) {
         Ok(i) => i,
@@ -668,6 +685,18 @@ mod tests {
     }
 
     /// Formulas read the plan as it is, before the options an `.mpp` can't hold are left out.
+    #[test]
+    fn dates_project_cannot_hold_are_named() {
+        let mut p = Project::new("Old", "1983-06-01".parse().unwrap());
+        p.add_task("Survey", 480).unwrap();
+        let found = |p: &Project| outside_dates(p).map(|l| l.place);
+        assert!(found(&p).unwrap().contains("Survey"));
+        p.start = "2026-01-05".parse().unwrap();
+        assert_eq!(found(&p), None);
+        p.tasks[0].deadline = Some("2150-01-01".parse().unwrap());
+        assert!(found(&p).unwrap().contains("Survey"));
+    }
+
     #[test]
     fn an_mpp_keeps_the_formula_values_the_plan_shows() {
         let mut p = Project::new("t", "2026-01-05".parse().unwrap());
