@@ -452,6 +452,8 @@ pub struct App {
     detail: Option<(TaskId, Field, String)>,
     statistics_open: bool,
     print_dialog: Option<print::PrintDialog>,
+    /// What a PDF holds: chosen in the Print dialog, or the view showing.
+    printout: projectcraft_engine::interchange::Printout,
     /// How far the Team Planner's bar being dragged has come.
     team_pull: Vec2,
     /// Move Project, while open.
@@ -532,6 +534,7 @@ impl App {
             detail: None,
             statistics_open: false,
             print_dialog: None,
+            printout: Default::default(),
             team_pull: Vec2::ZERO,
             today: None,
         }
@@ -660,6 +663,14 @@ impl App {
                         self.statistics_open = true;
                         ui.close();
                     }
+                    ui.menu_button(tl!("Reports"), |ui| {
+                        for report in projectcraft_engine::interchange::Printout::ALL.into_iter().filter(|p| p.is_report()) {
+                            if ui.button(tl!(report.name())).clicked() {
+                                self.open_print(report);
+                                ui.close();
+                            }
+                        }
+                    });
                     if ui.button(tl!("Move Project…")).on_hover_text(tl!("Move the plan and the dates typed on its tasks")).clicked() {
                         self.open_move_project();
                         ui.close();
@@ -2499,8 +2510,16 @@ mod tests {
         let path = std::env::temp_dir().join(format!("projectcraft-print-{}.pdf", std::process::id()));
         h.state_mut().set_table(tracking::Table::Cost);
         h.state_mut().file_picked(files::FileRequest::Export(pdf), Some(path.clone()));
-        let table = Some(projectcraft_engine::interchange::Table::Cost);
-        assert_eq!(std::fs::read(&path).unwrap(), h.state().session.exported(pdf, table).unwrap().bytes, "the table shown is printed");
+        let printed = |h: &Harness<App>, what| h.state().session.printed(what, tracking::Table::Cost).bytes;
+        use projectcraft_engine::interchange::Printout;
+        assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::Tasks), "the table shown is printed");
+        // A report opens in the same dialog, and is what is saved from it.
+        for label in ["Project", "Reports", "Cost Overview"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        h.get_by_label("Page 1 of 1");
+        h.state_mut().file_picked(files::FileRequest::Export(pdf), Some(path.clone()));
+        assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::CostOverview));
         std::fs::remove_file(path).unwrap();
     }
 

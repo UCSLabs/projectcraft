@@ -2565,6 +2565,7 @@ fn export_schema() -> Value {
         json!({
             "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends; xlsx: an Excel workbook of the tasks, resources and assignments, with dates, money, hours and percentages as numbers; pdf: the task sheet and its Gantt bars as pages, laid out as file.setPage has them"},
             "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml, .csv, .xlsx or .pdf); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
+            "print": {"type": "string", "enum": interchange::Printout::NAMES, "description": "pdf only: what to print; absent: the Task Sheet with its bars"},
             "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
         }),
         &["format", "path"],

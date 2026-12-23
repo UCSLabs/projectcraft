@@ -2,9 +2,8 @@
 //! What it shows is what the PDF holds: both are drawn from the same marks.
 
 use egui::{RichText, Sense, Stroke, Vec2};
-use projectcraft_engine::interchange::Format;
 use projectcraft_engine::interchange::page::{Mark, Page};
-use projectcraft_engine::interchange::print;
+use projectcraft_engine::interchange::{Format, Printout, report};
 use projectcraft_engine::model::{PageSetup, Paper};
 use serde_json::json;
 
@@ -15,7 +14,7 @@ use crate::{App, i18n};
 /// The dialog while it is open.
 pub(crate) struct PrintDialog {
     pages: Vec<Page>,
-    left_off: Vec<&'static str>,
+    left_off: Vec<String>,
     /// The page shown (0-based).
     at: usize,
     /// The dates as typed.
@@ -25,7 +24,17 @@ pub(crate) struct PrintDialog {
 }
 
 impl App {
-    pub(crate) fn open_print(&mut self) {
+    /// What the view showing prints as.
+    pub(crate) fn view_printout(&self) -> Printout {
+        match self.view {
+            crate::View::ResourceSheet | crate::View::ResourceUsage | crate::View::ResourceGraph | crate::View::TeamPlanner => Printout::Resources,
+            crate::View::Calendar => Printout::Calendar,
+            _ => Printout::Tasks,
+        }
+    }
+
+    pub(crate) fn open_print(&mut self, what: Printout) {
+        self.printout = what;
         if let Some((id, field, text)) = self.editing.take() {
             self.commit(id, field, text);
         }
@@ -38,7 +47,7 @@ impl App {
 
     fn lay_out(&self, dialog: &mut PrintDialog) {
         let p = &self.session.project;
-        let printed = print::sheet(p, self.session.schedule.as_ref().ok(), &self.table.columns(p));
+        let printed = report::pages(p, self.session.schedule.as_ref().ok(), self.printout, &self.table.columns(p));
         dialog.at = dialog.at.min(printed.pages.len().saturating_sub(1));
         (dialog.pages, dialog.left_off) = (printed.pages, printed.left_off);
     }
@@ -47,7 +56,7 @@ impl App {
         let Some(mut d) = self.print_dialog.take() else { return };
         let t = Tokens::get(ctx);
         let page = self.session.project.page;
-        let (mut change, mut save) = (None, false);
+        let (mut change, mut save, mut what) = (None, false, self.printout);
         let room = ctx.content_rect().size();
         let modal = egui::Modal::new(egui::Id::unique("print")).show(ctx, |ui| {
             ui.set_width((room.x - 80.0).clamp(420.0, 1100.0));
@@ -56,7 +65,19 @@ impl App {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(210.0);
-                    change = setup(ui, &page, &mut d);
+                    ui.horizontal(|ui| {
+                        let label = ui.label(tl!("Print"));
+                        egui::ComboBox::from_id_salt("printout")
+                            .selected_text(tl!(what.name()))
+                            .show_ui(ui, |ui| {
+                                for p in Printout::ALL {
+                                    ui.selectable_value(&mut what, p, tl!(p.name()));
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
+                    });
+                    change = setup(ui, &page, what, &mut d);
                     if !d.error.is_empty() {
                         ui.label(RichText::new(&d.error).color(t.warning));
                     }
@@ -89,6 +110,10 @@ impl App {
             })
             .inner
         });
+        if what != self.printout {
+            self.printout = what;
+            self.lay_out(&mut d);
+        }
         if let Some(params) = change {
             let ok = self.run("file.setPage", params);
             d.error = if ok { String::new() } else { std::mem::take(&mut self.status) };
@@ -105,7 +130,7 @@ impl App {
 }
 
 /// The page setup's controls: what changed, as `file.setPage` takes it.
-fn setup(ui: &mut egui::Ui, page: &PageSetup, d: &mut PrintDialog) -> Option<serde_json::Value> {
+fn setup(ui: &mut egui::Ui, page: &PageSetup, what: Printout, d: &mut PrintDialog) -> Option<serde_json::Value> {
     let mut change = None;
     ui.horizontal(|ui| {
         let label = ui.label(tl!("Paper"));
@@ -134,12 +159,15 @@ fn setup(ui: &mut egui::Ui, page: &PageSetup, d: &mut PrintDialog) -> Option<ser
             change = Some(json!({"margin": margin}));
         }
     });
+    if !matches!(what, Printout::Tasks | Printout::Calendar) {
+        return change;
+    }
     let mut chart = page.chart;
-    if ui.checkbox(&mut chart, tl!("Gantt bars")).changed() {
+    if what == Printout::Tasks && ui.checkbox(&mut chart, tl!("Gantt bars")).changed() {
         change = Some(json!({"chart": chart}));
     }
-    ui.add_enabled_ui(page.chart, |ui| {
-        for (key, name, text) in [("firstDay", tl!("Bars from"), &mut d.from), ("lastDay", tl!("Bars to"), &mut d.to)] {
+    ui.add_enabled_ui(page.chart || what == Printout::Calendar, |ui| {
+        for (key, name, text) in [("firstDay", tl!("First day"), &mut d.from), ("lastDay", tl!("Last day"), &mut d.to)] {
             ui.horizontal(|ui| {
                 let label = ui.label(name);
                 let edit = egui::TextEdit::singleline(text).hint_text(tl!("Whole plan")).desired_width(100.0);

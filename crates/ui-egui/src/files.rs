@@ -140,6 +140,9 @@ impl App {
         let mut params = serde_json::json!({"format": format.code(), "path": path.display().to_string()});
         if let (Format::Xlsx | Format::Pdf, Some(o)) = (format, params.as_object_mut()) {
             o.insert("table".into(), self.table.name().into());
+            if format == Format::Pdf {
+                o.insert("print".into(), self.printout.name().into());
+            }
         }
         params
     }
@@ -436,12 +439,13 @@ impl App {
                 for format in Format::EXPORTS.into_iter().filter(|f| *f != Format::Mpp) {
                     let label = i18n::fmt(tl!("{format}…"), &[("format", format.name())]);
                     if ui.button(label).on_hover_text(tl!("Write a copy for another program; the project stays as it is")).clicked() {
+                        self.printout = self.view_printout();
                         self.file_request = Some(FileRequest::Export(format));
                     }
                 }
             });
             if ui.add(egui::Button::new(tl!("Print…")).shortcut_text(ui.ctx().format_shortcut(&PRINT))).clicked() {
-                self.open_print();
+                self.open_print(self.view_printout());
             }
             self.autosave_toggle(ui);
         });
@@ -453,7 +457,7 @@ impl App {
             return;
         }
         if ctx.input_mut(|i| i.consume_shortcut(&PRINT)) {
-            self.open_print();
+            self.open_print(self.view_printout());
         }
         // Save As first: Ctrl+S would match Ctrl+Shift+S too.
         let (open, save_as, save) = ctx.input_mut(|i| (i.consume_shortcut(&OPEN), i.consume_shortcut(&SAVE_AS), i.consume_shortcut(&SAVE)));

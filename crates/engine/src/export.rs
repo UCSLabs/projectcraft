@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::interchange::{self, Export, Format, Report, Table};
+use crate::interchange::{self, Export, Format, Printout, Report, Table};
 use crate::{CmdError, Session};
 
 impl Session {
@@ -28,10 +28,15 @@ impl Session {
             Some(t) if format == Format::Xlsx => {
                 interchange::export_xlsx(&self.project, schedule, &t.columns(&self.project)).map_err(|e| CmdError::Io(e.to_string()))
             }
-            Some(t) if format == Format::Pdf => Ok(interchange::export_pdf(&self.project, schedule, &t.columns(&self.project))),
+            Some(t) if format == Format::Pdf => Ok(self.printed(Printout::Tasks, t)),
             Some(_) if format != Format::Csv => Err(CmdError::Params("a table is chosen for a CSV, Excel or PDF export only".into())),
             Some(t) => Ok(interchange::export_csv(&self.project, schedule, &t.columns(&self.project))),
         }
+    }
+
+    /// `what` as a PDF; the task sheet with `table`'s columns.
+    pub fn printed(&self, what: Printout, table: Table) -> Export {
+        interchange::export_pdf(&self.project, self.schedule.as_ref().ok(), what, &table.columns(&self.project))
     }
 
     /// Writes the project to `path` in `format`, atomically: the file there is always the
@@ -76,7 +81,11 @@ impl Session {
             }
         };
         check_export_path(path, format)?;
-        let e = self.exported(format, table)?;
+        let e = match params.get("print").and_then(Value::as_str) {
+            None => self.exported(format, table)?,
+            Some(_) if format != Format::Pdf => return Err(CmdError::Params("what to print is chosen for a PDF only".into())),
+            Some(name) => self.printed(Printout::from_name(name)?, table.unwrap_or(Table::Entry)),
+        };
         if write {
             write_export(path, format, &e.bytes)?;
         }

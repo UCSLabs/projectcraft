@@ -9,29 +9,29 @@ use crate::model::{BarText, Column, Date, Moment, Project, Schedule, ShownRow, T
 use crate::page::{Page, Rgb, link_path, text_width};
 use crate::table::{SheetColumn, TrackingColumn};
 
-const INK: Rgb = Rgb(28, 28, 30);
-const DIM: Rgb = Rgb(110, 110, 118);
-const RULE: Rgb = Rgb(200, 200, 206);
-const SHADE: Rgb = Rgb(238, 238, 241);
-const HEADING: Rgb = Rgb(232, 235, 240);
-const BAR: Rgb = Rgb(58, 118, 200);
-const CRITICAL: Rgb = Rgb(200, 58, 58);
+pub(crate) const INK: Rgb = Rgb(28, 28, 30);
+pub(crate) const DIM: Rgb = Rgb(110, 110, 118);
+pub(crate) const RULE: Rgb = Rgb(200, 200, 206);
+pub(crate) const SHADE: Rgb = Rgb(238, 238, 241);
+pub(crate) const HEADING: Rgb = Rgb(232, 235, 240);
+pub(crate) const BAR: Rgb = Rgb(58, 118, 200);
+pub(crate) const CRITICAL: Rgb = Rgb(200, 58, 58);
 const LATE: Rgb = Rgb(176, 90, 0);
-const SUMMARY: Rgb = Rgb(60, 60, 66);
+pub(crate) const SUMMARY: Rgb = Rgb(60, 60, 66);
 const BASELINE: Rgb = Rgb(140, 140, 146);
-const WHITE: Rgb = Rgb(255, 255, 255);
+pub(crate) const WHITE: Rgb = Rgb(255, 255, 255);
 
-const SIZE: f32 = 8.0;
+pub(crate) const SIZE: f32 = 8.0;
 const ROW: f32 = 15.0;
 /// The smallest a sheet is shrunk to so its columns fit.
 const SMALLEST: f32 = 0.6;
 /// The most days a chart covers, about 80 years.
 const MAX_CHART_DAYS: i64 = 30_000;
 
-/// The pages, and the columns there was no room for.
+/// The pages, and the columns (or months) there was no room for.
 pub struct Printed {
     pub pages: Vec<Page>,
-    pub left_off: Vec<&'static str>,
+    pub left_off: Vec<String>,
 }
 
 /// One line of the sheet.
@@ -43,13 +43,13 @@ struct Line {
 }
 
 /// A column: its heading, where it starts, its width, and whether it holds amounts.
-struct Place {
-    x: f32,
-    width: f32,
-    right: bool,
+pub(crate) struct Place {
+    pub x: f32,
+    pub width: f32,
+    pub right: bool,
 }
 
-fn amounts(c: SheetColumn) -> bool {
+pub(crate) fn amounts(c: SheetColumn) -> bool {
     match c {
         SheetColumn::Entry(c) => matches!(c, Column::Cost | Column::FixedCost),
         SheetColumn::Tracking(TrackingColumn::Earned(_)) => true,
@@ -59,7 +59,7 @@ fn amounts(c: SheetColumn) -> bool {
 }
 
 /// The plan's pages, its sheet with `columns` after ID and Task Name.
-pub fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Printed {
+pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Printed {
     let (width, height, margin) = p.page.points();
     let (left, right) = (margin, width - margin);
     let cells = Cells::new(p, schedule);
@@ -107,7 +107,7 @@ pub fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) 
         places.push(Place { x, width: w, right });
         x += w;
     }
-    let left_off = headings.iter().skip(places.len()).copied().collect();
+    let left_off = headings.iter().skip(places.len()).map(|h| (*h).to_owned()).collect();
     let (size, row_h) = (SIZE * scale, ROW * scale);
 
     let bars = schedule.filter(|_| chart).map(|s| Bars::new(p, s, x + 4.0, right));
@@ -160,7 +160,7 @@ pub fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) 
     Printed { pages, left_off }
 }
 
-fn cell(page: &mut Page, at: &Place, y: f32, size: f32, bold: bool, indent: f32, text: &str) {
+pub(crate) fn cell(page: &mut Page, at: &Place, y: f32, size: f32, bold: bool, indent: f32, text: &str) {
     let room = at.width - 6.0 - indent;
     let x = if at.right { at.x + (at.width - 3.0 - text_width(text, size, bold)).max(3.0) } else { at.x + 3.0 + indent };
     page.text((x, y), room, size, bold, INK, text);

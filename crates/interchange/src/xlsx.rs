@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use crate::csv_export::{Cells, free_text};
-use crate::model::{Currency, Date, DurationUnit, Project, ResourceFigure, ResourceType, Schedule, duration_text};
+use crate::model::{Currency, Date, DurationUnit, Project, ResourceType, Schedule, duration_text};
 use crate::mspdi_export::Escaped;
 use crate::table::SheetColumn;
 use crate::zip;
@@ -246,30 +246,12 @@ pub(crate) fn export(p: &Project, schedule: Option<&Schedule>, columns: &[SheetC
         tasks.add(line, Row { bold: cells.sheet.is_summary(row), level, indent: Some((1, level)) }, &mut styles);
     }
 
-    let headings =
-        ["ID", "Resource Name", "Type", "Material", "Initials", "Group", "Max. Units", "Std. Rate", "Ovt. Rate", "Cost/Use", "Work", "Cost"];
+    let (headings, rows) = crate::report::resources(p, schedule);
     let mut resources = Sheet::new(&headings, &mut styles);
-    let totals = schedule.map(|s| p.resource_totals(s)).unwrap_or_default();
-    for (i, r) in p.resources.iter().enumerate() {
-        let work = r.kind == ResourceType::Work;
-        let amount = |n: i64, on: bool| if on { typed(money.format(n), money) } else { Cell::Text(String::new()) };
-        let total = |f: ResourceFigure| totals.get(&r.id).map(|t| t.text(p, r.id, f)).unwrap_or_default();
-        let units = if work { typed(crate::model::units_text(p.max_units(r)), money) } else { Cell::Text(String::new()) };
-        let line = vec![
-            number(i.saturating_add(1)),
-            Cell::Text(r.name.clone()),
-            Cell::Text(r.kind.name().to_owned()),
-            Cell::Text(r.material_label.clone()),
-            Cell::Text(r.initials.clone()),
-            Cell::Text(r.group.clone()),
-            units,
-            amount(r.standard_rate, r.kind != ResourceType::Cost),
-            amount(r.overtime_rate, work),
-            amount(r.cost_per_use, r.kind != ResourceType::Cost),
-            // A material's quantity ends in its label, the owner's text.
-            if work { typed(total(ResourceFigure::Work), money) } else { Cell::Text(total(ResourceFigure::Work)) },
-            typed(total(ResourceFigure::Cost), money),
-        ];
+    for (row, r) in rows.into_iter().zip(&p.resources) {
+        // The name, labels and group are the owner's text, and so is the label after a material's quantity.
+        let text = |i: usize| (1..=5).contains(&i) || (i == 10 && r.kind != ResourceType::Work);
+        let line = row.into_iter().enumerate().map(|(i, t)| if text(i) { Cell::Text(t) } else { typed(t, money) }).collect();
         resources.add(line, Row::default(), &mut styles);
     }
 

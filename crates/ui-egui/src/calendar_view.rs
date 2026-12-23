@@ -3,6 +3,7 @@
 //! task, a double click opens Task Information; dates only ever come from the scheduler.
 
 use egui::{Rect, RichText, Sense, Stroke, Vec2, pos2};
+use projectcraft_engine::interchange::report::week;
 use projectcraft_engine::model::{Date, Outline, TaskId};
 
 use crate::theme::Tokens;
@@ -17,40 +18,6 @@ const TOP: f32 = 20.0;
 /// Bars a day has room for; the last line then says how many more there are.
 const LANES: usize = 4;
 const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-
-/// A task's bar in one week: which task, its line, and its first and last day (0 is Monday).
-#[derive(Debug, PartialEq, Eq)]
-struct Piece {
-    task: usize,
-    lane: usize,
-    from: usize,
-    to: usize,
-}
-
-/// The bars of the week starting on `monday`, each on the first line free for all its days.
-/// Tasks are taken in order, as the sheet shows them.
-fn week(spans: &[(Date, Date)], monday: Date) -> Vec<Piece> {
-    let mut busy: Vec<[bool; 7]> = Vec::new();
-    let mut out = Vec::new();
-    for (task, (start, finish)) in spans.iter().enumerate() {
-        let day = |d: Date| d.days_since(monday);
-        if day(*finish) < 0 || day(*start) > 6 {
-            continue;
-        }
-        let at = |d: Date| usize::try_from(day(d).clamp(0, 6)).unwrap_or(0);
-        let (from, to) = (at(*start), at(*finish).max(at(*start)));
-        let free = |days: &[bool; 7]| !days.iter().skip(from).take(to - from + 1).any(|b| *b);
-        let lane = busy.iter().position(free).unwrap_or(busy.len());
-        if lane == busy.len() {
-            busy.push([false; 7]);
-        }
-        if let Some(days) = busy.get_mut(lane) {
-            days.iter_mut().skip(from).take(to - from + 1).for_each(|b| *b = true);
-        }
-        out.push(Piece { task, lane, from, to });
-    }
-    out
-}
 
 impl App {
     /// Moves the Calendar by whole months from the one showing.
@@ -180,24 +147,5 @@ impl App {
         if double {
             self.open_task_information();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_weeks_bars_never_overlap_and_are_cut_to_the_week() {
-        let d = |s: &str| s.parse::<Date>().unwrap();
-        // Monday 2 to Sunday 8 November 2026.
-        let spans = [
-            (d("2026-10-28"), d("2026-11-03")),
-            (d("2026-11-03"), d("2026-11-04")),
-            (d("2026-11-04"), d("2026-11-20")),
-            (d("2026-11-09"), d("2026-11-09")),
-        ];
-        let got: Vec<_> = week(&spans, d("2026-11-02")).iter().map(|p| (p.task, p.lane, p.from, p.to)).collect();
-        assert_eq!(got, [(0, 0, 0, 1), (1, 1, 1, 2), (2, 0, 2, 6)]);
     }
 }

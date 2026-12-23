@@ -36,12 +36,14 @@ pub mod page;
 pub mod pdf;
 pub mod print;
 mod progress;
+pub mod report;
 mod table;
 mod xlsx;
 mod xml;
 mod zip;
 
 pub use projectcraft_model as model;
+pub use report::Printout;
 pub use table::{SheetColumn, Table, TrackingColumn};
 
 use model::{Project, Schedule};
@@ -161,7 +163,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
         Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.columns(project)),
-        Format::Pdf => Ok(export_pdf(project, schedule, &Table::Entry.columns(project))),
+        Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project))),
         Format::Mpp => {
             let (held, changed) = mspdi_check::for_mpp(project);
             let whole = schedule.and_then(|s| s.project.as_ref());
@@ -198,10 +200,10 @@ pub fn export_xlsx(project: &Project, schedule: Option<&Schedule>, columns: &[Sh
     Ok(Export { bytes, report: Report { direction: Direction::Export, format: Format::Xlsx, tasks: project.tasks.len(), lines } })
 }
 
-/// The task sheet and its bars as a PDF, laid out as the project's Page Setup has it, with
-/// `columns` after ID and Task Name as far as they fit.
-pub fn export_pdf(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
-    let printed = print::sheet(project, schedule, columns);
+/// `what` as a PDF, laid out as the project's Page Setup has it; the task sheet with `columns`
+/// after ID and Task Name as far as they fit.
+pub fn export_pdf(project: &Project, schedule: Option<&Schedule>, what: Printout, columns: &[SheetColumn]) -> Export {
+    let printed = report::pages(project, schedule, what, columns);
     let pdf = pdf::write(&printed.pages, &project.name);
     let line = |outcome, feature: &str, why: String| ReportLine { outcome, feature: feature.to_owned(), place: "Project".to_owned(), why };
     let mut lines = vec![line(Outcome::Converted, "The plan", "printed as pages to read; ProjectCraft doesn't open PDFs".to_owned())];

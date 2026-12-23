@@ -1,7 +1,7 @@
 //! Printed pages: every row once, everything within the page, whatever a plan holds.
 
 use projectcraft_interchange::page::Mark;
-use projectcraft_interchange::{Format, ImportError, Table, export, import, model, print};
+use projectcraft_interchange::{Format, ImportError, Printout, Table, export, import, model, report::pages};
 
 fn texts(page: &projectcraft_interchange::page::Page) -> Vec<&str> {
     page.marks.iter().filter_map(|m| if let Mark::Text { text, .. } = m { Some(text.as_str()) } else { None }).collect()
@@ -23,7 +23,7 @@ fn plan(n: usize) -> model::Project {
 fn every_row_prints_once_with_headings_on_every_page() {
     let p = plan(100);
     let s = model::schedule(&p).unwrap();
-    let pages = print::sheet(&p, Some(&s), &Table::Entry.columns(&p)).pages;
+    let pages = pages(&p, Some(&s), Printout::Tasks, &Table::Entry.columns(&p)).pages;
     assert!(pages.len() > 2);
     for i in 0..100 {
         let name = format!("Task number {i}");
@@ -39,6 +39,8 @@ fn every_row_prints_once_with_headings_on_every_page() {
 #[test]
 fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
     let mut p = plan(12);
+    p.add_resource(Some(&"A very long name ".repeat(40)), model::ResourceType::Work, None).unwrap();
+    p.status_date = Some("2026-01-14".parse().unwrap());
     p.gantt = model::GanttFormat { slack: true, late: true, baseline: true, ..Default::default() };
     p.tasks[3].deadline = Some("9999-12-31".parse().unwrap());
     p.tasks[4].deadline = Some("2026-01-20".parse().unwrap());
@@ -49,8 +51,8 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
                 let day = |d: Option<&str>| d.map(|d| d.parse().unwrap());
                 p.page = model::PageSetup { paper, margin, landscape: margin == 0, chart: true, from: day(from), to: day(to) };
                 let s = model::schedule(&p).unwrap();
-                for table in [Table::Entry, Table::Cost] {
-                    for page in print::sheet(&p, Some(&s), &table.columns(&p)).pages {
+                for what in Printout::ALL {
+                    for page in pages(&p, Some(&s), what, &Table::Cost.columns(&p)).pages {
                         for m in &page.marks {
                             let points = match m {
                                 Mark::Fill { points, .. } | Mark::Line { points, .. } => points.clone(),
@@ -60,7 +62,7 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
                             };
                             // A link steps out up to 9 points round a bar at the edge.
                             let ok = |v: f32, max: f32| v.is_finite() && (-12.0..=max + 12.0).contains(&v);
-                            assert!(points.iter().all(|(x, y)| ok(*x, page.width) && ok(*y, page.height)), "{m:?}");
+                            assert!(points.iter().all(|(x, y)| ok(*x, page.width) && ok(*y, page.height)), "{what:?} {m:?}");
                         }
                     }
                 }
@@ -80,4 +82,28 @@ fn a_pdf_says_what_it_left_off_and_isn_t_a_plan() {
     assert_eq!(import(Format::Pdf, &e.bytes).unwrap_err(), ImportError::Pages);
     // No tasks, and a plan that can't be scheduled, still print.
     assert!(export(Format::Pdf, &model::Project::new("", "2026-01-05".parse().unwrap()), None).is_ok());
+}
+
+#[test]
+fn reports_pick_the_tasks_they_say() {
+    let mut p = plan(20);
+    let shown = |p: &model::Project, what| {
+        let s = model::schedule(p).unwrap();
+        let pages = pages(p, Some(&s), what, &[]).pages;
+        let names: Vec<String> = pages.iter().flat_map(texts).filter(|t| t.starts_with("Task number")).map(|t| t[12..].to_owned()).collect();
+        names.join(" ")
+    };
+    // Two days each, one after another, from Monday 5 January; every seventh a milestone.
+    assert_eq!(shown(&p, Printout::Milestones), "6 13");
+    assert_eq!(shown(&p, Printout::LateTasks), "", "nothing is late without a status date");
+    p.status_date = Some("2026-01-08".parse().unwrap());
+    p.set_progress(p.tasks[0].id, &model::Progress { percent: Some(100), ..Default::default() }).unwrap();
+    assert_eq!(shown(&p, Printout::LateTasks), "1");
+    // To 5 February: task 12 starts on the 4th, and the milestone after it is on the 5th.
+    assert_eq!(shown(&p, Printout::UpcomingTasks), "2 3 4 5 6 7 8 9 10 11 12 13");
+    assert!(!shown(&p, Printout::CriticalTasks).starts_with("0 "), "a finished task can't delay anything");
+    for what in Printout::ALL {
+        assert_eq!(Printout::from_name(what.name()).unwrap(), what);
+        assert!(!pages(&model::Project::new("", "2026-01-05".parse().unwrap()), None, what, &[]).pages.is_empty(), "{what:?}");
+    }
 }
