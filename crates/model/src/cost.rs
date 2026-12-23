@@ -1,9 +1,9 @@
 //! Costs, as Microsoft Project's "Enter costs for resources"
 //! (<https://support.microsoft.com/en-us/project/enter-costs-for-resources>):
 //!
-//! - A work resource costs its **standard rate** per hour of work, plus its **cost/use** once per
-//!   assignment. A material costs its standard rate per unit of its label (`$100` a ton), plus
-//!   its cost/use. A cost resource costs the amount entered on each assignment, whatever the work.
+//! - A work resource costs its **standard rate** per hour of work, plus its **cost/use** for each unit
+//!   assigned (<https://support.microsoft.com/en-us/project/cost-per-use-resource-field>). A material
+//!   costs its standard rate per unit of its label (`$100` a ton), plus its cost/use once. A cost resource costs the amount entered on each assignment, whatever the work.
 //! - A task costs its assignments plus its own **fixed cost**. A summary task costs its own
 //!   assignments and fixed cost plus its subtasks'; the project costs every task's own cost.
 //! - Overtime rates and Accrue At are held for when actual work is tracked; they change no cost
@@ -192,18 +192,28 @@ pub fn div_half_even(n: i128, d: i128) -> i128 {
     }
 }
 
+/// What using a resource costs, however long for: a work resource's cost/use for each unit
+/// assigned (three people at 300%: three times; half of one at 50%: half), a material's once.
+pub(crate) fn per_use(units: Units, rates: &RateRow) -> i64 {
+    match units {
+        Units::Cost(_) => 0,
+        Units::Work(units) => saturate(div_half_even(i128::from(rates.cost_per_use).saturating_mul(units.into()), 10_000)),
+        Units::Fixed(_) | Units::Rate { .. } => rates.cost_per_use,
+    }
+}
+
 fn saturate(n: i128) -> i64 {
     i64::try_from(n).unwrap_or(if n < 0 { i64::MIN } else { i64::MAX })
 }
 
 /// What one assignment costs, in minor units: a work resource's hours × its standard rate, those of
 /// them that are `overtime` (minutes) × its overtime rate, a
-/// material's quantity × its standard rate (each rounded half to even once), plus its cost/use;
+/// material's quantity × its standard rate (each rounded half to even once), plus its cost/use ([`per_use`]);
 /// a cost resource's amount. `work` is what [`assignment_work`] says the assignment uses, `rates`
 /// the ones in force; rates that change while it works are [`crate::tracking`]'s to add up.
 pub fn assignment_cost(units: Units, work: AssignmentWork, overtime: i64, rates: &RateRow) -> i64 {
     let rate = i128::from(rates.standard_rate);
-    let per_use = i128::from(rates.cost_per_use);
+    let per_use = i128::from(per_use(units, rates));
     let n = match (units, work) {
         (Units::Cost(amount), _) => i128::from(amount),
         // Minutes × a rate per hour; quantities are in hundredths of the label.
@@ -419,22 +429,40 @@ mod tests {
         let cost = |p: &Project, r: ResourceId| p.assignment_cost(p.assignments_of(pour).find(|a| a.resource == r).unwrap(), None);
         // Ann: 5 days × 8h × 100% = 40h × $25.00 = $1,000.00.
         assert_eq!(cost(&p, ann), 100_000);
-        // The crane: 40h × 50% = 20h × $80.00 = $1,600.00, plus $150.00 per use.
-        assert_eq!(cost(&p, crane), 175_000);
+        // The crane: 40h × 50% = 20h × $80.00 = $1,600.00, plus $150.00 per use × 50%.
+        assert_eq!(cost(&p, crane), 167_500);
         // Cement: 3 tons × $100.00 = $300.00. Travel: $500.00, whatever the duration.
         assert_eq!(cost(&p, cement), 30_000);
         assert_eq!(cost(&p, travel), 50_000);
         p.set_fixed_cost(pour, 25_000).unwrap();
-        assert_eq!(p.cost_by_task(None).get(&pour), Some(&380_000));
-        assert_eq!(p.currency.format(p.total_cost(None)), "$3,800.00");
+        assert_eq!(p.cost_by_task(None).get(&pour), Some(&372_500));
+        assert_eq!(p.currency.format(p.total_cost(None)), "$3,725.00");
         // Twice the duration (Fixed Units: the work follows): twice the work and its cost; the
         // cement, travel and fee stay.
         p.set_duration(pour, 10 * D, DurationUnit::Days).unwrap();
-        assert_eq!(p.total_cost(None), 200_000 + 335_000 + 30_000 + 50_000 + 25_000);
+        assert_eq!(p.total_cost(None), 200_000 + 327_500 + 30_000 + 50_000 + 25_000);
         // Overtime rates and Accrue At change nothing until work is tracked.
         let before = p.total_cost(None);
         p.set_resource(ann, &[ResourceField::OvertimeRate(9900), ResourceField::AccrueAt(crate::AccrueAt::End)]).unwrap();
         assert_eq!(p.total_cost(None), before);
+    }
+
+    /// A work resource's cost/use is added "each time that a work resource unit is assigned"; a
+    /// material's is one time, "regardless of the number of units"; a cost resource has none.
+    /// <https://learn.microsoft.com/dotnet/api/websvcproject.projectdataset.projectresourcerow.res_cost_per_use>
+    #[test]
+    fn a_cost_per_use_is_for_each_unit_of_work_and_once_for_a_material() {
+        let rates = RateRow { table: 0, from: None, standard_rate: 0, overtime_rate: 0, cost_per_use: 15_000 };
+        for (units, pence) in [
+            (Units::Work(30_000), 45_000),
+            (Units::Work(5_000), 7_500),
+            (Units::Work(0), 0),
+            (Units::Fixed(3_200), 15_000),
+            (Units::Rate { quantity: 200, per: DurationUnit::Days }, 15_000),
+            (Units::Cost(700), 0),
+        ] {
+            assert_eq!(per_use(units, &rates), pence, "{units:?}");
+        }
     }
 
     /// Costs round once per assignment, half to even: 20 minutes at £0.75/hr is 25p exactly; 10

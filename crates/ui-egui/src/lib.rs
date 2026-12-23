@@ -3605,9 +3605,9 @@ mod tests {
         assert_eq!(p.cost_by_task(None)[&TaskId(4)], 109_950);
         assert_eq!(h.state().cell_text(TaskId(4), Field::FixedCost).as_deref(), Some("£1,099.50"));
         assert_eq!(assign::cost_lines(p, None, TaskId(4)), "Fixed cost: £1,099.50");
-        assert_eq!(assign::cost_lines(p, None, TaskId(7)), "Removals crew: £1,062.00\nPriya Shah: £360.00\nTravel: £150.00\nTotal: £1,572.00");
+        assert_eq!(assign::cost_lines(p, None, TaskId(7)), "Removals crew: £1,362.00\nPriya Shah: £360.00\nTravel: £150.00\nTotal: £1,872.00");
         assert_eq!(assign::cost_lines(p, None, TaskId(8)), "No costs");
-        assert!(h.query_all_by_label_contains("Cost £13,467.50").next().is_some(), "the project total in the status bar");
+        assert!(h.query_all_by_label_contains("Cost £13,917.50").next().is_some(), "the project total in the status bar");
         // Back up to task 4 and type something that isn't money: nothing changes, the status says why.
         key(&mut h, Modifiers::NONE, Key::ArrowUp);
         let before = h.state().session.project.clone();

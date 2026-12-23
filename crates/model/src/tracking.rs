@@ -174,7 +174,7 @@ impl Project {
 fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration: i64, share: Share, when: Option<&When>) -> Amounts {
     let work = assignment_work(a, duration, &p.options);
     let rates = r.rates_on(a.rate_table, when.map(|w| w.start));
-    let per_use = if matches!(a.units, Units::Cost(_)) { 0 } else { rates.cost_per_use };
+    let per_use = crate::cost::per_use(a.units, &rates);
     let days = when.and_then(|w| w.days.as_ref());
     let price = |work: AssignmentWork, overtime: i64| match (work, days) {
         (AssignmentWork::Minutes(m), Some(days)) => dated_cost(r, a.rate_table, days, m, overtime).saturating_add(per_use),

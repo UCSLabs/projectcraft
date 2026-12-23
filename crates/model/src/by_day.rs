@@ -285,7 +285,7 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
             let costs = Costs {
                 amounts: *amounts,
                 accrue: r.accrue_at,
-                per_use: if matches!(a.units, Units::Cost(_)) { 0 } else { r.rates_on(a.rate_table, Some(first)).cost_per_use },
+                per_use: crate::cost::per_use(a.units, &r.rates_on(a.rate_table, Some(first))),
                 typed: how.typed(a.actual_cost, t.is_complete()).is_some(),
                 by_day: Some(&a.actual_cost_days),
                 until: until(how.spread_cost),

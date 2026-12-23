@@ -107,8 +107,8 @@ fn costs_match_to_the_penny_and_dates_follow_the_resources() {
         [
             // 24 h × £42.37 + £15 per use + £120.25 fixed.
             (1, 101688 + 1500 + 12025),
-            // 6.5 tons × £38.20, and 4 h × £42.37 + £15.
-            (2, 24830 + 16948 + 1500),
+            // 6.5 tons × £38.20, and 4 h × £42.37 + £15 × 50%.
+            (2, 24830 + 16948 + 750),
             (3, 18599),
             // 16 h × £30 on Ben's part-time calendar.
             (4, 48000),
@@ -116,7 +116,7 @@ fn costs_match_to_the_penny_and_dates_follow_the_resources() {
             (5, 31778 + 1500),
         ]
     );
-    assert_eq!(p.total_cost(None), 258368);
+    assert_eq!(p.total_cost(None), 257_618);
     let s = model::schedule(p).unwrap();
     let dates: Vec<(u32, Date, Date)> = p.tasks.iter().map(|t| (t.id.0, s.tasks[&t.id].start, s.tasks[&t.id].finish)).collect();
     assert_eq!(

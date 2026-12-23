@@ -4113,9 +4113,10 @@ mod tests {
         let cost = |s: &Session, id: u32| s.project.cost_by_task(s.schedule.as_ref().ok())[&TaskId(id)];
         // 16h × £45 = £720; 12h × £45 + 12h × £52.50 = £1,170; 8h × £45 + £4,800 fixed.
         assert_eq!((cost(&s, 1), cost(&s, 2), cost(&s, 3)), (72_000, 117_000, 516_000));
-        // 20h × £52.50 + £1,250 fixed; 32h × £38 + £150 + 32 boxes × £2.50; 24h × £38 + £150 + 8h × £45 + £150.
-        assert_eq!((cost(&s, 5), cost(&s, 6), cost(&s, 7)), (230_000, 144_600, 157_200));
-        assert_eq!(s.project.total_cost(None), 1_236_800);
+        // 20h × £52.50 + £1,250 fixed; 32h × £38 + 2 × £150 + 32 boxes × £2.50; 24h × £38 + 3 × £150 + 8h × £45 + £150.
+        // Microsoft Project makes the same of the crew: £1,516 and £1,362.
+        assert_eq!((cost(&s, 5), cost(&s, 6), cost(&s, 7)), (230_000, 159_600, 187_200));
+        assert_eq!(s.project.total_cost(None), 1_281_800);
         let before = s.project.clone();
         s.run("task.setFixedCost", &json!({"id": 4, "amount": 99})).unwrap();
         assert_eq!(cost(&s, 4), 99);
@@ -4129,14 +4130,14 @@ mod tests {
         }
         // Currency: a known code brings its symbol and places; amounts keep their value.
         s.run("project.setOptions", &json!({"currency": "eur"})).unwrap();
-        assert_eq!(s.project.currency.format(s.project.total_cost(None)), "€12,368.99");
+        assert_eq!(s.project.currency.format(s.project.total_cost(None)), "€12,818.99");
         assert_eq!(s.project.resource_names(TaskId(7)), "Removals crew[300%], Priya Shah, Travel[€150.00]");
         s.run("project.setOptions", &json!({"currencySymbol": "E"})).unwrap();
         assert_eq!((s.project.currency.code.as_str(), s.project.currency.symbol.as_str()), ("EUR", "E"));
         s.run("project.setOptions", &json!({"currency": "JPY"})).unwrap();
         // Rates round half to even to whole yen (£52.50 → ¥52, £2.50 → ¥2, £0.99 → ¥1), so the
-        // total is recosted from them: 720 + 1,164 + 5,160 + 1 + 2,290 + 1,430 + 1,572.
-        assert_eq!(s.project.currency.format(s.project.total_cost(None)), "¥12,337");
+        // total is recosted from them: 720 + 1,164 + 5,160 + 1 + 2,290 + 1,580 + 1,872.
+        assert_eq!(s.project.currency.format(s.project.total_cost(None)), "¥12,787");
         s.run("assignment.setUnits", &json!({"task": 7, "resource": 5, "units": "¥2,000"})).unwrap();
         assert!(s.run("assignment.setUnits", &json!({"task": 7, "resource": 5, "units": "¥1.50"})).is_err());
         s.run("project.setOptions", &json!({"currency": "BHD", "currencyDigits": 3})).unwrap();
