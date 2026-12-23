@@ -4,71 +4,19 @@
 //! refused one changes nothing.
 
 use egui::RichText;
-use projectcraft_engine::model::{
-    CalendarId, Columns, Details, DurationUnit, EarnedColumn, Moment, Project, Schedule, SheetText, TaskId, duration_text,
-};
+use projectcraft_engine::model::{CalendarId, Details, DurationUnit, Moment, Project, Schedule, SheetText, TaskId, duration_text};
 use projectcraft_engine::time::Date;
 use serde_json::json;
 
 use crate::theme::Tokens;
-use crate::{App, Field, i18n, shown_fields, typed_yes_no};
+use crate::{App, Field, i18n, typed_yes_no};
 
-/// The task sheet's table, as Microsoft Project's View › Tables: view state, not saved.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Table {
-    /// The project's own columns (the Columns dialog chooses them).
-    #[default]
-    Entry,
-    /// Progress: actual dates, % complete, actual and remaining duration, actual cost and work.
-    Tracking,
-    /// The current dates against Baseline, and the variances.
-    Variance,
-    /// Earned value to the status date, or today.
-    EarnedValue,
-}
+pub use projectcraft_engine::interchange::Table;
 
-impl Table {
-    pub const ALL: [Table; 4] = [Table::Entry, Table::Tracking, Table::Variance, Table::EarnedValue];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Table::Entry => "Entry",
-            Table::Tracking => "Tracking",
-            Table::Variance => "Variance",
-            Table::EarnedValue => "Earned Value",
-        }
-    }
-
-    /// Its columns, left to right; the cursor moves across these.
-    pub(crate) fn fields(self, columns: &Columns) -> Vec<Field> {
-        match self {
-            Table::Entry => shown_fields(columns),
-            Table::Tracking => vec![
-                Field::Name,
-                Field::ActualStart,
-                Field::ActualFinish,
-                Field::PercentComplete,
-                Field::ActualDuration,
-                Field::RemainingDuration,
-                Field::ActualCost,
-                Field::ActualWork,
-                Field::Milestone,
-            ],
-            Table::EarnedValue => std::iter::once(Field::Name).chain(EarnedColumn::ALL.map(Field::Earned)).collect(),
-            Table::Variance => vec![
-                Field::Name,
-                Field::Start,
-                Field::Finish,
-                Field::BaselineStart,
-                Field::BaselineFinish,
-                Field::StartVariance,
-                Field::FinishVariance,
-                Field::DurationVariance,
-                Field::WorkVariance,
-                Field::CostVariance,
-            ],
-        }
-    }
+/// A table's columns, left to right; the cursor moves across these.
+pub(crate) fn fields(table: Table, p: &Project) -> Vec<Field> {
+    let mark = (table == Table::Tracking).then_some(Field::Milestone);
+    std::iter::once(Field::Name).chain(table.columns(p).into_iter().map(Field::shows)).chain(mark).collect()
 }
 
 /// A Tracking or Variance table cell of a row (0-based), and whether it can be typed in. A date
@@ -103,6 +51,7 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
         Field::WorkVariance => var.map(|v| work_text(v.work, p)).unwrap_or_default(),
         Field::CostVariance => var.map(|v| p.currency.format(v.cost)).unwrap_or_default(),
         Field::Earned(c) => sheet.earned_cell(Some(row), c),
+        Field::Figure(f) => sheet.figure(Some(row), f),
         _ => return (String::new(), false),
     };
     (text, !summary && typed_in(field))
@@ -152,6 +101,7 @@ pub(crate) fn read_only_reason(field: Field) -> Option<&'static str> {
         | Field::WorkVariance
         | Field::CostVariance => Some(tl!("From the baseline: Project › Set Baseline… saves one; blank without it")),
         Field::Earned(c) => Some(tl!(c.about())),
+        Field::Figure(f) => Some(tl!(f.about())),
         f if typed_in(f) => Some(tl!("A summary task's progress is rolled up from its subtasks")),
         _ => None,
     }
@@ -232,7 +182,7 @@ const GENERAL: [(Field, &str); 4] =
 impl App {
     /// The columns of the table showing, left to right.
     pub(crate) fn fields(&self) -> Vec<Field> {
-        self.table.fields(&self.session.project.columns)
+        fields(self.table, &self.session.project)
     }
 
     /// Switches the task sheet's table. An edit in progress is committed first, as its column may go.

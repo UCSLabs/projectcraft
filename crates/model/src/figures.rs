@@ -1,0 +1,278 @@
+//! The columns of Microsoft Project's Cost, Schedule, Work and Baseline tables that are worked out
+//! and never typed: a task's, and a resource's over all its assignments.
+
+use std::collections::BTreeMap;
+
+use crate::{Amounts, DurationUnit, Project, ResourceId, ResourceType, Schedule, SheetText, duration_text, quantity_text};
+
+/// A worked-out column of the task sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Figure {
+    LateStart,
+    LateFinish,
+    FreeSlack,
+    TotalSlack,
+    RemainingWork,
+    PercentWorkComplete,
+    RemainingCost,
+    BaselineDuration,
+    BaselineWork,
+    BaselineCost,
+}
+
+impl Figure {
+    pub const ALL: [Figure; 10] = [
+        Figure::LateStart,
+        Figure::LateFinish,
+        Figure::FreeSlack,
+        Figure::TotalSlack,
+        Figure::RemainingWork,
+        Figure::PercentWorkComplete,
+        Figure::RemainingCost,
+        Figure::BaselineDuration,
+        Figure::BaselineWork,
+        Figure::BaselineCost,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Figure::LateStart => "Late Start",
+            Figure::LateFinish => "Late Finish",
+            Figure::FreeSlack => "Free Slack",
+            Figure::TotalSlack => "Total Slack",
+            Figure::RemainingWork => "Remaining Work",
+            Figure::PercentWorkComplete => "% Work Complete",
+            Figure::RemainingCost => "Remaining Cost",
+            Figure::BaselineDuration => "Baseline Duration",
+            Figure::BaselineWork => "Baseline Work",
+            Figure::BaselineCost => "Baseline Cost",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Figure::LateStart => "The latest it can start without the project finishing late",
+            Figure::LateFinish => "The latest it can finish without the project finishing late",
+            Figure::FreeSlack => "How far it can slip before it moves another task",
+            Figure::TotalSlack => "How far it can slip before the project finishes late",
+            Figure::RemainingWork | Figure::PercentWorkComplete => "Worked out from the work and % complete",
+            Figure::RemainingCost => "The cost less the actual cost",
+            Figure::BaselineDuration | Figure::BaselineWork | Figure::BaselineCost => {
+                "From the baseline: Project › Set Baseline… saves one; blank without it"
+            }
+        }
+    }
+
+    /// An amount of money.
+    pub fn is_money(self) -> bool {
+        matches!(self, Figure::RemainingCost | Figure::BaselineCost)
+    }
+}
+
+/// Whole percent of `all` that is `done`; 100 only when all of it is.
+fn percent(done: i64, all: i64) -> i64 {
+    if all <= 0 {
+        return 0;
+    }
+    let p = i64::try_from(crate::div_half_even(i128::from(done).saturating_mul(100), i128::from(all))).unwrap_or(0);
+    if done < all { p.clamp(0, 99) } else { 100 }
+}
+
+impl SheetText<'_> {
+    /// A worked-out cell of a row (0-based), or of the whole project; empty where there is none.
+    pub fn figure(&self, row: Option<usize>, figure: Figure) -> String {
+        let p = self.project();
+        let task = row.and_then(|row| p.tasks.get(row));
+        let d = match row {
+            Some(_) => task.and_then(|t| self.dates(t.id)),
+            None => self.whole(),
+        };
+        let base = task.and_then(|t| t.baselines.iter().find(|b| b.slot == 0));
+        let own = match (row, task) {
+            (Some(row), Some(t)) if !self.is_summary(row) => t.duration_unit,
+            _ => DurationUnit::Days,
+        };
+        let span = |n: i64, unit| duration_text(n, unit, &p.options);
+        let text = match figure {
+            Figure::LateStart => d.map(|d| d.late_start.to_string()),
+            Figure::LateFinish => d.map(|d| d.late_finish.to_string()),
+            Figure::FreeSlack => d.map(|d| span(d.free_slack, own)),
+            Figure::TotalSlack => d.map(|d| span(d.slack, own)),
+            Figure::RemainingWork => d.map(|d| span(d.amounts.remaining_work, DurationUnit::Hours)),
+            Figure::PercentWorkComplete => d.map(|d| format!("{}%", percent(d.amounts.actual_work, d.amounts.work))),
+            Figure::RemainingCost => d.map(|d| p.currency.format(d.amounts.remaining_cost)),
+            Figure::BaselineDuration => base.map(|b| span(b.duration, own)),
+            Figure::BaselineWork => base.map(|b| span(b.work, DurationUnit::Hours)),
+            Figure::BaselineCost => base.map(|b| p.currency.format(b.cost)),
+        };
+        text.unwrap_or_default()
+    }
+}
+
+/// A worked-out column of the Resource Sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceFigure {
+    PercentWorkComplete,
+    Work,
+    OvertimeWork,
+    BaselineWork,
+    WorkVariance,
+    ActualWork,
+    RemainingWork,
+    Cost,
+    BaselineCost,
+    CostVariance,
+    ActualCost,
+    RemainingCost,
+}
+
+impl ResourceFigure {
+    pub fn name(self) -> &'static str {
+        match self {
+            ResourceFigure::PercentWorkComplete => "% Complete",
+            ResourceFigure::Work => "Work",
+            ResourceFigure::OvertimeWork => "Overtime",
+            ResourceFigure::BaselineWork => "Baseline Work",
+            ResourceFigure::WorkVariance => "Work Variance",
+            ResourceFigure::ActualWork => "Actual Work",
+            ResourceFigure::RemainingWork => "Remaining Work",
+            ResourceFigure::Cost => "Cost",
+            ResourceFigure::BaselineCost => "Baseline Cost",
+            ResourceFigure::CostVariance => "Cost Variance",
+            ResourceFigure::ActualCost => "Actual Cost",
+            ResourceFigure::RemainingCost => "Remaining Cost",
+        }
+    }
+}
+
+/// A resource's work and cost over all its assignments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ResourceTotals {
+    pub amounts: Amounts,
+    pub overtime: i64,
+    /// Work and cost of its assignments' Baseline (slot 0); none when none of them is in it.
+    pub baseline: Option<(i64, i64)>,
+}
+
+impl ResourceTotals {
+    /// A cell as shown: work in hours, or a material's quantity with its label; empty for a cost
+    /// resource's work, and for a variance without a baseline.
+    pub fn text(&self, p: &Project, id: ResourceId, figure: ResourceFigure) -> String {
+        let Ok(r) = p.resource(id) else { return String::new() };
+        let a = &self.amounts;
+        let money = |n: i64| Some(p.currency.format(n));
+        let work = |n: i64| match r.kind {
+            ResourceType::Work => Some(duration_text(n, DurationUnit::Hours, &p.options)),
+            ResourceType::Material => Some(format!("{} {}", quantity_text(n), r.material_label).trim_end().to_owned()),
+            ResourceType::Cost => None,
+        };
+        let text = match figure {
+            ResourceFigure::PercentWorkComplete => (r.kind != ResourceType::Cost).then(|| format!("{}%", percent(a.actual_work, a.work))),
+            ResourceFigure::Work => work(a.work),
+            ResourceFigure::OvertimeWork => work(self.overtime).filter(|_| r.kind == ResourceType::Work),
+            ResourceFigure::BaselineWork => self.baseline.and_then(|b| work(b.0)),
+            ResourceFigure::WorkVariance => self.baseline.and_then(|b| work(a.work.saturating_sub(b.0))),
+            ResourceFigure::ActualWork => work(a.actual_work),
+            ResourceFigure::RemainingWork => work(a.remaining_work),
+            ResourceFigure::Cost => money(a.cost),
+            ResourceFigure::BaselineCost => self.baseline.and_then(|b| money(b.1)),
+            ResourceFigure::CostVariance => self.baseline.and_then(|b| money(a.cost.saturating_sub(b.1))),
+            ResourceFigure::ActualCost => money(a.actual_cost),
+            ResourceFigure::RemainingCost => money(a.remaining_cost),
+        };
+        text.unwrap_or_default()
+    }
+}
+
+impl Project {
+    /// Every resource's totals. An inactive task's assignments count for nothing.
+    pub fn resource_totals(&self, s: &Schedule) -> BTreeMap<ResourceId, ResourceTotals> {
+        let mut out: BTreeMap<ResourceId, ResourceTotals> = self.resources.iter().map(|r| (r.id, ResourceTotals::default())).collect();
+        for a in &self.assignments {
+            let Some(t) = out.get_mut(&a.resource) else { continue };
+            if s.tasks.get(&a.task).is_some_and(|d| d.inactive) {
+                continue;
+            }
+            if let Some(am) = s.assignment_amounts.get(&(a.task, a.resource)) {
+                t.amounts.add(am);
+            }
+            t.overtime = t.overtime.saturating_add(a.overtime);
+            if let Some(b) = a.baselines.iter().find(|b| b.slot == 0) {
+                let (work, cost) = t.baseline.unwrap_or_default();
+                t.baseline = Some((work.saturating_add(b.work), cost.saturating_add(b.cost)));
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LinkKind, TaskId, Units};
+
+    const D: i64 = 480;
+
+    fn plan(days: &[i64]) -> (Project, Vec<TaskId>) {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let ids = days.iter().enumerate().map(|(i, d)| p.add_task(format!("T{i}"), d * D).unwrap()).collect();
+        (p, ids)
+    }
+
+    fn link(p: &mut Project, pred: TaskId, to: TaskId, kind: LinkKind, lag: i64) {
+        p.task_mut(to).unwrap().preds.push(crate::Link { pred, kind, lag, lag_unit: DurationUnit::Days });
+    }
+
+    fn free(p: &Project, id: TaskId) -> (i64, i64) {
+        let d = crate::schedule(p).unwrap().tasks[&id];
+        (d.free_slack / D, d.slack / D)
+    }
+
+    #[test]
+    fn free_slack_stops_at_the_next_task_and_total_slack_at_the_project_finish() {
+        // T0 (1d) and T1 (3d) both lead to T2 (1d); T3 is 10 days long and stands alone.
+        let (mut p, t) = plan(&[1, 3, 1, 10]);
+        link(&mut p, t[0], t[2], LinkKind::FS, 0);
+        link(&mut p, t[1], t[2], LinkKind::FS, 0);
+        assert_eq!(t.iter().map(|id| free(&p, *id)).collect::<Vec<_>>(), [(2, 8), (0, 6), (6, 6), (0, 0)]);
+    }
+
+    #[test]
+    fn free_slack_counts_a_lag_and_each_link_kind() {
+        for (kind, lag, want) in [(LinkKind::FS, D, 1), (LinkKind::SS, 0, 3), (LinkKind::FF, 0, 3), (LinkKind::SF, 0, 4)] {
+            // T1 (4d) holds T2 (1d) back; T0 (1d) leads to T2 by `kind`.
+            let (mut p, t) = plan(&[1, 3, 1, 10]);
+            link(&mut p, t[1], t[2], LinkKind::FS, 0);
+            link(&mut p, t[0], t[2], kind, lag);
+            assert_eq!(free(&p, t[0]).0, want, "{kind:?} + {lag}");
+        }
+    }
+
+    #[test]
+    fn a_link_from_a_summary_holds_its_subtasks_too() {
+        let (mut p, t) = plan(&[1, 2, 1, 1, 10]);
+        for id in &t[1..3] {
+            p.task_mut(*id).unwrap().outline_level = 2;
+        }
+        link(&mut p, t[0], t[3], LinkKind::FS, 0);
+        // T1 (2d) and T2 (1d) sit in T0, which T3 follows.
+        assert_eq!((free(&p, t[1]).0, free(&p, t[2]).0, free(&p, t[0]).0), (0, 1, 0));
+    }
+
+    #[test]
+    fn resource_totals_add_up_its_assignments() {
+        let (mut p, t) = plan(&[2, 1]);
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        let sand = p.add_resource(Some("Sand"), ResourceType::Material, None).unwrap();
+        for id in &t {
+            p.assign(*id, ann, Some(Units::Work(10_000))).unwrap();
+        }
+        p.assign(t[0], sand, Some(Units::Fixed(250))).unwrap();
+        let text = |p: &Project, id, f| p.resource_totals(&crate::schedule(p).unwrap())[&id].text(p, id, f);
+        assert_eq!(text(&p, ann, ResourceFigure::Work), "24h");
+        assert_eq!(text(&p, sand, ResourceFigure::Work), "2.5");
+        assert_eq!(text(&p, ann, ResourceFigure::BaselineWork), "");
+        p.task_mut(t[1]).unwrap().inactive = true;
+        assert_eq!(text(&p, ann, ResourceFigure::Work), "16h", "an inactive task's work isn't counted");
+    }
+}

@@ -29,7 +29,9 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     let outline = Outline::of(p);
     let leaf = |row: usize| !outline.is_summary(row);
     let assigned: HashSet<_> = p.assignments.iter().map(|a| a.task).collect();
-    let progress = has_t(TrackingColumn::ActualStart) && has_t(TrackingColumn::ActualFinish) && has_t(TrackingColumn::ActualDuration);
+    // % Complete alone (the Summary table) brings progress back too, from the scheduled start.
+    let progress = has_t(TrackingColumn::PercentComplete)
+        || (has_t(TrackingColumn::ActualStart) && has_t(TrackingColumn::ActualFinish) && has_t(TrackingColumn::ActualDuration));
     let baseline = has_t(TrackingColumn::BaselineStart) && has_t(TrackingColumn::BaselineFinish);
     // Without a Duration column the import adds Actual and Remaining Duration.
     let durations = has(Column::Duration) || (has_t(TrackingColumn::ActualDuration) && has_t(TrackingColumn::RemainingDuration));
@@ -72,7 +74,7 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
             "Progress",
             progress,
             Box::new(|r, t| leaf(r) && (t.actual_start.is_some() || t.actual_duration != 0)),
-            "only the Tracking table holds progress; the tasks import not started",
+            "no progress columns, as the Tracking table has; the tasks import not started",
         ),
         ("Milestone mark", has_t(TrackingColumn::Milestone), Box::new(|_, t| t.milestone.is_some()), "no Milestone column"),
     ];

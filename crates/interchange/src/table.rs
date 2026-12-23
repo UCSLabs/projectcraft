@@ -7,7 +7,7 @@
 //! Start, Baseline Finish, Start Variance and Finish Variance, with Duration Variance, Work
 //! Variance and Cost Variance. Milestone (the mark) is a column of neither, written when asked for.
 
-use crate::model::{Column, EarnedColumn, Project};
+use crate::model::{Column, EarnedColumn, Figure, Project};
 
 /// A column of the Tracking or Variance table, or the Milestone column: the ones the Entry
 /// table's columns ([`Column`]) don't have.
@@ -30,6 +30,8 @@ pub enum TrackingColumn {
     Milestone,
     /// The Earned Value table's.
     Earned(EarnedColumn),
+    /// The Cost, Schedule, Work and Baseline tables'.
+    Figure(Figure),
 }
 
 impl TrackingColumn {
@@ -83,13 +85,14 @@ impl TrackingColumn {
             TrackingColumn::CostVariance => "Cost Variance",
             TrackingColumn::Milestone => "Milestone",
             TrackingColumn::Earned(c) => c.name(),
+            TrackingColumn::Figure(f) => f.name(),
         }
     }
 
     /// From its heading, any case.
     pub fn from_name(text: &str) -> Option<TrackingColumn> {
         let t = text.trim();
-        TrackingColumn::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(t))
+        TrackingColumn::ALL.into_iter().chain(Figure::ALL.map(TrackingColumn::Figure)).find(|c| c.name().eq_ignore_ascii_case(t))
     }
 }
 
@@ -114,17 +117,40 @@ impl SheetColumn {
 pub enum Table {
     #[default]
     Entry,
+    Cost,
+    Schedule,
+    Summary,
     Tracking,
+    Usage,
     Variance,
+    Work,
+    Baseline,
     EarnedValue,
 }
 
 impl Table {
-    pub const ALL: [Table; 4] = [Table::Entry, Table::Tracking, Table::Variance, Table::EarnedValue];
+    pub const ALL: [Table; 10] = [
+        Table::Entry,
+        Table::Cost,
+        Table::Schedule,
+        Table::Summary,
+        Table::Tracking,
+        Table::Usage,
+        Table::Variance,
+        Table::Work,
+        Table::Baseline,
+        Table::EarnedValue,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Table::Entry => "Entry",
+            Table::Cost => "Cost",
+            Table::Schedule => "Schedule",
+            Table::Summary => "Summary",
+            Table::Usage => "Usage",
+            Table::Work => "Work",
+            Table::Baseline => "Baseline",
             Table::Tracking => "Tracking",
             Table::Variance => "Variance",
             Table::EarnedValue => "Earned Value",
@@ -138,8 +164,40 @@ impl Table {
 
     /// Its columns after ID and Task Name, left to right: Entry's are the project's shown columns.
     pub fn columns(self, p: &Project) -> Vec<SheetColumn> {
-        use TrackingColumn::*;
+        use TrackingColumn::{
+            ActualCost, ActualDuration, ActualFinish, ActualStart, ActualWork, BaselineFinish, BaselineStart, CostVariance, DurationVariance,
+            FinishVariance, PercentComplete, RemainingDuration, StartVariance, WorkVariance,
+        };
+        let entry = |list: &[Column]| list.iter().map(|c| SheetColumn::Entry(*c)).collect::<Vec<_>>();
+        let more = |list: &[TrackingColumn]| list.iter().map(|c| SheetColumn::Tracking(*c)).collect::<Vec<_>>();
+        let figures = |list: &[Figure]| list.iter().map(|f| SheetColumn::Tracking(TrackingColumn::Figure(*f))).collect::<Vec<_>>();
         match self {
+            Table::Cost => [
+                entry(&[Column::FixedCost, Column::Cost]),
+                figures(&[Figure::BaselineCost]),
+                more(&[CostVariance, ActualCost]),
+                figures(&[Figure::RemainingCost]),
+            ]
+            .concat(),
+            Table::Schedule => {
+                [entry(&[Column::Start, Column::Finish]), figures(&[Figure::LateStart, Figure::LateFinish, Figure::FreeSlack, Figure::TotalSlack])]
+                    .concat()
+            }
+            Table::Summary => {
+                [entry(&[Column::Duration, Column::Start, Column::Finish]), more(&[PercentComplete]), entry(&[Column::Cost, Column::Work])].concat()
+            }
+            Table::Usage => entry(&[Column::Work, Column::Duration, Column::Start, Column::Finish]),
+            Table::Work => [
+                entry(&[Column::Work]),
+                figures(&[Figure::BaselineWork]),
+                more(&[WorkVariance, ActualWork]),
+                figures(&[Figure::RemainingWork, Figure::PercentWorkComplete]),
+            ]
+            .concat(),
+            Table::Baseline => {
+                [figures(&[Figure::BaselineDuration]), more(&[BaselineStart, BaselineFinish]), figures(&[Figure::BaselineWork, Figure::BaselineCost])]
+                    .concat()
+            }
             Table::Entry => p.columns.shown().iter().map(|c| SheetColumn::Entry(*c)).collect(),
             Table::Tracking => [ActualStart, ActualFinish, PercentComplete, ActualDuration, RemainingDuration, ActualCost, ActualWork]
                 .into_iter()

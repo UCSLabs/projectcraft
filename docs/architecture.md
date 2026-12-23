@@ -80,6 +80,8 @@ An assignment's cost is its regular work at its standard rate and its overtime a
 
 **Arranging rows** (`model::arrange`) filters, sorts, groups and folds the task sheet. The project holds the arrangement; `Session::rows` works the list of rows out once per change, and the sheet and its bars read it. It changes only what shows: IDs, links, outline and dates stay as they are, and a saved or exported file holds every task.
 
+**Tables**: `interchange::Table` lists each task table's columns once, for the sheet and for CSV. `model::figures` works out the columns nobody types: late dates, slack, baseline and remaining amounts for tasks, and each resource's totals.
+
 ## Security
 What the program protects, from whom, and which code does it: [threat-model.md](threat-model.md).
 
@@ -108,3 +110,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-23 | minor | Custom fields, lists, outline codes, roll-ups and WBS codes |
 | 2026-12-23 | minor | Earned value |
 | 2026-12-23 | minor | Arranging rows |
+| 2026-12-23 | minor | Tables |

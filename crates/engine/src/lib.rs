@@ -2239,6 +2239,28 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.setResourceColumns",
+        label: "Resource Sheet Columns",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"columns": {
+                    "type": "array",
+                    "items": field_name(),
+                    "maxItems": MAX_COLUMN_NAMES,
+                    "description": "the resources' custom fields the Resource Sheet shows after its own columns; the rest are hidden. Saved with the project",
+                }}),
+                &["columns"],
+            )
+        },
+        run: |p, v| {
+            let names = v.get("columns").and_then(Value::as_array).into_iter().flatten().take(MAX_COLUMN_NAMES);
+            let field = |c: &Value| -> Result<model::CustomField, CmdError> { Ok(p.field_named(FieldTable::Resource, c.as_str().unwrap_or(""))?) };
+            p.resource_columns = names.map(field).collect::<Result<_, _>>()?;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "view.setFilter",
         label: "Filter",
         effect: Effect::Edit,
@@ -2429,7 +2451,7 @@ fn export_schema() -> Value {
         json!({
             "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends"},
             "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml or .csv); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
-            "table": {"type": "string", "enum": ["Entry", "Tracking", "Variance"], "description": "csv only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; Tracking: Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost, Actual Work; Variance: Start, Finish, Baseline Start, Baseline Finish, Start Variance, Finish Variance, Work Variance, Cost Variance"},
+            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
         }),
         &["format", "path"],
     )
@@ -2935,6 +2957,7 @@ mod tests {
             "project.setFinish" => vec![json!({"date": "2026-12-18"})],
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
+            "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
             "view.setFilter" => vec![
                 json!({"name": "Critical", "highlight": true}),
                 json!({"any": [[{"field": "Task Name", "test": "contains", "value": "move"}, {"field": "Duration", "test": "is less than", "value": "2d"}]], "summaries": false}),

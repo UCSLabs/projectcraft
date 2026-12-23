@@ -140,6 +140,9 @@ pub struct TaskDates {
     pub late_finish: Date,
     /// Total slack in working minutes.
     pub slack: i64,
+    /// Free slack in working minutes: how far it can slip before it moves a task linked to it, or
+    /// with none, the project's finish; never more than the total slack.
+    pub free_slack: i64,
     pub critical: bool,
     /// A link can't be honoured because a hard constraint holds the task earlier: show a warning.
     pub constraint_conflict: bool,
@@ -1372,6 +1375,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
     // start-type constraint's date), as in Microsoft Project: see `moments`.
     let last = |s: i64, f: i64| day(if f > s { f - 1 } else { s - 1 });
     let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d);
+    let free = free_finishes(p, o, &tree, &index, &es, &ef, &d, &done, end);
     let mut tasks = HashMap::with_capacity(n);
     let mut assignments = BTreeMap::new();
     let mut segments = BTreeMap::new();
@@ -1494,6 +1498,7 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
                 late_start,
                 late_finish,
                 slack,
+                free_slack: (on_project(free.get(i).copied().unwrap_or(end), false) - on_project(f, false)).min(slack).max(0),
                 // A complete task is never critical: nothing about it can still change.
                 critical: slack <= 0 && !complete && !tree.inactive(i),
                 inactive: tree.inactive(i),
@@ -1735,6 +1740,41 @@ impl Clock<'_> {
         }
         None
     }
+}
+
+/// The latest each row may finish without moving a task linked to it, by its early dates; the
+/// project's finish for one with none. A summary's holds its subtasks too.
+#[allow(clippy::too_many_arguments)]
+fn free_finishes(
+    p: &Project,
+    o: &Days,
+    tree: &Tree,
+    index: &HashMap<TaskId, usize>,
+    es: &[i64],
+    ef: &[i64],
+    d: &impl Fn(usize) -> i64,
+    done: &[bool],
+    end: i64,
+) -> Vec<i64> {
+    let span = |j: usize| (es.get(j).copied().unwrap_or(0), ef.get(j).copied().unwrap_or(0));
+    let mut free = vec![end; p.tasks.len()];
+    for (i, t) in p.tasks.iter().enumerate() {
+        // As in the backward pass, a complete task or an inactive one holds nothing back.
+        if !tree.inactive(i) && !done.get(i).copied().unwrap_or(false) {
+            let (s, f) = span(i);
+            bound_preds(t, o, index, &mut free, s, f, d, &span);
+        }
+    }
+    // Rows go down the outline, so a summary's is settled before its subtasks'.
+    for i in 0..free.len() {
+        let mine = free.get(i).copied().unwrap_or(end);
+        for &c in tree.summary(i).unwrap_or_default() {
+            if let Some(x) = free.get_mut(c) {
+                *x = (*x).min(mine);
+            }
+        }
+    }
+    free
 }
 
 /// The late finish each of a task's predecessors may have, given the task's late start and finish.

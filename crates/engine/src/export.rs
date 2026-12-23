@@ -61,9 +61,13 @@ impl Session {
         let table = match params.get("table").filter(|t| !t.is_null()) {
             None => None,
             Some(t) => {
-                let name = t.as_str().ok_or_else(|| CmdError::Params("`table` is Entry, Tracking or Variance".into()))?;
+                let name = t.as_str().ok_or_else(|| CmdError::Params(format!("`table` is one of {}", Table::ALL.map(Table::name).join(", "))))?;
                 Some(Table::from_name(name).ok_or_else(|| {
-                    CmdError::Params(format!("no table `{}`: Entry, Tracking or Variance", name.chars().take(20).collect::<String>()))
+                    CmdError::Params(format!(
+                        "no table `{}`: use one of {}",
+                        name.chars().take(20).collect::<String>(),
+                        Table::ALL.map(Table::name).join(", ")
+                    ))
                 })?)
             }
         };

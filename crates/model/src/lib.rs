@@ -23,6 +23,8 @@ mod inactive;
 mod manual;
 pub use manual::Manual;
 mod arrange;
+mod figures;
+pub use figures::{Figure, ResourceFigure, ResourceTotals};
 mod earned;
 pub use arrange::{Arrangement, Compare, Filter, MAX_KEYS, MAX_TESTS, RowField, RowKey, RowTest, ShownRow, ShownRows};
 mod level;
@@ -723,6 +725,9 @@ pub struct Project {
     /// reads the clock). A slot saved without a date, or not saved, has none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub baselines_saved: BTreeMap<u8, Date>,
+    /// The custom fields the Resource Sheet shows after its own columns.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub resource_columns: BTreeSet<CustomField>,
     /// How the task sheet's rows are filtered, sorted and grouped.
     #[serde(default, skip_serializing_if = "Arrangement::is_default")]
     pub arrangement: Arrangement,
@@ -761,6 +766,7 @@ impl Project {
             show_summary: false,
             status_date: None,
             baselines_saved: BTreeMap::new(),
+            resource_columns: BTreeSet::new(),
             arrangement: Arrangement::default(),
             wbs: WbsCodes::default(),
             task_fields: BTreeMap::new(),

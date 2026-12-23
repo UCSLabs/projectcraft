@@ -42,7 +42,7 @@ pub struct Amounts {
 }
 
 impl Amounts {
-    fn add(&mut self, o: &Amounts) {
+    pub(crate) fn add(&mut self, o: &Amounts) {
         self.work = self.work.saturating_add(o.work);
         self.actual_work = self.actual_work.saturating_add(o.actual_work);
         self.remaining_work = self.remaining_work.saturating_add(o.remaining_work);
@@ -284,6 +284,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             late_start: first.start,
             late_finish: last.finish,
             slack: 0,
+            free_slack: 0,
             critical: false,
             constraint_conflict: false,
             deadline_missed: false,

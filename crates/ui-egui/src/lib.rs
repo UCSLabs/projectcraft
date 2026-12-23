@@ -10,8 +10,9 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use projectcraft_engine::interchange::{SheetColumn, TrackingColumn};
 use projectcraft_engine::model::{Column, Columns, EarnedColumn, Moment, Outline, Project, Schedule, SheetText, ShownRow, TaskId, TaskType};
-use projectcraft_engine::model::{CustomField, FieldKind, FieldTable};
+use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, Figure};
 use projectcraft_engine::{Session, time::Date};
 use serde_json::{Value, json};
 
@@ -92,6 +93,7 @@ enum Field {
     WorkVariance,
     CostVariance,
     Earned(EarnedColumn),
+    Figure(Figure),
     Custom(CustomField),
 }
 
@@ -151,6 +153,32 @@ impl Field {
         }
     }
 
+    /// The cell field a table's column shows.
+    fn shows(c: SheetColumn) -> Field {
+        match c {
+            SheetColumn::Entry(c) => Field::of(c),
+            SheetColumn::Tracking(c) => match c {
+                TrackingColumn::ActualStart => Field::ActualStart,
+                TrackingColumn::ActualFinish => Field::ActualFinish,
+                TrackingColumn::PercentComplete => Field::PercentComplete,
+                TrackingColumn::ActualDuration => Field::ActualDuration,
+                TrackingColumn::RemainingDuration => Field::RemainingDuration,
+                TrackingColumn::ActualCost => Field::ActualCost,
+                TrackingColumn::ActualWork => Field::ActualWork,
+                TrackingColumn::BaselineStart => Field::BaselineStart,
+                TrackingColumn::BaselineFinish => Field::BaselineFinish,
+                TrackingColumn::StartVariance => Field::StartVariance,
+                TrackingColumn::FinishVariance => Field::FinishVariance,
+                TrackingColumn::DurationVariance => Field::DurationVariance,
+                TrackingColumn::WorkVariance => Field::WorkVariance,
+                TrackingColumn::CostVariance => Field::CostVariance,
+                TrackingColumn::Milestone => Field::Milestone,
+                TrackingColumn::Earned(c) => Field::Earned(c),
+                TrackingColumn::Figure(f) => Field::Figure(f),
+            },
+        }
+    }
+
     /// The hideable column it shows; `None` for Task Name.
     fn hideable(self) -> Option<Column> {
         match self {
@@ -168,19 +196,18 @@ impl Field {
             let wide = matches!(c, EarnedColumn::Planned | EarnedColumn::Earned);
             return (c.name(), if wide { 100.0 } else { 84.0 });
         }
+        if let Field::Figure(f) = self {
+            return (f.name(), 116.0);
+        }
         COLUMNS.iter().find(|c| c.0 == self).map_or(("", 80.0), |c| (c.1, c.2))
     }
 
     /// An amount of money: shown on the right, so the digits line up.
     fn amount(self) -> bool {
         let custom = matches!(self, Field::Custom(f) if matches!(f.kind(), FieldKind::Cost | FieldKind::Number));
-        custom || matches!(self, Field::Cost | Field::FixedCost | Field::ActualCost | Field::CostVariance | Field::Earned(_))
+        let figure = matches!(self, Field::Figure(f) if f.is_money());
+        custom || figure || matches!(self, Field::Cost | Field::FixedCost | Field::ActualCost | Field::CostVariance | Field::Earned(_))
     }
-}
-
-/// The Entry table's columns, left to right: Task Name, then the project's columns.
-fn shown_fields(columns: &Columns) -> Vec<Field> {
-    std::iter::once(Field::Name).chain(columns.shown().iter().map(|c| Field::of(*c))).collect()
 }
 
 /// A cell of a row (0-based) as the sheet shows it, from the project's own sheet text
@@ -1061,12 +1088,7 @@ impl App {
             }
             ui.separator();
             ui.label(RichText::new(tl!("Table")).color(Tokens::get(ui.ctx()).text_dim));
-            for table in tracking::Table::ALL {
-                if ui.add_enabled(self.view.is_gantt(), egui::RadioButton::new(self.table == table, tl!(table.label()))).clicked() {
-                    self.set_table(table);
-                    ui.close();
-                }
-            }
+            self.table_menu(ui);
             let columns = egui::Button::new(tl!("Columns…"));
             let entry = self.view.is_gantt() && self.table == tracking::Table::Entry;
             if ui.add_enabled(entry, columns).on_hover_text(tl!("Show or hide the Entry table's columns")).clicked() {
@@ -1284,7 +1306,14 @@ impl App {
             let (cells, earned): (Vec<Vec<(String, bool)>>, Vec<String>) = {
                 let (p, s) = (&self.session.project, self.session.schedule.as_ref().ok());
                 let sheet = SheetText::new(p, s).as_of(self.today);
-                let whole = fields.iter().map(|f| if let Field::Earned(c) = f { sheet.earned_cell(None, *c) } else { String::new() }).collect();
+                let whole = fields
+                    .iter()
+                    .map(|f| match f {
+                        Field::Earned(c) => sheet.earned_cell(None, *c),
+                        Field::Figure(f) => sheet.figure(None, *f),
+                        _ => String::new(),
+                    })
+                    .collect();
                 (shown.tasks().map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect(), whole)
             };
             if let Some(d) = project_row {
@@ -1521,7 +1550,7 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
     label(IND_W, "", egui::Align2::CENTER_CENTER);
     for (&f, earned) in fields.iter().zip(earned) {
         let align = if f.amount() { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER };
-        let text = if matches!(f, Field::Earned(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
+        let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
         label(f.column().1, &text, align);
     }
     let bar = RowBar { dates: Some(*d), shape: Bar::Summary, deadline: None, names: "", baseline: None, parts: &[] };
@@ -2169,6 +2198,45 @@ mod tests {
     fn picked(h: &Harness<'static, App>) -> Vec<u32> {
         let app = h.state();
         app.sel.ids(&app.order()).iter().map(|t| t.0).collect()
+    }
+
+    #[test]
+    fn the_resource_sheets_tables_add_up_and_a_custom_field_column_takes_typing() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("project.setFieldName", json!({"table": "Resource", "field": "Text1", "name": "Office"})));
+        assert!(h.state_mut().run("view.setResourceColumns", json!({"columns": ["Office"]})));
+        h.state_mut().set_view(View::ResourceSheet);
+        h.run_steps(3);
+        h.get_by_label("Office");
+        let office = CustomField::from_name("Text1").unwrap();
+        h.state_mut().commit_resource(projectcraft_engine::model::ResourceId(1), resource_sheet::RField::Custom(office), "Leeds".into());
+        h.run_steps(3);
+        h.get_by_label("Leeds");
+        for table in resource_sheet::ResourceTable::ALL {
+            h.state_mut().set_resource_table(table);
+            h.run_steps(3);
+        }
+        // The last, Work: no baseline yet, so no variance; Priya's work is every assignment's.
+        h.get_by_label("% Complete");
+        let s = &h.state().session;
+        let work: i64 = s.usage().unwrap().resource(projectcraft_engine::model::ResourceId(1)).unwrap().work();
+        h.get_all_by_label(&format!("{}h", work / 60)).next().unwrap();
+    }
+
+    #[test]
+    fn every_table_shows_its_columns_and_the_project_row() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("baseline.set", json!({"slot": 0})));
+        assert!(h.state_mut().run("view.setProjectSummary", json!({"show": true})));
+        for table in tracking::Table::ALL {
+            h.state_mut().set_table(table);
+            h.run_steps(3);
+            let headings: Vec<&str> = h.state().fields().iter().map(|f| f.column().0).collect();
+            assert!(headings.len() > 4, "{table:?}");
+            for heading in headings {
+                assert!(h.query_all_by_label(heading).next().is_some(), "{table:?}: {heading}");
+            }
+        }
     }
 
     #[test]

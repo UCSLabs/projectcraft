@@ -2,7 +2,7 @@
 //! heading, and the Arrange Rows dialog, where they are set in full. Each runs a `view.*` command.
 
 use egui::RichText;
-use projectcraft_engine::model::{Column, Compare, Filter, MAX_KEYS, MAX_TESTS, Project, RowField, RowKey, SheetText, TaskId};
+use projectcraft_engine::model::{Column, Compare, Figure, Filter, MAX_KEYS, MAX_TESTS, Project, RowField, RowKey, SheetText, TaskId};
 use serde_json::{Value, json};
 
 use crate::theme::Tokens;
@@ -25,6 +25,7 @@ pub(crate) fn row_field(field: Field) -> Option<RowField> {
         Field::ActualStart => Some(RowField::ActualStart),
         Field::ActualFinish => Some(RowField::ActualFinish),
         Field::Milestone => Some(RowField::Milestone),
+        Field::Figure(Figure::TotalSlack) => Some(RowField::TotalSlack),
         f => f.hideable().map(RowField::Column),
     }
 }

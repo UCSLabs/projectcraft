@@ -30,7 +30,7 @@ const FEATURES: [(&str, Part); 9] = [
     ("Task type", |t| format!("{:?}", t.task_type)),
     ("Priority", |t| t.priority.to_string()),
     ("Leveling delay", |t| t.leveling_delay.to_string()),
-    ("Progress", |t| format!("{:?}", (t.actual_start.is_some(), t.actual_finish.is_some()))),
+    ("Progress", |t| format!("{:?}", (t.actual_start, t.actual_finish, t.actual_duration))),
     ("Milestone mark", |t| format!("{:?}", t.milestone)),
 ];
 

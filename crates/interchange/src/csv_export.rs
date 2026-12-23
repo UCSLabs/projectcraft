@@ -61,6 +61,7 @@ pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: 
                 }
                 SheetColumn::Entry(c) => Cow::Owned(sheet.cell(row, c)),
                 SheetColumn::Tracking(TrackingColumn::Earned(c)) => Cow::Owned(sheet.earned_cell(Some(row), c)),
+                SheetColumn::Tracking(TrackingColumn::Figure(f)) => Cow::Owned(sheet.figure(Some(row), f)),
                 SheetColumn::Tracking(c) => Cow::Owned(tracking.cell(row, c)),
             });
         }
@@ -108,7 +109,7 @@ impl Tracking<'_> {
             TrackingColumn::WorkVariance => span(variance.map(|v| v.work), DurationUnit::Hours),
             TrackingColumn::CostVariance => money(variance.map(|v| v.cost)),
             // The sheet's own.
-            TrackingColumn::Earned(_) => String::new(),
+            TrackingColumn::Earned(_) | TrackingColumn::Figure(_) => String::new(),
             TrackingColumn::Milestone => {
                 let shown = d.map_or_else(|| !summary && t.milestone.unwrap_or(t.duration == 0), |d| d.milestone);
                 if shown { "Yes" } else { "No" }.to_owned()

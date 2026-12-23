@@ -83,6 +83,11 @@ impl<'a> SheetText<'a> {
         self.schedule.and_then(|s| s.tasks.get(&id))
     }
 
+    /// The project summary task's dates.
+    pub(crate) fn whole(&self) -> Option<&crate::TaskDates> {
+        self.schedule.and_then(|s| s.project.as_ref())
+    }
+
     pub(crate) fn is_inactive(&self, row: usize) -> bool {
         self.inactive.get_or_init(|| self.project.inactive_rows()).get(row).copied().unwrap_or(false)
     }
