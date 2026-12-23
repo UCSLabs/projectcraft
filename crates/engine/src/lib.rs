@@ -1797,6 +1797,40 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.setColours",
+        label: "Task Colours",
+        effect: Effect::Edit,
+        schema: || {
+            let names: Vec<&str> = std::iter::once("Automatic").chain(model::MarkColour::NAMES).collect();
+            let colour =
+                |what: &str| json!({"type": "string", "enum": names, "description": format!("{what}; Automatic: the usual one; absent: as it is")});
+            object(
+                json!({
+                    "ids": ids_for("the tasks"),
+                    "colour": colour("the colour of their text in the sheet"),
+                    "bar": colour("the colour of their bars, over the critical and late ones"),
+                }),
+                &["ids"],
+            )
+        },
+        run: |p, v| {
+            let colour = |key: &str| -> Result<Option<Option<model::MarkColour>>, CmdError> {
+                if v.get(key).is_none() {
+                    return Ok(None);
+                }
+                let name = str_param(v, key)?;
+                Ok(Some(if name.trim().eq_ignore_ascii_case("Automatic") { None } else { Some(model::MarkColour::from_name(name)?) }))
+            };
+            let (text, bar) = (colour("colour")?, colour("bar")?);
+            for id in ids_param(v)? {
+                let d = &mut p.task_mut(id)?.details;
+                d.text_colour = text.unwrap_or(d.text_colour);
+                d.bar_colour = bar.unwrap_or(d.bar_colour);
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "task.setWbs",
         label: "WBS",
         effect: Effect::Edit,
@@ -3520,6 +3554,7 @@ mod tests {
                 vec![json!({"prefix": "P-", "mask": [{"type": "Uppercase Letters", "length": 2, "separator": "-"}], "unique": true})]
             }
             "task.setEarnedValue" => vec![json!({"ids": [2, 4], "physicalPercent": 40, "byPhysicalPercent": true})],
+            "task.setColours" => vec![json!({"ids": [2, 4], "colour": "Blue"}), json!({"ids": [2], "bar": "Amber"})],
             "task.setOnTimeline" => vec![json!({"ids": [2, 4], "show": true})],
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
             "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],

@@ -1,6 +1,6 @@
 //! The Edit menu: cut, copy and paste tasks, here or to and from another program, and Fill Down.
 
-use projectcraft_engine::model::TaskId;
+use projectcraft_engine::model::{MarkColour, TaskId};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -41,11 +41,32 @@ impl App {
                 self.open_go_to();
             }
             ui.separator();
+            ui.add_enabled_ui(some, |ui| {
+                ui.menu_button(tl!("Text Colour"), |ui| self.colour_menu(ui, "colour"));
+                ui.menu_button(tl!("Bar Colour"), |ui| self.colour_menu(ui, "bar"));
+            });
+            ui.separator();
             let why = tl!("A summary with a task for each day it falls on");
             if ui.add_enabled(sheet, egui::Button::new(tl!("Recurring Task…"))).on_hover_text(why).clicked() {
                 self.open_recurring();
             }
         });
+    }
+
+    /// The selected tasks' colour, of their text or their bars.
+    fn colour_menu(&mut self, ui: &mut egui::Ui, part: &str) {
+        let t = crate::theme::Tokens::get(ui.ctx());
+        let mut chosen = ui.button(tl!("Automatic")).clicked().then_some("Automatic");
+        for c in MarkColour::ALL {
+            if ui.button(egui::RichText::new(tl!(c.name())).color(crate::indicator::fill(&t, c))).clicked() {
+                chosen = Some(c.name());
+            }
+        }
+        if let Some(name) = chosen {
+            let ids: Vec<u32> = self.selected().iter().map(|id| id.0).collect();
+            self.run("task.setColours", json!({"ids": ids, part: name}));
+            ui.close();
+        }
     }
 
     /// Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D on the task sheet, with no cell being typed in.

@@ -522,6 +522,8 @@ mod tests {
                     custom: custom(),
                     earned_by: model::EarnedBy { physical: true, percent: 40 },
                     on_timeline: true,
+                    text_colour: Some(model::MarkColour::Blue),
+                    bar_colour: Some(model::MarkColour::Amber),
                     ..Default::default()
                 },
             },

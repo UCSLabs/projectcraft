@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M15: new plans, multiple critical paths, baseline shown) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M15 complete) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -160,12 +160,12 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Graphical indicators
 - [x] Week start and fiscal year
 
-## M15 — New plans, critical paths and Gantt bars (in progress)
+## M15 — New plans, critical paths and Gantt bars
 - [x] New, and New from Existing for templates
 - [x] Next Overallocation
 - [x] A critical path for each chain of tasks
 - [x] Which baseline the bars show, and slippage
-- [ ] Formatting a task's text and bar
+- [x] A colour for a task's text and its bar
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -293,6 +293,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M14: formulas in tasks' custom fields (`project.setFieldFormula`): Visual Basic's operators and 54 functions over the task's fields, on summaries by formula or roll-up; kept in Microsoft Project XML |
 | 2026-12-23 | M14: marks beside a custom field's values, chosen by tests on them (`project.setFieldIndicators`); the first day of the week and of the fiscal year (`project.setOptions`), on screen, in print and in Microsoft Project XML. M14 complete |
 | 2026-12-23 | M15: File ▸ New and New from Existing (`project.startOver`), Next Overallocation, multiple critical paths (kept in Microsoft Project XML), and the baseline and slippage the bars show |
+| 2026-12-23 | M15 complete: `task.setColours`, Edit ▸ Text Colour and Bar Colour, printed too |
 
 ## Revision history
 | Date | Change | Summary |
@@ -397,3 +398,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M14: formulas |
 | 2026-12-23 | minor | M14 complete |
 | 2026-12-23 | minor | M15: new plans, multiple critical paths, baseline shown |
+| 2026-12-23 | minor | M15 complete |

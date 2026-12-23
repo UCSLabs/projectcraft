@@ -1610,6 +1610,7 @@ impl App {
                         deadline,
                         name: self.session.project.task(id).map_or("", |t| t.name.as_str()),
                         names: &names,
+                        colour: self.session.project.task(id).ok().and_then(|t| t.details.bar_colour),
                         baseline: baselines.get(i).copied().flatten(),
                         parts: parts.get(&id).map_or(&[], Vec::as_slice),
                     },
@@ -1702,7 +1703,15 @@ impl App {
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, value));
         let t = Tokens::get(ui.ctx());
         let inactive = self.is_inactive(id);
-        let colour = if editable && !inactive { t.text } else { t.text_dim };
+        let own = self.session.project.task(id).ok().and_then(|task| task.details.text_colour);
+        let colour = match own {
+            _ if inactive => t.text_dim,
+            // The baseline's grey is too faint to read as text.
+            Some(projectcraft_engine::model::MarkColour::Grey) => t.text_dim,
+            Some(c) => indicator::fill(&t, c),
+            None if editable => t.text,
+            None => t.text_dim,
+        };
         let font = egui::TextStyle::Body.resolve(ui.style());
         // Amounts sit on the right, so their digits line up.
         let painter = ui.painter().with_clip_rect(rect);
@@ -1792,7 +1801,7 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
         let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
         label(f.column().1, &text, align);
     }
-    let bar = RowBar { dates: Some(*d), shape: Bar::Summary, deadline: None, name: &p.name, names: "", baseline: None, parts: &[] };
+    let bar = RowBar { dates: Some(*d), shape: Bar::Summary, deadline: None, name: &p.name, names: "", colour: None, baseline: None, parts: &[] };
     gantt_bar(ui, chart, &bar);
 }
 
@@ -1891,6 +1900,8 @@ struct RowBar<'a> {
     name: &'a str,
     names: &'a str,
     baseline: Option<(Moment, Moment)>,
+    /// Its own colour, over any other.
+    colour: Option<projectcraft_engine::model::MarkColour>,
     /// A split task's stretches; empty for a task worked straight through.
     parts: &'a [(Moment, Moment)],
 }
@@ -1941,10 +1952,13 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     // where the work really got to.
     let done = d.complete_through.map_or(x0, |m| x(m).clamp(x0, x1));
     let late = chart.format.late && row.shape == Bar::Task && chart.status.is_some_and(|s| d.is_late(s));
-    let colour = match () {
-        () if late => t.warning,
-        () if d.critical && chart.format.critical => t.bar_critical,
-        () => t.bar,
+    let own = row.colour.map(|c| indicator::fill(&t, c));
+    let summary = own.unwrap_or(t.bar_summary);
+    let colour = match own {
+        Some(c) => c,
+        None if late => t.warning,
+        None if d.critical && chart.format.critical => t.bar_critical,
+        None => t.bar,
     };
     // A split task's bar in pieces; any other's whole.
     let parts: Vec<(f32, f32)> =
@@ -1971,7 +1985,7 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
             let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 5.0..=rect.bottom() - 5.0);
             p.rect_stroke(bar, 2.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
         }
-        (Bar::Summary, false) => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, t.bar_summary),
+        (Bar::Summary, false) => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, summary),
         (Bar::Milestone, false) => diamond(p, egui::pos2(x0, rect.center().y), ROW_H * 0.3, colour, Stroke::NONE),
         (Bar::Task, false) => {
             let y = egui::Rangef::new(top + 5.0, rect.bottom() - 5.0);
@@ -1988,7 +2002,7 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
             if let Some((b0, b1)) = base {
                 p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 14.0..=top + 18.0), 0.0, t.bar_baseline);
             }
-            summary_bar(p, x0, x1.max(x0 + 1.0), top + 3.0, 5.0, t.bar_summary);
+            summary_bar(p, x0, x1.max(x0 + 1.0), top + 3.0, 5.0, summary);
         }
         (Bar::Milestone, true) => {
             if let Some((b0, _)) = base {
@@ -3447,6 +3461,22 @@ mod tests {
 
     /// Project ▸ Custom Fields… names a field; as a column it shows that name, and a cell sets it;
     /// Task Information's tab shows the value.
+    #[test]
+    fn selected_tasks_get_a_colour_from_the_edit_menu() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().sel.select_only(TaskId(2));
+        h.run_steps(2);
+        for label in ["Edit", "Bar Colour", "Green"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let d = h.state().session.project.task(TaskId(2)).unwrap().details.clone();
+        assert_eq!((d.bar_colour, d.text_colour), (Some(projectcraft_engine::model::MarkColour::Green), None));
+        for label in ["Edit", "Bar Colour", "Automatic"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state().session.project.task(TaskId(2)).unwrap().details.bar_colour, None);
+    }
+
     #[test]
     fn next_overallocation_goes_through_them_and_round_again() {
         let mut h = sheet(projectcraft_engine::sample());

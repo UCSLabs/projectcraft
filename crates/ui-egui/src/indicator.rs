@@ -11,6 +11,16 @@ use crate::theme::Tokens;
 /// The room a mark takes beside a value.
 pub(crate) const MARK_W: f32 = 18.0;
 
+pub(crate) fn fill(t: &Tokens, colour: MarkColour) -> crate::theme::Colour {
+    match colour {
+        MarkColour::Red => t.bar_critical,
+        MarkColour::Amber => t.warning,
+        MarkColour::Green => t.deadline,
+        MarkColour::Blue => t.bar,
+        MarkColour::Grey => t.bar_baseline,
+    }
+}
+
 /// Draws a mark, named for a screen reader and on hover.
 pub(crate) fn mark(ui: &mut egui::Ui, mark: Mark, colour: MarkColour) {
     let height = ui.spacing().interact_size.y;
@@ -19,13 +29,7 @@ pub(crate) fn mark(ui: &mut egui::Ui, mark: Mark, colour: MarkColour) {
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
     r.on_hover_text(name);
     let t = Tokens::get(ui.ctx());
-    let fill = match colour {
-        MarkColour::Red => t.bar_critical,
-        MarkColour::Amber => t.warning,
-        MarkColour::Green => t.deadline,
-        MarkColour::Blue => t.bar,
-        MarkColour::Grey => t.bar_baseline,
-    };
+    let fill = fill(&t, colour);
     let at = |x: f32, y: f32| -> Pos2 { rect.center() + Vec2::new(x - 1.0, y) };
     let p = ui.painter();
     let polygon = |points: Vec<Pos2>| {

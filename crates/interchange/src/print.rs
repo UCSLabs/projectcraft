@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use crate::csv_export::Cells;
-use crate::model::{BarText, Column, Date, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
+use crate::model::{BarText, Column, Date, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
 use crate::page::{Page, Rgb, link_path, text_width};
 use crate::table::{SheetColumn, TrackingColumn};
 
@@ -137,8 +137,9 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
         for (i, line) in lines.iter().enumerate() {
             let y = first + row_h * i as f32;
             let base = y + row_h / 2.0 + size * 0.35;
+            let colour = line.task.and_then(|r| p.tasks.get(r)?.details.text_colour).map_or(INK, own);
             for (k, (text, at)) in line.cells.iter().zip(&places).enumerate() {
-                cell(&mut page, at, base, size, line.bold, if k == 1 { line.indent * scale } else { 0.0 }, text);
+                cell_in(&mut page, at, (base, size), line.bold, if k == 1 { line.indent * scale } else { 0.0 }, colour, text);
             }
             page.line(vec![(left, y + row_h), (right, y + row_h)], 0.4, RULE);
             let drawn = bars.as_ref().zip(line.task).and_then(|(b, row)| Some((p.tasks.get(row)?.id, b.bar(&mut page, &cells, row, y)?)));
@@ -161,9 +162,24 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
 }
 
 pub(crate) fn cell(page: &mut Page, at: &Place, y: f32, size: f32, bold: bool, indent: f32, text: &str) {
+    cell_in(page, at, (y, size), bold, indent, INK, text);
+}
+
+fn cell_in(page: &mut Page, at: &Place, (y, size): (f32, f32), bold: bool, indent: f32, colour: Rgb, text: &str) {
     let room = at.width - 6.0 - indent;
     let x = if at.right { at.x + (at.width - 3.0 - text_width(text, size, bold)).max(3.0) } else { at.x + 3.0 + indent };
-    page.text((x, y), room, size, bold, INK, text);
+    page.text((x, y), room, size, bold, colour, text);
+}
+
+/// A task's own colour on paper.
+fn own(colour: MarkColour) -> Rgb {
+    match colour {
+        MarkColour::Red => CRITICAL,
+        MarkColour::Amber => LATE,
+        MarkColour::Green => Rgb(46, 125, 50),
+        MarkColour::Blue => BAR,
+        MarkColour::Grey => DIM,
+    }
 }
 
 /// A bar's left and right ends and its middle.
@@ -273,6 +289,7 @@ impl<'a> Bars<'a> {
         let late = format.late && !summary && self.p.status_date.is_some_and(|s| d.is_late(s));
         let colour = match () {
             () if d.inactive => RULE,
+            () if task.details.bar_colour.is_some() => task.details.bar_colour.map_or(BAR, own),
             () if summary => SUMMARY,
             () if late => LATE,
             () if d.critical && format.critical => CRITICAL,
