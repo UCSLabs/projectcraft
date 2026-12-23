@@ -119,7 +119,9 @@ impl Project {
     pub fn set_actual_cost(&mut self, id: TaskId, minor: Option<i64>) -> Result<(), ModelError> {
         self.can_type_actual_cost(id)?;
         let total = minor.map(check_money).transpose()?;
-        self.task_mut(id)?.details.actual_fixed_cost = None;
+        let d = &mut self.task_mut(id)?.details;
+        d.actual_fixed_cost = None;
+        d.actual_fixed_days.clear();
         self.assignments.iter_mut().filter(|a| a.task == id).for_each(|a| a.actual_cost = None);
         let Some(total) = total else { return Ok(()) };
         let s = self.worked_out(id)?;
@@ -180,15 +182,61 @@ impl Project {
 
     /// Types what a resource's part in a task cost on `day`; the other days stay as they are.
     pub fn set_day_actual_cost(&mut self, s: &crate::Schedule, task: TaskId, resource: ResourceId, day: Date, minor: i64) -> Result<(), ModelError> {
-        self.can_type_actual_cost(task)?;
-        let held = |a: &crate::Assignment| a.task == task && a.resource == resource;
-        if !self.assignments.iter().any(held) {
+        if !self.assignments.iter().any(|a| a.task == task && a.resource == resource) {
             return Err(ModelError::Invalid(format!("resource {resource} is not assigned to task {task}")));
         }
+        self.set_part_on_day(s, task, Some(resource), day, minor)
+    }
+
+    /// Types what a task cost on `day`, its resources' parts and its own together; the other days stay
+    /// as they are. It is shared among them as that day's actual cost is, else as their costs are; all
+    /// of it is the task's own when they cost nothing.
+    pub fn set_task_day_actual_cost(&mut self, s: &crate::Schedule, id: TaskId, day: Date, minor: i64) -> Result<(), ModelError> {
+        self.can_type_actual_cost(id)?;
+        check_money(minor)?;
+        let amounts = crate::day_amounts(self, s)?;
+        let on_day = |d: Option<&crate::ByDay>| d.and_then(|d| d.actual_cost.get(&day)).copied().unwrap_or(0);
+        let crew: Vec<ResourceId> = self.assignments.iter().filter(|a| a.task == id).map(|a| a.resource).collect();
+        let mut parts: Vec<(Option<ResourceId>, i64)> = crew.iter().map(|r| (Some(*r), on_day(amounts.assignments.get(&(id, *r))))).collect();
+        parts.push((None, on_day(amounts.fixed.get(&id))));
+        if parts.iter().all(|(_, c)| *c == 0) {
+            // Those worked out: with costs typed, one nothing is typed for yet costs nothing.
+            let plain = self.worked_out(id)?;
+            let own = self.task(id)?.fixed_cost;
+            for (r, c) in &mut parts {
+                *c = r.map_or(own, |r| plain.assignment_amounts.get(&(id, r)).map_or(0, |x| x.cost));
+            }
+        }
+        let all: i128 = parts.iter().map(|(_, c)| i128::from(*c)).sum();
+        let (mut upto, mut given) = (0i128, 0i64);
+        let mut out = self.clone();
+        for (r, c) in parts {
+            upto += i128::from(c);
+            // The task's own is last: what is left.
+            let next = match r {
+                None => minor,
+                Some(_) if all > 0 => i64::try_from(div_half_even(i128::from(minor) * upto, all)).unwrap_or(minor),
+                Some(_) => 0,
+            };
+            out.set_part_on_day(s, id, r, day, next.saturating_sub(given))?;
+            given = next;
+        }
+        *self = out;
+        Ok(())
+    }
+
+    /// Types the actual cost on `day` of a resource's part in a task, or with none of the task's own.
+    fn set_part_on_day(&mut self, s: &crate::Schedule, task: TaskId, resource: Option<ResourceId>, day: Date, minor: i64) -> Result<(), ModelError> {
+        self.can_type_actual_cost(task)?;
+        if self.inactive_tasks().contains(&task) {
+            return Err(ModelError::Invalid("the task is inactive: it costs nothing".into()));
+        }
         let by_day = |p: &Project, s: &crate::Schedule| {
-            Ok::<_, ModelError>(crate::day_amounts(p, s)?.assignments.remove(&(task, resource)).map(|d| d.actual_cost))
+            let mut all = crate::day_amounts(p, s)?;
+            let part = resource.map_or_else(|| all.fixed.remove(&task), |r| all.assignments.remove(&(task, r)));
+            Ok::<_, ModelError>(part.map(|d| d.actual_cost).unwrap_or_default())
         };
-        let Some(mut days) = by_day(self, s)? else { return Err(ModelError::Invalid("the task is inactive: it costs nothing".into())) };
+        let mut days = by_day(self, s)?;
         if days.get(&day).copied().unwrap_or(0) == minor {
             return Ok(());
         }
@@ -198,12 +246,12 @@ impl Project {
         check_money(minor)?;
         check_money(sum(&days))?;
         let complete = self.task(task)?.is_complete();
-        self.assignments.iter_mut().filter(|a| held(a)).for_each(|a| a.spend_by_day(days.clone(), complete));
+        self.spend_part(task, resource, Some(&days), complete);
         if !self.options.actual_costs.by_hand {
             // Typed as it is worked out anyway isn't typed.
             let mut plain = self.clone();
-            plain.assignments.iter_mut().filter(|a| held(a)).for_each(|a| a.spend(None, complete));
-            if by_day(&plain, &schedule(&plain)?)?.as_ref() == Some(&days) {
+            plain.spend_part(task, resource, None, complete);
+            if by_day(&plain, &schedule(&plain)?)? == days {
                 *self = plain;
             }
         }
@@ -211,10 +259,27 @@ impl Project {
         Ok(())
     }
 
+    /// Takes these days as what a part of a task cost, or with none what is worked out.
+    fn spend_part(&mut self, task: TaskId, resource: Option<ResourceId>, days: Option<&BTreeMap<Date, i64>>, complete: bool) {
+        let Some(r) = resource else {
+            if let Ok(t) = self.task_mut(task) {
+                t.details.actual_fixed_cost = days.map(sum);
+                t.details.actual_fixed_days = days.cloned().unwrap_or_default();
+            }
+            return;
+        };
+        for a in self.assignments.iter_mut().filter(|a| a.task == task && a.resource == r) {
+            match days {
+                Some(days) => a.spend_by_day(days.clone(), complete),
+                None => a.spend(None, complete),
+            }
+        }
+    }
+
     /// Drops typed actual costs that no longer count: of a task complete no more, unless they are
     /// always typed, when nothing typed is 0.
     pub fn normalize_actual_costs(&mut self) {
-        if self.tasks.iter().all(|t| t.details.actual_fixed_cost.is_none())
+        if self.tasks.iter().all(|t| t.details.actual_fixed_cost.is_none() && t.details.actual_fixed_days.is_empty())
             && self.assignments.iter().all(|a| a.actual_cost.is_none() && a.actual_cost_days.is_empty())
         {
             return;
@@ -224,6 +289,9 @@ impl Project {
         let kept = |id: TaskId, c: Option<i64>| c.filter(|c| if by_hand { *c != 0 } else { done.contains(&id) });
         for t in &mut self.tasks {
             t.details.actual_fixed_cost = kept(t.id, t.details.actual_fixed_cost);
+            if t.details.actual_fixed_cost != Some(sum(&t.details.actual_fixed_days)) {
+                t.details.actual_fixed_days.clear();
+            }
         }
         for a in &mut self.assignments {
             // A cost resource's on a complete task is its amount.
@@ -278,6 +346,55 @@ mod tests {
         p.set_progress(id, &Progress { percent: Some(50), ..Progress::default() }).unwrap();
         p.normalize_actual_costs();
         assert!(p.assignments[0].actual_cost_days.is_empty());
+    }
+
+    /// Half done, 100.00 on Monday: 80.00 of Ann and 20.00 of the task's own. 50.00 typed there is
+    /// shared the same way; 30.00 on Wednesday, when nothing was spent, as their costs are.
+    #[test]
+    fn a_task_s_actual_cost_is_typed_by_day() {
+        let (mut p, id, ann) = plan();
+        let day = |n: u32| format!("2026-01-{n:02}").parse::<Date>().unwrap();
+        let put = |p: &mut Project, n, minor| p.set_task_day_actual_cost(&schedule(p).unwrap(), id, day(n), minor);
+        let days = |p: &Project| {
+            let all = crate::day_amounts(p, &schedule(p).unwrap()).unwrap();
+            let list = |d: &BTreeMap<Date, i64>| d.iter().map(|(d, c)| (d.ymd().2, *c)).collect::<Vec<_>>();
+            (list(&all.assignments[&(id, ann)].actual_cost), list(&all.fixed[&id].actual_cost))
+        };
+        assert!(put(&mut p, 5, 1).is_err(), "worked out, and not complete");
+        p.set_actual_costs_by_hand(true).unwrap();
+        put(&mut p, 5, 5_000).unwrap();
+        put(&mut p, 7, 3_000).unwrap();
+        assert_eq!(days(&p), (vec![(5, 4_000), (7, 2_400)], vec![(5, 1_000), (7, 600)]));
+        assert_eq!(amounts(&p, id).0, 8_000);
+        assert!(put(&mut p, 5, -1).is_err() && put(&mut p, 5, crate::MAX_MONEY + 1).is_err());
+        assert_eq!(amounts(&p, id).0, 8_000, "refused whole");
+        let mut other = p.clone();
+        other.set_currency(crate::Currency { digits: 3, ..p.currency.clone() }).unwrap();
+        assert_eq!(other.task(id).unwrap().details.actual_fixed_days[&day(7)], 6_000);
+        // A total typed is spread again.
+        p.set_actual_cost(id, Some(8_000)).unwrap();
+        assert!(p.task(id).unwrap().details.actual_fixed_days.is_empty() && p.assignments[0].actual_cost_days.is_empty());
+        // Of a complete task, where they are worked out: what is typed as it is anyway isn't typed.
+        p.set_actual_costs_by_hand(false).unwrap();
+        p.set_progress(id, &Progress { percent: Some(100), ..Progress::default() }).unwrap();
+        let plain = p.clone();
+        put(&mut p, 6, 0).unwrap();
+        assert_eq!(days(&p), (vec![(5, 8_000)], vec![(5, 2_000)]));
+        put(&mut p, 6, 10_000).unwrap();
+        assert_eq!(p, plain);
+        // Complete, costs typed and none yet: still shared as they would cost.
+        p.set_actual_costs_by_hand(true).unwrap();
+        p.set_actual_cost(id, None).unwrap();
+        assert_eq!(amounts(&p, id).0, 0);
+        put(&mut p, 5, 5_000).unwrap();
+        assert_eq!(days(&p), (vec![(5, 4_000)], vec![(5, 1_000)]));
+        // Nothing costs anything: all the task's own.
+        let trip = p.add_task("Trip", 480).unwrap();
+        p.set_actual_costs_by_hand(true).unwrap();
+        p.set_task_day_actual_cost(&schedule(&p).unwrap(), trip, day(5), 700).unwrap();
+        assert_eq!(p.task(trip).unwrap().details.actual_fixed_cost, Some(700));
+        p.indent(&[trip]).unwrap();
+        assert!(put(&mut p, 5, 1).is_err(), "a summary's is its subtasks'");
     }
 
     /// Two days of Ann at 10.00 an hour (160.00) and 40.00 of fixed cost, half done.

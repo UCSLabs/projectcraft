@@ -767,3 +767,32 @@ proptest! {
         let _ = import(Format::Mpp, &container("   114", &s));
     }
 }
+
+/// What a task cost by day apart from its resources has no place in either format: the total goes,
+/// and the report says so.
+#[test]
+fn a_task_s_own_costs_by_day_go_as_a_total() {
+    let start: model::Date = "2026-01-05".parse().unwrap();
+    let mut p = model::Project::new("t", start);
+    let id = p.add_task("Dig", 960).unwrap();
+    p.set_fixed_cost(id, 4_000).unwrap();
+    p.set_progress(id, &model::Progress { percent: Some(100), ..Default::default() }).unwrap();
+    let whole = p.clone();
+    // The same 40.00, all on the first day; then 10.00 more.
+    p.set_task_day_actual_cost(&model::schedule(&p).unwrap(), id, start, 4_000).unwrap();
+    p.set_task_day_actual_cost(&model::schedule(&p).unwrap(), id, start.add_days(1).unwrap(), 0).unwrap();
+    let mut more = p.clone();
+    more.set_task_day_actual_cost(&model::schedule(&p).unwrap(), id, start, 5_000).unwrap();
+    assert_eq!(p.tasks[0].details.actual_fixed_days.len(), 1);
+    for format in [Format::Mpp, Format::Mspdi] {
+        for (p, own) in [(&p, None), (&more, Some(5_000))] {
+            let out = export(format, p, model::schedule(p).ok().as_ref()).unwrap();
+            assert!(out.report.lines.iter().any(|l| l.feature == "Task costs by day"), "{}", out.report.text());
+            assert!(out.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", out.report.text());
+            let back = import(format, &out.bytes).unwrap().project;
+            assert_eq!((back.tasks[0].details.actual_fixed_cost, back.tasks[0].details.actual_fixed_days.len()), (own, 0), "{format:?}");
+        }
+        let out = export(format, &whole, model::schedule(&whole).ok().as_ref()).unwrap();
+        assert!(out.report.lines.iter().all(|l| l.feature != "Task costs by day"));
+    }
+}

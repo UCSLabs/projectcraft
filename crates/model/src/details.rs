@@ -47,6 +47,10 @@ pub struct Details {
     /// fixed cost worked out ([`crate::ActualCosts`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub actual_fixed_cost: Option<i64>,
+    /// The days that was typed on, when it was by day ([`crate::Project::set_task_day_actual_cost`]);
+    /// they add up to it, or don't count.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub actual_fixed_days: std::collections::BTreeMap<crate::Date, i64>,
     /// Shown on the Timeline.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub on_timeline: bool,
@@ -209,6 +213,7 @@ impl Details {
         if self.earned_by.percent > 100 {
             return Err(ModelError::Invalid("physical % complete is 0 to 100".into()));
         }
+        crate::actual_cost::check_days(&self.actual_fixed_days)?;
         crate::custom::check_values(&self.custom)
     }
 }

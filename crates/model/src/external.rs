@@ -179,6 +179,7 @@ impl Project {
             let mut same = old.clone();
             same.details = t.details.clone();
             (same.details.external, same.details.actual_fixed_cost) = (old.details.external.clone(), old.details.actual_fixed_cost);
+            same.details.actual_fixed_days.clone_from(&old.details.actual_fixed_days);
             same.preds.clone_from(&t.preds);
             same.baselines.clone_from(&t.baselines);
             (same.inactive, same.priority, same.outline_level, same.deadline) = (t.inactive, t.priority, t.outline_level, t.deadline);

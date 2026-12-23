@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M51: started tasks wait) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M52: a task's actual costs by day) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -289,7 +289,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] An assignment's work on a day typed in Task Usage or Resource Usage; none splits that resource's work alone
 - [x] Kept in Microsoft Project XML both ways, day by day
 - [x] Actual work typed by day (M42, M43)
-- [ ] Actual costs typed by day; typed days kept in `.mpp`, and together with a split of the whole task in Microsoft Project XML
+- [x] Actual costs typed by day (M49, M52)
+- [ ] Typed days kept in `.mpp`, and together with a split of the whole task in Microsoft Project XML
 
 ## M41 — Usage figures on paper
 - [x] Task Usage and Resource Usage print, and save as PDF, the figures the view shows, with materials and costs listed when there is money to show
@@ -335,7 +336,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] What a resource's part in a task cost is typed on its day in Task Usage and Resource Usage, where actual costs can be typed
 - [x] The days go to Microsoft Project XML and come back; a `.mpp` keeps their total, and the export report says so
 - [x] An amount too wide for its day shows as … instead of nothing
-- [ ] A task's own line, and its fixed cost, by day
+- [x] A task's own line, and its fixed cost, by day (M52)
 
 ## M50 — Budgets over time
 
@@ -348,6 +349,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 - [x] A task with an actual start and nothing done yet waits for a late finish-to-start or start-to-start predecessor, unless tasks in progress are kept whole
 - [ ] The same for a late predecessor of its summary task
+
+## M52 — A task's actual costs by day
+
+- [x] A task's actual cost on a day is typed on its own line in Task Usage: shared as that day's costs are, else as the whole costs are
+- [x] The fixed cost's part keeps its days; files for Microsoft Project take its total, and the export report says so
 
 ## Later
 - Milestone trend chart; driving-path view
@@ -515,6 +521,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M49: actual costs typed day by day in the usage views (`assignment.setDayActualCost`), and kept in Microsoft Project XML; an amount too wide for its day shows as … |
 | 2026-12-23 | M50: a budget resource's budget by day in Resource Usage and on paper, and typed there (`resource.setDayBudget`); costs typed by day follow a change of the currency's decimal places |
 | 2026-12-23 | M51: a task that has started with nothing done waits for a late predecessor: its start stays, its work and finish follow the link, and the chart shows dots between |
+| 2026-12-23 | M52: what a task cost on a day is typed on its own line in Task Usage (`task.setDayActualCost`) and shared among its resources and its fixed cost |
 
 ## Revision history
 | Date | Change | Summary |
@@ -659,3 +666,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M49: actual costs typed by day |
 | 2026-12-23 | minor | M50: budgets over time |
 | 2026-12-23 | minor | M51: started tasks wait |
+| 2026-12-23 | minor | M52: a task's actual costs by day |

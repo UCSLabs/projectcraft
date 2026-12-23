@@ -2770,6 +2770,25 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.setDayActualCost",
+        label: "Actual Cost on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "date": {"type": "string", "format": "date", "description": "any day, YYYY-MM-DD"},
+                    "cost": money("what the task cost that day, its resources and its fixed cost together, shared among them; the other days keep theirs. The task is complete, or in a plan whose actual costs are typed (`project.setOptions`)"),
+                }),
+                &["id", "date", "cost"],
+            )
+        },
+        run: |p, v| {
+            let s = model::schedule(p)?;
+            Ok(p.set_task_day_actual_cost(&s, id_param(v)?, date_param(v, "date")?, int_param(v, "cost")?)?)
+        },
+    },
+    CommandSpec {
         id: "assignment.setDayActualCost",
         label: "Actual Cost on a Day",
         effect: Effect::Edit,
@@ -4122,6 +4141,7 @@ mod tests {
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
             "assignment.setWork" => vec![json!({"task": 1, "resource": 1, "work": 20}), json!({"tasks": [2, 5], "resource": 2, "work": "3d"})],
             "resource.setDayBudget" => vec![json!({"resource": BUDGET, "date": "2026-11-09", "amount": "£50"})],
+            "task.setDayActualCost" => vec![json!({"id": 8, "date": "2026-11-20", "cost": 2500})],
             "assignment.setDayActualCost" => vec![json!({"task": 8, "resource": 1, "date": "2026-11-20", "cost": 2500})],
             "assignment.setDayActualWork" => vec![json!({"task": 5, "resource": 2, "date": "2026-11-09", "work": 3})],
             "assignment.setDayWork" => vec![

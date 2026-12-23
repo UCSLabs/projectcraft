@@ -290,8 +290,15 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
         let plain = s.own_remaining_costs.get(&t.id).copied().unwrap_or(0);
         if actual != 0 || plain != 0 {
             let amounts = Amounts { actual_cost: actual, remaining_cost: plain, ..Amounts::default() };
-            let costs =
-                Costs { amounts, accrue: t.details.fixed_cost_accrual, per_use: 0, typed, by_day: None, until: until(how.spread_cost), rate: &|_| 1 };
+            let costs = Costs {
+                amounts,
+                accrue: t.details.fixed_cost_accrual,
+                per_use: 0,
+                typed,
+                by_day: Some(&t.details.actual_fixed_days),
+                until: until(how.spread_cost),
+                rate: &|_| 1,
+            };
             out.fixed.insert(t.id, costs.spread(&days, &before, &rest, d.start, d.finish));
         }
     }

@@ -355,6 +355,10 @@ impl Project {
             for t in &mut p.tasks {
                 t.fixed_cost = scale(t.fixed_cost)?;
                 t.details.actual_fixed_cost = t.details.actual_fixed_cost.map(scale).transpose()?;
+                if !t.details.actual_fixed_days.is_empty() {
+                    t.details.actual_fixed_days.values_mut().try_for_each(|n| scale(*n).map(|m| *n = m))?;
+                    t.details.actual_fixed_cost = Some(check_money(crate::actual_cost::sum(&t.details.actual_fixed_days))?);
+                }
             }
             p.options.standard_rate = scale(p.options.standard_rate)?;
             p.options.overtime_rate = scale(p.options.overtime_rate)?;

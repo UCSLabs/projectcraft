@@ -42,7 +42,7 @@ pub(crate) fn day_w(preset: timescale::Preset) -> f32 {
 /// One row: a resource (with its overallocated days), a task, a group's heading, or one of the
 /// assignments under them.
 struct Row<'a> {
-    /// The assignment it is, whose work can be typed by day.
+    /// The assignment it is, whose work can be typed by day; [`THE_TASK`]'s is a task's own line.
     of: Option<(TaskId, ResourceId)>,
     /// The budget resource whose budget its days are.
     budget: Option<&'a projectcraft_engine::model::Resource>,
@@ -226,7 +226,7 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
             None => under.iter().filter_map(|t| worked.get(&t.id)).flatten().map(|(_, d)| *d).collect(),
         };
         out.push(Row {
-            of: None,
+            of: (other.is_some_and(|o| o.figure == DayFigure::ActualCost) && !sheet.is_summary(i)).then_some((t.id, THE_TASK)),
             budget: None,
             works: false,
             id: Some(i.saturating_add(1)),
@@ -256,6 +256,9 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
 
 /// The project as a whole, which budgets are on.
 const THE_PROJECT: TaskId = TaskId(0);
+
+/// A task as a whole, whose actual cost is typed by day.
+const THE_TASK: ResourceId = ResourceId(0);
 
 /// A day's work being typed.
 pub(crate) struct DayEdit {
@@ -397,6 +400,10 @@ impl App {
                 let currency = &self.session.project.currency;
                 match projectcraft_engine::model::parse_money(work, &currency.symbol, currency.digits) {
                     Ok(cost) => {
+                        if resource == THE_TASK {
+                            self.run("task.setDayActualCost", serde_json::json!({"id": task.0, "date": day.to_string(), "cost": cost}));
+                            return;
+                        }
                         let params = serde_json::json!({"task": task.0, "resource": resource.0, "date": day.to_string(), "cost": cost});
                         self.run("assignment.setDayActualCost", params);
                     }

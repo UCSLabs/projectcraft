@@ -2957,6 +2957,15 @@ mod tests {
             let a = &h.state().session.project.assignments[0];
             assert_eq!(a.actual_cost == Some(1_250) && a.actual_cost_days.len() == 1, held, "{}", h.state().status);
         }
+        // On the task's own line, all of that day's: Priya's part is all it cost.
+        h.get_by_label("Actual cost by day: Agree the brief").click();
+        h.run_steps(3);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.get_by_label_contains("Actual cost on 2026-").type_text("£40");
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().session.project.assignments[0].actual_cost_days.values().any(|c| *c == 4_000), "{}", h.state().status);
     }
 
     #[test]

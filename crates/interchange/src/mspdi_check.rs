@@ -46,6 +46,7 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
         ));
         p.to_mut().tasks.iter_mut().flat_map(|t| &mut t.splits).for_each(|s| s.leveling = 0);
     }
+    own_cost_days(&mut p, &mut lines);
     // The published format has no timephased budget.
     let by_day: Vec<String> = p.resources.iter().filter(|r| !r.details.budget_days.is_empty()).map(|r| r.name.clone()).collect();
     if !by_day.is_empty() {
@@ -135,6 +136,34 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
         out.insert((a.task.0, a.resource.0), (a.contour.code(), pieces, under_way));
     }
     out
+}
+
+/// Neither format is known to hold what a task cost by day apart from its resources: the total goes.
+fn own_cost_days(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.details.actual_fixed_days.is_empty()).map(|(i, _)| i).collect();
+    if rows.is_empty() {
+        return;
+    }
+    let why = "what a task cost by day apart from its resources is written as a total, which is spread evenly";
+    lines.push(line(Outcome::Dropped, "Task costs by day", &rows_named(&p.tasks, &rows), why));
+    let all = p.to_mut();
+    all.tasks.iter_mut().for_each(|t| t.details.actual_fixed_days.clear());
+    if all.options.actual_costs.by_hand {
+        return;
+    }
+    // A total the same as is worked out isn't typed, once it is all there is.
+    let mut plain = all.clone();
+    for i in &rows {
+        if let Some(t) = plain.tasks.get_mut(*i) {
+            t.details.actual_fixed_cost = None;
+        }
+    }
+    let Ok(s) = crate::model::schedule(&plain) else { return };
+    for i in &rows {
+        if let Some(t) = all.tasks.get_mut(*i) {
+            t.details.actual_fixed_cost = t.details.actual_fixed_cost.filter(|c| s.own_actual_costs.get(&t.id) != Some(c));
+        }
+    }
 }
 
 /// `p` as an `.mpp` can hold its calendars, with a line about what that changes: the format has
@@ -331,6 +360,7 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             "written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
         ));
     }
+    own_cost_days(&mut p, &mut lines);
     // lean: where the file keeps actual costs by day isn't known; their total is written.
     let by_day = rows_of(&p, &|a| !a.actual_cost_days.is_empty());
     if !by_day.is_empty() {
