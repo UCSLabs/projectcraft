@@ -27,6 +27,7 @@ use crate::model::{
     AssignmentWork, CalendarException, Columns, Date, DaySource, Moment, Options, Outline, Project, Recurrence, Resource, ResourceType, Rules, Task,
     Units, assignment_work,
 };
+use crate::mpp::Spread;
 use crate::mspdi::{named_list, plural, rows_named};
 use crate::{Format, Outcome, ReportLine};
 
@@ -60,17 +61,27 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
     lines
 }
 
-/// Whether an `.mpp` has this assignment's work as it is spread: a contour, breaks or neither. Of
-/// work under way the file has what is left, from where it resumes.
-/// lean: where it keeps the breaks already past, and work done typed by day, isn't known.
+/// Whether an `.mpp` has this assignment's work as it is spread: a contour, breaks, days typed or
+/// none of them. Days typed only until work starts: what is done is the task's share of it, not
+/// those days' work, so they couldn't be told again.
 fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
-    let whole = a.shape.is_none() && a.offset() == 0 && a.overtime == 0 && a.work > 0 && a.duration > 0;
-    let ahead = |t: &Task| {
-        let done = t.actual_duration;
-        let to_come = t.splits.iter().all(|s| s.after > done) || matches!(t.splits.as_slice(), [s] if s.after == done);
-        t.actual_start.is_none() || (a.actual_work.is_none() && a.duration == t.duration && done > 0 && done < t.duration && to_come)
+    let whole = a.offset() == 0 && a.overtime == 0 && a.work > 0 && a.duration > 0;
+    let on = |t: &Task| match t.actual_start {
+        None => a.shape.as_ref().is_none_or(|s| t.splits.is_empty() && varies(s)),
+        Some(_) => a.shape.is_none() && a.actual_work.is_none() && a.duration == t.duration && done_of(t) > 0,
     };
-    whole && matches!(a.units, Units::Work(u) if u > 0) && p.task(a.task).is_ok_and(ahead)
+    whole && matches!(a.units, Units::Work(u) if u > 0) && p.task(a.task).is_ok_and(on)
+}
+
+/// Whether days typed aren't all alike: those are an even stretch to an `.mpp`.
+fn varies(s: &crate::model::Shape) -> bool {
+    let Some(&(length, work)) = s.parts().first() else { return false };
+    s.parts().iter().any(|&(l, w)| i128::from(w) * i128::from(length) != i128::from(work) * i128::from(l))
+}
+
+/// The working minutes done of a task.
+fn done_of(t: &Task) -> i64 {
+    if t.is_complete() { t.duration } else { t.actual_duration.min(t.duration) }
 }
 
 /// Whether an `.mpp` has a task's breaks: they are kept with the work of the resources on it.
@@ -86,50 +97,69 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
     let mut out = crate::mpp::Uneven::new();
     for a in p.assignments.iter().filter(|a| spread_kept(p, a)) {
         let Some(t) = tasks.get(&a.task) else { continue };
-        let splits = &t.splits;
-        if a.is_even() && splits.is_empty() {
+        if a.is_even() && t.splits.is_empty() {
             continue;
         }
-        let mut breaks = splits.iter().filter(|s| s.after > 0 && s.after < a.duration && s.gap > 0).peekable();
-        // Each tenth of it, one of the same share as the last with it, and broken by each split.
-        let mut pieces: Vec<(i64, i64)> = Vec::new();
-        let mut add = |length: i64, share: i64| match pieces.last_mut().filter(|x| x.1 == share) {
-            Some(last) => last.0 += length,
-            None if length > 0 => pieces.push((length, share)),
-            None => {}
-        };
-        let mut done = 0;
-        for (i, share) in (1..).zip(a.contour.shares()) {
-            let end = a.duration.saturating_mul(i);
-            while let Some(s) = breaks.next_if(|s| s.after * 10 <= end) {
-                add(s.after * 10 - done, share);
-                add(s.gap.saturating_mul(10), 0);
-                done = s.after * 10;
-            }
-            add(end - done, share);
-            done = end;
-        }
         let under_way = t.actual_start.is_some();
-        if under_way {
-            if s.and_then(|s| s.tasks.get(&a.task)).is_none_or(|d| d.complete_through.is_none()) {
-                continue;
-            }
-            // What is left: without what is done, and the break it stops for now.
-            let mut done = t.actual_duration.saturating_mul(10);
-            pieces.retain_mut(|(length, share)| {
-                if *share == 0 {
-                    return done < 0;
-                }
-                let gone = done.clamp(0, *length);
-                *length -= gone;
-                done -= gone;
-                if *length > 0 {
-                    done = -1;
-                }
-                *length > 0
-            });
+        if under_way && s.and_then(|s| s.tasks.get(&a.task)).is_none_or(|d| d.complete_through.is_none()) {
+            continue;
         }
-        out.insert((a.task.0, a.resource.0), (a.contour.code(), pieces, under_way));
+        let mut settled = a.clone();
+        settled.settle_shape();
+        let spread = match (&settled.shape, a.units) {
+            (Some(shape), Units::Work(units)) => {
+                // At what share of its units each stretch is worked.
+                let full = f64::from(crate::model::FULL_TIME) * 100.0 / f64::from(units.max(1));
+                let part = |(length, work): &(i64, i64)| (length.saturating_mul(10), *work as f64 / (*length).max(1) as f64 * full);
+                Spread { contour: 8, left: shape.parts().iter().map(part).collect(), ..Spread::default() }
+            }
+            _ if a.shape.is_some() => continue,
+            _ => contoured(t, a, under_way),
+        };
+        out.insert((a.task.0, a.resource.0), spread);
+    }
+    out
+}
+
+/// The stretches of a contoured or split assignment, those done and those left.
+fn contoured(t: &Task, a: &crate::model::Assignment, under_way: bool) -> Spread {
+    let mut breaks = t.splits.iter().filter(|s| s.after > 0 && s.after < a.duration && s.gap > 0).peekable();
+    // Each tenth of it, one of the same share as the last with it, and broken by each split.
+    let mut pieces: Vec<(i64, i64)> = Vec::new();
+    let mut add = |length: i64, share: i64| match pieces.last_mut().filter(|x| x.1 == share) {
+        Some(last) => last.0 += length,
+        None if length > 0 => pieces.push((length, share)),
+        None => {}
+    };
+    let mut done = 0;
+    for (i, share) in (1..).zip(a.contour.shares()) {
+        let end = a.duration.saturating_mul(i);
+        while let Some(s) = breaks.next_if(|s| s.after * 10 <= end) {
+            add(s.after * 10 - done, share);
+            add(s.gap.saturating_mul(10), 0);
+            done = s.after * 10;
+        }
+        add(end - done, share);
+        done = end;
+    }
+    let mut out = Spread { contour: a.contour.code(), under_way, ..Spread::default() };
+    let mut done = if under_way { done_of(t).saturating_mul(10) } else { 0 };
+    for (length, share) in pieces {
+        let gone = if share > 0 { done.min(length) } else { 0 };
+        if gone > 0 {
+            // The work done is the task's share, not the contour's: even, but for the breaks.
+            match out.done.last_mut().filter(|x| x.1 > 0.0) {
+                Some(last) => last.0 += gone,
+                None => out.done.push((gone, 100.0)),
+            }
+            done -= gone;
+        }
+        if share == 0 && done > 0 {
+            out.done.push((length, 0.0));
+        } else if length > gone && !(share == 0 && under_way && out.left.is_empty()) {
+            // The break it stops for now is between when it stopped and resumes.
+            out.left.push((length - gone, share as f64));
+        }
     }
     out
 }
@@ -371,7 +401,7 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             Outcome::Dropped,
             "Split tasks",
             &rows_named(&p.tasks, &rows),
-            "with a break already past, with no resource, or with work contoured by hand, delayed or in overtime: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
+            "with no resource, or with work typed by day, delayed or in overtime: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
         ));
         let all = &mut p.to_mut().tasks;
         rows.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.splits.clear()));

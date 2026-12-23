@@ -187,7 +187,12 @@ pub(super) struct Reader {
     pub(super) alone: Vec<(i64, Vec<(Moment, Moment)>)>,
     /// Splits read from elsewhere than the periods, by the task's UID.
     pub(super) splits: BTreeMap<i64, Vec<Split>>,
+    /// Work typed by day read from elsewhere.
+    pub(super) shapes: Shapes,
 }
+
+/// By the task's and the resource's UID: working minutes and the work in them, one after the other.
+pub(crate) type Shapes = BTreeMap<(i64, i64), Vec<(i64, i64)>>;
 
 /// The most timephased periods kept for one assignment: over ten years of days.
 const MAX_PERIODS: usize = 4_000;
@@ -707,7 +712,8 @@ pub(super) fn apply(
     listed: &mut crate::lookup::Listed,
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
-    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgets, budgeted, splits, .. } = reader;
+    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgets, budgeted, splits, shapes, .. } =
+        reader;
     let outline = Outline::of(p);
     for (row, uid) in task_uids.iter().enumerate().filter(|(row, _)| !outline.is_summary(*row)) {
         if let Some((t, s)) = p.tasks.get_mut(row).zip(uid.as_ref().and_then(|u| splits.get(u))) {
@@ -877,7 +883,7 @@ pub(super) fn apply(
     }
     p.next_resource_id = ids.iter().map(|r| r.0).max().unwrap_or(0).saturating_add(1);
     p.resources = out;
-    let (assign_lines, actuals) = assign(p, assignments, alone, assignment_overflow, task_uids, &by_uid, &ids);
+    let (assign_lines, actuals) = assign(p, assignments, &shapes, alone, assignment_overflow, task_uids, &by_uid, &ids);
     lines.extend(assign_lines);
     if let Err(e) = p.check_resources() {
         // Only a bug could get here: everything above is within the model's checks.
@@ -966,6 +972,7 @@ fn rate_tables(res: &mut Resource, file: &[FileRate], digits: u32, n: &mut u32) 
 fn assign(
     p: &mut Project,
     file: Vec<FileAssignment>,
+    shapes: &Shapes,
     alone: Vec<(i64, Vec<(Moment, Moment)>)>,
     overflow: usize,
     task_uids: &[Option<i64>],
@@ -1137,7 +1144,10 @@ fn assign(
         };
         // Typed day by day: its gaps are its own, not the task's.
         let shape = match units {
-            Units::Work(u) if a.contour == Some(8) && u > 0 => p.shape_of(task.id, rid, u, &mut a.worked).filter(|_| task.splits.is_empty()),
+            Units::Work(u) if a.contour == Some(8) && u > 0 && task.splits.is_empty() => {
+                let read = a.task.zip(a.resource).and_then(|key| shapes.get(&key));
+                read.and_then(|parts| crate::model::Shape::new(parts.clone(), u)).or_else(|| p.shape_of(task.id, rid, u, &mut a.worked))
+            }
             _ => None,
         };
         if res.kind == ResourceType::Work && a.contour == Some(8) && shape.is_none() {

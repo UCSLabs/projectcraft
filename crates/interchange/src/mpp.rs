@@ -24,7 +24,7 @@ mod xml_out;
 
 use std::io::{Cursor, Read};
 
-pub(crate) use write::{Stops, Uneven, write};
+pub(crate) use write::{Spread, Stops, Uneven, write};
 
 use crate::{Format, Import, ImportError, MAX_IMPORT_BYTES, mspdi};
 
@@ -127,7 +127,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
     let storage = read(bytes)?;
     let xml = xml_out::write(&storage);
-    let mut import = mspdi::import_with(xml.as_bytes(), xml_out::splits(&storage))?;
+    let mut import = mspdi::import_with(xml.as_bytes(), xml_out::splits(&storage), xml_out::shapes(&storage))?;
     import.report.format = Format::Mpp;
     // lean: where these are kept isn't known, so whether there are any can't be told.
     let named = import.project.resource_fields.keys().any(|f| f.kind() == crate::model::FieldKind::Flag);
@@ -181,8 +181,8 @@ mod tests {
                 }
                 let total = i64::from(bin::u32_at(b, 0x18).unwrap()) / 8;
                 let contour = crate::model::Contour::from_code(code.into()).unwrap();
-                let mut pieces: Vec<(i64, i64)> = Vec::new();
-                for (i, share) in (1..).zip(contour.shares()) {
+                let mut pieces: Vec<(i64, f64)> = Vec::new();
+                for (i, share) in (1..).zip(contour.shares().map(|s| s as f64)) {
                     let length = total * i / 10 - total * (i - 1) / 10;
                     match pieces.last_mut().filter(|x| x.1 == share) {
                         Some(x) => x.0 += length,

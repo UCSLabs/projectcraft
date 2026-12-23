@@ -1039,16 +1039,25 @@ fn rate_rows(rows: &[&Node]) -> Vec<u8> {
 /// By Unique ID of the task, for those with work done.
 pub(crate) type Stops = HashMap<u32, (Moment, Moment)>;
 
-/// How the work of an assignment goes that isn't an even stretch, by its task's and its resource's
-/// Unique ID: its contour's code, and one after the other the tenths of a working minute and the percentage of
-/// its units, 0 in a break. Of one under way (the last), what is left.
-pub(crate) type Uneven = HashMap<(u32, u32), (u8, Vec<(i64, i64)>, bool)>;
+/// By the task's and the resource's Unique ID, the assignments whose work isn't an even stretch.
+pub(crate) type Uneven = HashMap<(u32, u32), Spread>;
+
+/// One after the other, tenths of a working minute and the percentage of its units, 0 in a break.
+#[derive(Default)]
+pub(crate) struct Spread {
+    /// Its contour's code.
+    pub contour: u8,
+    /// Of work under way: what is done, and then what is left.
+    pub under_way: bool,
+    pub done: Vec<(i64, f64)>,
+    pub left: Vec<(i64, f64)>,
+}
 
 /// The remaining work of an assignment (layout §9.4): a row a stretch, from its start in 1/80 of a
 /// working minute, with the work done by its end and its rate.
-pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, i64)]) -> Vec<u8> {
+pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, f64)]) -> Vec<u8> {
     let peak = units * 160_000.0;
-    let area = |(length, share): &(i64, i64)| (length * share) as f64;
+    let area = |(length, share): &(i64, f64)| *length as f64 * share;
     let whole: f64 = pieces.iter().map(area).sum();
     let (mut at, mut done, mut rows) = (0i64, 0.0, Vec::<u8>::new());
     for piece in pieces {
@@ -1056,18 +1065,18 @@ pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, i64
         let mut r = Record::new(28);
         r.u32(0, u32::try_from(at * 8).unwrap_or(u32::MAX));
         r.f64(4, if whole > 0.0 { work * done / whole } else { 0.0 });
-        r.f64(12, peak * piece.1 as f64 / 100.0);
+        r.f64(12, peak * piece.1 / 100.0);
         rows.extend(r.0);
         at += piece.0;
     }
     let total = u32::try_from(at * 8).unwrap_or(u32::MAX);
     // The most it is worked at in what is left.
-    let most = pieces.iter().map(|p| p.1).max().unwrap_or(100);
+    let most = pieces.iter().map(|p| p.1).reduce(f64::max).unwrap_or(100.0);
     let mut b = Record::new(0x28);
     b.u16(0, u16::try_from(pieces.len()).unwrap_or(0));
     b.u16(2, 32);
     b.u32(4, 0x2C);
-    b.f64(8, peak * (most as f64 / 100.0));
+    b.f64(8, peak * (most / 100.0));
     b.f64(0x10, work);
     b.u32(0x18, total);
     b.put(0x1C, &[contour]);
@@ -1096,21 +1105,32 @@ fn even(units: f64, left: f64, length: f64, under_way: bool) -> Vec<u8> {
     b.0
 }
 
-/// The work done of an assignment, over `length` 1/80 minutes: one even row.
-fn worked_so_far(done: f64, length: f64) -> Vec<u8> {
-    let rate = if length > 0.0 { done / length * 800.0 } else { 0.0 };
-    let total = length.round().clamp(0.0, u32::MAX.into()) as u32;
-    let mut b = Record::new(0x38);
-    b.u16(0, 1);
+/// The work done of an assignment: a row a stretch, from its start in 1/80 of a working minute, with
+/// the work done by its end and its rate. Even, but for the breaks.
+fn worked_so_far(done: f64, pieces: &[(i64, f64)]) -> Vec<u8> {
+    let ends = |tenths: i64| u32::try_from(tenths.saturating_mul(8)).unwrap_or(u32::MAX);
+    let worked: i64 = pieces.iter().filter(|p| p.1 > 0.0).map(|p| p.0).sum();
+    let rate = if worked > 0 { done / worked as f64 * 100.0 } else { 0.0 };
+    let (mut at, mut so_far, mut rows) = (0i64, 0i64, Vec::<u8>::new());
+    for (length, share) in pieces {
+        let on = *share > 0.0;
+        so_far += if on { *length } else { 0 };
+        let mut r = Record::new(20);
+        r.u32(0, ends(at));
+        // The last exactly.
+        r.f64(4, if so_far == worked { done } else { done * so_far as f64 / worked.max(1) as f64 });
+        r.f64(12, if on { rate } else { 0.0 });
+        rows.extend(r.0);
+        at += length;
+    }
+    let mut b = Record::new(0x20);
+    b.u16(0, u16::try_from(pieces.len()).unwrap_or(0));
     b.u16(2, 24);
     b.u32(4, 0x24);
     b.f64(8, rate);
     b.f64(0x10, done);
-    b.u32(0x18, total);
-    b.f64(0x24, done);
-    b.f64(0x2C, rate);
-    b.u32(0x34, total);
-    b.0
+    b.u32(0x18, ends(at));
+    [b.0, rows, ends(at).to_le_bytes().to_vec()].concat()
 }
 
 /// How the cost of a cost resource is spread, as Project keeps one typed on the assignment: with
@@ -1171,18 +1191,19 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
         r.meta2.bit((0x09, 3), !nobody);
         r.meta2.bit((0x08, 4), cost_resource);
         let key = task.num("UID").zip(u32::try_from(resource).ok());
-        let blob = if let Some((contour, pieces, under_way)) = key.and_then(|k| uneven.get(&k)) {
+        let spread = key.and_then(|k| uneven.get(&k));
+        let blob = if let Some(spread) = spread.filter(|s| !s.left.is_empty()) {
             let (mut units, mut left) = (units, work);
-            if *under_way {
+            if spread.under_way {
                 // The work left over the time left: the done part is the task's share, not the
                 // contour's.
                 left = work - done;
-                let area: i64 = pieces.iter().map(|(length, share)| length * share).sum();
-                units = left / (area.max(1) as f64);
+                let area: f64 = spread.left.iter().map(|(length, share)| *length as f64 * share).sum();
+                units = left / area.max(1.0);
             }
             // An even one split has a flag to say so: without it, Project draws no gap.
-            r.meta.bit((0x0A, 2), *contour == 0 && pieces.iter().any(|p| p.1 == 0));
-            timephased(units, left, *contour, pieces)
+            r.meta.bit((0x0A, 2), spread.contour == 0 && spread.left.iter().any(|p| p.1 == 0.0));
+            timephased(units, left, spread.contour, &spread.left)
         } else {
             let left = (work - done).max(0.0);
             // A material, and nobody, take what is left of the task.
@@ -1193,7 +1214,12 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
             } else {
                 0.0
             };
-            even(units, left, length, done > 0.0 && left > 0.0)
+            let mut b = even(units, left, length, done > 0.0 && left > 0.0);
+            // All done, and so with nothing left to say how.
+            if let (Some(spread), Some(x)) = (spread, b.get_mut(0x1C)) {
+                *x = spread.contour;
+            }
+            b
         };
         r.second.put(0, &guid(ASSIGNMENT, uid));
         r.second.put(0x10, &guid(TASK, task.num("UID").unwrap_or(0)));
@@ -1209,7 +1235,8 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
         }
         table.var.push((uid, ASSIGNMENT | 0x31, blob));
         if done > 0.0 {
-            table.var.push((uid, ASSIGNMENT | 0x32, worked_so_far(done, tenths("ActualDuration") * 8.0)));
+            let whole = [(i64::from(task.tenths("ActualDuration").unwrap_or(0)), 100.0)];
+            table.var.push((uid, ASSIGNMENT | 0x32, worked_so_far(done, spread.map(|s| &*s.done).filter(|d| !d.is_empty()).unwrap_or(&whole))));
         }
         if cost_resource {
             table.var.push((uid, ASSIGNMENT | 0x28C, u32s(&TYPED_COST)));

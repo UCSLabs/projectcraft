@@ -1170,7 +1170,7 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         // An even stretch with a break in it may be Contoured in the file; its break says it all.
         let contour = timephased.and_then(|b| u8_at(b, 0x1C)).unwrap_or(0);
         let even = timephased.is_some_and(is_even);
-        o.el("WorkContour", if contour == 8 && even { 0 } else { contour });
+        o.el("WorkContour", if contour == 8 && even && timephased.is_none_or(|b| !has_own_gap(b, durations.get(&task))) { 0 } else { contour });
         let base = |field: u32| s.assignments.var(uid, ASSIGNMENT | field).and_then(|v| f64_at(v, 0)).filter(|&v| v != 0.0);
         let (work, cost) = (base(0x10), base(0x20));
         if work.is_some() || cost.is_some() {
@@ -1193,7 +1193,7 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
             let waits = stamp_at(f, l.stop) < stamp_at(f, l.resume);
             !waits && (even || durations.get(&task).is_some_and(|&(all, left)| is_rest_of_contour(b, all, left)))
         };
-        let told = timephased.is_some_and(|b| (even || (1..8).contains(&contour)) && stops(b).is_none() && (!begun || rest(b)));
+        let told = timephased.is_some_and(|b| (even || (1..8).contains(&contour)) && stops(b, true).is_none() && (!begun || rest(b)));
         if !told && timephased.and_then(|b| u16_at(b, 0)).is_some_and(|rows| rows > 0) {
             // For one under way, the periods it was and will be worked in: between them it stops.
             let at = |at: usize| stamp_at(f, at);
@@ -1221,15 +1221,20 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
     o.close("Assignments");
 }
 
-/// The stops in a remaining-work blob (layout spec §9.4), `(after, gap)` in minutes, and the
-/// minutes worked: a stretch in which the work done so far doesn't grow is a stop. `None` when it
-/// has none.
-fn stops(b: &[u8]) -> Option<(Vec<(i64, i64)>, i64)> {
-    let count = usize::from(u16_at(b, 0)?);
-    let rows = b.get(0x28..)?.as_chunks::<28>().0.iter().take(count);
-    // Where each stretch starts, in 1/80 minutes, and the work done by its end.
+/// The stretches of the work of an assignment, left (var 0x31) or done (0x32): where each starts, in
+/// 1/80 of a working minute, and the work done by its end; the last is where it all ends.
+fn stretches(b: &[u8], left: bool) -> Option<Vec<(i64, f64)>> {
+    let (from, size) = if left { (0x28, 28) } else { (0x20, 20) };
+    let rows = b.get(from..)?.chunks_exact(size).take(usize::from(u16_at(b, 0)?));
     let mut at: Vec<(i64, f64)> = rows.map(|r| Some((i64::from(u32_at(r, 0)?), f64_at(r, 4)?))).collect::<Option<_>>()?;
     at.push((i64::from(u32_at(b, 0x18)?), 0.0));
+    Some(at)
+}
+
+/// The stops in such work, `(after, gap)` in minutes, and the minutes worked: a stretch in which the
+/// work done so far doesn't grow is a stop. `None` when it has none.
+fn stops(b: &[u8], left: bool) -> Option<(Vec<(i64, i64)>, i64)> {
+    let at = stretches(b, left)?;
     // Added up before they are minutes: a tenth of the work can end within one.
     let (mut out, mut worked, mut done) = (Vec::new(), 0i64, 0.0f64);
     for (&(from, sum), &(to, _)) in at.iter().zip(at.get(1..)?) {
@@ -1259,6 +1264,12 @@ fn is_even(b: &[u8]) -> bool {
     rates.next().is_some_and(|first| rates.all(|rate| (rate - first).abs() < first * 1e-6))
 }
 
+/// Whether a remaining-work blob stops where its task, `(duration, remaining)`, doesn't: a day typed
+/// as none, for that resource alone.
+fn has_own_gap(b: &[u8], task: Option<&(i64, i64)>) -> bool {
+    stops(b, true).is_some_and(|(_, worked)| task.is_some_and(|&(_, left)| worked != left))
+}
+
 /// Whether the stretches of a remaining-work blob are what its contour leaves of a task of
 /// `duration` minutes with `left` to do, each to the minute: then the contour says it all.
 fn is_rest_of_contour(b: &[u8], duration: i64, left: i64) -> bool {
@@ -1276,10 +1287,9 @@ fn is_rest_of_contour(b: &[u8], duration: i64, left: i64) -> bool {
     rows.len() == starts.len() && rows.iter().zip(&starts).all(|(a, b)| (a - b).abs() <= 10)
 }
 
-/// Each split task's breaks, by the task's Unique ID. A stop is taken for a split only when the
-/// minutes worked are the task's remaining duration, so nothing is moved on a misreading; the report
-/// says the day-by-day work of the others is dropped.
-/// lean: no sample file has a split; check against one of Project's when there is one.
+/// Each split task's breaks, by the task's Unique ID: in the work done, and in what is left. A stop
+/// is taken for a split only when the minutes worked are the task's done or remaining duration, so
+/// nothing is moved on a misreading; the report says the day-by-day work of the others is dropped.
 pub(super) fn splits(s: &Storage) -> BTreeMap<i64, Vec<Split>> {
     let (l, a) = match s.version {
         Version::Mpp14 => (&TASK14, &ASSIGNMENT14),
@@ -1290,18 +1300,56 @@ pub(super) fn splits(s: &Storage) -> BTreeMap<i64, Vec<Split>> {
     for r in s.assignments.records(a.size) {
         let found = || {
             let (uid, task) = (u32_at(&r.fixed, 0)?, u32_at(&r.fixed, 4)?);
-            let (stops, worked) = stops(s.assignments.var(uid, ASSIGNMENT | 0x31)?)?;
             let &(duration, remaining) = durations.get(&task)?;
             let done = duration.checked_sub(remaining).filter(|d| *d >= 0)?;
-            // One before any work is a delay, and one after all of it nothing.
-            let sound = worked == remaining && stops.iter().all(|(after, _)| *after > 0 && *after < worked);
-            sound.then(|| (i64::from(task), stops.into_iter().map(|(after, gap)| Split::new(after + done, gap)).collect()))
+            let of = |field: u32, left: bool, whole: i64, before: i64| {
+                let (stops, worked) = s.assignments.var(uid, ASSIGNMENT | field).and_then(|b| stops(b, left)).unwrap_or_default();
+                // One before any work is a delay, and one after all of it nothing.
+                let sound = worked == whole && stops.iter().all(|(after, _)| *after > 0 && *after < worked);
+                stops.into_iter().filter(move |_| sound).map(move |(after, gap)| Split::new(after + before, gap))
+            };
+            let all: Vec<Split> = of(0x32, false, done, 0).chain(of(0x31, true, remaining, done)).collect();
+            (!all.is_empty()).then_some((i64::from(task), all))
         };
         if let Some((task, splits)) = found() {
             out.entry(task).or_insert(splits);
         }
     }
     out
+}
+
+/// By the task's and the resource's Unique ID, the work of each assignment not begun that was typed
+/// by day: one after the other, working minutes and the work in them, none in a gap.
+pub(super) fn shapes(s: &Storage) -> BTreeMap<(i64, i64), Vec<(i64, i64)>> {
+    let l = match s.version {
+        Version::Mpp14 => &ASSIGNMENT14,
+        Version::Mpp12 => &ASSIGNMENT12,
+    };
+    let durations = durations(s, if s.version == Version::Mpp14 { &TASK14 } else { &TASK12 });
+    let shape = |r: &Row| {
+        let f = &r.fixed;
+        let (uid, task, resource) = (u32_at(f, 0)?, u32_at(f, 4)?, i32_at(f, 8)?);
+        let b = s
+            .assignments
+            .var(uid, ASSIGNMENT | 0x31)
+            .filter(|b| u8_at(b, 0x1C) == Some(8) && (!is_even(b) || has_own_gap(b, durations.get(&task))))?;
+        if f64_at(f, l.actual_work).is_some_and(|w| w > 0.0) {
+            return None;
+        }
+        let at = stretches(b, true)?;
+        let mut before = 0i64;
+        let parts = at.iter().zip(at.get(1..)?).map(|(&(from, work), &(to, _))| {
+            // Added up before it is minutes.
+            let upto = (work / 1_000.0).round();
+            let upto = if (0.0..1e12).contains(&upto) { upto as i64 } else { return None };
+            let part = ((to + 40) / 80 - (from + 40) / 80, upto.checked_sub(before)?.max(0));
+            before = upto;
+            Some(part)
+        });
+        let parts = parts.collect::<Option<Vec<_>>>()?.into_iter().filter(|(length, _)| *length > 0).collect();
+        Some(((i64::from(task), i64::from(resource)), parts))
+    };
+    s.assignments.records(l.size).filter_map(shape).collect()
 }
 
 #[cfg(test)]

@@ -8,7 +8,8 @@ use projectcraft_engine::interchange::{Format, Outcome};
 #[test]
 fn generated_plans_come_back_from_an_mpp_with_nothing_changed_unsaid() {
     let mut failed = Vec::new();
-    for seed in 0..400 {
+    // The first six have a break already past, and then wait for a late predecessor.
+    for seed in [8824, 10986, 12676, 13335, 13961, 14689].into_iter().chain(0..400) {
         let s = common::generated(seed);
         match s.exported(Format::Mpp, None) {
             Ok(e) => {
@@ -20,11 +21,11 @@ fn generated_plans_come_back_from_an_mpp_with_nothing_changed_unsaid() {
             Err(e) => failed.push(format!("seed {seed}: {e}")),
         }
     }
-    assert!(failed.is_empty(), "{} of 400\n{}", failed.len(), failed.iter().take(6).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(failed.is_empty(), "{} of 406\n{}", failed.len(), failed.iter().take(6).cloned().collect::<Vec<_>>().join("\n"));
 }
 
 /// A contour, a break, and both together come back from an `.mpp`, and nothing is said of them,
-/// under way or not; one with a break already past loses it, with a line.
+/// under way or not, or done, and whether a break is past or still to come.
 #[test]
 fn contours_and_splits_are_kept() {
     use projectcraft_engine::model::{Contour, Moment, Project, ResourceType};
@@ -56,6 +57,7 @@ fn contours_and_splits_are_kept() {
     // At 75% of the flat one's work, or half of the contoured one's longer time, the break is past.
     let all = all.into_iter().flat_map(|(c, s)| [0, 25].map(|percent| (c, s, percent)));
     let all = all.chain([(Contour::Bell, false, 90), (Contour::Flat, true, 50), (Contour::Flat, true, STOPPED)]);
+    let all = all.chain([(Contour::Flat, true, 75), (Contour::Flat, true, 100), (Contour::Bell, true, 75), (Contour::Bell, true, 100)]);
     for (contour, split, percent) in all {
         let s = projectcraft_engine::Session::new(if percent > 0 { done(plan(contour, split), percent) } else { plan(contour, split) });
         let e = s.exported(Format::Mpp, None).unwrap();
@@ -65,7 +67,37 @@ fn contours_and_splits_are_kept() {
         assert_eq!((&back.project.tasks, &back.project.assignments), (&s.project.tasks, &s.project.assignments));
         assert_eq!(back.schedule.unwrap().finish, s.schedule.as_ref().unwrap().finish);
     }
-    let p = done(plan(Contour::Bell, true), 75);
-    let said = projectcraft_engine::Session::new(p).exported(Format::Mpp, None).unwrap().report.text();
-    assert!(said.contains("Split tasks") && !said.contains("Work contours"), "{said}");
+    // One break past, and one to come; or the work stopped at the second.
+    for worked in [900, 1_440] {
+        let mut p = plan(Contour::Flat, true);
+        let id = p.tasks[0].id;
+        p.split_task(id, at("2026-01-12", 480), at("2026-01-14", 480)).unwrap();
+        assert_eq!(p.tasks[0].splits.len(), 2);
+        p.set_progress(id, &projectcraft_engine::model::Progress { actual_duration: Some(worked), ..Default::default() }).unwrap();
+        let s = projectcraft_engine::Session::new(p);
+        let e = s.exported(Format::Mpp, None).unwrap();
+        assert_eq!(e.report.lines.len(), 1, "{worked}: {}", e.report.text());
+        let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
+        assert_eq!(back.project.tasks, s.project.tasks, "{worked}");
+    }
+}
+
+/// Work typed by day comes back as typed, until work starts: from then on the report says it is even.
+#[test]
+fn days_typed_are_kept() {
+    let mut s = projectcraft_engine::sample();
+    // Network cabling, Tom at 50%, from Monday 9 November: a long day, a day off, and a short one.
+    for (date, work) in [("2026-11-09", 7), ("2026-11-10", 0), ("2026-11-12", 1)] {
+        s.run("assignment.setDayWork", &serde_json::json!({"task": 5, "resource": 2, "date": date, "work": work})).unwrap();
+    }
+    assert!(s.project.assignments.iter().any(|a| a.shape.is_some()));
+    let e = s.exported(Format::Mpp, None).unwrap();
+    assert!(!e.report.text().contains("ontour") && !e.report.text().contains("typed"), "{}", e.report.text());
+    let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
+    let days = |s: &projectcraft_engine::Session| s.usage().unwrap().resources.iter().flat_map(|r| r.assignments.clone()).collect::<Vec<_>>();
+    assert_eq!(days(&back), days(&s));
+    let typed = |s: &projectcraft_engine::Session| s.project.assignments.iter().map(|a| (a.shape.clone(), a.work, a.duration)).collect::<Vec<_>>();
+    assert_eq!(typed(&back), typed(&s));
+    s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": 50})).unwrap();
+    assert!(s.exported(Format::Mpp, None).unwrap().report.text().contains("Work contours"));
 }

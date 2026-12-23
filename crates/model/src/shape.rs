@@ -53,6 +53,11 @@ impl Shape {
             && (1..=100_000_000).contains(&self.average)
     }
 
+    /// Its stretches: working minutes, and the work in them.
+    pub fn parts(&self) -> &[(i64, i64)] {
+        &self.parts
+    }
+
     pub(crate) fn average(&self) -> i64 {
         self.average
     }
