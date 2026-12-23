@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M12: reports) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M13: copy and paste) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -148,6 +148,12 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Reports: Project, Cost and Resource Overviews; Critical, Late and Upcoming Tasks; Milestones
 - [ ] Excel workbook import
 
+## M13 — Everyday editing (in progress)
+- [x] Cut, copy and paste tasks, also to and from spreadsheets; Fill Down
+- [ ] Find and Replace, Go To
+- [ ] Recurring tasks
+- [ ] Interim plans and the critical slack limit
+
 ## Later
 - Milestone trend chart; driving-path view
 - XER (Primavera) import — moved after M4
@@ -267,6 +273,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M12: Excel workbook export (File ▸ Export, `file.export`, the CLI), written by our own code from the published standard, with no new dependency |
 | 2026-12-23 | M12: File ▸ Print… (Ctrl+P) with a preview, page setup saved with the project (`file.setPage`), and PDF export of the table shown and its Gantt bars; no new dependency |
 | 2026-12-23 | M12: the Resource Sheet, the Calendar and seven reports (Project ▸ Reports), seen and saved as a PDF from the Print dialog (`file.export` with `print`) |
+| 2026-12-23 | M13: an Edit menu: cut, copy and paste tasks with their subtasks, links and assignments (`edit.cut`, `edit.copy`, `edit.paste`), as text for spreadsheets and from them; Fill Down |
 
 ## Revision history
 | Date | Change | Summary |
@@ -364,3 +371,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | minor | M12: Excel export |
 | 2026-12-23 | minor | M12: PDF and print preview |
 | 2026-12-23 | minor | M12: reports |
+| 2026-12-23 | minor | M13: copy and paste |

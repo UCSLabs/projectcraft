@@ -138,6 +138,9 @@ have produced.
   string or add an operator; a PDF holds no script, link or date
   (`crates/interchange/src/pdf.rs`). Both are tested with hostile names. Limit: a workbook or a
   PDF of a plan holds the names of its people and its costs like any other copy of it.
+- **Pasted text** (`edit.paste`) comes from any program: it is read by the CSV importer with its
+  caps, and the plan it makes is held to what a file is before it is kept. Tasks copied out are
+  guarded against formula injection as a CSV is (`crates/interchange/src/rows.rs`).
 
 ### Hostile command parameters
 
@@ -261,3 +264,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-22 | minor | Availability, rates, delays, overtime and assignment notes capped; levelling options bounded |
 | 2026-12-23 | minor | Custom fields, lists, outline codes, roll-ups and WBS codes capped; outline and WBS codes guarded in a CSV |
 | 2026-12-23 | minor | Excel workbooks and PDFs: free text can't become a formula or a PDF operator |
+| 2026-12-23 | minor | Pasted text read and checked as a file is |

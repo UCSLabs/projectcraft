@@ -37,6 +37,7 @@ mod browser;
 mod calendar_view;
 mod custom_fields;
 mod details;
+mod edit;
 mod field_list;
 mod files;
 mod import_report;
@@ -650,6 +651,7 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 self.file_menu(ui);
+                self.edit_menu(ui);
                 ui.menu_button(tl!("Project"), |ui| {
                     if ui.button(tl!("Project Information…")).on_hover_text(tl!("The date the project is scheduled from")).clicked() {
                         self.open_project_dates();
@@ -928,6 +930,7 @@ impl App {
         if self.editing.is_some() || ctx.text_edit_focused() || modal {
             return;
         }
+        self.clipboard_keys(ctx);
         let k = read_sheet_keys(ctx, self.sel.cursor.is_some());
         if k.rows != 0 {
             self.sel.step(&order, k.rows, k.extend);
@@ -2488,6 +2491,41 @@ mod tests {
         h.run_steps(2);
         click(&mut h, "Tom Okafor", Modifiers::NONE);
         h.get_by_label("Network cabling");
+    }
+
+    #[test]
+    fn rows_copy_paste_cut_and_fill_down() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let names = |h: &Harness<App>| h.state().session.project.tasks.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        let ids: Vec<TaskId> = h.state().session.project.tasks.iter().map(|t| t.id).collect();
+        h.state_mut().sel.select_all(&ids[..2]);
+        h.state_mut().sel.cursor = Some(ids[1]);
+        h.event(egui::Event::Copy);
+        h.run();
+        let text = h.state().session.clipboard_text().unwrap().to_owned();
+        assert!(text.starts_with("ID\tTask Name\t"), "{text}");
+        h.event(egui::Event::Paste(text.replace("\r\n", "\n")));
+        h.run();
+        assert_eq!(names(&h)[..4], ["Agree the brief", "Agree the brief", "Survey the new floor", "Survey the new floor"]);
+        assert_eq!(h.state().session.project.assignments.iter().filter(|a| a.task.0 > 8).count(), 3, "with who does them");
+        // The pasted rows are the ones selected: cut them again.
+        h.event(egui::Event::Cut);
+        h.run();
+        assert_eq!(names(&h).len(), 8);
+        // From another program, at the end.
+        h.state_mut().sel = Selection::default();
+        h.event(egui::Event::Paste("Paint\nClean".into()));
+        h.run();
+        assert_eq!(names(&h)[8..], ["Paint", "Clean"]);
+        // The first task's duration down two more, and back in one step.
+        h.state_mut().sel.select_all(&ids[..3]);
+        h.state_mut().field = Field::Duration;
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run();
+        let days = |h: &Harness<App>| ids[..3].iter().map(|id| h.state().session.project.task(*id).unwrap().duration / 480).collect::<Vec<_>>();
+        assert_eq!(days(&h), [2, 2, 2]);
+        h.state_mut().run("edit.undo", json!({}));
+        assert_eq!(days(&h), [2, 3, 1]);
     }
 
     #[test]

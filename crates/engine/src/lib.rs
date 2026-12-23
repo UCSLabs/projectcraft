@@ -91,8 +91,18 @@ pub struct Session {
     level_report: Option<model::LevelReport>,
     /// What the last export or export check found the file loses ([`Session::export_report`]).
     export_report: Option<interchange::Report>,
+    /// The tasks last copied or cut, and the text they were given to the system's clipboard as.
+    clipboard: Option<(String, model::Clip)>,
     undo: Vec<Project>,
     redo: Vec<Project>,
+}
+
+/// The plan and its undo history as they were when a group of commands started
+/// ([`Session::begin_group`]).
+#[must_use = "the undo history is kept here until the group ends"]
+pub struct Group {
+    before: Project,
+    undo: Vec<Project>,
 }
 
 /// ponytail: whole-project snapshots for undo; switch to edit records when projects get big.
@@ -109,6 +119,7 @@ impl Session {
             import_report: None,
             level_report: None,
             export_report: None,
+            clipboard: None,
             undo: Vec::new(),
             redo: Vec::new(),
         };
@@ -177,6 +188,8 @@ impl Session {
             }
             "file.export" => return self.export_command(params, true),
             "file.exportCheck" => return self.export_command(params, false),
+            "edit.copy" | "edit.cut" => return self.copy_command(id, params),
+            "edit.paste" => return self.paste_command(params),
             _ => {}
         }
         self.apply(id, |p| (spec.run)(p, params))
@@ -235,6 +248,77 @@ impl Session {
                 self.project = before;
                 self.rescheduled();
                 Err(e)
+            }
+        }
+    }
+
+    /// `edit.copy` and `edit.cut`: the tasks go to the session's clipboard, and their text with
+    /// them for the system's ([`Session::clipboard_text`]).
+    fn copy_command(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
+        let ids = ids_param(params)?;
+        let cut = id == "edit.cut";
+        let clip = self.project.copy_tasks(&ids, cut)?;
+        if clip.is_empty() {
+            return Err(CmdError::Params("no tasks to copy".into()));
+        }
+        let table = params.get("table").and_then(Value::as_str).and_then(interchange::Table::from_name).unwrap_or(interchange::Table::Entry);
+        let rows: Vec<usize> = clip.rows(&self.project);
+        let text = interchange::rows_text(&self.project, self.schedule.as_ref().ok(), &rows, &table.columns(&self.project));
+        if cut {
+            self.apply(id, |p| Ok(p.delete_tasks(&ids)?))?;
+        }
+        self.clipboard = Some((text, clip));
+        Ok(())
+    }
+
+    /// `edit.paste`: the session's own tasks, whole, when the text given is theirs or there is
+    /// none; else the tasks the text holds.
+    fn paste_command(&mut self, params: &Value) -> Result<(), CmdError> {
+        // A program may change the line ends of what it is given to keep.
+        let same = |a: &str, b: &str| a.lines().eq(b.lines());
+        let text = params.get("rows").and_then(Value::as_str);
+        let clip = match (&self.clipboard, text) {
+            (Some((_, clip)), None) => clip.clone(),
+            (Some((own, clip)), Some(t)) if same(own, t) => clip.clone(),
+            (_, Some(t)) => {
+                let p = interchange::rows_from_text(t).map_err(|e| CmdError::Params(e.to_string()))?;
+                p.copy_tasks(&p.tasks.iter().map(|t| t.id).collect::<Vec<_>>(), false)?
+            }
+            (None, None) => return Err(CmdError::Params("nothing has been copied".into())),
+        };
+        if clip.is_empty() {
+            return Err(CmdError::Params("the clipboard holds no tasks".into()));
+        }
+        let before = opt_id_param(params, "before")?;
+        self.apply("edit.paste", |p| {
+            p.paste_tasks(&clip, before)?;
+            // Text from anywhere is held to what a file is, or the plan saved with it wouldn't open.
+            file::validate(p)
+        })
+    }
+
+    /// What was last copied or cut, as text for the system's clipboard.
+    pub fn clipboard_text(&self) -> Option<&str> {
+        self.clipboard.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    /// Keeps what was copied in `other`, the session this one replaces.
+    pub fn take_clipboard(&mut self, other: &mut Session) {
+        self.clipboard = other.clipboard.take();
+    }
+
+    /// Starts several commands that undo as one step, until [`Session::end_group`] is given what
+    /// this gives.
+    pub fn begin_group(&mut self) -> Group {
+        Group { before: self.project.clone(), undo: std::mem::take(&mut self.undo) }
+    }
+
+    pub fn end_group(&mut self, group: Group) {
+        self.undo = group.undo;
+        if self.project != group.before {
+            self.undo.push(group.before);
+            if self.undo.len() > UNDO_DEPTH {
+                self.undo.remove(0);
             }
         }
     }
@@ -2535,6 +2619,29 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     // Undo, redo, import and export are handled by `Session::run`; they're here for their metadata.
+    CommandSpec { id: "edit.copy", label: "Copy", effect: Effect::Read, schema: || copy_schema("copy; each with its subtasks"), run: |_, _| Ok(()) },
+    CommandSpec {
+        id: "edit.cut",
+        label: "Cut",
+        effect: Effect::Destructive,
+        schema: || copy_schema("cut; each with its subtasks"),
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "edit.paste",
+        label: "Paste",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "rows": {"type": "string", "description": "tasks as lines: tab-separated under a row of headings with Task Name among them, or a name on each line; absent, or as edit.copy gave it: what was last copied, with its links, assignments and notes"},
+                    "before": above("paste"),
+                }),
+                &[],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
     CommandSpec { id: "edit.undo", label: "Undo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
     CommandSpec { id: "edit.redo", label: "Redo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
     CommandSpec {
@@ -2569,6 +2676,17 @@ fn export_schema() -> Value {
             "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "csv, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; the others are Microsoft Project's tables of the same names"},
         }),
         &["format", "path"],
+    )
+}
+
+/// `edit.copy`'s params, and `edit.cut`'s.
+fn copy_schema(what: &str) -> Value {
+    object(
+        json!({
+            "ids": ids_for(what),
+            "table": {"type": "string", "enum": interchange::Table::ALL.map(interchange::Table::name), "description": "the columns of the text for other programs; Entry if absent"},
+        }),
+        &["ids"],
     )
 }
 
@@ -3074,6 +3192,9 @@ mod tests {
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
             "view.setGanttFormat" => vec![json!({"critical": false, "slack": true, "barText": "Task Name"}), json!({"links": false})],
+            "edit.copy" => vec![json!({"ids": [2]})],
+            "edit.cut" => vec![json!({"ids": [2]}), json!({"ids": [4], "table": "Cost"})],
+            "edit.paste" => vec![json!({"rows": "Task Name\tDuration\nPaint\t2d"}), json!({"rows": "Dig\nPour", "before": 2})],
             "file.setPage" => {
                 vec![
                     json!({"paper": "A3", "landscape": false, "margin": 20}),

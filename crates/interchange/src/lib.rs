@@ -37,6 +37,7 @@ pub mod pdf;
 pub mod print;
 mod progress;
 pub mod report;
+mod rows;
 mod table;
 mod xlsx;
 mod xml;
@@ -44,6 +45,7 @@ mod zip;
 
 pub use projectcraft_model as model;
 pub use report::Printout;
+pub use rows::{rows_from_text, rows_text};
 pub use table::{SheetColumn, Table, TrackingColumn};
 
 use model::{Project, Schedule};

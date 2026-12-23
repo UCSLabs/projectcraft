@@ -170,7 +170,7 @@ pub(crate) fn formula_like(text: &str) -> bool {
 }
 
 /// The owner's text with an apostrophe in front when it starts like a formula.
-fn guard(text: String) -> Cow<'static, str> {
+pub(crate) fn guard(text: String) -> Cow<'static, str> {
     if formula_like(&text) { Cow::Owned(format!("'{text}")) } else { Cow::Owned(text) }
 }
 

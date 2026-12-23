@@ -9,11 +9,14 @@ ProjectCraft is a clean-room reimplementation of the project planner people alre
 ProjectCraft follows the architecture and conventions of [MailCraft](https://github.com/UCSLabs/mailcraft), [WordCraft](https://github.com/storytold/wordcraft) and the other Craft apps: the same layered crates, the same "everything is a command" engine, the same egui front end, tooling and quality gates.
 
 ## What works today
-- **Tasks:** add, insert, move, rename, change duration, delete (a summary moves or deletes with its subtasks); milestones (duration 0).
-- **Links:** finish-to-start, start-to-start, finish-to-finish, start-to-finish, with lag or lead, typed in the Predecessors column (`3, 5SS+2, 7FF-1`). Loops are refused.
-- **Scheduling:** forward and backward pass over working time, counted in minutes on the calendar's working hours (Monday to Friday, 8:00–12:00 and 13:00–17:00 by default, plus exceptions); total slack; critical tasks in red.
-- **Gantt Chart:** the task sheet with bars and milestone diamonds; select rows with click, Shift-click and Ctrl-click; arrows, Enter, F2, Insert, Delete and Alt+Shift+→/← work as in a spreadsheet; undo and redo for every change.
-- **Files:** `.projectcraft` (JSON).
+- **Tasks:** an outline with summary tasks; milestones, deadlines, constraints, notes, task calendars, split, inactive and manually scheduled tasks; Fixed Units, Fixed Work and Fixed Duration.
+- **Links:** finish-to-start, start-to-start, finish-to-finish and start-to-finish, with lag or lead, typed in the Predecessors column (`3, 5SS+2, 7FF-1`). Loops are refused.
+- **Scheduling:** forward from the start or back from the finish, over working time counted in minutes; several calendars, with repeating exceptions and work weeks; total and free slack, and the critical path.
+- **Resources:** work, material and cost resources, their own calendars, availability and rates over time, overtime, work contours and levelling.
+- **Tracking:** eleven baselines, progress, actuals, a status date, variances and earned value.
+- **Views:** Gantt Chart, Tracking Gantt, Calendar, Network Diagram, Task Usage, Resource Sheet, Resource Usage, Resource Graph, Team Planner and Timeline, with tables, filters, sorting, grouping, custom fields and a details pane.
+- **Reports and printing:** seven reports, the task sheet with its bars, the Resource Sheet and the Calendar, previewed and saved as a PDF to print.
+- **Files:** `.projectcraft` (JSON). Imports Microsoft Project files (`.mpp`, 2007 and later), Microsoft Project XML and CSV; exports Microsoft Project XML, CSV, Excel workbooks and PDF, each with a report of what the file can't hold. Exporting `.mpp` is experimental, from the command line only: Microsoft Project may not open the file.
 - **Command line:** every command, and the schedule printed as a table.
 
 ## Build and run

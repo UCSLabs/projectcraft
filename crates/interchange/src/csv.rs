@@ -39,12 +39,17 @@ const NAMED_IN_LINE: usize = 3;
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
+    import_separated(bytes, None)
+}
+
+/// [`import`], with the separator known.
+pub(crate) fn import_separated(bytes: &[u8], sep: Option<u8>) -> Result<Import, ImportError> {
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err(ImportError::TooLarge);
     }
     let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| ImportError::CsvNotUtf8)?;
-    let mut reader = Reader::new(text, separator(text));
+    let mut reader = Reader::new(text, sep.unwrap_or_else(|| separator(text)));
     let (headings, past) = reader.record(MAX_COLUMNS).ok_or(ImportError::NoTaskName)?;
     let mut sheet = Sheet::of(&headings, past);
     if sheet.at(Field::Name).is_none() {
@@ -117,7 +122,7 @@ fn separator(text: &str) -> u8 {
 }
 
 /// Reads records one at a time, so a file of a million blank lines holds no more than one.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     text: &'a str,
     pos: usize,
     sep: u8,
@@ -137,12 +142,12 @@ enum End {
 }
 
 impl<'a> Reader<'a> {
-    fn new(text: &'a str, sep: u8) -> Self {
+    pub(crate) fn new(text: &'a str, sep: u8) -> Self {
         Reader { text, pos: 0, sep, unclosed: false, quoted: Vec::new() }
     }
 
     /// The next record's first `max` cells and how many more it had; `None` at the end.
-    fn record(&mut self, max: usize) -> Option<(Vec<String>, usize)> {
+    pub(crate) fn record(&mut self, max: usize) -> Option<(Vec<String>, usize)> {
         if self.pos >= self.text.len() {
             return None;
         }

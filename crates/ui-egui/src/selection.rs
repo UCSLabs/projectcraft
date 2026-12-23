@@ -34,6 +34,13 @@ impl<T: Copy + Ord> Selection<T> {
         self.cursor = Some(id);
     }
 
+    /// Selects these rows, given top to bottom, with the cursor on the first.
+    pub fn select_all(&mut self, ids: &[T]) {
+        self.rows = ids.iter().copied().collect();
+        self.anchor = ids.first().copied();
+        self.cursor = self.anchor;
+    }
+
     /// A click on a row: alone, Shift (a range from the anchor) or Ctrl (add or remove one row).
     /// `order` is every row's Unique ID, top to bottom.
     pub fn click(&mut self, id: T, order: &[T], shift: bool, ctrl: bool) {

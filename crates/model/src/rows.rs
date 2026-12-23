@@ -146,7 +146,7 @@ impl Project {
     }
 
     /// Marks the rows of each named task and its subtasks. Any unknown task refuses the lot.
-    fn subtree_rows(&self, outline: &Outline, ids: &[TaskId]) -> Result<Vec<bool>, ModelError> {
+    pub(crate) fn subtree_rows(&self, outline: &Outline, ids: &[TaskId]) -> Result<Vec<bool>, ModelError> {
         let mut marked = vec![false; self.tasks.len()];
         for &id in ids.iter().take(MAX_TASKS) {
             let row = self.row_index(id)?;

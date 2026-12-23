@@ -135,6 +135,12 @@ impl App {
         format!("{stem}.{}", format.extension())
     }
 
+    /// Opens `session` in place of the one open; what was copied can be pasted into it.
+    fn replace_session(&mut self, mut session: Session) {
+        session.take_clipboard(&mut self.session);
+        self.session = session;
+    }
+
     /// What `file.export` is given: a workbook and a PDF have the table shown.
     fn export_params(&self, format: Format, path: &Path) -> serde_json::Value {
         let mut params = serde_json::json!({"format": format.code(), "path": path.display().to_string()});
@@ -204,7 +210,7 @@ impl App {
                 // The project being left was saved or its changes dropped: its recovery copy goes.
                 self.drop_recovery();
                 self.saved = session.project.clone();
-                self.session = session;
+                self.replace_session(session);
                 self.path = Some(path.to_path_buf());
                 self.editing = None;
                 self.sel = Selection::default();
@@ -244,7 +250,7 @@ impl App {
                     report,
                     kind: crate::import_report::ReportKind::Imported,
                 });
-                self.session = session;
+                self.replace_session(session);
                 self.path = None;
                 self.unsaved_import = true;
                 self.editing = None;
