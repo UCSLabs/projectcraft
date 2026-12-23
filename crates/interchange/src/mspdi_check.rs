@@ -429,6 +429,11 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
             u.details.wbs = number;
         }
     }
+    let on: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.details.on_timeline).map(|(row, _)| row).collect();
+    if !on.is_empty() {
+        lines.push(line(Outcome::Dropped, "Timeline", &rows_named(&p.tasks, &on), "which tasks the Timeline shows isn't in the file"));
+        b.tasks.iter_mut().zip(&p.tasks).for_each(|(u, t)| u.details.on_timeline = t.details.on_timeline);
+    }
     let mut summaries = Vec::new();
     for (row, (u, t)) in b.tasks.iter_mut().zip(&p.tasks).enumerate() {
         if u.milestone.is_none() && t.milestone.is_some() {

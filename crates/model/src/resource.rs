@@ -472,7 +472,9 @@ pub fn format_money(minor: i64, symbol: &str, digits: u32) -> String {
 
 impl Project {
     pub fn resource(&self, id: ResourceId) -> Result<&Resource, ModelError> {
-        self.resources.iter().find(|r| r.id == id).ok_or_else(|| ModelError::Invalid(format!("no resource {id}")))
+        // Until some are moved or deleted, each sits at its own number's place: no search.
+        let usual = usize::try_from(id.0).ok().and_then(|n| self.resources.get(n.checked_sub(1)?)).filter(|r| r.id == id);
+        usual.or_else(|| self.resources.iter().find(|r| r.id == id)).ok_or_else(|| ModelError::Invalid(format!("no resource {id}")))
     }
 
     pub(crate) fn resource_mut(&mut self, id: ResourceId) -> Result<&mut Resource, ModelError> {

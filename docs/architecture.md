@@ -82,6 +82,8 @@ An assignment's cost is its regular work at its standard rate and its overtime a
 
 **Tables**: `interchange::Table` lists each task table's columns once, for the sheet and for CSV. `model::figures` works out the columns nobody types: late dates, slack, baseline and remaining amounts for tasks, and each resource's totals.
 
+**Views**: each view of the window is one file of `ui-egui` that draws from `Session` (its schedule, usage and rows) and changes the plan only through commands, a drag included.
+
 ## Security
 What the program protects, from whom, and which code does it: [threat-model.md](threat-model.md).
 
@@ -111,3 +113,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-23 | minor | Earned value |
 | 2026-12-23 | minor | Arranging rows |
 | 2026-12-23 | minor | Tables |
+| 2026-12-23 | minor | Views |

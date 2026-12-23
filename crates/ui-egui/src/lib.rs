@@ -39,6 +39,8 @@ mod files;
 mod import_report;
 mod network;
 mod options;
+mod team_planner;
+mod timeline;
 mod wbs_codes;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
 mod level_options;
@@ -304,6 +306,8 @@ pub enum View {
     Calendar,
     /// Tasks as boxes joined by their links.
     Network,
+    /// Each work resource's assignments as bars, to drag.
+    TeamPlanner,
 }
 
 impl View {
@@ -322,9 +326,9 @@ impl View {
         self.is_gantt() || self.is_usage()
     }
 
-    /// Work over time: it has a timescale of its own, and nothing to type in.
+    /// Work over time: it has a timescale of its own, and no cells.
     fn is_usage(self) -> bool {
-        matches!(self, View::ResourceUsage | View::TaskUsage | View::ResourceGraph)
+        matches!(self, View::ResourceUsage | View::TaskUsage | View::ResourceGraph | View::TeamPlanner)
     }
 }
 
@@ -437,6 +441,10 @@ pub struct App {
     graph_of: Option<projectcraft_engine::model::ResourceId>,
     /// The month the Calendar shows, by its first day; none for the project's first.
     calendar_month: Option<Date>,
+    /// Whether the Timeline shows above the view.
+    timeline_open: bool,
+    /// How far the Team Planner's bar being dragged has come.
+    team_pull: Vec2,
     /// Move Project, while open.
     move_project: Option<tracking::MoveForm>,
     /// Split Task, while open.
@@ -510,6 +518,8 @@ impl App {
             arrange: None,
             graph_of: None,
             calendar_month: None,
+            timeline_open: false,
+            team_pull: Vec2::ZERO,
             today: None,
         }
     }
@@ -789,6 +799,9 @@ impl App {
                 }
             });
         });
+        if self.timeline_open {
+            egui::Panel::top("timeline").show(ui, |ui| self.timeline(ui));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::both().show(ui, |ui| match self.view {
                 View::GanttChart | View::TrackingGantt => self.sheet(ui),
@@ -798,6 +811,7 @@ impl App {
                 View::ResourceGraph => self.resource_graph(ui),
                 View::Calendar => self.calendar_view(ui),
                 View::Network => self.network_diagram(ui),
+                View::TeamPlanner => self.team_planner(ui),
             });
         });
         self.change_working_time(&ctx);
@@ -1121,6 +1135,7 @@ impl App {
                 (View::ResourceSheet, "Resource Sheet"),
                 (View::ResourceUsage, "Resource Usage"),
                 (View::ResourceGraph, "Resource Graph"),
+                (View::TeamPlanner, "Team Planner"),
             ] {
                 if ui.radio(self.view == view, tl!(label)).clicked() {
                     self.set_view(view);
@@ -1131,6 +1146,7 @@ impl App {
             ui.add_enabled_ui(self.view.is_gantt() || self.view == View::ResourceSheet, |ui| {
                 ui.menu_button(tl!("Table"), |ui| self.table_menu(ui));
             });
+            ui.menu_button(tl!("Timeline"), |ui| self.timeline_menu(ui));
             let columns = egui::Button::new(tl!("Columns…"));
             let entry = self.view.is_gantt() && self.table == tracking::Table::Entry;
             if ui.add_enabled(entry, columns).on_hover_text(tl!("Show or hide the Entry table's columns")).clicked() {
@@ -2263,6 +2279,60 @@ mod tests {
         let s = &h.state().session;
         let work: i64 = s.usage().unwrap().resource(projectcraft_engine::model::ResourceId(1)).unwrap().work();
         h.get_all_by_label(&format!("{}h", work / 60)).next().unwrap();
+    }
+
+    #[test]
+    fn the_team_planner_moves_work_to_another_day_and_person() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().set_view(View::TeamPlanner);
+        h.run_steps(3);
+        let day = h.state().usage_day_w;
+        let drag = |h: &mut Harness<'static, App>, label: &str, by: Vec2| {
+            let from = h.get_by_label(label).rect().center();
+            h.drag_at(from);
+            h.run_steps(2);
+            h.hover_at(from + by * 0.5);
+            h.run_steps(2);
+            h.hover_at(from + by);
+            h.run_steps(2);
+            h.drop_at(from + by);
+            h.run_steps(3);
+        };
+        let start = |h: &Harness<'static, App>| h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(5)].start.to_string();
+        assert_eq!(start(&h), "2026-11-09");
+        drag(&mut h, "Tom Okafor: Network cabling", Vec2::new(day * 2.0, 0.0));
+        assert_eq!(start(&h), "2026-11-11");
+        // On to the row of tasks nobody has, and from there to Priya.
+        let gap = |h: &Harness<'static, App>, a: &str, b: &str| h.get_by_label(a).rect().center().y - h.get_by_label(b).rect().center().y;
+        let up = gap(&h, "Priya Shah: Agree the brief", "Tom Okafor: Network cabling");
+        drag(&mut h, "Tom Okafor: Network cabling", Vec2::new(0.0, up));
+        h.get_by_label("Priya Shah: Network cabling");
+        let down = gap(&h, "Unassigned Tasks: Furniture delivered", "Priya Shah: Network cabling");
+        drag(&mut h, "Priya Shah: Network cabling", Vec2::new(0.0, down));
+        h.get_by_label("Unassigned Tasks: Network cabling");
+        assert_eq!(h.state().session.project.assignments_of(TaskId(5)).count(), 0);
+        for _ in 0..3 {
+            key(&mut h, Modifiers::COMMAND, Key::Z);
+        }
+        h.run_steps(2);
+        h.get_by_label("Tom Okafor: Network cabling");
+        assert_eq!(start(&h), "2026-11-09", "each drag is one undo step");
+    }
+
+    #[test]
+    fn the_timeline_shows_the_tasks_put_on_it() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Move day", Modifiers::NONE);
+        click(&mut h, "Settled in", Modifiers::SHIFT);
+        for label in ["View", "Timeline", "Add Selected Tasks"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        click(&mut h, "Timeline: Settled in", Modifiers::NONE);
+        assert_eq!(picked(&h), [8]);
+        for label in ["View", "Timeline", "Remove Selected Tasks"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.query_by_label("Timeline: Settled in").is_none() && h.query_by_label("Timeline: Move day").is_some());
     }
 
     #[test]

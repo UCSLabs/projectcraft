@@ -438,6 +438,27 @@ impl Project {
         Ok(())
     }
 
+    /// Gives a task's work from one work resource to another: the units, work, contour and delays
+    /// stay as they are, so the task keeps its length on calendars alike.
+    pub fn reassign(&mut self, task: TaskId, from: ResourceId, to: ResourceId) -> Result<(), ModelError> {
+        let r = self.resource(to)?;
+        if r.kind != crate::ResourceType::Work || self.resource(from)?.kind != crate::ResourceType::Work {
+            return Err(ModelError::Invalid("work moves only from one work resource to another".into()));
+        }
+        if r.details.inactive {
+            return Err(ModelError::Invalid(format!("{} is an inactive resource: it can't be given new work", r.name)));
+        }
+        if self.assignments_of(task).any(|a| a.resource == to) {
+            return Err(ModelError::Invalid(format!("{} is already assigned to this task", r.name)));
+        }
+        let found = self.assignments.iter_mut().find(|a| a.task == task && a.resource == from);
+        let a = found.ok_or_else(|| ModelError::Invalid("that resource isn't assigned to this task".into()))?;
+        a.resource = to;
+        // What was planned for the other resource isn't this one's.
+        a.baselines.clear();
+        Ok(())
+    }
+
     /// Replaces a task's assignments with the Resource Names text, as Project reads the column:
     /// `Ann[50%], Bob, Concrete[2 tons/d]`. A name (any case) that isn't a resource becomes a new
     /// work resource with 100% Max Units, in the same edit. Resources no longer named come off
@@ -664,6 +685,23 @@ mod tests {
         p.set_resource(c, &[ResourceField::MaterialLabel("tons".into())]).unwrap();
         p.add_resource(Some("Travel"), ResourceType::Cost, None).unwrap();
         (p, t)
+    }
+
+    #[test]
+    fn reassigning_keeps_the_work_and_refuses_what_can_t_take_it() {
+        let (mut p, t) = project();
+        p.set_resource_names(t, "Ann[50%], Concrete[2 tons]").unwrap();
+        let id = |p: &Project, n: &str| p.resources.iter().find(|r| r.name == n).unwrap().id;
+        let (ann, bob, concrete) = (id(&p, "Ann"), id(&p, "Bob"), id(&p, "Concrete"));
+        let was = p.assignments_of(t).next().unwrap().clone();
+        p.reassign(t, ann, bob).unwrap();
+        assert_eq!(p.assignments_of(t).next().unwrap(), &Assignment { resource: bob, ..was });
+        let before = p.clone();
+        for (from, to) in [(ann, bob), (bob, bob), (bob, concrete), (concrete, ann), (bob, ResourceId(99))] {
+            assert!(p.reassign(t, from, to).is_err(), "{from:?} to {to:?}");
+        }
+        assert_eq!(p, before);
+        p.check_assignments().unwrap();
     }
 
     #[test]

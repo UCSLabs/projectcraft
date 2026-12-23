@@ -27,6 +27,9 @@ pub struct Details {
     pub custom: crate::FieldValues,
     #[serde(skip_serializing_if = "crate::EarnedBy::is_default")]
     pub earned_by: crate::EarnedBy,
+    /// Shown on the Timeline.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub on_timeline: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

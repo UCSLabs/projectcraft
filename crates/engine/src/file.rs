@@ -518,6 +518,7 @@ mod tests {
                     wbs: "CIV-2".into(),
                     custom: custom(),
                     earned_by: model::EarnedBy { physical: true, percent: 40 },
+                    on_timeline: true,
                     ..Default::default()
                 },
             },

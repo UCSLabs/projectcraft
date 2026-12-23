@@ -1547,6 +1547,24 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.setOnTimeline",
+        label: "Display on Timeline",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"ids": ids_for("the tasks"), "show": {"type": "boolean", "description": "show them on the Timeline, or take them off it"}}),
+                &["ids", "show"],
+            )
+        },
+        run: |p, v| {
+            let show = v.get("show").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("`show` (true or false) is required".into()))?;
+            for id in ids_param(v)? {
+                p.task_mut(id)?.details.on_timeline = show;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "task.setWbs",
         label: "WBS",
         effect: Effect::Edit,
@@ -2115,6 +2133,29 @@ const COMMANDS: &[CommandSpec] = &[
                 if let Some(n) = notes {
                     p.set_assignment_notes(task, resource, n)?;
                 }
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "assignment.move",
+        label: "Reassign Work",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "task": task_id(),
+                    "resource": resource_id("who has the work now; "),
+                    "to": resource_id("the work resource that takes it over, with the same units and work; "),
+                }),
+                &["task", "resource", "to"],
+            )
+        },
+        run: |p, v| {
+            let (tasks, from) = assignment_params(p, v)?;
+            let to = opt_resource_param(v, "to")?.ok_or_else(|| CmdError::Params("`to` (a resource's Unique ID) is required".into()))?;
+            for task in tasks {
+                p.reassign(task, from, to)?;
             }
             Ok(())
         },
@@ -3015,6 +3056,7 @@ mod tests {
                 vec![json!({"prefix": "P-", "mask": [{"type": "Uppercase Letters", "length": 2, "separator": "-"}], "unique": true})]
             }
             "task.setEarnedValue" => vec![json!({"ids": [2, 4], "physicalPercent": 40, "byPhysicalPercent": true})],
+            "task.setOnTimeline" => vec![json!({"ids": [2, 4], "show": true})],
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
             "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],
             "resource.setBaseCalendar" => vec![json!({"id": 2, "calendar": 2})],
@@ -3056,6 +3098,7 @@ mod tests {
             }
             "assignment.setRateTable" => vec![json!({"task": 1, "resource": 1, "table": "B"}), json!({"tasks": [2, 5], "resource": 2, "table": "E"})],
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
+            "assignment.move" => vec![json!({"task": 1, "resource": 1, "to": 2})],
             "assignment.remove" => vec![json!({"task": 1, "resource": 1}), json!({"tasks": [1, 2, 3], "resource": 1})],
             "task.setResourceNames" => vec![json!({"id": 4, "text": "Priya Shah[50%], Packing boxes[2 boxes/d], Travel[£20], New person"})],
             "file.import" => {
