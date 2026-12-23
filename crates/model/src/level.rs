@@ -132,8 +132,7 @@ impl LevelReport {
 /// Work in other plans is known by the day: by the minute or the hour it takes the same share of the
 /// resource all through its working day.
 ///
-/// lean: by the minute or the hour an assignment with a contour, or typed by day, on a split task
-/// counts at its units throughout, and Max Units are those of the moment the overlap begins.
+/// lean: by the minute or the hour Max Units are those of the moment the overlap begins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LevelBasis {
     Minute,
@@ -451,23 +450,33 @@ fn stretches(p: &Project, rows: &Rows, s: &crate::Schedule, room: &BTreeMap<Reso
                 out.entry(a.resource).or_default().push(Stretch { task: a.task, units, from, to });
             }
         };
-        if !a.is_even() && !s.segments.contains_key(&a.task) {
+        let whole = [(from, to)];
+        let parts = s.segments.get(&a.task).map_or(&whole[..], Vec::as_slice);
+        if !a.is_even() {
+            // Its pieces one after the other, over what it works of each stretch of the task.
             let cal = &rows.time(p, t, Some(a.resource)).cal;
-            let mut at = count_to(cal, from.date, from);
-            for (length, units) in a.pieces() {
-                let end = at.saturating_add(length);
-                if let (Some(x), Some(y)) = (moment_at(cal, from.date, at, true), moment_at(cal, from.date, end, false)) {
-                    push(units, x, y);
+            let mut pieces = a.pieces().into_iter();
+            let (mut left, mut units) = pieces.next().unwrap_or_default();
+            for (x, y) in parts.iter().map(|(x, y)| (from.max(*x), to.min(*y))).filter(|(x, y)| x < y) {
+                let (mut at, end) = (count_to(cal, x.date, x), count_to(cal, x.date, y));
+                while at < end {
+                    if left <= 0 {
+                        let Some(next) = pieces.next() else { break };
+                        (left, units) = next;
+                        continue;
+                    }
+                    let upto = at.saturating_add(left).min(end);
+                    if let (Some(m), Some(n)) = (moment_at(cal, x.date, at, true), moment_at(cal, x.date, upto, false)) {
+                        push(units, m, n);
+                    }
+                    left -= upto - at;
+                    at = upto;
                 }
-                at = end;
             }
             continue;
         }
         let mut add = |from: Moment, to: Moment| push(i64::from(units), from, to);
-        match s.segments.get(&a.task) {
-            Some(parts) => parts.iter().for_each(|(x, y)| add(from.max(*x), to.min(*y))),
-            None => add(from, to),
-        }
+        parts.iter().for_each(|(x, y)| add(from.max(*x), to.min(*y)));
     }
     for (r, work) in &mut out {
         // What other plans take while it works here.
@@ -1555,6 +1564,23 @@ mod tests {
             r.delayed.len() + r.split.len()
         };
         assert_eq!((loaded(4), loaded(9) > 0), (0, true));
+        // Back loaded over 5 days and stopped for a week after two: 10% and 25% or so before the
+        // break, up to 100% after it. A full-time day's Survey clashes with either; at 50%, only after.
+        let split = |day: &str, units: u32| {
+            let (mut p, ann) = plan();
+            let a = task(&mut p, "A", 5, &[(ann, 100)]);
+            p.set_contour(a, ann, crate::Contour::BackLoaded).unwrap();
+            let length = p.task(a).unwrap().duration;
+            p.task_mut(a).unwrap().splits = vec![Split::new(960, 5 * 480)];
+            let survey = task(&mut p, "Survey", 1, &[(ann, units)]);
+            p.task_mut(survey).unwrap().constraint = Constraint::StartNoEarlierThan(d(day));
+            let last = schedule(&p).unwrap().tasks[&a].finish_at.date;
+            assert_eq!((p.task(a).unwrap().duration, last > d("2026-01-14")), (length, true));
+            let r = with(&mut p, |o| (o.basis, o.keep_delays) = (LevelBasis::Minute, true));
+            r.delayed.len() + r.split.len()
+        };
+        // Monday; in the break; the last days.
+        assert_eq!([split("2026-01-05", 50), split("2026-01-08", 100), split("2026-01-05", 100), split("2026-01-20", 50)], [0, 0, 1, 1]);
     }
 
     #[test]
@@ -1585,6 +1611,7 @@ mod tests {
             max in proptest::collection::vec(1u32..30_000, 3),
             assigned in proptest::collection::vec((0usize..10, 0usize..3, 1u32..30_000), 0..14),
             there in proptest::collection::btree_map((0u32..3, 0i64..20), 1i64..900, 0..12),
+            shaped in proptest::collection::vec((0usize..10, 0usize..3, 0usize..8, 1i64..2_400, 1i64..3_000), 0..6),
             basis in 0usize..5,
         ) {
             let mut p = Project::new("t", d("2026-01-05"));
@@ -1613,6 +1640,15 @@ mod tests {
                     let _ = p.assign(id, people[r], Some(Units::Work(units)));
                 }
             }
+            for (row, r, contour, after, gap) in shaped {
+                let id = ids[row % ids.len()];
+                let _ = p.set_contour(id, people[r], crate::Contour::ALL[contour]);
+                let t = p.task_mut(id).unwrap();
+                if after < t.duration && t.splits.is_empty() {
+                    t.splits.push(Split::new(after, gap));
+                }
+            }
+            p.normalize_splits();
             let mut elsewhere: BTreeMap<ResourceId, Vec<(Date, i64)>> = BTreeMap::new();
             for ((r, day), w) in there {
                 elsewhere.entry(ResourceId(r + 1)).or_default().push((d("2026-01-05").add_days(day).unwrap(), w));

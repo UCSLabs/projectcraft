@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M57: baseline budgets typed) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** minor (M58: leveling uneven work on split tasks) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -311,7 +311,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 ## M45 — Leveling by the minute as work is spread
 - [x] A work contour, or work typed by day, counts at the units of each stretch, and not at all on a day typed as none
-- [ ] The same on a task that is split
+- [x] The same on a task that is split (M58)
 
 ## M46 — Contours and splits in a `.mpp`
 - [x] The work of an assignment not begun is written as it is spread: by its contour, with its task's breaks
@@ -540,6 +540,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M55: work typed by day and since stretched is spread in whole minutes everywhere, so its cost over a change of pay rate is the same after Microsoft Project XML |
 | 2026-12-23 | M56: a hyperlink on an assignment, in Assign Resources beside its notes (`assignment.set`), and kept in Microsoft Project XML both ways |
 | 2026-12-23 | M57: a day of a budget as the baseline saved it can be typed over in Resource Usage (`resource.setDayBudget` with `baseline`) |
+| 2026-12-23 | M58: leveling by the minute or the hour counts a contour on a split task as it is spread, not at full units throughout |
 
 ## Revision history
 | Date | Change | Summary |
@@ -690,3 +691,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | patch | M55: typed days in whole minutes |
 | 2026-12-23 | minor | M56: links on assignments |
 | 2026-12-23 | minor | M57: baseline budgets typed |
+| 2026-12-23 | minor | M58: leveling uneven work on split tasks |
