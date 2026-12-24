@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M101: Microsoft Project XML that opens rightly in Microsoft Project, and breaks of a resource who starts late) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M102: overtime beside a break or a contour in a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -302,7 +302,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The same in Microsoft Project XML once work has started (M92)
 - [x] Delays, leveling delays and overtime of assignments whose work has started, and delays of contoured ones, in `.mpp` both ways (M96)
 - [x] Work done counted by the time the task has reached, for each resource, as Microsoft Project counts it (M96)
-- [ ] The same in a `.mpp` once work has started, or with a delay or overtime (the export report names them)
+- [x] The same in a `.mpp` with a delay (M101), and overtime beside a break or a contour (M102)
+- [ ] Typed days together with a split in a `.mpp` once work has started, and overtime beside typed days (the export report names them)
 
 ## M41 — Usage figures on paper
 - [x] Task Usage and Resource Usage print, and save as PDF, the figures the view shows, with materials and costs listed when there is money to show
@@ -624,6 +625,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M99: Microsoft Project XML is written in its published order, with the work left on each task and assignment. Microsoft Project read our earlier files with no units on assignments and without some links |
 | 2026-12-24 | M100: a `.mpp` keeps links to any number of tasks of several other plans. An inserted project in a Microsoft Project file comes in as one: its name and dates, and its tasks once the links are updated |
 | 2026-12-24 | M101: a cost resource is written to Microsoft Project XML as one, not as a person, and every assignment with its dates. A break in the work of a resource who starts after the task is read where Microsoft Project has it, and written to a `.mpp` too, with days typed. Checked against files saved by Microsoft Project |
+| 2026-12-24 | M102: overtime of a resource on a split or contoured task is kept in a `.mpp`, with the break and the contour |
 
 ## Revision history
 | Date | Change | Summary |
@@ -818,3 +820,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M99: Microsoft Project XML in its published order |
 | 2026-12-24 | patch | M100: links to several plans, and inserted projects read as links |
 | 2026-12-24 | patch | M101: cost resources in Microsoft Project XML, and breaks of a resource who starts late |
+| 2026-12-24 | patch | M102: overtime beside a break or a contour in a `.mpp` |

@@ -284,6 +284,34 @@ fn breaks_and_days_of_one_who_starts_late_are_kept() {
     }
 }
 
+/// Overtime on a split or contoured task is still overtime, at its rate, and the break stays.
+#[test]
+fn overtime_beside_a_break_or_a_contour_is_kept() {
+    use projectcraft_engine::Session;
+    use projectcraft_engine::model::Split;
+    for (split, contour, done) in [(true, "Flat", 0), (false, "Bell", 0), (true, "Back Loaded", 0), (true, "Flat", 50)] {
+        let mut s = projectcraft_engine::sample();
+        s.run("assignment.set", &serde_json::json!({"task": 5, "resource": 2, "overtime": 4})).unwrap();
+        s.run("assignment.setContour", &serde_json::json!({"task": 5, "resource": 2, "contour": contour})).unwrap();
+        if split {
+            s.project.tasks[4].splits = vec![Split::new(960, 960)];
+        }
+        let mut s = Session::new(s.project);
+        s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": done})).unwrap();
+        for format in [Format::Mpp, Format::Mspdi] {
+            let e = s.exported(format, None).unwrap();
+            assert!(!e.report.text().contains("Overtime") && !e.report.text().contains("Split"), "{}", e.report.text());
+            let back = Session::import(format, &e.bytes).unwrap();
+            let of = |s: &Session| {
+                let a = s.project.assignments.iter().find(|a| a.task.0 == 5).unwrap().clone();
+                let d = s.schedule.as_ref().unwrap().tasks[&a.task];
+                (a.work, a.overtime, a.contour, a.shape, s.project.tasks[4].splits.clone(), d.finish_at, d.amounts)
+            };
+            assert_eq!(of(&back), of(&s), "{format:?} {split} {contour} {done}");
+        }
+    }
+}
+
 /// Days typed on a task with a break come back with both, in either kind of file: one resource's
 /// alone, or among others who work evenly or have a day off of their own besides.
 #[test]

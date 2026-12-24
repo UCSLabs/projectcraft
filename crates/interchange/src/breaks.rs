@@ -181,7 +181,7 @@ pub(crate) fn settle(p: &mut Project, durations: &[i64], begun: &BTreeSet<TaskId
                 a.duration = s.minutes();
                 a.shape = Some(s);
                 // One who works evenly but for the break wasn't typed.
-                let even = matches!(a.units, Units::Work(u) if (a.work * i64::from(FULL_TIME) - a.duration * i64::from(u)).abs() <= i64::from(FULL_TIME.max(u)));
+                let even = matches!(a.units, Units::Work(u) if (a.regular_work() * i64::from(FULL_TIME) - a.duration * i64::from(u)).abs() <= i64::from(FULL_TIME.max(u)));
                 if even && a.shape.as_ref().is_some_and(|s| crate::mspdi_check::one_rate(s.parts()).len() == 1) {
                     a.shape = None;
                 }

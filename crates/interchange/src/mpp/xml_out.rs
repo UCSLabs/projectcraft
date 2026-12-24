@@ -1468,7 +1468,9 @@ pub(super) fn splits(s: &Storage, typed: &BTreeMap<(i64, i64), Vec<(i64, i64)>>)
             let of = |field: u32, left: bool, whole: i64, before: i64| {
                 let (stops, worked) = s.assignments.var(uid, ASSIGNMENT | field).and_then(|b| stops(b, left)).unwrap_or_default();
                 // One before any work is a delay, and one after all of it nothing.
-                let sound = (worked == whole || worked.saturating_add(lead) == whole) && stops.iter().all(|(after, _)| *after > 0 && *after < worked);
+                // The task can be under way before they start.
+                let late = lead > 0 && worked.saturating_add(lead) == if left { duration - before } else { whole };
+                let sound = (worked == whole || late) && stops.iter().all(|(after, _)| *after > 0 && *after < worked);
                 stops.into_iter().filter(move |_| sound).map(move |(after, gap)| Split::new(after.saturating_add(before).saturating_add(lead), gap))
             };
             let all: Vec<Split> = of(0x32, false, done, 0).chain(of(0x31, true, remaining, gone)).collect();

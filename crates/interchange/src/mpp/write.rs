@@ -1523,11 +1523,11 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
         // no gap in the bar.
         r.meta.bit((0x0A, 2), spread.is_some_and(|s| s.contour == TYPED || s.has_gap()));
         let blob = if let Some(spread) = spread.filter(|s| !s.left.is_empty()) {
-            let (mut units, mut left) = (units, work);
+            let (mut units, mut left) = (units, work - extra);
             if spread.under_way {
                 // The work left over the time left: the done part is the task's share, not the
                 // contour's.
-                left = work - done;
+                left = (work - extra - (done - extra_done)).max(0.0);
                 let area: f64 = spread.left.iter().map(|(length, share)| *length as f64 * share).sum();
                 units = left / area.max(1.0);
             }

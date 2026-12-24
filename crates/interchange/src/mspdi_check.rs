@@ -64,7 +64,8 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
 /// Whether an `.mpp` has this assignment's work as it is spread: a contour, breaks, days typed or
 /// none of them. Days typed have their task's breaks in them ([`crate::breaks`]).
 fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
-    let whole = a.overtime == 0 && a.work > 0 && a.duration > 0;
+    // Overtime is beside it, of days that weren't typed.
+    let whole = (a.overtime == 0 || a.shape.is_none()) && a.work > 0 && a.duration > 0;
     let on = |t: &Task| match t.actual_start {
         None => a.shape.as_ref().is_none_or(varies),
         // lean: not one who starts late, till Project's own file of one is seen.
@@ -87,7 +88,6 @@ fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
 }
 
 /// Whether an `.mpp` has this assignment's overtime and delay: of even work on a task without breaks.
-/// lean: overtime with a contour or a break, once Project's own files show how.
 fn extra_kept(p: &Project, a: &crate::model::Assignment) -> bool {
     let plain = a.is_even() && a.work > 0 && a.duration > 0;
     plain && matches!(a.units, Units::Work(u) if u > 0) && p.task(a.task).is_ok_and(|t| t.splits.is_empty())
@@ -518,7 +518,7 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             Outcome::Dropped,
             "Split tasks",
             &rows_named(&p.tasks, &rows),
-            "with no resource, in overtime, broken before a delayed resource starts, or with work typed by day that has begun or stops elsewhere too: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
+            "with no resource, broken before a delayed resource starts, or with work typed by day that has begun or stops elsewhere too: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
         ));
         let all = &mut p.to_mut().tasks;
         rows.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.splits.clear()));
@@ -528,13 +528,13 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         p.tasks.iter().enumerate().filter(|(_, t)| ids.contains(&t.id)).map(|(i, _)| i).collect()
     };
     let plain = extra_kept;
-    let extra = rows_of(&p, &|a| a.overtime > 0 && !plain(&p, a));
+    let extra = rows_of(&p, &|a| a.overtime > 0 && !plain(&p, a) && !spread_kept(&p, a));
     if !extra.is_empty() {
         lines.push(line(
             Outcome::Dropped,
             "Overtime work",
             &rows_named(&p.tasks, &extra),
-            "on work contoured or split: written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
+            "on work typed by day: written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
         ));
     }
     own_cost_days(&mut p, &mut lines);
