@@ -1170,7 +1170,8 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         // An even stretch with a break in it may be Contoured in the file; its break says it all.
         let contour = timephased.and_then(|b| u8_at(b, 0x1C)).unwrap_or(0);
         let even = timephased.is_some_and(is_even);
-        o.el("WorkContour", if contour == 8 && even && timephased.is_none_or(|b| !has_own_gap(b, durations.get(&task))) { 0 } else { contour });
+        let typed = timephased.is_some_and(|b| is_typed(b, durations.get(&task)));
+        o.el("WorkContour", if typed { 8 } else { contour % 8 });
         let base = |field: u32| s.assignments.var(uid, ASSIGNMENT | field).and_then(|v| f64_at(v, 0)).filter(|&v| v != 0.0);
         let (work, cost) = (base(0x10), base(0x20));
         if work.is_some() || cost.is_some() {
@@ -1261,13 +1262,20 @@ fn is_even(b: &[u8]) -> bool {
     let count = usize::from(u16_at(b, 0).unwrap_or(0));
     let rows = b.get(0x28..).unwrap_or_default().as_chunks::<28>().0.iter().take(count);
     let mut rates = rows.map(|r| f64_at(r, 12).unwrap_or(0.0)).filter(|rate| *rate > 0.0);
-    rates.next().is_some_and(|first| rates.all(|rate| (rate - first).abs() < first * 1e-6))
+    rates.next().is_none_or(|first| rates.all(|rate| (rate - first).abs() < first * 1e-6))
 }
 
 /// Whether a remaining-work blob stops where its task, `(duration, remaining)`, doesn't: a day typed
 /// as none, for that resource alone.
 fn has_own_gap(b: &[u8], task: Option<&(i64, i64)>) -> bool {
     stops(b, true).is_some_and(|(_, worked)| task.is_some_and(|&(_, left)| worked != left))
+}
+
+/// Whether the work of a remaining-work blob was typed by day: with no contour, or Contoured, and not
+/// all at one rate, or with a gap of its own.
+fn is_typed(b: &[u8], task: Option<&(i64, i64)>) -> bool {
+    let rows = u16_at(b, 0).unwrap_or(0);
+    matches!(u8_at(b, 0x1C), Some(0 | 8)) && rows > 0 && (!is_even(b) || has_own_gap(b, task))
 }
 
 /// Whether the stretches of a remaining-work blob are what its contour leaves of a task of
@@ -1290,13 +1298,16 @@ fn is_rest_of_contour(b: &[u8], duration: i64, left: i64) -> bool {
 /// Each split task's breaks, by the task's Unique ID: in the work done, and in what is left. A stop
 /// is taken for a split only when the minutes worked are the task's done or remaining duration, so
 /// nothing is moved on a misreading; the report says the day-by-day work of the others is dropped.
-pub(super) fn splits(s: &Storage) -> BTreeMap<i64, Vec<Split>> {
+/// One resource's alone, in days typed, are kept with those (`typed`).
+pub(super) fn splits(s: &Storage, typed: &BTreeMap<(i64, i64), Vec<(i64, i64)>>) -> BTreeMap<i64, Vec<Split>> {
     let (l, a) = match s.version {
         Version::Mpp14 => (&TASK14, &ASSIGNMENT14),
         Version::Mpp12 => (&TASK12, &ASSIGNMENT12),
     };
     let durations = durations(s, l);
-    let mut out = BTreeMap::new();
+    let mut out: BTreeMap<i64, Vec<Split>> = BTreeMap::new();
+    // Those of days typed, till another resource stops too.
+    let mut own = std::collections::BTreeSet::new();
     for r in s.assignments.records(a.size) {
         let found = || {
             let (uid, task) = (u32_at(&r.fixed, 0)?, u32_at(&r.fixed, 4)?);
@@ -1312,9 +1323,16 @@ pub(super) fn splits(s: &Storage) -> BTreeMap<i64, Vec<Split>> {
             (!all.is_empty()).then_some((i64::from(task), all))
         };
         if let Some((task, splits)) = found() {
+            let mine = i32_at(&r.fixed, 8).is_some_and(|r| typed.contains_key(&(task, i64::from(r))));
+            if out.contains_key(&task) || !mine {
+                own.remove(&task);
+            } else {
+                own.insert(task);
+            }
             out.entry(task).or_insert(splits);
         }
     }
+    out.retain(|task, _| !own.contains(task));
     out
 }
 
@@ -1329,10 +1347,7 @@ pub(super) fn shapes(s: &Storage) -> BTreeMap<(i64, i64), Vec<(i64, i64)>> {
     let shape = |r: &Row| {
         let f = &r.fixed;
         let (uid, task, resource) = (u32_at(f, 0)?, u32_at(f, 4)?, i32_at(f, 8)?);
-        let b = s
-            .assignments
-            .var(uid, ASSIGNMENT | 0x31)
-            .filter(|b| u8_at(b, 0x1C) == Some(8) && (!is_even(b) || has_own_gap(b, durations.get(&task))))?;
+        let b = s.assignments.var(uid, ASSIGNMENT | 0x31).filter(|b| is_typed(b, durations.get(&task)))?;
         if f64_at(f, l.actual_work).is_some_and(|w| w > 0.0) {
             return None;
         }

@@ -101,3 +101,21 @@ fn days_typed_are_kept() {
     s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": 50})).unwrap();
     assert!(s.exported(Format::Mpp, None).unwrap().report.text().contains("Work contours"));
 }
+
+/// A day off typed on the only resource isn't in the duration a `.mpp` has, as Microsoft Project
+/// counts it, and comes back; so does one among days all alike, which stays in it.
+#[test]
+fn a_day_typed_as_none_comes_back() {
+    for last in [2, 4] {
+        let mut s = projectcraft_engine::sample();
+        for (date, work) in [("2026-11-10", 0), ("2026-11-12", last)] {
+            s.run("assignment.setDayWork", &serde_json::json!({"task": 5, "resource": 2, "date": date, "work": work})).unwrap();
+        }
+        let e = s.exported(Format::Mpp, None).unwrap();
+        assert!(e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", e.report.text());
+        let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
+        assert_eq!(back.project.tasks, s.project.tasks, "{last}");
+        let days = |s: &projectcraft_engine::Session| s.usage().unwrap().resources.iter().flat_map(|r| r.assignments.clone()).collect::<Vec<_>>();
+        assert_eq!(days(&back), days(&s), "{last}");
+    }
+}

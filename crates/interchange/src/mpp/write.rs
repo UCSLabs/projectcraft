@@ -447,16 +447,21 @@ fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
     out
 }
 
-/// The Unique IDs of the tasks whose work stops and goes on again: that of all the resources on it.
-fn split_tasks(root: &Node, uneven: &Uneven) -> HashSet<u32> {
+/// By Unique ID, the tasks whose work stops and goes on again, that of all the resources on it; with
+/// the tenths of a minute their duration counts that Project's doesn't: days one resource, the only
+/// one, was typed no work on.
+fn split_tasks(root: &Node, uneven: &Uneven) -> HashMap<u32, u32> {
     let workers: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("1")).filter_map(|r| r.text("UID")).collect();
-    let mut out: HashMap<u32, bool> = HashMap::new();
+    let mut out: HashMap<u32, Option<u32>> = HashMap::new();
     for a in root.list("Assignments", "Assignment").filter(|a| a.text("ResourceUID").is_some_and(|r| workers.contains(r))) {
         let Some(key) = a.num("TaskUID").zip(a.num("ResourceUID")) else { continue };
-        let stops = uneven.get(&key).is_some_and(|s| s.done.iter().chain(&s.left).any(|p| p.1 == 0.0));
-        *out.entry(key.0).or_insert(true) &= stops;
+        // All at one rate but for the gap, it would come back as a split of the task: the gap stays in.
+        let typed = |s: &Spread| s.left.iter().filter(|p| s.contour == TYPED && s.varies() && p.1 == 0.0).map(|p| p.0).sum::<i64>();
+        let idle = uneven.get(&key).filter(|s| s.has_gap()).and_then(|s| u32::try_from(typed(s)).ok());
+        // Of several, days typed alike on all of them stay in the duration.
+        out.entry(key.0).and_modify(|x| *x = x.and(idle).map(|_| 0)).or_insert(idle);
     }
-    out.into_iter().filter_map(|(task, stops)| stops.then_some(task)).collect()
+    out.into_iter().filter_map(|(task, idle)| Some((task, idle?))).collect()
 }
 
 fn tasks(root: &Node, length: i64, uneven: &Uneven, stops: &Stops, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
@@ -512,7 +517,10 @@ fn tasks(root: &Node, length: i64, uneven: &Uneven, stops: &Stops, dates: &mut D
             r.fixed.u16(0x5E, (w.1 / w.0 * 100.0).clamp(0.0, 100.0) as u16);
         }
         let ends = [dates.stamp(t.text("Start")), dates.stamp(t.text("Finish"))];
-        let spans = ["ActualDuration", "Duration", "RemainingDuration"].map(|n| t.tenths(n).unwrap_or(0));
+        let mut spans = ["ActualDuration", "Duration", "RemainingDuration"].map(|n| t.tenths(n).unwrap_or(0));
+        for length in spans.iter_mut().skip(1) {
+            *length = length.saturating_sub(split.get(&uid).copied().unwrap_or(0));
+        }
         let actual = [dates.stamp(t.text("ActualStart")), dates.stamp(t.text("ActualFinish"))];
         span(&mut r.fixed, ends, spans, actual);
         r.fixed.u16(0x8C, t.num("Type").unwrap_or(0));
@@ -543,7 +551,7 @@ fn tasks(root: &Node, length: i64, uneven: &Uneven, stops: &Stops, dates: &mut D
         let parent = open.last().map(|(_, uid)| *uid);
         open.push((level, uid));
         r.meta.bit((0x10, 7), worked.contains(&uid));
-        if split.contains(&uid) {
+        if split.contains_key(&uid) {
             r.meta.bit((0x12, 5), true);
             // Project has its fixed cost here too, then.
             r.fixed.f64(0x9A, t.float("FixedCost"));
@@ -923,11 +931,14 @@ fn calendar_uids(root: &Node) -> BTreeMap<u32, u32> {
 fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { second: 40, placeholders: 3, uid_at: 0 });
     let listed = listed_values(root);
+    let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
     // Cost, work and actual work by resource.
     let mut totals: HashMap<&str, [f64; 3]> = HashMap::new();
     for a in root.list("Assignments", "Assignment") {
         let sum = totals.entry(a.text("ResourceUID").unwrap_or("")).or_default();
-        for (s, v) in sum.iter_mut().zip([a.float("Cost"), a.work("Work"), a.work("ActualWork")]) {
+        // A material's is its quantity, an hour each, as its assignments have it.
+        let work = if material.contains(a.text("ResourceUID").unwrap_or("")) { a.float("Units") * 60_000.0 } else { a.work("Work") };
+        for (s, v) in sum.iter_mut().zip([a.float("Cost"), work, a.work("ActualWork")]) {
             *s += v;
         }
     }
@@ -1071,6 +1082,21 @@ pub(crate) struct Spread {
     pub left: Vec<(i64, f64)>,
 }
 
+/// The code of a contour typed by day.
+pub(crate) const TYPED: u8 = 8;
+
+impl Spread {
+    /// Whether what is left goes at more than one rate, apart from its gaps.
+    fn varies(&self) -> bool {
+        let mut rates = self.left.iter().map(|p| p.1).filter(|r| *r > 0.0);
+        rates.next().is_some_and(|first| rates.any(|r| (r - first).abs() >= first * 1e-6))
+    }
+
+    fn has_gap(&self) -> bool {
+        self.done.iter().chain(&self.left).any(|p| p.1 == 0.0)
+    }
+}
+
 /// The remaining work of an assignment (layout §9.4): a row a stretch, from its start in 1/80 of a
 /// working minute, with the work done by its end and its rate.
 pub(super) fn timephased(units: f64, work: f64, contour: u8, pieces: &[(i64, f64)]) -> Vec<u8> {
@@ -1212,6 +1238,9 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
         r.meta2.bit((0x08, 4), cost_resource);
         let key = task.num("UID").zip(u32::try_from(resource).ok());
         let spread = key.and_then(|k| uneven.get(&k));
+        // Its work has a break or days typed, and Project calls it Contoured: without this, it draws
+        // no gap in the bar.
+        r.meta.bit((0x0A, 2), spread.is_some_and(|s| s.contour == TYPED || s.has_gap()));
         let blob = if let Some(spread) = spread.filter(|s| !s.left.is_empty()) {
             let (mut units, mut left) = (units, work);
             if spread.under_way {
@@ -1221,9 +1250,7 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
                 let area: f64 = spread.left.iter().map(|(length, share)| *length as f64 * share).sum();
                 units = left / area.max(1.0);
             }
-            // An even one split has a flag to say so: without it, Project draws no gap.
-            r.meta.bit((0x0A, 2), spread.contour == 0 && spread.left.iter().any(|p| p.1 == 0.0));
-            timephased(units, left, spread.contour, &spread.left)
+            timephased(units, left, spread.contour % TYPED, &spread.left)
         } else {
             let left = (work - done).max(0.0);
             // A material, and nobody, take what is left of the task.
@@ -1425,7 +1452,10 @@ mod tests {
         let root = tree.0.pop().unwrap();
         let stops = || Spread { left: vec![(4_800, 100.0), (4_800, 0.0), (4_800, 100.0)], ..Spread::default() };
         assert!(split_tasks(&root, &HashMap::from([((7, 1), stops())])).is_empty());
-        assert_eq!(split_tasks(&root, &HashMap::from([((7, 1), stops()), ((7, 2), stops())])), HashSet::from([7]));
+        assert_eq!(split_tasks(&root, &HashMap::from([((7, 1), stops()), ((7, 2), stops())])), HashMap::from([(7, 0)]));
+        // The only one's day typed as none isn't in the duration.
+        let typed = Spread { contour: TYPED, left: vec![(4_800, 100.0), (4_800, 0.0), (4_800, 50.0)], ..Spread::default() };
+        assert_eq!(split_tasks(&root, &HashMap::from([((8, 1), typed)])), HashMap::from([(8, 4_800)]));
     }
 
     /// An odd-length value is padded, and the entry after it still reads.

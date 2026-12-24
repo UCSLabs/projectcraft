@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M81: links between inserted projects) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M82: gaps in `.mpp` bars) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -334,7 +334,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The rest of a contour is recognised when a file comes in, so nothing is said to be dropped
 - [x] A break already past, both ways (M79)
 - [ ] Work done typed by day (the export report names it)
-- [ ] Past breaks checked in Microsoft Project
+- [x] Past breaks checked in Microsoft Project (M82)
 
 ## M49 — Actual costs by day
 
@@ -588,6 +588,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M79: a `.mpp` file keeps breaks already past, on tasks under way or done, and work typed by day until work starts; both come in again. A wait after a past break is no longer lost. Not yet checked in Microsoft Project |
 | 2026-12-23 | M80: checked in Microsoft Project: outline code values of a `.mpp` export are right. A split task is now marked as one, and a cost resource's cost takes no time, as in plans made there; still to be checked |
 | 2026-12-23 | M81: where two inserted plans are linked to each other, the link is drawn between their own tasks, and the row each had for the other's task goes. Updating either keeps it so. The Microsoft Project XML report says when a part-time assignment's length is rounded |
+| 2026-12-23 | M82: checked in Microsoft Project: a `.mpp` export's costs, split tasks, breaks already past and a wait for a summary's late predecessor are right there. Every gap is now marked, in contoured work and in days typed too; a day typed as none isn't in the task's duration there; a material's total quantity is written. Days typed in Microsoft Project come in from a `.mpp`, day for day |
 
 ## Revision history
 | Date | Change | Summary |
@@ -762,3 +763,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | patch | M79: past breaks and typed days in `.mpp` |
 | 2026-12-23 | patch | M80: gaps and costs in `.mpp` |
 | 2026-12-23 | patch | M81: links between inserted projects |
+| 2026-12-23 | patch | M82: gaps in `.mpp` bars |

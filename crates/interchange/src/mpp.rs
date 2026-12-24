@@ -24,7 +24,7 @@ mod xml_out;
 
 use std::io::{Cursor, Read};
 
-pub(crate) use write::{Spread, Stops, Uneven, write};
+pub(crate) use write::{Spread, Stops, TYPED, Uneven, write};
 
 use crate::{Format, Import, ImportError, MAX_IMPORT_BYTES, mspdi};
 
@@ -127,7 +127,8 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
     let storage = read(bytes)?;
     let xml = xml_out::write(&storage);
-    let mut import = mspdi::import_with(xml.as_bytes(), xml_out::splits(&storage), xml_out::shapes(&storage))?;
+    let shapes = xml_out::shapes(&storage);
+    let mut import = mspdi::import_with(xml.as_bytes(), xml_out::splits(&storage, &shapes), shapes)?;
     import.report.format = Format::Mpp;
     // lean: where these are kept isn't known, so whether there are any can't be told.
     let named = import.project.resource_fields.keys().any(|f| f.kind() == crate::model::FieldKind::Flag);

@@ -111,7 +111,7 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
                 // At what share of its units each stretch is worked.
                 let full = f64::from(crate::model::FULL_TIME) * 100.0 / f64::from(units.max(1));
                 let part = |(length, work): &(i64, i64)| (length.saturating_mul(10), *work as f64 / (*length).max(1) as f64 * full);
-                Spread { contour: 8, left: shape.parts().iter().map(part).collect(), ..Spread::default() }
+                Spread { contour: crate::mpp::TYPED, left: shape.parts().iter().map(part).collect(), ..Spread::default() }
             }
             _ if a.shape.is_some() => continue,
             _ => contoured(t, a, under_way),
