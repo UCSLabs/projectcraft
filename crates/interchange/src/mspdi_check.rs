@@ -893,10 +893,16 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     }
     let inserted: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_inserted_project()).map(|(row, _)| row).collect();
     if !inserted.is_empty() {
-        let why = "its tasks are in the file as this plan's own, at the same dates";
+        let why = "its tasks and resources are in the file as this plan's own";
         lines.push(line(Outcome::Converted, "Inserted projects", &rows_named(&p.tasks, &inserted), why));
         for (u, t) in b.tasks.iter_mut().zip(&p.tasks).filter(|(_, t)| t.is_inserted()) {
             u.details.external.clone_from(&t.details.external);
+        }
+        for (u, r) in b.resources.iter_mut().zip(&p.resources) {
+            u.details.from.clone_from(&r.details.from);
+        }
+        for (u, c) in b.calendars.iter_mut().zip(&p.calendars) {
+            u.from.clone_from(&c.from);
         }
     }
     let others: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external() && !t.is_inserted()).map(|(row, _)| row).collect();

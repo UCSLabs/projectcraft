@@ -11,9 +11,9 @@ use crate::{CmdError, Session};
 
 /// What runs there: what [`model::Project::keep_external`] would refuse here, and what the next
 /// update would lose. The rest, such as a row's colours and notes, is this plan's own.
-/// lean: nothing of costs and resources, as a row here has its whole cost as a fixed one; add them
-/// once its resources are here.
-const THERE: [&str; 21] = [
+/// lean: not the resources themselves (their rates, calendars and names), nor work moved from one to
+/// another; those are changed in the plan's own window.
+const THERE: [&str; 34] = [
     "task.rename",
     "task.setDuration",
     "task.setProgress",
@@ -35,6 +35,19 @@ const THERE: [&str; 21] = [
     "task.move",
     "task.delete",
     "task.moveToStatusDate",
+    "task.setFixedCost",
+    "task.setActualCost",
+    "task.setDayActualCost",
+    "task.setResourceNames",
+    "assignment.set",
+    "assignment.setContour",
+    "assignment.setRateTable",
+    "assignment.setUnits",
+    "assignment.setWork",
+    "assignment.setDayActualWork",
+    "assignment.setDayActualCost",
+    "assignment.setDayWork",
+    "assignment.remove",
 ];
 
 /// The most text of inserted plans held here at once, so that the plan saved with them still opens.
@@ -91,7 +104,7 @@ impl Session {
             return None;
         }
         let (mut theirs, mut at) = (params.clone(), None);
-        for (_, v) in theirs.as_object_mut()?.iter_mut().filter(|(k, _)| matches!(k.as_str(), "id" | "ids" | "before" | "to")) {
+        for (_, v) in theirs.as_object_mut()?.iter_mut().filter(|(k, _)| matches!(k.as_str(), "id" | "ids" | "before" | "to" | "task" | "tasks")) {
             let each = match v {
                 Value::Array(all) => all.as_mut_slice(),
                 one => std::slice::from_mut(one),
@@ -104,10 +117,16 @@ impl Session {
                 *n = json!(task.0);
             }
         }
-        Some(self.change_there(at?, id, params, &theirs))
+        let top = at?;
+        if let Some(v) = theirs.get_mut("resource") {
+            // One of this plan's own can't work there, and the command says so.
+            let who = self.project.inserted_resource(model::ResourceId(u32::try_from(v.as_u64()?).ok()?))?;
+            *v = json!(who.id.0);
+        }
+        Some(self.change_there(top, id, params, theirs))
     }
 
-    fn change_there(&mut self, top: TaskId, id: &str, params: &Value, theirs: &Value) -> Result<(), CmdError> {
+    fn change_there(&mut self, top: TaskId, id: &str, params: &Value, mut theirs: Value) -> Result<(), CmdError> {
         let from = self.project.task(top)?.details.external.clone().ok_or(model::ModelError::NoTask(top))?;
         let (mut there, base) = match &from.held {
             Some(h) => (Session::load_json(&h.text)?, h.base),
@@ -118,6 +137,14 @@ impl Session {
                 ))
             })?)?,
         };
+        if id.ends_with("Cost") && there.project.currency != self.project.currency {
+            let (a, b) = (&there.project.currency.code, &self.project.currency.code);
+            return Err(CmdError::Params(format!("its costs are in {a} and this plan's in {b}: change them in its own file")));
+        }
+        if let Some(Value::String(text)) = theirs.get_mut("text").filter(|_| id == "task.setResourceNames") {
+            *text = self.project.names_there(&from.plan, &there.project, text);
+        }
+        let theirs = &theirs;
         there.set_today(self.today);
         let was = there.project.clone();
         let mut follows = None;
@@ -322,6 +349,59 @@ mod tests {
             assert!(s.run("task.delete", &json!({"ids": ids})).is_err());
             assert_eq!(s.project, before);
         }
+    }
+
+    #[test]
+    fn its_people_and_costs_come_with_it_and_are_changed_there() {
+        let (mut s, path) = master("people");
+        let mut frame = Session::open(&path).unwrap();
+        for (id, params) in [
+            ("resource.add", json!({"name": "Ann"})),
+            ("resource.set", json!({"id": 1, "standardRate": 1000})),
+            ("assignment.add", json!({"task": 1, "resource": 1})),
+            ("task.setFixedCost", json!({"id": 1, "amount": 500})),
+            ("calendar.addException", json!({"date": "2026-01-06"})),
+        ] {
+            frame.run(id, &params).unwrap();
+        }
+        frame.save_to(&path).unwrap();
+        s.run("resource.add", &json!({"name": "Ann"})).unwrap();
+        s.run("project.updateExternal", &json!({"path": path})).unwrap();
+        let steel = id(&s, "Steel");
+        let cost = |s: &Session, id: u32| s.schedule.as_ref().unwrap().tasks[&TaskId(id)].amounts.cost;
+        assert_eq!((s.project.resource_names(TaskId(steel)).as_str(), cost(&s, steel)), ("Ann (Frame)", 16_500));
+        assert_eq!(s.project.calendars.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Standard (Frame)"]);
+        assert!(s.external_changes(&path).unwrap()[0].is_same());
+        // A holiday here moves nobody there.
+        s.run("calendar.addException", &json!({"date": "2026-01-07"})).unwrap();
+        assert_eq!((finish(&s, "Steel"), cost(&s, steel)), ("2026-01-07".into(), 16_500));
+
+        let who = s.project.resources[1].id.0;
+        s.run("assignment.setUnits", &json!({"task": steel, "resource": who, "units": "50%"})).unwrap();
+        s.run("task.setFixedCost", &json!({"id": steel, "amount": 700})).unwrap();
+        s.run("task.setResourceNames", &json!({"id": id(&s, "Bolts"), "text": "Ann (Frame)[25%]"})).unwrap();
+        assert_eq!(s.project.resources.len(), 2, "the same Ann");
+        let before = s.project.clone();
+        for (cmd, params) in [
+            ("resource.set", json!({"id": who, "group": "x"})),
+            ("resource.delete", json!({"ids": [who]})),
+            ("assignment.add", json!({"task": id(&s, "Clad"), "resource": who})),
+            ("assignment.add", json!({"task": steel, "resource": 1})),
+        ] {
+            assert!(s.run(cmd, &params).is_err(), "{cmd}");
+            assert_eq!(s.project, before, "{cmd}");
+        }
+        s.run("baseline.set", &json!({"slot": 0})).unwrap();
+        s.run(SAVE, &json!({"name": "Frame.projectcraft"})).unwrap();
+        let there = Session::open(&path).unwrap();
+        assert_eq!((cost(&there, 1), cost(&there, 2)), (cost(&s, steel), cost(&s, id(&s, "Bolts"))));
+        assert_eq!(there.project.resource_names(TaskId(2)), "Ann[25%]");
+        s.run("project.updateExternal", &json!({"path": path})).unwrap();
+        assert!(s.project.assignments.iter().all(|a| !a.baselines.is_empty()), "what is saved here stays");
+        assert!(Session::load_json(&s.save_json().unwrap()).is_ok_and(|again| again.project == s.project));
+        // They go with it.
+        s.run("task.delete", &json!({"ids": [id(&s, "Frame")]})).unwrap();
+        assert_eq!((s.project.resources.len(), s.project.calendars.len(), s.project.assignments.len()), (1, 0, 0));
     }
 
     #[test]

@@ -1425,7 +1425,9 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
             .enumerate()
             .map(|(i, t)| {
                 let leaf = summary(i).is_none();
-                let Some(a) = t.actual_start.filter(|_| leaf) else {
+                // One of an inserted plan is at its dates there, under way or not.
+                let there = t.is_inserted() && t.manual.is_some() && t.actual_finish.is_none();
+                let Some(a) = t.actual_start.filter(|_| leaf && !there) else {
                     let m = t.manual?;
                     let at = |m: Moment| count_to(line, p.start, m).clamp(0, MAX_MINUTES);
                     let finish = m.finish.map(at);

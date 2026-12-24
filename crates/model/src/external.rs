@@ -252,18 +252,19 @@ impl Project {
 
     /// The rows marked as another plan's that can't be: with no plan or dates, subtasks or resources.
     pub fn bad_external(&self) -> Vec<TaskId> {
-        if self.tasks.iter().all(|t| t.details.external.is_none()) {
+        if self.tasks.iter().all(|t| t.details.external.is_none()) && self.resources.iter().all(|r| r.details.from.is_none()) {
             return Vec::new();
         }
         let outline = Outline::of(self);
-        let staffed: BTreeSet<TaskId> = self.assignments.iter().map(|a| a.task).collect();
+        let staffed = self.misplaced_crew();
         let misplaced = self.misplaced(&outline);
         let bad = |(row, t): &(usize, &Task)| {
             let summary = outline.is_summary(*row);
             misplaced.contains(&t.id)
+                || staffed.contains(&t.id)
                 || t.details.external.as_ref().is_some_and(|x| {
                     let undated = t.manual.is_none_or(|m| m.start.is_none());
-                    x.plan.is_empty() || (if x.inserted { undated != summary } else { undated || summary }) || staffed.contains(&t.id)
+                    x.plan.is_empty() || (undated && !(x.inserted && summary)) || (summary && !x.inserted)
                 })
         };
         self.tasks.iter().enumerate().filter(bad).map(|(_, t)| t.id).collect()
@@ -275,7 +276,7 @@ impl Project {
         let refuse = |t: &Task| {
             let text = match &t.details.external {
                 Some(x) => format!("{} is of {}: change it there, then update the links between projects", t.name, file_name(&x.plan)),
-                None => format!("{} can't go among the tasks of an inserted project", t.name),
+                None => format!("{} can't go among the tasks of an inserted project, nor have its resources", t.name),
             };
             Err(ModelError::Invalid(text))
         };
@@ -288,6 +289,7 @@ impl Project {
         if let Some(t) = broken.and_then(|(_, rows)| before.task(rows.first()?.0).ok()) {
             return refuse(t);
         }
+        self.keep_crew(before, named)?;
         for old in before.tasks.iter().filter(|t| t.details.external.is_some()) {
             let Ok(t) = self.task_mut(old.id) else { continue };
             // Where it is, what it follows here and how it looks are this plan's.

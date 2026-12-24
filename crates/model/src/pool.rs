@@ -187,7 +187,7 @@ impl Project {
                 }
                 let max = self.calendar_names().map(|(c, _)| c.0).max().unwrap_or(0);
                 let own = CalendarId(max.checked_add(1).ok_or_else(|| ModelError::Invalid("no calendar IDs are left".into()))?);
-                self.calendars.push(BaseCalendar { id: own, name: name.to_owned(), calendar: pool.base_calendar(id)?.clone() });
+                self.calendars.push(BaseCalendar { id: own, name: name.to_owned(), calendar: pool.base_calendar(id)?.clone(), from: None });
                 own
             }
         };

@@ -587,7 +587,7 @@ mod tests {
         ];
         p.next_id = 9;
         p.calendar_name = "Site hours".into();
-        p.calendars = vec![model::BaseCalendar { id: model::CalendarId(4), name: "Crane".into(), calendar: model::Calendar::default() }];
+        p.calendars = vec![model::BaseCalendar { id: model::CalendarId(4), name: "Crane".into(), calendar: model::Calendar::default(), from: None }];
         p.resources = vec![
             Resource {
                 id: ResourceId(3),

@@ -48,6 +48,9 @@ pub struct ResourceDetails {
     /// Its custom fields that have a value.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub custom: crate::FieldValues,
+    /// It is of a plan inserted here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<crate::ResourceFrom>,
 }
 
 /// A budget as a baseline saved it.

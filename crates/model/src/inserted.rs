@@ -83,7 +83,7 @@ impl Project {
             let summary = theirs.is_summary(r);
             let cost = if costs.is_empty() || summary { t.fixed_cost } else { costs.get(&t.id).copied().unwrap_or(0) };
             mine.fixed_cost = if costs.is_empty() { 0 } else { check_money(cost)? };
-            if summary {
+            if summary && t.manual.is_none() {
                 mine.manual = None;
             }
             (mine.estimated, mine.milestone, mine.inactive, mine.constraint) = (t.estimated, t.milestone, t.inactive, Constraint::Asap);
@@ -99,6 +99,7 @@ impl Project {
         self.tasks.splice(first..first, rows);
         let here: BTreeSet<TaskId> = self.tasks.iter().map(|t| t.id).collect();
         self.tasks.iter_mut().for_each(|t| t.preds.retain(|l| here.contains(&l.pred)));
+        self.bring_crew(plan, (other, s), &ids, &was)?;
         let name = if other.name.trim().is_empty() { file_name(plan) } else { &other.name };
         self.task_mut(top)?.name = name.to_owned();
         self.join_inserted();
@@ -194,7 +195,12 @@ impl Project {
         updated.fill_inserted(top.id, plan, (other, s))?;
         let now = updated.task(top.id)?.name.clone();
         let there = updated.inserted_dates(top.id);
-        let changed = updated.tasks != self.tasks;
+        let (updated, own) = (updated.settled(), self.settled());
+        // Their order is this plan's.
+        let crew = |p: &Project| -> BTreeMap<_, _> { p.assignments.iter().map(|a| ((a.task, a.resource), a.clone())).collect() };
+        let people = |p: &Project| -> BTreeMap<_, _> { p.resources.iter().map(|r| (r.id, r.clone())).collect() };
+        let changed =
+            updated.tasks != own.tasks || crew(&updated) != crew(&own) || people(&updated) != people(&own) || updated.calendars != own.calendars;
         Ok(ExternalChange { id: top.id, name: top.name.clone(), was: self.inserted_dates(top.id), now: Some((now, there)), changed })
     }
 

@@ -87,7 +87,7 @@ impl FileProject {
             if is_project {
                 (p.calendar, p.calendar_name, p.calendar_id) = (c, name, id);
             } else {
-                p.calendars.push(BaseCalendar { id, name, calendar: c });
+                p.calendars.push(BaseCalendar { id, name, calendar: c, from: None });
             }
         }
         if project.is_none() {

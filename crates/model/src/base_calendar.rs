@@ -42,6 +42,9 @@ pub struct BaseCalendar {
     pub name: String,
     #[serde(default)]
     pub calendar: Calendar,
+    /// It came with an inserted plan: that plan, and its Unique ID there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<(String, CalendarId)>,
 }
 
 /// A calendar to change: a base calendar, or a work resource's own.
@@ -185,7 +188,7 @@ impl Project {
         };
         let max = self.calendar_names().map(|(id, _)| id.0).max().unwrap_or(0);
         let id = CalendarId(max.checked_add(1).ok_or_else(|| ModelError::Invalid("no calendar IDs are left".into()))?);
-        self.calendars.push(BaseCalendar { id, name, calendar });
+        self.calendars.push(BaseCalendar { id, name, calendar, from: None });
         Ok(id)
     }
 
