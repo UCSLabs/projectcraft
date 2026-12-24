@@ -229,6 +229,7 @@ fn day_bounds(p: &Project, d: crate::model::Date) -> (u16, u16) {
 }
 
 fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
+    // In Microsoft Project's own order, here and in every element: it reads them wrongly in another.
     w.field("SaveVersion", SAVE_VERSION);
     let name = text(&p.name);
     w.field("Title", if name.is_empty() { UNNAMED } else { name.as_str() });
@@ -256,21 +257,15 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     }
     w.field("CurrencyDigits", p.currency.digits);
     w.field("CurrencySymbol", &p.currency.symbol);
+    w.field("CurrencyCode", &p.currency.code);
     let position = crate::model::SymbolPosition::ALL.iter().position(|x| *x == p.currency.position).unwrap_or(0);
     if position > 0 {
         w.field("CurrencySymbolPosition", position);
     }
-    w.field("CurrencyCode", &p.currency.code);
     w.field("CalendarUID", p.calendar_id);
     w.field("MinutesPerDay", p.options.minutes_per_day);
     w.field("MinutesPerWeek", p.options.minutes_per_week);
     w.field("DaysPerMonth", p.options.days_per_month);
-    if let Some(start) = week_start(p) {
-        w.field("WeekStartDay", start);
-    }
-    if periods.fiscal_by_start {
-        w.flag("FiscalYearStart", true);
-    }
     w.field("DefaultTaskType", task_type_code(p.options.task_type));
     if p.options.fixed_cost_accrual != AccrueAt::Prorated {
         w.field("DefaultFixedCostAccrual", accrue_code(p.options.fixed_cost_accrual));
@@ -287,6 +282,30 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     if let Some(i) = DurationUnit::ENTRY.iter().position(|(u, _)| *u == p.options.work_unit).filter(|_| p.options.work_unit != DurationUnit::Hours) {
         w.field("WorkFormat", i + 1);
     }
+    let c = p.options.actual_costs;
+    if c.by_hand {
+        w.flag("EditableActualCosts", true);
+    }
+    w.flag("HonorConstraints", !p.options.soft_constraints);
+    if p.options.multiple_critical {
+        w.flag("MultipleCriticalPaths", true);
+    }
+    w.flag("NewTasksEffortDriven", p.options.effort_driven);
+    w.flag("NewTasksEstimated", p.options.estimated);
+    if p.options.whole_in_progress {
+        w.flag("SplitsInProgressTasks", false);
+    }
+    for (name, on) in [("SpreadActualCost", c.spread_cost), ("SpreadPercentComplete", c.spread_percent)] {
+        if on {
+            w.flag(name, true);
+        }
+    }
+    if periods.fiscal_by_start {
+        w.flag("FiscalYearStart", true);
+    }
+    if let Some(start) = week_start(p) {
+        w.field("WeekStartDay", start);
+    }
     let m = p.options.status_moves;
     for (name, on) in [
         ("MoveCompletedEndsBack", m.completed_back),
@@ -298,28 +317,13 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.flag(name, true);
         }
     }
-    if p.options.whole_in_progress {
-        w.flag("SplitsInProgressTasks", false);
-    }
-    let c = p.options.actual_costs;
-    for (name, on) in [("EditableActualCosts", c.by_hand), ("SpreadActualCost", c.spread_cost), ("SpreadPercentComplete", c.spread_percent)] {
-        if on {
-            w.flag(name, true);
-        }
-    }
-    w.flag("HonorConstraints", !p.options.soft_constraints);
+    w.field("BaselineForEarnedValue", p.options.earned_baseline);
     if p.options.autolink {
         w.flag("Autolink", true);
     }
     if p.options.new_on_today {
         w.field("NewTaskStartDate", 1);
     }
-    if p.options.multiple_critical {
-        w.flag("MultipleCriticalPaths", true);
-    }
-    w.flag("NewTasksEffortDriven", p.options.effort_driven);
-    w.flag("NewTasksEstimated", p.options.estimated);
-    w.field("BaselineForEarnedValue", p.options.earned_baseline);
     w.flag("NewTasksAreManual", p.options.manual);
     w.field("DefaultTaskEVMethod", u8::from(p.options.earned_physical));
     if let Some(d) = p.status_date {
@@ -810,15 +814,8 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         if inactive.get(row) == Some(&true) {
             w.flag("Active", false);
         }
-        if let Some(m) = t.manual {
+        if t.manual.is_some() {
             w.flag("Manual", true);
-            if let Some(s) = m.start {
-                w.field("ManualStart", date_time(s));
-            }
-            if let Some(f) = m.finish {
-                w.field("ManualFinish", date_time(f));
-            }
-            w.field("ManualDuration", duration(t.duration));
         }
         w.field("Type", task_type_code(t.task_type));
         if !t.details.contact.is_empty() {
@@ -835,12 +832,29 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("Finish", date_time(d.finish_at));
         }
         w.field("Duration", duration(t.duration));
+        if let Some(m) = t.manual {
+            for (name, at) in [("ManualStart", m.start), ("ManualFinish", m.finish)] {
+                if let Some(at) = at {
+                    w.field(name, date_time(at));
+                }
+            }
+            w.field("ManualDuration", duration(t.duration));
+        }
         w.field("DurationFormat", format_code(t.duration_unit) + if t.estimated { 32 } else { 0 });
+        if let Some(d) = dates {
+            w.field("Work", duration(d.amounts.work));
+        }
         w.flag("EffortDriven", t.effort_driven);
         w.flag("Milestone", t.milestone.unwrap_or(t.duration == 0) && !summary);
         w.flag("Summary", summary);
         if let Some(d) = dates {
             w.flag("Critical", d.critical);
+        }
+        if let Some(x) = t.details.external.as_ref().filter(|x| !x.inserted) {
+            w.flag("ExternalTask", true);
+            w.field("ExternalTaskProject", &x.plan);
+        }
+        if let Some(d) = dates {
             w.field("TotalSlack", d.slack.saturating_mul(10));
         }
         w.field("FixedCost", cost(t.fixed_cost, p.currency.digits));
@@ -850,6 +864,9 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         progress(w, p, t, dates);
         let (code, date) = constraint(p, t.constraint);
         w.field("ConstraintType", code);
+        if let Some(c) = t.calendar {
+            w.field("CalendarUID", c);
+        }
         if let Some(m) = date {
             w.field("ConstraintDate", date_time(m));
         }
@@ -857,26 +874,24 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             let (_, to) = day_bounds(p, d);
             w.field("Deadline", date_time(Moment { date: d, minute: to }));
         }
-        // Tenths of a minute, as MSPDI's other spans; shown in days.
-        if let Some(c) = t.calendar {
-            w.field("CalendarUID", c);
-            w.flag("IgnoreResourceCalendar", t.ignore_resource_calendar);
-        }
-        w.field("LevelingDelay", t.leveling_delay.saturating_mul(10));
-        w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
-        links(w, &[("Notes", &t.details.notes)], &t.details.hyperlink);
-        if let Some(x) = t.details.external.as_ref().filter(|x| !x.inserted) {
-            w.flag("ExternalTask", true);
-            w.field("ExternalTaskProject", &x.plan);
-        }
-        if t.details.hide_bar {
-            w.flag("HideBar", true);
-        }
         if t.details.no_level_assignments {
             w.flag("LevelAssignments", false);
         }
         if t.details.no_level_split {
             w.flag("LevelingCanSplit", false);
+        }
+        // Tenths of a minute, as MSPDI's other spans; shown in days.
+        w.field("LevelingDelay", t.leveling_delay.saturating_mul(10));
+        w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
+        links(w, &[], &t.details.hyperlink);
+        if t.calendar.is_some() {
+            w.flag("IgnoreResourceCalendar", t.ignore_resource_calendar);
+        }
+        if !t.details.notes.is_empty() {
+            w.field("Notes", text(&t.details.notes));
+        }
+        if t.details.hide_bar {
+            w.flag("HideBar", true);
         }
         w.field("PhysicalPercentComplete", t.details.earned_by.percent);
         w.field("EarnedValueMethod", u8::from(t.details.earned_by.physical));
@@ -932,6 +947,10 @@ fn progress(w: &mut Writer, p: &Project, t: &crate::model::Task, dates: Option<&
         w.field("ActualWork", duration(d.amounts.actual_work));
     }
     w.field("RemainingDuration", duration(left));
+    if let Some(d) = dates {
+        w.field("RemainingCost", cost(d.amounts.remaining_cost, p.currency.digits));
+        w.field("RemainingWork", duration(d.amounts.remaining_work));
+    }
 }
 
 /// A material's quantity in hundredths of its label as a work duration in hours (`PT2H0M0S` is
@@ -1077,18 +1096,36 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.field("TaskUID", a.task.0);
         w.field("ResourceUID", a.resource.0);
         let kind = p.resources.iter().find(|r| r.id == a.resource).map(|r| r.kind);
-        if let Some(amounts) = schedule.and_then(|s| s.assignment_amounts.get(&(a.task, a.resource))) {
+        // In the order the published schema has them: Microsoft Project doesn't take them in another.
+        let amounts = schedule.and_then(|s| s.assignment_amounts.get(&(a.task, a.resource)));
+        let quantity = match assignment_work(a, duration, &p.options) {
+            crate::model::AssignmentWork::Quantity(q) => q,
+            _ => 0,
+        };
+        let shown: Option<fn(i64) -> String> = match kind {
+            Some(ResourceType::Work) => Some(self::duration),
+            Some(ResourceType::Material) => Some(quantity_duration),
+            _ => None,
+        };
+        if let Some(amounts) = amounts {
             w.field("ActualCost", cost(amounts.actual_cost, digits));
-            match kind {
-                Some(ResourceType::Work) => w.field("ActualWork", self::duration(amounts.actual_work)),
-                Some(ResourceType::Material) => w.field("ActualWork", quantity_duration(amounts.actual_work)),
-                _ => {}
+            if let Some(shown) = shown {
+                w.field("ActualWork", shown(amounts.actual_work));
             }
         }
         w.field("Cost", cost(p.assignment_cost(a, schedule), digits));
         w.field("CostRateTable", a.rate_table);
         if a.delay != 0 {
             w.field("Delay", a.delay.saturating_mul(10));
+        }
+        let span = schedule.filter(|_| matches!(a.units, Units::Work(_))).and_then(|s| p.assignment_span(s, a).ok());
+        if let Some((_, finish)) = span {
+            w.field("Finish", date_time(finish));
+        }
+        if kind == Some(ResourceType::Material) {
+            // One quantity, however long the task is.
+            w.flag("HasFixedRateUnits", true);
+            w.flag("FixedMaterial", true);
         }
         links(w, &[], &a.hyperlink);
         if a.leveling_delay != 0 {
@@ -1098,14 +1135,22 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         if !a.notes.is_empty() {
             w.field("Notes", text(&a.notes));
         }
+        if a.overtime > 0 {
+            w.field("OvertimeWork", self::duration(a.overtime));
+            w.field("RegularWork", self::duration(a.regular_work()));
+        }
+        if let Some(shown) = shown {
+            let whole = if kind == Some(ResourceType::Work) { a.work.max(0) } else { quantity };
+            // Without it Microsoft Project takes none for left, and the assignment for no work.
+            w.field("RemainingWork", shown(whole.saturating_sub(amounts.map_or(0, |x| x.actual_work)).max(0)));
+        }
+        if let Some((start, _)) = span {
+            w.field("Start", date_time(start));
+        }
         match a.units {
             Units::Work(u) => {
                 w.field("Units", decimal(i64::from(u), 4, false));
                 w.field("Work", self::duration(a.work.max(0)));
-                if a.overtime > 0 {
-                    w.field("RegularWork", self::duration(a.regular_work()));
-                    w.field("OvertimeWork", self::duration(a.overtime));
-                }
                 if a.shape.is_some() {
                     w.field("WorkContour", 8);
                 } else if !a.contour.is_flat() {
@@ -1113,22 +1158,27 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                 }
             }
             Units::Fixed(_) | Units::Rate { .. } => {
-                let q = match assignment_work(a, duration, &p.options) {
-                    crate::model::AssignmentWork::Quantity(q) => q,
-                    _ => 0,
-                };
-                w.field("Units", decimal(q, 2, false));
+                w.field("Units", decimal(quantity, 2, false));
+                w.field("Work", quantity_duration(quantity));
             }
             Units::Cost(_) => {}
         }
-        if let (Units::Work(_), Some(s)) = (a.units, schedule) {
-            if let Ok((start, finish)) = p.assignment_span(s, a) {
-                w.field("Start", date_time(start));
-                w.field("Finish", date_time(finish));
+        for b in &a.baselines {
+            w.open("Baseline");
+            w.field("Number", b.slot);
+            w.field("Start", date_time(b.start));
+            w.field("Finish", date_time(b.finish));
+            match kind {
+                Some(ResourceType::Material) => w.field("Work", quantity_duration(b.work)),
+                _ => w.field("Work", self::duration(b.work)),
             }
+            w.field("Cost", cost(b.cost, digits));
+            w.close("Baseline");
+        }
+        if let (Units::Work(_), Some(s)) = (a.units, schedule) {
             match periods(p, s, a) {
                 Some(days) => {
-                    let mut done = s.assignment_amounts.get(&(a.task, a.resource)).map_or(0, |x| x.actual_work);
+                    let mut done = amounts.map_or(0, |x| x.actual_work);
                     for (from, to, work) in &days {
                         // Done, and then left.
                         let kind = if done >= *work { 2 } else { 1 };
@@ -1150,18 +1200,6 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field("Unit", 2);
             w.field("Value", cost(*spent, digits));
             w.close("TimephasedData");
-        }
-        for b in &a.baselines {
-            w.open("Baseline");
-            w.field("Number", b.slot);
-            w.field("Start", date_time(b.start));
-            w.field("Finish", date_time(b.finish));
-            match kind {
-                Some(ResourceType::Material) => w.field("Work", quantity_duration(b.work)),
-                _ => w.field("Work", self::duration(b.work)),
-            }
-            w.field("Cost", cost(b.cost, digits));
-            w.close("Baseline");
         }
         w.close("Assignment");
     }
