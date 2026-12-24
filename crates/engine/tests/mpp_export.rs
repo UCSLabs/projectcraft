@@ -189,3 +189,39 @@ fn overtime_and_assignment_delays_are_kept() {
         (s.assignments, s.tasks[&t].finish_at, s.assignment_amounts)
     );
 }
+
+/// A task that follows one of another plan still does, by its Unique ID there; two such tasks are
+/// written as this plan's own, which the report says.
+#[test]
+fn a_link_to_another_plan_is_kept() {
+    use projectcraft_engine::model::{DurationUnit, LinkKind, TaskId};
+    let other = projectcraft_engine::sample();
+    let link = |s: &mut projectcraft_engine::Session, theirs, ours| {
+        let link = (LinkKind::FS, 0, DurationUnit::Days);
+        s.project.link_external("C:\\plans\\Fit-out.projectcraft", (&other.project, other.schedule.as_ref().unwrap()), theirs, ours, link).unwrap();
+    };
+    let mut s = projectcraft_engine::sample();
+    link(&mut s, TaskId(1), TaskId(3));
+    let mut s = projectcraft_engine::Session::new(s.project);
+    let e = s.exported(Format::Mpp, None).unwrap();
+    assert!(
+        e.report.text().contains("Tasks of other plans") && e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport),
+        "{}",
+        e.report.text()
+    );
+    let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
+    let held = |s: &projectcraft_engine::Session| {
+        let t = s.project.tasks.iter().find(|t| t.is_external()).unwrap();
+        (t.details.external.as_ref().map(|x| (x.plan.clone(), x.task)), t.manual, s.schedule.as_ref().unwrap().tasks[&TaskId(3)].start_at)
+    };
+    let (theirs, ours) = (held(&back), held(&s));
+    assert_eq!(theirs.0, Some(("C:\\plans\\Fit-out.mpp".to_owned(), Some(TaskId(1)))));
+    assert_eq!((theirs.1, theirs.2), (ours.1, ours.2));
+    link(&mut s, TaskId(2), TaskId(4));
+    let e = projectcraft_engine::Session::new(s.project).exported(Format::Mpp, None).unwrap();
+    assert!(
+        e.report.text().contains("Links to other plans") && e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport),
+        "{}",
+        e.report.text()
+    );
+}

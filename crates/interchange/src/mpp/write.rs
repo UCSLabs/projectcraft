@@ -312,7 +312,14 @@ pub(super) fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
 /// The `.mpp` file of a project's Microsoft Project XML.
 /// `length`: the whole project's working minutes, which the XML hasn't.
 /// `stops`: where the work done on each task under way ends, and where the rest starts.
-pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven, stops: &Stops, own: &OwnDates) -> Result<Vec<u8>, ExportError> {
+pub(crate) fn write(
+    mspdi: &str,
+    length: i64,
+    uneven: &Uneven,
+    stops: &Stops,
+    own: &OwnDates,
+    linked: Option<Linked>,
+) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
     let mut root = tree.0.pop().unwrap_or_default();
@@ -320,13 +327,19 @@ pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven, stops: &Stops, ow
     let mut dates = Dates::default();
     let mut out = Vec::new();
     let calendars = calendar_uids(&root);
-    tasks(&root, length, (uneven, &budgets), stops, &mut dates, &mut out);
+    tasks(&root, length, (uneven, &budgets), (stops, linked.as_ref()), &mut dates, &mut out);
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars, &budgets, &mut dates).streams("TBkndRsc", &mut out);
     definitions_of(&root, RESOURCE, "TBkndRsc", &mut out);
     assignments(&root, (uneven, &budgets), (stops, own), &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
+    if let Some(linked) = &linked {
+        for entry in [(0x0240_00A2, false, linked.table()), (0x0240_00A4, true, u32s(&[1]))] {
+            let at = settings.iter().position(|e| e.0 > entry.0).unwrap_or(settings.len());
+            settings.insert(at, entry);
+        }
+    }
     let codes = codes(&root, &mut out);
     if let Some(rules) = list_rules(&root) {
         let at = settings.iter().position(|e| e.0 > super::lists::RULES).unwrap_or(settings.len());
@@ -448,6 +461,54 @@ fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
     out
 }
 
+/// The task here that is another plan's.
+pub(crate) struct Linked {
+    pub uid: u32,
+    /// Its Unique ID there.
+    pub theirs: u32,
+    /// That plan's file, with its folders when they are known.
+    pub path: String,
+    /// The tasks here it follows.
+    pub before: Vec<u32>,
+}
+
+impl Linked {
+    /// The plans linked to: how many, and of each what it is, the task here, and its file's place
+    /// twice, whole and beside this one.
+    /// lean: of one task of one plan; how Project has more waits for a file of its own that does.
+    fn table(&self) -> Vec<u8> {
+        let (whole, beside) = (moniker(0, &self.path, true), moniker(1, crate::model::file_name(&self.path), false));
+        let data = [u32s(&[1]), [vec![0; 16], u32s(&[0x0008_0008])].concat(), u32s(&[self.uid]), whole, beside];
+        let mut at = 8 + 4 * data.len();
+        let mut ends = Vec::new();
+        for (part, key) in data.iter().zip([0u32, 0x08, 0x18, 0x20, 0x38]) {
+            ends.push(u32::try_from(at).unwrap_or(0) & 0xFFFF | key << 16);
+            at += part.len();
+        }
+        [u32s(&[u32::try_from(at).unwrap_or(0), 5]), u32s(&ends), data.concat()].concat()
+    }
+}
+
+/// A file moniker ([MS-OSHARED] 2.3.7.8).
+fn moniker(up: u16, path: &str, unicode: bool) -> Vec<u8> {
+    let mut b = super::xml_out::FILE_MONIKER.to_vec();
+    let ansi: Vec<u8> = path.chars().map(|c| u8::try_from(c).unwrap_or(b'_')).chain([0]).collect();
+    b.extend(up.to_le_bytes());
+    b.extend(u32s(&[u32::try_from(ansi.len()).unwrap_or(0)]));
+    b.extend(ansi);
+    b.extend([0xFF, 0xFF, 0xAD, 0xDE]);
+    b.extend([0; 20]);
+    let wide: Vec<u8> = if unicode { path.encode_utf16().flat_map(u16::to_le_bytes).collect() } else { Vec::new() };
+    let size = u32::try_from(wide.len()).unwrap_or(0);
+    b.extend(u32s(&[if unicode { size + 6 } else { 0 }]));
+    if unicode {
+        b.extend(u32s(&[size]));
+        b.extend([3, 0]);
+        b.extend(wide);
+    }
+    b
+}
+
 /// By the resource's Unique ID, the budget work and cost on the project as a whole.
 type Budgets = BTreeMap<u32, (f64, f64)>;
 
@@ -489,7 +550,14 @@ fn split_tasks(root: &Node, uneven: &Uneven) -> HashMap<u32, u32> {
     out.into_iter().filter_map(|(task, idle)| Some((task, idle?))).collect()
 }
 
-fn tasks(root: &Node, length: i64, (uneven, budgets): (&Uneven, &Budgets), stops: &Stops, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
+fn tasks(
+    root: &Node,
+    length: i64,
+    (uneven, budgets): (&Uneven, &Budgets),
+    (stops, linked): (&Stops, Option<&Linked>),
+    dates: &mut Dates,
+    out: &mut Vec<(String, Vec<u8>)>,
+) {
     let mut table = Table::new(Shape { second: 64, placeholders: 3, uid_at: 4 });
     let tasks: Vec<&Node> = root.list("Tasks", "Task").collect();
     let work = work_by_task(root, &tasks);
@@ -531,6 +599,10 @@ fn tasks(root: &Node, length: i64, (uneven, budgets): (&Uneven, &Budgets), stops
     for (t, w) in tasks.iter().zip(&work) {
         let (uid, id) = (t.num("UID").unwrap_or(0), t.num("ID").unwrap_or(0));
         let mut r = table.row(202);
+        // Another plan's task has work, or Project would take it for a milestone; none here has it.
+        let theirs = linked.filter(|l| l.uid == uid);
+        let w = &theirs.map_or(*w, |_| (f64::from(t.tenths("Duration").unwrap_or(0)) * 100.0, 0.0));
+        r.meta.bit((0x0F, 6), theirs.is_some());
         amounts(&mut r.fixed, *w, (t.float("Cost"), t.float("ActualCost")), t.float("FixedCost"));
         r.fixed.u16(0x40, t.num("ConstraintType").unwrap_or(0));
         r.fixed.put(0x42, &dates.on_day(t.text("ConstraintDate")));
@@ -597,7 +669,7 @@ fn tasks(root: &Node, length: i64, (uneven, budgets): (&Uneven, &Budgets), stops
             _ => [begun, begun, if t.yes("Summary") { NA } else { begun }],
         };
         let calendar = t.num::<u32>("CalendarUID");
-        let manual = t.yes("Manual").then(|| {
+        let manual = (t.yes("Manual") && theirs.is_none()).then(|| {
             let length = t.tenths("ManualDuration").map_or(NA, u32::to_le_bytes);
             [dates.stamp(t.text("ManualStart")), dates.stamp(t.text("ManualFinish")), length]
         });
@@ -610,6 +682,15 @@ fn tasks(root: &Node, length: i64, (uneven, budgets): (&Uneven, &Budgets), stops
         finish_task(&mut table, r, uid, id, parent, calendar, t.text("Active") != Some("0"), manual, stop, extra);
         if let Some(c) = calendar {
             table.var.push((uid, TASK | 0x0478, guid(CALENDAR, c).to_vec()));
+        }
+        if let Some(l) = theirs {
+            // lean: its row there isn't known here; Project looks it up by the Unique ID.
+            table.var.push((uid, TASK | 0xF2, u32s(&[l.theirs | 0x80_0000])));
+            table.var.push((uid, TASK | 0xFF, u32s(&[l.theirs])));
+        }
+        if linked.is_some_and(|l| l.uid == uid || t.all("PredecessorLink").any(|p| p.num("PredecessorUID") == Some(l.uid)) || l.before.contains(&uid))
+        {
+            table.var.push((uid, TASK | 0xF4, u32s(&[1])));
         }
         table.text(uid, TASK | 0x0E, t.text("Name"));
         table.text(uid, TASK | 0x10, t.text("WBS"));

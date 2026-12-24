@@ -1303,14 +1303,16 @@ fn durations(s: &Storage, l: &TaskLayout) -> HashMap<u32, (i64, i64)> {
     s.tasks.records(l.size).filter_map(of).collect()
 }
 
+/// What a file moniker begins with: its class.
+pub(super) const FILE_MONIKER: [u8; 16] = [3, 3, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
+
 /// The files of the plans this one is linked to or has inserted, in order: each a Windows file moniker
 /// ([MS-OSHARED] 2.3.7.8), the whole path's having no parent folders to go up.
 fn linked_plans(blob: &[u8]) -> Vec<String> {
-    const FILE: [u8; 16] = [3, 3, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
     let mut out: Vec<String> = Vec::new();
     let mut rest = blob;
-    while let Some(at) = rest.windows(FILE.len()).position(|w| w == FILE) {
-        rest = rest.get(at + FILE.len()..).unwrap_or_default();
+    while let Some(at) = rest.windows(FILE_MONIKER.len()).position(|w| w == FILE_MONIKER) {
+        rest = rest.get(at + FILE_MONIKER.len()..).unwrap_or_default();
         let up = u16_at(rest, 0).unwrap_or(1);
         let Some(length) = u32_at(rest, 2).and_then(|n| usize::try_from(n).ok()) else { continue };
         let Some(end) = length.checked_add(6) else { continue };

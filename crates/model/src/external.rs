@@ -41,12 +41,12 @@ impl External {
 pub(crate) const MAX_PLAN: usize = 512;
 
 /// The name of the file at `path`, of any system.
-pub(crate) fn file_name(path: &str) -> &str {
+pub fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Whether two paths name the same plan: the same file name, whatever its folder and kind.
-pub(crate) fn same_plan(a: &str, b: &str) -> bool {
+pub fn same_plan(a: &str, b: &str) -> bool {
     plan_key(a) == plan_key(b)
 }
 

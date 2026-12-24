@@ -187,6 +187,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
                 &mspdi_check::uneven(&held, schedule),
                 &mspdi_check::stops(&held, schedule),
                 &mspdi_check::own_dates(&held, schedule),
+                mspdi_check::another_plans(&held),
             )?;
             let mut lines = mspdi_check::check_mpp(&held, &bytes);
             lines.extend(changed);

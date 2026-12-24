@@ -100,7 +100,7 @@ const fn flag(field: u32, kind: u32, attributes: u32, number: u32, when: When) -
     Flag { field, kind, attributes, number, when }
 }
 
-const TASK_FLAGS: [Flag; 37] = {
+const TASK_FLAGS: [Flag; 38] = {
     const fn custom(i: usize) -> Flag {
         let (field, byte, bit) = super::xml_out::FLAGS[i];
         flag(field, CUSTOM, 0xA8, i as u32 + 1, First(byte, bit))
@@ -113,6 +113,8 @@ const TASK_FLAGS: [Flag; 37] = {
         flag(0x6D, IF, 0x28, 0, First(0x0C, 7)),
         flag(0x84, IF, 0x28, 11, First(0x0D, 3)),
         flag(0xD2, UNLESS, 0x1020, 18, Always),
+        // Of another plan.
+        flag(0xE8, IF, 0x20, 9, First(0x0F, 6)),
         flag(0xFC, UNLESS, 0x28, 27, First(0x10, 1)),
         flag(0xFD, UNLESS, 0x28, 28, First(0x10, 2)),
         flag(0x18F, IF, 0x28, 20, First(0x11, 5)),
@@ -524,6 +526,8 @@ fn variable(field: u32) -> [u32; 3] {
         (0x0F40, 0x09 | 0x0D | 0x0E) => return value(0xEA, Amount),
         (0x0F40, 0x1E | 0x1F) => return value(0xE2, Amount),
         (0x0F40, 0x92 | 0x93 | 0x127 | 0x128) => return value(0xE8, Date),
+        (0x0B40, 0xF2) => return value(0x10E0, Long),
+        (0x0B40, 0xF4 | 0xFF) => return value(0x10EA, Long),
         (0x0B40, 0x493 | 0x494) | (0x0C40, 0x2F1) | (0x0F40, 0x29D | 0x29E) => return value(0x90A8, Amount),
         (0x0C40, 0x2F2) => return value(0x90B8, Amount),
         (0x0F40, _) => return value(0xE8, Amount),

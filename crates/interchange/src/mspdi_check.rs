@@ -234,6 +234,21 @@ fn contoured(t: &Task, a: &crate::model::Assignment, under_way: bool) -> Spread 
     out
 }
 
+/// The task of another plan, if there is just one: its file as Microsoft Project has them.
+pub(crate) fn another_plans(p: &Project) -> Option<crate::mpp::Linked> {
+    let mut all = p.tasks.iter().filter(|t| !t.is_inserted()).filter_map(|t| Some((t, t.details.external.as_ref()?)));
+    let (t, x) = all.next().filter(|_| all.next().is_none())?;
+    // A larger one has no room in the file.
+    let theirs = x.task.map(|id| id.0).filter(|id| (1..0x80_0000).contains(id))?;
+    let path = match x.plan.rsplit_once('.') {
+        Some((stem, kind)) if !kind.contains(['/', '\\']) && !kind.eq_ignore_ascii_case("mpp") => format!("{stem}.mpp"),
+        Some(_) => x.plan.clone(),
+        None => format!("{}.mpp", x.plan),
+    };
+    let before = t.preds.iter().map(|l| l.pred.0).collect();
+    Some(crate::mpp::Linked { uid: t.id.0, theirs, path, before })
+}
+
 /// Where what is done of each task under way stops and the rest starts.
 pub(crate) fn stops(p: &Project, s: Option<&crate::model::Schedule>) -> crate::mpp::Stops {
     let Some(s) = s else { return Default::default() };
@@ -451,6 +466,13 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
     }
     budget_baselines(&mut p, &mut lines);
     custom_fields(&mut p, &mut lines);
+    let others: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external() && !t.is_inserted()).map(|(i, _)| i).collect();
+    if !others.is_empty() && another_plans(&p).is_none() {
+        let why = "written as this plan's own, at the same dates: only one, whose Unique ID there is known, can be; Microsoft Project XML keeps them";
+        lines.push(line(Outcome::Dropped, "Links to other plans", &rows_named(&p.tasks, &others), why));
+        let all = &mut p.to_mut().tasks;
+        others.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.details.external = None));
+    }
     // lean: the file's place for the definition isn't known.
     if !p.wbs.is_default() {
         lines.push(line(Outcome::Dropped, "WBS code definition", "Project", "not written, but the codes are; Microsoft Project XML keeps it"));
@@ -867,10 +889,23 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     }
     let others: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external() && !t.is_inserted()).map(|(row, _)| row).collect();
     if !others.is_empty() {
-        lines.push(line(Outcome::Converted, "Tasks of other plans", &rows_named(&p.tasks, &others), "updated by name after this, not by Unique ID"));
+        let (mut by_name, mut renamed) = (false, false);
         for (u, t) in b.tasks.iter_mut().zip(&p.tasks) {
             if let (Some(u), Some(t)) = (u.details.external.as_mut(), &t.details.external) {
-                u.task = t.task;
+                by_name |= u.task.is_none();
+                renamed |= u.plan != t.plan && crate::model::same_plan(&u.plan, &t.plan);
+                if crate::model::same_plan(&u.plan, &t.plan) {
+                    u.plan.clone_from(&t.plan);
+                }
+                u.task = u.task.or(t.task);
+            }
+        }
+        for (on, why) in [
+            (by_name, "updated by name after this, not by Unique ID"),
+            (renamed, "linked to that plan as a .mpp file: export it as one too, to the same folder"),
+        ] {
+            if on {
+                lines.push(line(Outcome::Converted, "Tasks of other plans", &rows_named(&p.tasks, &others), why));
             }
         }
     }
