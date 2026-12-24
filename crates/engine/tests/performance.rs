@@ -691,12 +691,17 @@ fn hostile_finish_holds_stay_bounded() {
     }
     // As many assignments as a plan holds, every one walked on its resource's calendar.
     let p = staffed_to_the_cap();
-    let t0 = Instant::now();
-    let s = projectcraft_engine::model::schedule(&p);
-    let t = t0.elapsed();
+    // The middle of three, as above: one slow moment of the machine isn't a slow schedule.
+    let mut runs = [(); 3].map(|()| {
+        let t0 = Instant::now();
+        let s = projectcraft_engine::model::schedule(&p);
+        (t0.elapsed(), s)
+    });
+    runs.sort_by_key(|r| r.0);
+    let [_, (t, s), _] = runs;
     assert!(s.is_ok());
     println!(
-        "perf ({build}): {} tasks with {} assignments on resource calendars, 2,000 exceptions {t:.2?} (gate: under {HOSTILE_GATE:?})",
+        "perf ({build}, median of 3): {} tasks with {} assignments on resource calendars, 2,000 exceptions {t:.2?} (gate: under {HOSTILE_GATE:?})",
         p.tasks.len(),
         p.assignments.len()
     );
