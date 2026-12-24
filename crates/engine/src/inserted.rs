@@ -11,8 +11,7 @@ use crate::{CmdError, Session};
 
 /// What runs there: what [`model::Project::keep_external`] would refuse here, and what the next
 /// update would lose. The rest, such as a row's colours and notes, is this plan's own.
-/// lean: not the resources themselves (their rates, calendars and names), nor work moved from one to
-/// another; those are changed in the plan's own window.
+/// lean: not work moved from one resource to another; that is done in the plan's own window.
 const THERE: [&str; 34] = [
     "task.rename",
     "task.setDuration",
@@ -48,6 +47,20 @@ const THERE: [&str; 34] = [
     "assignment.setDayActualCost",
     "assignment.setDayWork",
     "assignment.remove",
+];
+
+/// What runs there on one of its resources.
+/// lean: not its base calendar, whose number is another there, nor adding or deleting one.
+const RESOURCE_THERE: [&str; 9] = [
+    "resource.rename",
+    "resource.set",
+    "resource.setAvailability",
+    "resource.setRates",
+    "calendar.setWorking",
+    "calendar.setWorkingTimes",
+    "calendar.addException",
+    "calendar.removeException",
+    "calendar.setWorkWeeks",
 ];
 
 /// The most text of inserted plans held here at once, so that the plan saved with them still opens.
@@ -97,9 +110,22 @@ impl Session {
         self.found.get(&name.to_lowercase()).cloned().or_else(|| Some(self.folder.as_ref()?.join(name))).filter(|p| p.is_file())
     }
 
-    /// Runs a command that names only tasks of one inserted plan on that plan. None when it is
-    /// one for this plan.
+    /// The inserted plan a resource given as a param is of, by its summary task, and its Unique ID there.
+    fn resource_there(&self, v: &Value) -> Option<(TaskId, u32)> {
+        let from = self.project.inserted_resource(model::ResourceId(u32::try_from(v.as_u64()?).ok()?))?;
+        Some((self.project.inserted_plan(&from.plan)?.0, from.id.0))
+    }
+
+    /// Runs a command that names only tasks of one inserted plan, or a resource of one, on that
+    /// plan. None when it is one for this plan.
     pub(crate) fn run_there(&mut self, id: &str, params: &Value) -> Option<Result<(), CmdError>> {
+        if RESOURCE_THERE.contains(&id) {
+            let mut theirs = params.clone();
+            let who = theirs.get_mut(if id.starts_with("calendar.") { "resource" } else { "id" })?;
+            let (top, there) = self.resource_there(who)?;
+            *who = json!(there);
+            return Some(self.change_there(top, id, params, theirs));
+        }
         if !THERE.contains(&id) {
             return None;
         }
@@ -120,8 +146,11 @@ impl Session {
         let top = at?;
         if let Some(v) = theirs.get_mut("resource") {
             // One of this plan's own can't work there, and the command says so.
-            let who = self.project.inserted_resource(model::ResourceId(u32::try_from(v.as_u64()?).ok()?))?;
-            *v = json!(who.id.0);
+            let (of, who) = self.resource_there(v)?;
+            if of != top {
+                return None;
+            }
+            *v = json!(who);
         }
         Some(self.change_there(top, id, params, theirs))
     }
@@ -383,7 +412,7 @@ mod tests {
         assert_eq!(s.project.resources.len(), 2, "the same Ann");
         let before = s.project.clone();
         for (cmd, params) in [
-            ("resource.set", json!({"id": who, "group": "x"})),
+            ("resource.setBaseCalendar", json!({"id": who})),
             ("resource.delete", json!({"ids": [who]})),
             ("assignment.add", json!({"task": id(&s, "Clad"), "resource": who})),
             ("assignment.add", json!({"task": steel, "resource": 1})),
@@ -391,14 +420,32 @@ mod tests {
             assert!(s.run(cmd, &params).is_err(), "{cmd}");
             assert_eq!(s.project, before, "{cmd}");
         }
+        // So are they themselves: a rate, a day off and a name.
+        let was = cost(&s, steel);
+        s.run("resource.set", &json!({"id": who, "standardRate": 2000})).unwrap();
+        assert_eq!(cost(&s, steel), 2 * was - 700);
+        s.run("calendar.addException", &json!({"date": "2026-01-05", "resource": who})).unwrap();
+        // Four days at half time, with the 6th off there already.
+        assert_eq!(finish(&s, "Steel"), "2026-01-12");
+        s.run("resource.rename", &json!({"id": who, "name": "Anna"})).unwrap();
+        assert_eq!(s.project.resources[1].name, "Anna");
         s.run("baseline.set", &json!({"slot": 0})).unwrap();
         s.run(SAVE, &json!({"name": "Frame.projectcraft"})).unwrap();
         let there = Session::open(&path).unwrap();
         assert_eq!((cost(&there, 1), cost(&there, 2)), (cost(&s, steel), cost(&s, id(&s, "Bolts"))));
-        assert_eq!(there.project.resource_names(TaskId(2)), "Ann[25%]");
+        assert_eq!(there.project.resource_names(TaskId(2)), "Anna[25%]");
         s.run("project.updateExternal", &json!({"path": path})).unwrap();
         assert!(s.project.assignments.iter().all(|a| !a.baselines.is_empty()), "what is saved here stays");
         assert!(Session::load_json(&s.save_json().unwrap()).is_ok_and(|again| again.project == s.project));
+        // One of another inserted plan isn't taken for the one of its number there.
+        let roof = path.with_file_name("Roof.projectcraft");
+        there.save_to(&roof).unwrap();
+        s.run("project.insertProject", &json!({"path": roof})).unwrap();
+        let other = s.project.resources.last().unwrap().id.0;
+        let before = s.project.clone();
+        assert!(other != who && s.run("assignment.setUnits", &json!({"task": steel, "resource": other, "units": "10%"})).is_err());
+        assert_eq!(s.project, before);
+        s.run("edit.undo", &json!({})).unwrap();
         // They go with it.
         s.run("task.delete", &json!({"ids": [id(&s, "Frame")]})).unwrap();
         assert_eq!((s.project.resources.len(), s.project.calendars.len(), s.project.assignments.len()), (1, 0, 0));

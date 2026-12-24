@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M94: inserted projects' resources, work and costs) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M95: inserted projects' resources changed from the master) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -390,7 +390,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Links between two inserted projects joined up (M81)
 - [x] Inserted projects changed from the master, and saved to their own files when asked (M93)
 - [x] Inserted projects' resources, work and costs, changed from the master too (M94)
-- [ ] The resources of an inserted project themselves (rates, calendars, names) changed from the master
+- [x] The resources of an inserted project themselves (rates, availability, days off, names) changed from the master (M95)
 - [x] When each assignment starts and finishes, in Microsoft Project XML both ways (M90)
 - [x] Views and tables of one's own, saved under a name (M68)
 - [x] Zoom to the whole project or the selected tasks (M62)
@@ -609,6 +609,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M92: days typed on a split task keep their work and dates in Microsoft Project XML once work has begun too |
 | 2026-12-24 | M93: the tasks of an inserted project are changed from the master, held there until saved to its own file; splits checked in Microsoft Project both ways |
 | 2026-12-24 | M94: an inserted project brings its resources, assignments and costs, at the figures of its own file |
+| 2026-12-24 | M95: the resources of an inserted project are changed from the master |
 
 ## Revision history
 | Date | Change | Summary |
@@ -796,3 +797,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M92: days typed on a split task under way in Microsoft Project XML |
 | 2026-12-24 | patch | M93: inserted projects changed from the master |
 | 2026-12-24 | patch | M94: inserted projects' resources, work and costs |
+| 2026-12-24 | patch | M95: inserted projects' resources changed from the master |
