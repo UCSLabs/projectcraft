@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M89: WBS definitions and text fields' lists from `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M90: work done by day and assignments' dates in Microsoft Project XML) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -337,7 +337,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The rest of a contour is recognised when a file comes in, so nothing is said to be dropped
 - [x] A break already past, both ways (M79)
 - [x] Work done typed by day, in `.mpp` (M86)
-- [ ] Work done typed by day, in Microsoft Project XML (the export report names it)
+- [x] Work done typed by day, in Microsoft Project XML (M90)
 - [x] Past breaks checked in Microsoft Project (M82)
 
 ## M49 — Actual costs by day
@@ -387,7 +387,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
 - [x] Links between two inserted projects joined up (M81)
 - [ ] Inserted projects: changed from the master, and their resources and work
-- [ ] When each assignment starts and finishes, in Microsoft Project XML both ways: a part-time one's length can come back a minute of its work out (the export report says so)
+- [x] When each assignment starts and finishes, in Microsoft Project XML both ways (M90)
 - [x] Views and tables of one's own, saved under a name (M68)
 - [x] Zoom to the whole project or the selected tasks (M62)
 - [x] The units durations and work are typed in (M63)
@@ -600,6 +600,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M87: what an assignment cost by day, as typed, comes in from a `.mpp` file and is written to one; a task's own costs by day are still written as a total, which the report says |
 | 2026-12-24 | M88: a `.mpp` export keeps a link to a task of another plan, by its Unique ID and as that plan's own `.mpp` file; with more than one, they are written as this plan's own tasks, which the report says |
 | 2026-12-24 | M89: a `.mpp` file's WBS code definition and the lists of its text fields come in, a value chosen from a list as its text; formulas and roll-ups, whose settings aren't read, are named in the import report; and the levels of a WBS code come in from Microsoft Project's own XML |
+| 2026-12-24 | M90: Microsoft Project XML has the work done of days typed as done, not as still to do, and when each work assignment starts and finishes; those dates tell a part-time assignment's length to the minute when they come in |
 
 ## Revision history
 | Date | Change | Summary |
@@ -782,3 +783,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M87: actual costs by day in `.mpp` |
 | 2026-12-24 | patch | M88: a link to another plan in a `.mpp` export |
 | 2026-12-24 | patch | M89: WBS definitions and text fields' lists from `.mpp` |
+| 2026-12-24 | patch | M90: work done by day and assignments' dates in Microsoft Project XML |

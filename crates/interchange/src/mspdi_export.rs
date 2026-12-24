@@ -1116,8 +1116,20 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         if let (Units::Work(_), Some(s)) = (a.units, schedule) {
             // lean: a split task's work typed by day is written as its splits, spread evenly, which
             // the export report says; both once a plan needs them.
-            match p.shape_periods(s, a).filter(|_| p.task(a.task).is_ok_and(|t| t.splits.is_empty())) {
-                Some(days) => days.iter().for_each(|(from, to, work)| timephased(w, n.saturating_add(1), *from, *to, *work)),
+            if let Ok((start, finish)) = p.assignment_span(s, a) {
+                w.field("Start", date_time(start));
+                w.field("Finish", date_time(finish));
+            }
+            match periods(p, s, a).filter(|_| p.task(a.task).is_ok_and(|t| t.splits.is_empty())) {
+                Some(days) => {
+                    let mut done = s.assignment_amounts.get(&(a.task, a.resource)).map_or(0, |x| x.actual_work);
+                    for (from, to, work) in &days {
+                        // Done, and then left.
+                        let kind = if done >= *work { 2 } else { 1 };
+                        done = done.saturating_sub(*work).max(0);
+                        timephased(w, kind, n.saturating_add(1), *from, *to, *work);
+                    }
+                }
                 None => stretches(w, s, a.task, n.saturating_add(1), a.work),
             }
         }
@@ -1186,14 +1198,30 @@ fn stretches(w: &mut Writer, s: &Schedule, task: crate::model::TaskId, uid: usiz
     let count = i64::try_from(parts().count()).unwrap_or(1).max(1);
     for (a, b) in parts() {
         // lean: an even share; by each stretch's length once Project is seen to use it.
-        timephased(w, uid, *a, *b, (work / count).max(1));
+        timephased(w, 1, uid, *a, *b, (work / count).max(1));
     }
 }
 
-/// Work of an assignment between two moments.
-fn timephased(w: &mut Writer, uid: usize, from: Moment, to: Moment, work: i64) {
+/// When the work of days typed is done, stretch by stretch, the one the done work ends in as two.
+fn periods(p: &Project, s: &Schedule, a: &crate::model::Assignment) -> Option<Vec<(Moment, Moment, i64)>> {
+    let Units::Work(units) = a.units else { return None };
+    let mut a = a.clone();
+    a.settle_shape();
+    let done = s.assignment_amounts.get(&(a.task, a.resource)).map_or(0, |x| x.actual_work);
+    let shape = a.shape.as_ref()?;
+    let (mut parts, left) = crate::mspdi_check::parted(shape.parts(), done);
+    parts.extend(left);
+    // Not where the two would take a minute more.
+    if parts.iter().map(|x| x.0).sum::<i64>() == shape.minutes() {
+        a.shape = crate::model::Shape::new(parts, units).or(a.shape);
+    }
+    p.shape_periods(s, &a)
+}
+
+/// Work of an assignment between two moments: 1 is work left, 2 work done.
+fn timephased(w: &mut Writer, kind: u8, uid: usize, from: Moment, to: Moment, work: i64) {
     w.open("TimephasedData");
-    w.field("Type", 1);
+    w.field("Type", kind);
     w.field("UID", uid);
     w.field("Start", date_time(from));
     w.field("Finish", date_time(to));

@@ -10,6 +10,18 @@ use projectcraft_engine::interchange::{self, Format, Outcome};
 use projectcraft_engine::model::{Column, Columns, Date, DurationUnit, Link, LinkKind, Outline, Project, ResourceType, UnitsFormat};
 use proptest::prelude::*;
 
+/// The stretches of an assignment's days typed, those at the same rate as one.
+fn one_rate(a: &projectcraft_engine::model::Assignment) -> Option<Vec<(i64, i64)>> {
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for &(length, work) in a.shape.as_ref()?.parts() {
+        match out.last_mut().filter(|l| (l.1 * length - work * l.0).abs() <= length + l.0) {
+            Some(last) => *last = (last.0 + length, last.1 + work),
+            None => out.push((length, work)),
+        }
+    }
+    Some(out)
+}
+
 /// What an export → import keeps of `like`: everything but the counters the file has no place
 /// for, with names trimmed of spaces at their ends, as the importer reads every name.
 fn comparable(mut p: Project, like: &Project) -> Project {
@@ -28,6 +40,10 @@ fn comparable(mut p: Project, like: &Project) -> Project {
     for (a, l) in p.assignments.iter_mut().zip(&like.assignments) {
         if a.units == l.units && a.work == l.work && (a.duration - l.duration).abs() <= 1 {
             a.duration = l.duration;
+        }
+        // Two stretches of days typed at one rate, where the work done ends between them, are one.
+        if a.shape != l.shape && one_rate(a) == one_rate(l) {
+            a.shape = l.shape.clone();
         }
     }
     // A resource's own weekday the same as the project's reads back as following the project's.
@@ -366,4 +382,33 @@ fn a_wait_is_waited_for_once() {
         let again = projectcraft_engine::model::schedule(&s.project.with_waits(first)).unwrap();
         assert_eq!((again.finish, &again.waits), (first.finish, &Default::default()), "seed {seed}, which waited {:?}", first.waits);
     }
+}
+
+/// Work done by day is written as done, what is left as left, and an assignment with its own dates;
+/// one at no units keeps its task's duration, whatever its dates are.
+#[test]
+fn work_done_by_day_and_an_assignments_dates_go_out() {
+    use projectcraft_engine::model::{TaskId, Units};
+    let mut s = projectcraft_engine::sample();
+    for (date, work) in [("2026-11-09", 3), ("2026-11-10", 1)] {
+        s.run("assignment.setDayActualWork", &serde_json::json!({"task": 5, "resource": 2, "date": date, "work": work})).unwrap();
+    }
+    s.run("assignment.setUnits", &serde_json::json!({"task": 1, "resource": 1, "units": "0%"})).unwrap();
+    let xml = s.export(Format::Mspdi).unwrap();
+    let tom = xml.split("<Assignment>").find(|a| a.contains("<TaskUID>5</TaskUID>")).unwrap();
+    // The hours of each period, by whether they are done (2) or left (1).
+    let hours = |kind: u8| -> Vec<i64> {
+        let periods = tom.split("<TimephasedData>").filter(|p| p.contains(&format!("<Type>{kind}</Type>")));
+        periods.map(|p| p.split("<Value>PT").nth(1).unwrap().split('H').next().unwrap().parse().unwrap()).collect()
+    };
+    assert_eq!((hours(2), hours(1).iter().sum::<i64>()), (vec![3, 1], 16));
+    assert!(tom.contains("<Start>2026-11-09T08:00:00</Start>") && tom.contains("<Finish>2026-11-16T17:00:00</Finish>"));
+    let back = Session::import(Format::Mspdi, xml.as_bytes()).unwrap();
+    let held = |s: &Session| {
+        let done = &s.schedule.as_ref().unwrap().assignment_amounts;
+        let staff = s.project.assignments.iter().filter(|a| matches!(a.units, Units::Work(_)));
+        staff.map(|a| (a.units, a.work, a.duration, a.shape.clone(), done[&(a.task, a.resource)].actual_work)).collect::<Vec<_>>()
+    };
+    assert_eq!(held(&back), held(&s));
+    assert!(back.project.assignments.iter().any(|a| a.task == TaskId(1) && a.units == Units::Work(0) && a.duration == 960));
 }

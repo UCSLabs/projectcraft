@@ -171,7 +171,7 @@ fn joined(a: &crate::model::Assignment) -> Option<Vec<(i64, i64)>> {
 }
 
 /// Stretches of work, those in which the first `done` minutes of it are and those after.
-fn parted(parts: &[(i64, i64)], done: i64) -> (Vec<(i64, i64)>, Vec<(i64, i64)>) {
+pub(crate) fn parted(parts: &[(i64, i64)], done: i64) -> (Vec<(i64, i64)>, Vec<(i64, i64)>) {
     let (mut before, mut after, mut to_go) = (Vec::new(), Vec::new(), done.max(0));
     for &(length, work) in parts {
         if to_go == 0 {
@@ -805,7 +805,7 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     let mut minute = 0;
     for (a, l) in b.assignments.iter_mut().zip(&p.assignments) {
         // A minute, or the time a minute of its work takes at its units: work is whole minutes.
-        let most = if let Units::Work(u) = l.units { u64::from(crate::model::FULL_TIME / u.max(1)).max(1) } else { 1 };
+        let most = if let Units::Work(u @ 1..) = l.units { u64::from(crate::model::FULL_TIME / u).max(1) } else { 1 };
         if a.units == l.units && a.work == l.work && a.duration != l.duration && a.duration.abs_diff(l.duration) <= most {
             a.duration = l.duration;
             minute += 1;

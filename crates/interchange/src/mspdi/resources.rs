@@ -134,6 +134,7 @@ struct FileAssignment {
     delay: Option<String>,
     /// Where its delay is from and, with that, to: for a file that has it so.
     delayed: [Option<Moment>; 2],
+    finish: Option<Moment>,
     leveling_delay: Option<String>,
     leveling_delay_format: Option<i64>,
     notes: String,
@@ -145,6 +146,8 @@ struct FileAssignment {
     periods: Vec<(Moment, Moment)>,
     /// The same, with their work.
     worked: Vec<(Moment, Moment, i64)>,
+    /// How many of them, from the first, were done.
+    done: usize,
     period: Period,
     /// Actual cost by day, as far as [`MAX_PERIODS`]: the day, none for a period of several, and
     /// the amount.
@@ -329,6 +332,9 @@ impl Reader {
                 && s < f
                 && a.periods.len() < MAX_PERIODS
             {
+                if a.period.kind == Some(2) {
+                    a.done = a.worked.len() + 1;
+                }
                 a.periods.push((s, f));
                 a.worked.push((s, f, work));
             }
@@ -443,6 +449,7 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         // From a `.mpp`, in place of its delay.
         crate::mpp::DELAYED_FROM => a.delayed[0] = super::tracking::moment(text),
         "Start" => a.delayed[1] = super::tracking::moment(text),
+        "Finish" => a.finish = super::tracking::moment(text),
         "LevelingDelay" => a.leveling_delay = kept(text),
         "LevelingDelayFormat" => a.leveling_delay_format = int(text),
         "Notes" => text.clone_into(&mut a.notes),
@@ -629,6 +636,17 @@ impl AsgNote {
             AsgNote::Timephased => (Dropped, "Assignment timephased data", "ProjectCraft works out each day's work, actual and remaining, itself"),
         };
         (outcome, feature.to_owned(), why)
+    }
+}
+
+/// Joins the period the work done ends in with the rest of it, when they are two of one: parted where
+/// its rate has them.
+fn join_done(p: &Project, task: &crate::model::Task, res: &Resource, worked: &mut Vec<(Moment, Moment, i64)>, done: usize) {
+    let Some(&[(from, stop, before), (resume, to, after)]) = done.checked_sub(1).and_then(|i| worked.get(i..i.checked_add(2)?)) else { return };
+    let (length, work) = (p.minutes_for(task, res, from, to), before.saturating_add(after));
+    let parted = crate::model::div_half_even(i128::from(length) * i128::from(before), i128::from(work.max(1)));
+    if p.minutes_for(task, res, stop, resume) == 0 && i128::from(p.minutes_for(task, res, from, stop)) == parted {
+        worked.splice(done - 1..done + 1, [(from, to, work)]);
     }
 }
 
@@ -1114,6 +1132,14 @@ fn assign(
                     }
                     l.clamp(0, MAX_MINUTES)
                 };
+                // The minute the work's rounding leaves open is told by when it starts and finishes.
+                let open = u64::from(FULL_TIME / units.max(1)).max(1);
+                let length = match (a.delayed[1], a.finish) {
+                    (Some(from), Some(to)) if units > 0 && units != FULL_TIME && from < to && length > 0 => {
+                        Some(p.minutes_for(task, res, from, to)).filter(|m| *m > 0 && m.abs_diff(length) <= open).unwrap_or(length)
+                    }
+                    _ => length,
+                };
                 // The work that fits in that length at these units, when it was cut.
                 let work = if length == MAX_MINUTES && units > 0 { work.min(ratio(length, i64::from(units) * average, full)) } else { work };
                 (Units::Work(units), work.saturating_add(overtime), length)
@@ -1155,6 +1181,7 @@ fn assign(
         let shape = match units {
             Units::Work(u) if a.contour == Some(8) && u > 0 && task.splits.is_empty() => {
                 let read = a.task.zip(a.resource).and_then(|key| shapes.get(&key));
+                join_done(p, task, res, &mut a.worked, a.done);
                 read.and_then(|parts| crate::model::Shape::new(parts.clone(), u)).or_else(|| p.shape_of(task.id, rid, u, &mut a.worked))
             }
             _ => None,
