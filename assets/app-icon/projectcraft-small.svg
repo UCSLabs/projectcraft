@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- ProjectCraft's own drawing: a milestone, with the bars of a plan in it. This one is for 16 and
+       24 pixels: thinner bars on whole pixels, and no shadow. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#0a4a4f"/>
+      <stop offset="1" stop-color="#19a58f"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd76a"/>
+      <stop offset="1" stop-color="#ff9f1c"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#tile)"/>
+  <path d="M256 66L446 256L256 446L66 256z" fill="url(#gold)" stroke="#ffb938" stroke-width="28" stroke-linejoin="round"/>
+  <g fill="#0a4a4f">
+    <rect x="160" y="160" width="128" height="32"/>
+    <rect x="192" y="224" width="192" height="32"/>
+    <rect x="160" y="288" width="128" height="32"/>
+  </g>
+</svg>

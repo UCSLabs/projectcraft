@@ -19,6 +19,7 @@ usage:
   projectcraft-cli export SOURCE --format csv OUT.csv        write the task sheet's shown columns as CSV
   projectcraft-cli export SOURCE --format mpp OUT.mpp        write a Microsoft Project file (experimental)
       [--no-loss]                                            refuse (write nothing) if the file would lose anything
+  projectcraft-cli --version                                 print the version
 
 SOURCE is --sample, a .projectcraft FILE, or --import FILE: Microsoft Project .mpp or XML, an .xlsx or a .csv
 (Task Name column required), imported as a new project (its import report goes to stderr; --save
@@ -96,6 +97,10 @@ fn sweep(path: &std::path::Path) {
 
 fn run(args: Vec<String>) -> Result<(), String> {
     match args.first().map(String::as_str) {
+        Some("--version") => {
+            println!("projectcraft-cli {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some("commands") if args.get(1).is_some_and(|a| a == "--json") => {
             sayln!("{}", serde_json::to_string_pretty(&projectcraft_engine::describe()).map_err(|e| e.to_string())?);
             Ok(())

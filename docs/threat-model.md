@@ -240,12 +240,14 @@ A malicious or vulnerable dependency, GitHub Action or build step.
   only OSI-permissive licences (no GPL, LGPL or AGPL) plus one font licence for one crate, and only
   crates.io as a source (no git dependencies). `Cargo.lock` is committed.
 - **Workflows:** every third-party action is pinned to a full commit SHA, kept current by
-  Dependabot with a week's cooldown (Cargo updates too); checkouts don't keep credentials;
+  Dependabot with a week's cooldown; crates are updated by hand, with Dependabot alerts for known
+  vulnerabilities (it sends none for actions pinned by SHA); checkouts don't keep credentials;
   workflows get read-only permissions unless a job needs more.
   [zizmor](https://docs.zizmor.sh/) checks the workflows on every change to them, and
   [OpenSSF Scorecard](https://scorecard.dev/) scores the repository weekly.
-- **Releases:** there is no release workflow yet; the rules it must follow are in
-  [`releasing.md`](releasing.md).
+- **Releases:** only a `v*` tag on `main` that CI passed, pushed by someone on the allow-list, is
+  signed; programs are compiled in jobs without secrets and handed on by digest; every release is
+  a draft until a maintainer publishes it ([`releasing.md`](releasing.md)).
 - Rust only, no handwritten JavaScript.
 
 ## Out of scope and known limits
@@ -256,7 +258,7 @@ A malicious or vulnerable dependency, GitHub Action or build step.
   encryption (BitLocker, FileVault, LUKS, GELI).
 - **The `.bak` file** keeps the previous save, so something deleted from a plan is still on disk
   there until the next save.
-- **Unsigned builds.** There are no signed builds yet; build from source or check a download
+- **Unsigned builds.** Nothing has been released yet, signed or not; build from source or check a download
   against its published checksums once releases exist.
 - **The web build** runs in the browser's sandbox and inherits the browser's security.
 
@@ -289,4 +291,6 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-23 | minor | Formulas in custom fields: what they can't reach, and their caps |
 | 2026-12-23 | minor | Autosave, the recovery copy and one window for a plan |
 | 2026-12-23 | minor | Reading Excel workbooks |
+| 2026-12-23 | minor | Dependabot opens one grouped pull request for actions and none for crates: its alerts cover crates, not actions pinned by SHA |
 | 2026-12-24 | minor | Inserted projects changed from the plan they are in |
+| 2026-12-24 | minor | The release workflow: who can sign, and jobs that build kept apart from jobs that sign |

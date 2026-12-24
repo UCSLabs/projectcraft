@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ProjectCraft MSI (WiX Toolset v5: `dotnet tool install -g wix`, plus its UI and Util extensions:
+  `wix extension add -g WixToolset.UI.wixext/5.0.2` and the same for WixToolset.Util.wixext).
+  Built by package.ps1:
+
+    wix build projectcraft.wxs -arch x64 -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext
+      -d Version=1.2.3 -d BinDir=... -d IconPath=... -d LicenseRtf=... -o out.msi
+
+  Per-machine install into Program Files with a Start Menu shortcut. The installer shows the
+  standard WiX dialogs: welcome + license, progress, and a finish page.
+
+  UpgradeCode and the component GUIDs below belong to ProjectCraft alone. Never copy them from (or
+  into) a sibling Craft app: Windows Installer treats every package sharing an UpgradeCode as one
+  product, so a shared code makes one app's installer refuse to install ("a newer version is
+  already installed") or silently uninstall the other.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package
+      Name="ProjectCraft"
+      Manufacturer="ProjectCraft contributors"
+      Version="$(var.Version)"
+      UpgradeCode="18AB3547-A203-4B1B-866B-FD64BE521AA2"
+      Scope="perMachine"
+      Compressed="yes"
+      Language="1033">
+    <SummaryInformation Description="ProjectCraft project scheduling" Manufacturer="ProjectCraft contributors" />
+    <!-- A newer version replaces the one installed, and so does the same X.Y.Z (successive
+         pre-releases of one X.Y.Z replace each other; MSI versions are numeric). -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of ProjectCraft is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="ProjectcraftIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="ProjectcraftIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/UCSLabs/projectcraft" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/UCSLabs/projectcraft" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/UCSLabs/projectcraft/issues" />
+
+    <!-- Installer UI: WixUI_Minimal is welcome + license, progress, then a finish page so
+         people can see the install worked. Its dialogs and bitmaps are WiX's own
+         (WixToolset.UI.wixext); package.ps1 builds the license RTF from LICENSE-MIT and
+         LICENSE-APACHE. The finish page offers to launch ProjectCraft (ticked by default) through
+         WixShellExec (WixToolset.Util.wixext); silent installs (/qn) never show it. -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch ProjectCraft" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#ProjectcraftExe]" />
+    <CustomAction Id="LaunchProjectcraft" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec"
+        Impersonate="yes" Return="ignore" />
+    <UI>
+      <ui:WixUI Id="WixUI_Minimal" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchProjectcraft"
+          Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="ProjectCraft" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="ProjectCraft" Level="1">
+      <ComponentGroupRef Id="ProjectcraftFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="ProjectcraftFiles" Directory="INSTALLFOLDER">
+      <Component Id="ProjectcraftApp" Guid="925EC5C0-30B2-4C08-9AB8-91E8539AEB10">
+        <File Id="ProjectcraftExe" Source="$(var.BinDir)\projectcraft.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="ProjectCraft"
+              Description="ProjectCraft project scheduling" WorkingDirectory="INSTALLFOLDER" Advertise="yes"
+              Icon="ProjectcraftIcon.ico" IconIndex="0" />
+        </File>
+        <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\projectcraft.exe" Value="[#ProjectcraftExe]" Type="string" />
+      </Component>
+
+      <!-- A project file (.projectcraft) is ProjectCraft's own and opens with it. Microsoft Project's
+           own types are never touched. Removed again on uninstall. -->
+      <Component Id="ProjectcraftFileTypes" Guid="9B2CD6C8-ACFE-4608-9DCD-0A5CA6117BF0">
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\projectcraft.exe" Name="FriendlyAppName" Value="ProjectCraft" Type="string" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\projectcraft.exe\shell\open\command" Value="&quot;[#ProjectcraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\Applications\projectcraft.exe\SupportedTypes" Name=".projectcraft" Value="" Type="string" />
+        <ProgId Id="ProjectCraft.Project" Description="ProjectCraft Project" Icon="ProjectcraftExe" IconIndex="0" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\ProjectCraft.Project\shell\open\command" Value="&quot;[#ProjectcraftExe]&quot; &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.projectcraft\OpenWithProgids" Name="ProjectCraft.Project" Value="" Type="string" />
+        <RegistryValue Root="HKLM" Key="Software\Classes\.projectcraft" Value="ProjectCraft.Project" Type="string" />
+      </Component>
+      <Component Id="ProjectcraftCli">
+        <File Id="ProjectcraftCliExe" Source="$(var.BinDir)\projectcraft-cli.exe" KeyPath="yes" />
+      </Component>
+      <!-- Third-party notices, beside the binaries. -->
+      <Component Id="ProjectcraftNotice">
+        <File Id="ThirdPartyNotice" Source="$(var.BinDir)\NOTICE" KeyPath="yes" />
+      </Component>
+      <Component Id="ProjectcraftAttribution">
+        <File Id="Attribution" Source="$(var.BinDir)\ATTRIBUTION.md" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

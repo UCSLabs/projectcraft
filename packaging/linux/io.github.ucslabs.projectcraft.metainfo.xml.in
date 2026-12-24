@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata (software centres, Flathub). Template: package.sh and the Flatpak
+     manifest substitute @VERSION@ and @DATE@ from Cargo.toml and the build date. -->
+<component type="desktop-application">
+  <id>io.github.ucslabs.projectcraft</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+  <name>ProjectCraft</name>
+  <summary>Plan projects: tasks, links, resources and the Gantt Chart</summary>
+  <developer id="io.github.ucslabs">
+    <name>ProjectCraft contributors</name>
+  </developer>
+  <description>
+    <p>
+      ProjectCraft is a fast, open-source project scheduling program: tasks, links, working calendars, the critical path, a Gantt Chart, resources, costs, baselines and tracking. It opens Microsoft Project files (.mpp), imports and exports Microsoft Project XML, Excel workbooks, CSV and text, and comes with a command-line program.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.ucslabs.projectcraft.desktop</launchable>
+  <icon type="stock">io.github.ucslabs.projectcraft</icon>
+  <!-- Only url types known to appstream 0.15 (Ubuntu 22.04, where CI validates): no vcs-browser. -->
+  <url type="homepage">https://github.com/UCSLabs/projectcraft</url>
+  <url type="bugtracker">https://github.com/UCSLabs/projectcraft/issues</url>
+  <url type="help">https://github.com/UCSLabs/projectcraft</url>
+  <url type="contact">https://github.com/UCSLabs/projectcraft/issues</url>
+  <categories>
+    <category>Office</category>
+    <category>ProjectManagement</category>
+  </categories>
+  <keywords>
+    <keyword>project</keyword>
+    <keyword>schedule</keyword>
+    <keyword>gantt</keyword>
+    <keyword>resources</keyword>
+  </keywords>
+  <branding>
+    <color type="primary" scheme_preference="light">#a7e3d6</color>
+    <color type="primary" scheme_preference="dark">#0f6b62</color>
+  </branding>
+  <requires>
+    <display_length compare="ge">760</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <provides>
+    <binary>projectcraft</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
