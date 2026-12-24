@@ -4,12 +4,15 @@ Every non-code asset in this repository (fonts, icons, images, example files) is
 
 **Policy (mandatory):** ProjectCraft contains **no Microsoft or other vendor's iconography, images, templates, themes, sounds, fonts or other assets**. Every asset is original work by ProjectCraft contributors or third-party material under an open licence (OSI open source, public domain / CC0, or a Creative Commons licence that allows redistribution). Screenshots of other vendors' software are never committed.
 
-Fonts that ship inside the program from a dependency, not as files in this repository:
+Fonts that ship inside the program from a dependency, not as files in this repository (their licences are in [`LICENSE-FONTS`](LICENSE-FONTS), which every package holds):
 
 | Asset | Author | Source | Licence | Notes |
 |---|---|---|---|---|
 | `egui` dependency: `epaint_default_fonts/fonts/NotoEmoji-Regular.ttf` | Google (Noto Emoji project) | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified); original https://github.com/googlefonts/noto-emoji | OFL-1.1 (`fonts/OFL.txt` in that crate) | Monochrome emoji, embedded by egui's `monochrome_emoji_fonts` feature (the date picker's calendar glyph) |
 | `egui` dependency: `epaint_default_fonts/fonts/emoji-icon-font.ttf` | John Slegers | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified); original https://github.com/jslegers/emoji-icon-font | MIT (`fonts/emoji-icon-font-mit-license.txt` in that crate: Copyright (c) 2014 John Slegers) | Monochrome icon and emoji glyphs, embedded by the same feature |
+| `egui` dependency: `epaint_default_fonts/fonts/Hack-Regular.ttf` | Source Foundry Authors; Bitstream | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified); original https://github.com/source-foundry/Hack | MIT and Bitstream Vera | The monospace font, embedded by eframe's `default_fonts` feature |
+| `egui` dependency: `epaint_default_fonts/fonts/Ubuntu-Light.ttf` | Canonical Ltd | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified); original https://design.ubuntu.com/font | UFL-1.0 | The program's text, embedded by the same feature as Hack |
+| `egui` dependency: `epaint_default_fonts/fonts/egui-icons.ttf` | John Slegers (five glyphs of emoji-icon-font, made by the egui authors) | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified) | MIT | Always embedded by egui; ProjectCraft shows none of its glyphs |
 
 Generated-in-code art is original and has no file to list: the Gantt bars and milestone diamonds (`crates/ui-egui/src/lib.rs`) and the sample project (`crates/engine/src/lib.rs`, `sample`).
 
