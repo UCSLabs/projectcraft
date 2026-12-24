@@ -1,4 +1,4 @@
-//! Bar Styles (View ▸ Gantt Bars ▸ Bar Styles…): the colour of each kind of bar, and the chart's
+//! Bar Styles (Format ▸ Bar and Text Styles…): the colour of each kind of bar, and the chart's
 //! lines and shading, and the colour and font of each kind of row's text.
 
 use egui::RichText;

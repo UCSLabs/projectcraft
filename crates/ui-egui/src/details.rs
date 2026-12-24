@@ -302,7 +302,7 @@ impl App {
         }
     }
 
-    /// Project ▸ Project Statistics: the whole project's dates, duration, work and cost, now,
+    /// Report ▸ Project Statistics: the whole project's dates, duration, work and cost, now,
     /// planned, done and to do.
     pub(crate) fn statistics_dialog(&mut self, ctx: &egui::Context) {
         if !self.statistics_open {

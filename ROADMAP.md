@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M121: quicker scheduling of plans with very many assignments) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** minor (M118: the ribbon) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -400,6 +400,20 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Details says what sets a task's start and goes to it, and warns of a constraint against its links, a missed deadline or a resource with too much to do
 - [x] The task path on paper (M77)
 
+## M118 — Ribbon
+
+- [x] Tabs of named groups in place of the menus and toolbar, with icons
+- [x] Groups open as menus in a narrow window; the ribbon folds to its tabs and stays so
+- [x] Key letters with Alt
+
+## M119 — Control by AI assistants and scripts (MCP)
+
+- [ ] Work on a plan file, or on the plan open in the window when its owner allows it
+
+## M120 — Web version
+
+- [ ] The program in a browser, as a download to host oneself; plans stay on the person's own computer
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -649,6 +663,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M116: Level All takes about a tenth less processor time on large plans, with the same results. **Correction to M107:** a plan linked to one of our `.mpp` files still makes Microsoft Project close when it is opened by itself; with the plan it links to open first it works, and follows a change |
 | 2026-12-24 | Release workflow after MailCraft's: a `v*` tag builds, signs and drafts a release for Windows (msi, portable), macOS (dmg), Linux (AppImage, deb, rpm, tar.gz, flatpak) and FreeBSD; dry runs unsigned; an app icon, in the Windows program too; `--version` |
 | 2026-12-24 | M121: a plan with very many assignments is scheduled with about a fifth less processor time, the dates and amounts the same: people are found by a list, not a search, each assignment's dates and amounts are kept in one list in order, and work not begun is not divided up |
+| 2026-12-24 | M118: a ribbon in place of the menus and toolbar: Task, Resource, Report, Project, View and Format, each with its groups of buttons, beside the File menu. A group there is no room for opens as a menu; the ribbon folds to its tabs (Ctrl+F1 or a double click) and stays as it was left. Alt shows a letter on each tab, then on its buttons. The icons are our own, drawn in code |
+| 2026-12-24 | M122: the everyday icons are Lucide's, held in the program so that they are the same on every platform; the File menu and Undo, Redo, Open and Save have icons too. Those of scheduling stay our own |
 
 ## Revision history
 | Date | Change | Summary |
@@ -860,3 +876,5 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M116: Level All is quicker; M107 corrected: linked plans still close Microsoft Project |
 | 2026-12-24 | minor | Release workflow and packaging; nothing released yet |
 | 2026-12-24 | patch | M121: scheduling a plan with very many assignments is quicker |
+| 2026-12-24 | minor | M118: the ribbon |
+| 2026-12-24 | patch | M122: Lucide icons |

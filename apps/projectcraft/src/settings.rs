@@ -69,6 +69,7 @@ pub fn recovery_dir() -> Option<PathBuf> {
 const DATES: &str = "dates.txt";
 const AUTOSAVE: &str = "autosave.txt";
 const START_SCREEN: &str = "start-screen.txt";
+const RIBBON: &str = "ribbon.txt";
 
 fn read(name: &str) -> String {
     let mut bytes = Vec::new();
@@ -125,4 +126,13 @@ pub fn load_start_screen() -> bool {
 
 pub fn save_start_screen(on: bool) {
     keep(START_SCREEN, on_off(on));
+}
+
+/// Whether the ribbon is folded to its tabs: `ribbon.txt` is `off` then.
+pub fn load_ribbon_folded() -> bool {
+    !is_on(RIBBON)
+}
+
+pub fn save_ribbon_folded(folded: bool) {
+    keep(RIBBON, on_off(!folded));
 }

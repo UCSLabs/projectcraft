@@ -46,6 +46,7 @@ mod field_list;
 mod files;
 mod find;
 mod formula;
+mod icons;
 mod import_report;
 mod indicator;
 mod network;
@@ -64,6 +65,7 @@ mod resource_graph;
 mod resource_info;
 mod resource_sheet;
 mod resource_usage;
+mod ribbon;
 mod saved;
 mod selection;
 mod tracking;
@@ -491,6 +493,7 @@ pub struct App {
     calendar_month: Option<Date>,
     /// Whether the Timeline shows above the view.
     timeline_open: bool,
+    ribbon: ribbon::Ribbon,
     /// Whether the details pane shows under the view, and the box of it being typed in.
     details_open: bool,
     /// Which of the selected task's path is coloured: before it, driving it, after it, driven by it.
@@ -604,6 +607,7 @@ impl App {
             graph_of: None,
             calendar_month: None,
             timeline_open: false,
+            ribbon: ribbon::Ribbon::default(),
             details_open: false,
             task_path: [false; 4],
             detail: None,
@@ -693,6 +697,7 @@ impl App {
         let ctx = ui.ctx().clone();
         if self.themed != Some(self.appearance) {
             theme::apply(&ctx, self.appearance);
+            icons::install(&ctx);
             self.themed = Some(self.appearance);
         }
         self.use_date_format();
@@ -748,207 +753,7 @@ impl App {
         }
         self.sheet_keys(&ctx);
 
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                self.file_menu(ui);
-                self.edit_menu(ui);
-                ui.menu_button(tl!("Project"), |ui| {
-                    if ui.button(tl!("Project Information…")).on_hover_text(tl!("The date the project is scheduled from")).clicked() {
-                        self.open_project_dates();
-                        ui.close();
-                    }
-                    if ui.button(tl!("Project Properties…")).on_hover_text(tl!("Its subject, author, manager, company and category")).clicked() {
-                        self.commit_editing();
-                        self.status.clear();
-                        self.properties = Some(self.session.project.properties.clone());
-                        ui.close();
-                    }
-                    if ui
-                        .button(tl!("Project Statistics…"))
-                        .on_hover_text(tl!("Dates, duration, work and cost in all, against the baseline"))
-                        .clicked()
-                    {
-                        self.statistics_open = true;
-                        ui.close();
-                    }
-                    ui.menu_button(tl!("Reports"), |ui| {
-                        for report in projectcraft_engine::interchange::Printout::ALL.into_iter().filter(|p| p.is_report()) {
-                            if ui.button(tl!(report.name())).clicked() {
-                                self.open_print(report);
-                                ui.close();
-                            }
-                        }
-                    });
-                    if ui.button(tl!("Compare Projects…")).on_hover_text(tl!("How this plan differs from an earlier version of it")).clicked() {
-                        self.file_request = Some(files::FileRequest::Compare);
-                        ui.close();
-                    }
-                    if ui.button(tl!("Move Project…")).on_hover_text(tl!("Move the plan and the dates typed on its tasks")).clicked() {
-                        self.open_move_project();
-                        ui.close();
-                    }
-                    if ui.button(tl!("Change Working Time…")).clicked() {
-                        self.open_change_working_time();
-                    }
-                    if ui.button(tl!("Options…")).clicked() {
-                        self.open_project_options();
-                    }
-                    ui.separator();
-                    if ui.button(tl!("Status Date…")).on_hover_text(tl!("The date progress is reported as of")).clicked() {
-                        self.open_status_date();
-                        ui.close();
-                    }
-                    let tip = tl!("Mark the work scheduled up to the status date as done");
-                    if ui.button(tl!("Update Project…")).on_hover_text(tip).clicked() {
-                        self.open_update_project();
-                        ui.close();
-                    }
-                    let ready = self.session.project.status_date.is_some() && self.view.is_gantt() && self.sel.cursor.is_some();
-                    if ui
-                        .add_enabled(ready, egui::Button::new(tl!("Mark on Track")))
-                        .on_hover_text(tl!("Mark the selected tasks' work scheduled up to the status date as done"))
-                        .on_disabled_hover_text(tl!("Set a status date and select tasks first"))
-                        .clicked()
-                    {
-                        let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
-                        self.run("project.update", json!({"tasks": ids}));
-                        ui.close();
-                    }
-                    for (label, part, tip) in [
-                        ("Incomplete Parts to Status Date", "Incomplete", "Start the selected tasks' remaining work after the status date"),
-                        ("Completed Parts to Status Date", "Completed", "End the selected tasks' completed work at the status date"),
-                    ] {
-                        let item = ui.add_enabled(ready, egui::Button::new(tl!(label)));
-                        if item.on_hover_text(tl!(tip)).on_disabled_hover_text(tl!("Set a status date and select tasks first")).clicked() {
-                            let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
-                            self.run("task.moveToStatusDate", json!({"ids": ids, "part": part}));
-                            ui.close();
-                        }
-                    }
-                    if ui.button(tl!("Set Baseline…")).on_hover_text(tl!("Save the current schedule to compare against")).clicked() {
-                        self.open_baseline(false);
-                        ui.close();
-                    }
-                    if ui.button(tl!("Set Interim Plan…")).on_hover_text(tl!("Keep dates in Start1 and Finish1 to Start10 and Finish10")).clicked()
-                    {
-                        self.open_interim();
-                        ui.close();
-                    }
-                    let any = self.session.project.tasks.iter().any(|t| !t.baselines.is_empty());
-                    if ui.add_enabled(any, egui::Button::new(tl!("Clear Baseline…"))).clicked() {
-                        self.open_baseline(true);
-                        ui.close();
-                    }
-                    ui.separator();
-                    let can = self.view.is_gantt() && self.sel.cursor.is_some();
-                    if ui.add_enabled(can, egui::Button::new(tl!("Task Information…")).shortcut_text("Shift+F2")).clicked() {
-                        self.open_task_information();
-                        ui.close();
-                    }
-                    if ui.button(tl!("Custom Fields…")).clicked() {
-                        self.open_custom_fields();
-                        ui.close();
-                    }
-                    if ui.button(tl!("WBS Codes…")).on_hover_text(tl!("How tasks are numbered, and numbering them again")).clicked() {
-                        self.open_wbs_codes();
-                        ui.close();
-                    }
-                    let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
-                    let manual = self.sel.cursor.is_some_and(|id| self.is_manual(id));
-                    let (label, tip) = if manual {
-                        (tl!("Auto Schedule"), tl!("Links, calendars and constraints set the task's dates"))
-                    } else {
-                        (
-                            tl!("Manually Schedule"),
-                            tl!("Holds the task at its dates, whatever its links and calendars; type new ones in Start and Finish"),
-                        )
-                    };
-                    if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).clicked() {
-                        self.run("task.setMode", json!({"ids": ids, "manual": !manual}));
-                        ui.close();
-                    }
-                    let tip = tl!("Moves manually scheduled tasks to where their links put them");
-                    if ui.add_enabled(can && manual, egui::Button::new(tl!("Respect Links"))).on_hover_text(tip).clicked() {
-                        self.run("task.respectLinks", json!({"ids": ids}));
-                        ui.close();
-                    }
-                    let tip = tl!("Make the selected task follow one of another plan");
-                    if ui.add_enabled(can, egui::Button::new(tl!("Link to Another Plan's Task…"))).on_hover_text(tip).clicked() {
-                        self.file_request = Some(files::FileRequest::LinkTo);
-                        ui.close();
-                    }
-                    let tip = tl!("Show another plan's tasks in this one, above the selected task: a master project");
-                    if ui.button(tl!("Insert Project…")).on_hover_text(tip).clicked() {
-                        self.file_request = Some(files::FileRequest::Insert);
-                        ui.close();
-                    }
-                    let tip = tl!("See how the tasks of other plans are there now, and what follows this one there");
-                    if ui.button(tl!("Links Between Projects…")).on_hover_text(tip).clicked() {
-                        self.external = Some(external::ExternalForm::List(None));
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(can, egui::Button::new(tl!("Split Task…")))
-                        .on_hover_text(tl!("Stop the work part way and resume it later"))
-                        .clicked()
-                    {
-                        self.open_split();
-                        ui.close();
-                    }
-                    let split = self.sel.cursor.and_then(|id| self.session.project.task(id).ok()).is_some_and(|t| !t.splits.is_empty());
-                    if ui.add_enabled(can && split, egui::Button::new(tl!("Remove Splits"))).clicked() {
-                        self.run("task.removeSplits", json!({"ids": ids}));
-                        ui.close();
-                    }
-                    let off = self.sel.cursor.is_some_and(|id| self.is_inactive(id));
-                    let label = if off { tl!("Activate") } else { tl!("Inactivate") };
-                    let tip = tl!("An inactive task stays in the plan but isn't counted: it drives no other task and adds no work or cost");
-                    if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).clicked() {
-                        self.run("task.setActive", json!({"ids": ids, "active": off}));
-                        ui.close();
-                    }
-                });
-                self.view_menu(ui);
-                self.resource_menu(ui);
-                ui.separator();
-                ui.heading(&self.session.project.name);
-                ui.separator();
-                if self.view == View::ResourceSheet {
-                    if ui.button(tl!("New Resource")).clicked() {
-                        self.insert_resource();
-                    }
-                } else {
-                    if ui.button(tl!("New Task")).clicked() {
-                        self.run("task.add", json!({}));
-                    }
-                    let can = self.sel.cursor.is_some();
-                    if ui
-                        .add_enabled(can, egui::Button::new(tl!("Assign Resources…")))
-                        .on_hover_text(tl!("Assign resources to the selected tasks (Alt+F10)"))
-                        .clicked()
-                    {
-                        self.open_assign_resources();
-                    }
-                }
-                if ui.add_enabled(self.session.can_undo(), egui::Button::new(tl!("Undo"))).clicked() {
-                    self.run("edit.undo", json!({}));
-                }
-                if ui.add_enabled(self.session.can_redo(), egui::Button::new(tl!("Redo"))).clicked() {
-                    self.run("edit.redo", json!({}));
-                }
-                if ui.button(tl!("Open")).clicked() {
-                    self.request(files::Then::Open(None));
-                }
-                if ui.button(tl!("Save")).clicked() {
-                    self.save();
-                }
-                // Zoom belongs to a view with a timescale.
-                if self.view.is_timed() {
-                    ui.separator();
-                    self.zoom_control(ui);
-                }
-            });
-        });
+        egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui));
         egui::Panel::bottom("status").show(ui, |ui| {
             let text = match &self.session.schedule {
                 Err(e) => i18n::fmt(tl!("Can't schedule: {error}"), &[("error", &e.to_string())]),
@@ -1302,146 +1107,7 @@ impl App {
         }
     }
 
-    /// Resource: Assign Resources, and levelling: Level All delays tasks until no resource is
-    /// overallocated (the status bar says what it did); Clear Leveling takes the delays away.
-    /// Each is one undo step.
-    fn resource_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(tl!("Resource"), |ui| {
-            let can = self.view.is_gantt() && self.sel.cursor.is_some();
-            if ui.add_enabled(can, egui::Button::new(tl!("Assign Resources…")).shortcut_text("Alt+F10")).clicked() {
-                self.open_assign_resources();
-                ui.close();
-            }
-            let on = self.view == View::ResourceSheet && self.resources.sel.cursor.is_some();
-            if ui.add_enabled(on, egui::Button::new(tl!("Resource Information…")).shortcut_text("Shift+F2")).clicked() {
-                self.open_resource_information();
-                ui.close();
-            }
-            let hint = tl!("Add another plan's resources, and make those both have the same as there");
-            if ui.button(tl!("Take from a Pool…")).on_hover_text(hint).clicked() {
-                self.file_request = Some(files::FileRequest::Pool);
-                ui.close();
-            }
-            let hint = tl!("Overallocation and levelling allow for what another plan gives the same people; count it again when that plan changes");
-            if ui.button(tl!("Count Another Plan's Work…")).on_hover_text(hint).clicked() {
-                self.file_request = Some(files::FileRequest::OtherPlan);
-                ui.close();
-            }
-            let counted: Vec<String> = self.session.project.other_plans.iter().map(|o| o.name.clone()).collect();
-            for name in counted {
-                if ui.button(i18n::fmt(tl!("Stop counting {file}"), &[("file", &name)])).clicked() {
-                    self.run("project.forgetPlan", json!({"name": name}));
-                    ui.close();
-                }
-            }
-            ui.separator();
-            if ui.button(tl!("Level All")).on_hover_text(tl!("Delay tasks until no resource is overallocated, day by day")).clicked() {
-                self.level_all();
-                ui.close();
-            }
-            if ui.button(tl!("Next Overallocation")).on_hover_text(tl!("Go to the next task whose resource has too much to do")).clicked() {
-                self.next_overallocation();
-                ui.close();
-            }
-            if ui.button(tl!("Leveling Options…")).clicked() {
-                self.level_form.open = true;
-                self.status.clear();
-                ui.close();
-            }
-            let p = &self.session.project;
-            let levelled = p.tasks.iter().any(|t| t.leveling_delay > 0) || p.assignments.iter().any(|a| a.leveling_delay > 0);
-            let clear = egui::Button::new(tl!("Clear Leveling"));
-            if ui.add_enabled(levelled, clear).on_hover_text(tl!("Take away every levelling delay")).clicked() {
-                self.run("project.clearLeveling", json!({}));
-                ui.close();
-            }
-        });
-    }
-
-    /// View: the timescale presets and zoom.
-    fn view_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(tl!("View"), |ui| {
-            for (view, label) in [
-                (View::GanttChart, "Gantt Chart"),
-                (View::TrackingGantt, "Tracking Gantt"),
-                (View::Calendar, "Calendar"),
-                (View::Network, "Network Diagram"),
-                (View::TaskUsage, "Task Usage"),
-                (View::ResourceSheet, "Resource Sheet"),
-                (View::ResourceUsage, "Resource Usage"),
-                (View::ResourceGraph, "Resource Graph"),
-                (View::TeamPlanner, "Team Planner"),
-            ] {
-                if ui.radio(self.view == view, tl!(label)).clicked() {
-                    self.set_view(view);
-                    ui.close();
-                }
-            }
-            ui.separator();
-            ui.add_enabled_ui(self.view.is_gantt() || self.view == View::ResourceSheet, |ui| {
-                ui.menu_button(tl!("Table"), |ui| self.table_menu(ui));
-            });
-            ui.menu_button(tl!("Saved Views"), |ui| self.saved_views_menu(ui));
-            ui.menu_button(tl!("Timeline"), |ui| self.timeline_menu(ui));
-            if ui.checkbox(&mut self.details_open, tl!("Details")).on_hover_text(tl!("The selected task or resource, under the view")).changed() {
-                ui.close();
-            }
-            ui.add_enabled_ui(self.view.is_gantt(), |ui| {
-                ui.menu_button(tl!("Gantt Bars"), |ui| self.gantt_menu(ui));
-                ui.menu_button(tl!("Task Path"), |ui| self.path_menu(ui)).response.on_hover_text(tl!("Colour the tasks linked to the selected one"));
-            });
-            let columns = egui::Button::new(tl!("Columns…"));
-            let entry = self.view.is_gantt() && self.table == tracking::Table::Entry;
-            if ui.add_enabled(entry, columns).on_hover_text(tl!("Show or hide the Entry table's columns")).clicked() {
-                self.open_columns();
-                ui.close();
-            }
-            let mut show = self.session.project.show_summary;
-            let summary = egui::Checkbox::new(&mut show, tl!("Project Summary Task"));
-            if ui.add_enabled(self.view.is_gantt(), summary).on_hover_text(tl!("Show the whole project as row 0")).changed() {
-                self.run("view.setProjectSummary", json!({"show": show}));
-                ui.close();
-            }
-            if self.view.shows_tasks() {
-                ui.separator();
-                self.arrange_menus(ui);
-            }
-            ui.separator();
-            ui.add_enabled_ui(self.view.is_timed(), |ui| {
-                ui.menu_button(tl!("Timescale"), |ui| {
-                    let current = timescale::Preset::of(self.timescale_w());
-                    for preset in timescale::Preset::ALL {
-                        if ui.radio(current == preset, tl!(preset.label())).clicked() {
-                            self.set_timescale(preset);
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    let ids = self.sel.ids(&self.order());
-                    for (label, days) in [("Zoom to Entire Project", self.days_of(None)), ("Zoom to Selected Tasks", self.days_of(Some(&ids)))] {
-                        if ui.add_enabled(self.view.is_gantt() && days.is_some(), egui::Button::new(tl!(label))).clicked() {
-                            self.zoom_to = days;
-                            ui.close();
-                        }
-                    }
-                });
-            });
-            // "Ctrl+=" rather than egui's "Ctrl+Equals".
-            let shortcut = |key: Key, sign: &str| {
-                ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key)).replace(key.name(), sign)
-            };
-            let (in_keys, out_keys) = (shortcut(Key::Equals, "="), shortcut(Key::Minus, "-"));
-            let (w, timed) = (self.timescale_w(), self.view.is_timed());
-            if ui.add_enabled(timed && w < timescale::MAX_DAY_W, egui::Button::new(tl!("Zoom In")).shortcut_text(in_keys)).clicked() {
-                self.zoom(true);
-            }
-            if ui.add_enabled(timed && w > timescale::MIN_DAY_W, egui::Button::new(tl!("Zoom Out")).shortcut_text(out_keys)).clicked() {
-                self.zoom(false);
-            }
-        });
-    }
-
-    /// View ▸ Task Path: which of the tasks linked to the selected one are coloured.
+    /// Format ▸ Task Path: which of the tasks linked to the selected one are coloured.
     fn path_menu(&mut self, ui: &mut egui::Ui) {
         let t = Tokens::get(ui.ctx());
         let [before, driving, after, driven] = &mut self.task_path;
@@ -1471,50 +1137,6 @@ impl App {
     /// The task whose path is shown, when any of it is.
     pub(crate) fn path_of(&self) -> Option<TaskId> {
         self.sel.cursor.filter(|_| self.task_path.contains(&true))
-    }
-
-    /// View ▸ Gantt Bars: what the bars show.
-    fn gantt_menu(&mut self, ui: &mut egui::Ui) {
-        let g = self.session.project.gantt;
-        let mut run = None;
-        for (key, label, mut on) in [
-            ("critical", "Critical Tasks", g.critical),
-            ("slack", "Slack", g.slack),
-            ("late", "Late Tasks", g.late),
-            ("baseline", "Baseline", g.baseline),
-            ("slippage", "Slippage", g.slippage),
-            ("links", "Links", g.links),
-        ] {
-            if ui.checkbox(&mut on, tl!(label)).changed() {
-                run = Some(json!({key: on}));
-            }
-        }
-        ui.menu_button(tl!("Baseline Shown"), |ui| {
-            for slot in 0..projectcraft_engine::model::BASELINE_SLOTS {
-                let used = self.session.project.baseline_used(slot, None);
-                if ui
-                    .add_enabled(used || g.baseline_shown == slot, egui::RadioButton::new(g.baseline_shown == slot, tracking::slot_name(slot)))
-                    .clicked()
-                {
-                    run = Some(json!({"baselineShown": slot}));
-                }
-            }
-        });
-        ui.separator();
-        ui.label(RichText::new(tl!("Text beside bars")).color(Tokens::get(ui.ctx()).text_dim));
-        for text in projectcraft_engine::model::BarText::ALL {
-            if ui.radio(g.text == text, tl!(text.name())).clicked() {
-                run = Some(json!({"barText": text.name()}));
-            }
-        }
-        ui.separator();
-        if ui.button(tl!("Bar and Text Styles…")).clicked() {
-            self.bar_styles = Some(g);
-            ui.close();
-        }
-        if let Some(v) = run {
-            self.run("view.setGanttFormat", v);
-        }
     }
 
     /// Opens the Columns dialog. An edit in progress is committed first, as its column may go.
@@ -2624,7 +2246,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let app = App::new(projectcraft_engine::sample(), None);
         let before = app.session.project.clone();
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
         h.run_steps(2);
         for label in ["View", "Resource Usage"] {
             h.get_by_label(label).click();
@@ -2677,7 +2299,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let app = App::new(projectcraft_engine::sample(), None);
         let before = app.session.project.clone();
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
         h.run_steps(2);
         assert_eq!(h.state().day_w, timescale::Preset::Days.day_w());
         h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Equals);
@@ -2745,7 +2367,7 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn sheet(session: Session) -> Harness<'static, App> {
-        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(session, None));
+        let mut h = Harness::builder().with_size(egui::vec2(1600.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(session, None));
         h.run_steps(3);
         h
     }
@@ -2758,6 +2380,68 @@ mod tests {
     fn key(h: &mut Harness<'static, App>, mods: Modifiers, k: Key) {
         h.key_press_modifiers(mods, k);
         h.run_steps(3);
+    }
+
+    /// Alt, a tab's letter and a button's work the ribbon; Escape and a shortcut with Alt don't.
+    #[test]
+    fn the_ribbon_works_by_key_letters() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::ALT };
+        let alt = |h: &mut Harness<'static, App>, with: Option<Key>| {
+            h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+            h.event(press(Key::AltLeft));
+            h.step();
+            if let Some(key) = with {
+                h.event(press(key));
+            }
+            h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+            h.run_steps(3);
+        };
+        alt(&mut h, None);
+        typed(&mut h, "p");
+        assert_eq!(h.state().ribbon.tab, ribbon::Tab::Project);
+        typed(&mut h, "p");
+        assert!(h.state().project_dates.is_some(), "Project Information, the first with a P");
+        h.state_mut().project_dates = None;
+        // Letters that are not showing are typed as ever.
+        for with in [None, Some(Key::F10)] {
+            alt(&mut h, with);
+            key(&mut h, Modifiers::NONE, Key::Escape);
+            typed(&mut h, "v");
+            assert_eq!(h.state().ribbon.tab, ribbon::Tab::Project);
+        }
+    }
+
+    /// Every tab shows all its groups, in full or by name, however narrow the window.
+    #[test]
+    fn no_group_of_the_ribbon_is_cut_off() {
+        for width in [500.0, 720.0, 1280.0, 1920.0] {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(width, 720.0))
+                .build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(projectcraft_engine::sample(), None));
+            for tab in ribbon::Tab::ALL {
+                h.state_mut().ribbon.tab = tab;
+                h.run_steps(4);
+                for name in tab.group_names() {
+                    let seen = h.query_all_by_label(name).any(|n| n.rect().right() <= width + 1.0);
+                    assert!(seen, "{name} of {tab:?} at {width}");
+                }
+            }
+        }
+    }
+
+    /// Folded and opened with the keys, and the shell is told once each time.
+    #[test]
+    fn the_ribbon_is_folded_and_kept_so() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().fold_ribbon(false);
+        assert_eq!(h.state_mut().take_ribbon_folded_changed(), None);
+        key(&mut h, Modifiers::COMMAND, Key::F1);
+        assert!(h.query_by_label("New Task").is_none());
+        assert_eq!((h.state_mut().take_ribbon_folded_changed(), h.state_mut().take_ribbon_folded_changed()), (Some(true), None));
+        click(&mut h, "Task", Modifiers::NONE);
+        assert!(h.query_by_label("New Task").is_some());
+        assert_eq!(h.state_mut().take_ribbon_folded_changed(), Some(false));
     }
 
     fn typed(h: &mut Harness<'static, App>, text: &str) {
@@ -2871,7 +2555,7 @@ mod tests {
         let mut h = sheet(projectcraft_engine::sample());
         click(&mut h, "Move day", Modifiers::NONE);
         for label in ["Predecessors", "Driving Predecessors", "Driven Successors"] {
-            for menu in ["View", "Task Path"] {
+            for menu in ["Format", "Task Path"] {
                 click(&mut h, menu, Modifiers::NONE);
             }
             h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
@@ -2888,7 +2572,7 @@ mod tests {
         // Printed as shown.
         let params = h.state().export_params(projectcraft_engine::interchange::Format::Pdf, std::path::Path::new("x.pdf"));
         assert_eq!((&params["pathOf"], &params["pathShows"]), (&json!(7), &json!("Predecessors, Driving Predecessors, Driven Successors")));
-        for label in ["View", "Task Path", "Clear Task Path", "View", "Details"] {
+        for label in ["Format", "Task Path", "Clear Task Path", "View", "Details"] {
             click(&mut h, label, Modifiers::NONE);
         }
         assert_eq!(h.state().task_path, [false; 4]);
@@ -2939,7 +2623,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("projectcraft-compare-{}.projectcraft", std::process::id()));
         std::fs::write(&path, h.state().session.save_json().unwrap()).unwrap();
         h.state_mut().run("task.setDuration", json!({"id": 8, "duration": 1}));
-        for label in ["Project", "Compare Projects…"] {
+        for label in ["Report", "Compare Projects…"] {
             click(&mut h, label, Modifiers::NONE);
         }
         assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Compare));
@@ -3013,7 +2697,7 @@ mod tests {
         h.state_mut().set_view(View::ResourceUsage);
         h.run_steps(2);
         assert!(h.query_all_by_label("Other plans").count() > 0);
-        for label in ["Resource".to_owned(), format!("Stop counting {name}")] {
+        for label in ["Stop Counting".to_owned(), format!("Stop counting {name}")] {
             click(&mut h, &label, Modifiers::NONE);
         }
         assert!(h.state().session.project.other_plans.is_empty());
@@ -3025,7 +2709,7 @@ mod tests {
         let mut other = projectcraft_engine::sample();
         let path = std::env::temp_dir().join(format!("projectcraft-inserted-{}.projectcraft", std::process::id()));
         std::fs::write(&path, other.save_json().unwrap()).unwrap();
-        for label in ["Order furniture", "Project", "Insert Project…"] {
+        for label in ["Order furniture", "Insert Project…"] {
             click(&mut h, label, Modifiers::NONE);
         }
         assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Insert));
@@ -3073,7 +2757,7 @@ mod tests {
         other.run("task.rename", &json!({"id": 5, "name": "Lay cables"})).unwrap();
         let path = std::env::temp_dir().join(format!("projectcraft-linked-{}.projectcraft", std::process::id()));
         std::fs::write(&path, other.save_json().unwrap()).unwrap();
-        for label in ["Order furniture", "Project", "Link to Another Plan's Task…"] {
+        for label in ["Order furniture", "Link to Another Plan's Task…"] {
             click(&mut h, label, Modifiers::NONE);
         }
         assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::LinkTo));
@@ -3156,7 +2840,7 @@ mod tests {
             h.key_press(Key::Escape);
             h.run_steps(3);
             assert_eq!(h.state().usage_figures.len(), 2);
-            assert!(h.query_by_label("Details").is_some() && h.query_by_label("Total").is_some());
+            assert!(h.query_all_by_label("Details").count() == 2 && h.query_by_label("Total").is_some(), "the column, and the ribbon's tick");
             assert_eq!(h.query_all_by_label("Priya Shah").count(), names, "each named once");
             assert!(h.query_all_by_label("Cost").count() >= h.state().session.project.resources.len());
         }
@@ -3209,6 +2893,9 @@ mod tests {
         h.state_mut().usage_figures = vec![projectcraft_engine::model::DayFigure::BudgetCost];
         h.run_steps(3);
         assert_eq!(h.query_all_by_label_contains("Budget by day").count(), 1);
+        // Its middle is a day without an amount yet.
+        h.set_size(egui::vec2(1280.0, 720.0));
+        h.run_steps(3);
         h.get_by_label("Budget by day: Hire").click();
         h.run_steps(3);
         h.get_by_label_contains("Budget on 2026-").type_text("£250");
@@ -3267,9 +2954,7 @@ mod tests {
     #[test]
     fn recurring_tasks_and_interim_plans_are_made_from_their_dialogs() {
         let mut h = sheet(projectcraft_engine::sample());
-        for label in ["Edit", "Recurring Task…"] {
-            click(&mut h, label, Modifiers::NONE);
-        }
+        click(&mut h, "Recurring Task…", Modifiers::NONE);
         h.get_by_label("Name").type_text("Site meeting");
         h.run();
         click(&mut h, "OK", Modifiers::NONE);
@@ -3289,7 +2974,7 @@ mod tests {
         let ids: Vec<TaskId> = h.state().session.project.tasks.iter().map(|t| t.id).collect();
         h.key_press_modifiers(Modifiers::COMMAND, Key::F);
         h.run();
-        h.get_by_label("Find").type_text("office");
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Find").type_text("office");
         h.run();
         click(&mut h, "Find Next", Modifiers::NONE);
         assert_eq!((h.state().sel.cursor, h.state().field), (Some(ids[5]), Field::Name));
@@ -3381,7 +3066,7 @@ mod tests {
         use projectcraft_engine::interchange::Printout;
         assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::Tasks), "the table shown is printed");
         // A report opens in the same dialog, and is what is saved from it.
-        for label in ["Project", "Reports", "Cost Overview"] {
+        for label in ["Report", "Cost Overview"] {
             click(&mut h, label, Modifiers::NONE);
         }
         h.get_by_label("Page 1 of 1");
@@ -3393,7 +3078,7 @@ mod tests {
     #[test]
     fn project_statistics_and_every_bar_option_show() {
         let mut h = sheet(projectcraft_engine::sample());
-        for label in ["Project", "Project Statistics…"] {
+        for label in ["Report", "Project Statistics…"] {
             click(&mut h, label, Modifiers::NONE);
         }
         h.get_by_label("Current");
@@ -3408,7 +3093,7 @@ mod tests {
                 h.run_steps(2);
             }
         }
-        for label in ["View", "Gantt Bars", "Links"] {
+        for label in ["Format", "Links"] {
             click(&mut h, label, Modifiers::NONE);
         }
         assert!(!h.state().session.project.gantt.links);
@@ -4143,16 +3828,16 @@ mod tests {
         let mut h = sheet(projectcraft_engine::sample());
         h.state_mut().sel.select_only(TaskId(2));
         h.run_steps(2);
-        for label in ["Edit", "Bar Colour", "Green"] {
+        for label in ["Bar Colour", "Green"] {
             click(&mut h, label, Modifiers::NONE);
         }
-        for label in ["Edit", "Highlight", "Amber"] {
+        for label in ["Highlight", "Amber"] {
             click(&mut h, label, Modifiers::NONE);
         }
         let d = h.state().session.project.task(TaskId(2)).unwrap().details.clone();
         assert_eq!(d.highlight, Some(projectcraft_engine::model::MarkColour::Amber));
         assert_eq!((d.bar_colour, d.text_colour), (Some(projectcraft_engine::model::MarkColour::Green), None));
-        for label in ["Edit", "Bar Colour", "Automatic"] {
+        for label in ["Bar Colour", "Automatic"] {
             click(&mut h, label, Modifiers::NONE);
         }
         assert_eq!(h.state().session.project.task(TaskId(2)).unwrap().details.bar_colour, None);
@@ -4174,7 +3859,7 @@ mod tests {
         key(&mut h, Modifiers::COMMAND, Key::U);
         key(&mut h, Modifiers::COMMAND, Key::B);
         assert_eq!(own(&h, 1), Some((false, false, true)));
-        for label in ["Edit", "Font", "Automatic"] {
+        for label in ["Font", "Automatic"] {
             click(&mut h, label, Modifiers::NONE);
         }
         assert_eq!(own(&h, 1), None);
@@ -4235,7 +3920,7 @@ mod tests {
     #[test]
     fn bar_styles_are_one_command() {
         let mut h = sheet(projectcraft_engine::sample());
-        for label in ["View", "Gantt Bars", "Bar and Text Styles…", "Lines between rows", "Shade days off", "Milestones Bars", "Green", "OK"] {
+        for label in ["Format", "Bar and Text Styles…", "Lines between rows", "Shade days off", "Milestones Bars", "Green", "OK"] {
             click(&mut h, label, Modifiers::NONE);
         }
         let g = h.state().session.project.gantt;
@@ -4387,9 +4072,7 @@ mod tests {
         assert!(h.state_mut().run("project.setStatusDate", json!({"date": "2026-11-06"})));
         h.state_mut().sel.select_only(TaskId(1));
         h.run();
-        for label in ["Project", "Incomplete Parts to Status Date"] {
-            click(&mut h, label, Modifiers::NONE);
-        }
+        click(&mut h, "Incomplete Parts to Status Date", Modifiers::NONE);
         let s = h.state().session.schedule.as_ref().unwrap();
         assert_eq!(s.tasks[&TaskId(1)].start_at.date, Date::from_ymd(2026, 11, 9).unwrap());
     }
@@ -4451,10 +4134,8 @@ mod tests {
         let finish = |h: &Harness<'_, App>| h.state().session.schedule.as_ref().unwrap().finish;
         let before = finish(&h);
         click(&mut h, "Move day", Modifiers::NONE);
-        click(&mut h, "Project", Modifiers::NONE);
         click(&mut h, "Inactivate", Modifiers::NONE);
         assert!(h.state().is_inactive(TaskId(7)) && finish(&h) < before);
-        click(&mut h, "Project", Modifiers::NONE);
         click(&mut h, "Activate", Modifiers::NONE);
         assert!(!h.state().is_inactive(TaskId(7)) && finish(&h) == before);
     }
@@ -4474,7 +4155,9 @@ mod tests {
         click(&mut h, "Update Project…", Modifiers::NONE);
         assert!(h.query_by_label_contains("no status date").is_some());
         assert!(h.query_by_label("OK").is_none(), "nothing to update to");
-        click(&mut h, "Status Date…", Modifiers::NONE);
+        // The dialog's own, not the ribbon's.
+        h.get_all_by_label("Status Date…").last().unwrap().click();
+        h.run_steps(3);
         assert!(h.state().update.is_none());
         assert_eq!(h.state().status_date.as_ref().unwrap().date, jiff::civil::date(2026, 11, 10), "starts at today");
         assert!(h.query_by_label("Status date").is_some(), "the picker is named by its label");

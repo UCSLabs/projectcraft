@@ -1,4 +1,4 @@
-//! Project ▸ Compare with an Earlier Version…: how the open plan differs from a file.
+//! Report ▸ Compare Projects…: how the open plan differs from a file.
 
 use std::path::Path;
 

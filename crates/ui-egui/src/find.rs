@@ -1,4 +1,4 @@
-//! Edit ▸ Find and Replace…, a window that stays open over the sheet, and Edit ▸ Go To….
+//! Task ▸ Find and Replace…, a window that stays open over the sheet, and Task ▸ Go To….
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 use projectcraft_engine::model::{CustomField, Date, FieldKind, FieldTable, Project, SheetText, TaskId, find_text};

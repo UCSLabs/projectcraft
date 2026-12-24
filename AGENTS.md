@@ -28,7 +28,7 @@ People trust ProjectCraft with plans that run for years; a crash loses their wor
 - Sample projects are our own invented tasks and people. Never commit a real organisation's plan.
 
 ## Architecture
-- **Everything is a command.** One registry (`crates/engine/src/lib.rs`, `COMMANDS`) behind the toolbar, the task sheet, the CLI, and later the control channel and MCP. A new action is a new `CommandSpec`, never UI code that edits the project directly.
+- **Everything is a command.** One registry (`crates/engine/src/lib.rs`, `COMMANDS`) behind the ribbon, the task sheet, the CLI, and later the control channel and MCP. A new action is a new `CommandSpec`, never UI code that edits the project directly.
 - **Layering** is enforced by `cargo xtask layers` (table in `xtask/src/layers.rs`, explained in `docs/architecture.md`). Nothing below L6 depends on egui/eframe/winit/rfd.
 - **Rust only** (no handwritten JS/TS). **Never break wasm** (`cargo xtask wasm`).
 

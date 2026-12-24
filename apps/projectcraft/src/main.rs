@@ -50,6 +50,9 @@ impl eframe::App for Shell {
         if let Some(on) = self.app.take_start_screen_changed() {
             settings::save_start_screen(on);
         }
+        if let Some(folded) = self.app.take_ribbon_folded_changed() {
+            settings::save_ribbon_folded(folded);
+        }
         if let Some(format) = self.app.take_date_format_changed() {
             settings::save_date_format(format);
         }
@@ -93,6 +96,7 @@ fn main() {
     app.recent = settings::load_recent();
     app.show_start_screen(settings::load_start_screen());
     app.show_dates_as(settings::load_date_format());
+    app.fold_ribbon(settings::load_ribbon_folded());
     if sample || path.is_some() || import.is_some() {
         app.close_start_screen();
     }

@@ -1,4 +1,4 @@
-//! Edit ▸ Recurring Task… and Project ▸ Set Interim Plan….
+//! Task ▸ Recurring Task… and Project ▸ Set Interim Plan….
 
 use egui::RichText;
 use projectcraft_engine::model::BASELINE_SLOTS;

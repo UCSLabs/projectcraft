@@ -1,12 +1,13 @@
-//! The Edit menu: cut, copy and paste tasks, here or to and from another program, and Fill Down.
+//! Editing: cut, copy and paste tasks, here or to and from another program, and Fill Down.
 
 use projectcraft_engine::model::{Font, MarkColour, TaskId};
 use serde_json::json;
 use std::collections::BTreeSet;
 
-use crate::App;
 use crate::bar_styles::PARTS;
 use crate::find::{FIND, GO_TO};
+use crate::ribbon::{button, menu};
+use crate::{App, icons};
 
 const FILL_DOWN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::D);
 
@@ -15,45 +16,54 @@ impl App {
         self.sel.ids(&self.order())
     }
 
-    pub(crate) fn edit_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button(tl!("Edit"), |ui| {
-            let keys = |key| egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
-            let sheet = self.view.is_gantt();
-            let some = sheet && !self.selected().is_empty();
-            let mut item = |on: bool, name: &str, key: egui::KeyboardShortcut| {
-                let button = egui::Button::new(name).shortcut_text(ui.ctx().format_shortcut(&key));
-                ui.add_enabled(on, button).clicked()
-            };
-            let (cut, copy) = (item(some, tl!("Cut"), keys(egui::Key::X)), item(some, tl!("Copy"), keys(egui::Key::C)));
-            let paste = item(sheet, tl!("Paste"), keys(egui::Key::V));
-            let fill = item(sheet && self.selected().len() > 1, tl!("Fill Down"), FILL_DOWN);
-            let (find, go_to) = (item(sheet, tl!("Find and Replace…"), FIND), item(sheet, tl!("Go To…"), GO_TO));
-            let ctx = ui.ctx().clone();
-            if cut || copy {
-                self.copy_rows(&ctx, cut);
-            } else if paste {
+    pub(crate) fn clipboard_group(&mut self, ui: &mut egui::Ui) {
+        let keys = |key| egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
+        let (sheet, count) = (self.view.is_gantt(), self.selected().len());
+        let ctx = ui.ctx().clone();
+        ui.vertical(|ui| {
+            if button(ui, icons::PASTE, sheet, tl!("Paste"), "", Some(&keys(egui::Key::V))) {
                 // The text comes back as a paste, as Ctrl+V's does.
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-            } else if fill {
-                self.fill_down();
-            } else if find {
-                self.open_find();
-            } else if go_to {
-                self.open_go_to();
             }
-            ui.separator();
-            ui.add_enabled_ui(some, |ui| {
-                ui.menu_button(tl!("Text Colour"), |ui| self.colour_menu(ui, "colour"));
-                ui.menu_button(tl!("Highlight"), |ui| self.colour_menu(ui, "highlight"));
-                ui.menu_button(tl!("Bar Colour"), |ui| self.colour_menu(ui, "bar"));
-                ui.menu_button(tl!("Font"), |ui| self.font_menu(ui));
-            });
-            ui.separator();
-            let why = tl!("A summary with a task for each day it falls on");
-            if ui.add_enabled(sheet, egui::Button::new(tl!("Recurring Task…"))).on_hover_text(why).clicked() {
-                self.open_recurring();
+            if button(ui, icons::CUT, sheet && count > 0, tl!("Cut"), "", Some(&keys(egui::Key::X))) {
+                self.copy_rows(&ctx, true);
+            }
+            if button(ui, icons::COPY, sheet && count > 0, tl!("Copy"), "", Some(&keys(egui::Key::C))) {
+                self.copy_rows(&ctx, false);
             }
         });
+        if button(ui, icons::FILL_DOWN, sheet && count > 1, tl!("Fill Down"), "", Some(&FILL_DOWN)) {
+            self.fill_down();
+        }
+    }
+
+    pub(crate) fn find_group(&mut self, ui: &mut egui::Ui) {
+        let sheet = self.view.is_gantt();
+        ui.vertical(|ui| {
+            if button(ui, icons::FIND, sheet, tl!("Find and Replace…"), "", Some(&FIND)) {
+                self.open_find();
+            }
+            if button(ui, icons::GO_TO, sheet, tl!("Go To…"), "", Some(&GO_TO)) {
+                self.open_go_to();
+            }
+        });
+    }
+
+    pub(crate) fn colours_group(&mut self, ui: &mut egui::Ui) {
+        ui.add_enabled_ui(self.view.is_gantt() && !self.selected().is_empty(), |ui| {
+            ui.vertical(|ui| {
+                menu(ui, icons::TEXT_COLOUR, tl!("Text Colour"), |ui| self.colour_menu(ui, "colour"));
+                menu(ui, icons::HIGHLIGHT, tl!("Highlight"), |ui| self.colour_menu(ui, "highlight"));
+                menu(ui, icons::BAR_COLOUR, tl!("Bar Colour"), |ui| self.colour_menu(ui, "bar"));
+            });
+            menu(ui, icons::FONT, tl!("Font"), |ui| self.font_menu(ui));
+        });
+    }
+
+    pub(crate) fn recurring_item(&mut self, ui: &mut egui::Ui) {
+        if button(ui, icons::RECURRING, self.view.is_gantt(), tl!("Recurring Task…"), tl!("A summary with a task for each day it falls on"), None) {
+            self.open_recurring();
+        }
     }
 
     /// How the first selected task's text is written; the menu and the keys change that for all of them.
