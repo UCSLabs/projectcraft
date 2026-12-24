@@ -850,6 +850,11 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         if let Some(d) = dates {
             w.flag("Critical", d.critical);
         }
+        // One whose tasks aren't here; with them, they are written as this plan's own.
+        if let Some(x) = t.details.external.as_ref().filter(|_| t.is_inserted_project() && !summary) {
+            w.flag("IsSubproject", true);
+            w.field("SubprojectName", text(&x.plan));
+        }
         if let Some(x) = t.details.external.as_ref().filter(|x| !x.inserted) {
             w.flag("ExternalTask", true);
             w.field("ExternalTaskProject", &x.plan);

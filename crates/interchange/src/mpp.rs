@@ -25,7 +25,7 @@ mod xml_out;
 
 use std::io::{Cursor, Read};
 
-pub(crate) use write::{Linked, OwnDates, Spread, Stops, TYPED, Uneven, write};
+pub(crate) use write::{Linked, MAX_PLANS, OwnDates, Spread, Stops, THEIRS, TYPED, Uneven, write};
 pub(crate) use xml_out::{alike, varies};
 
 use crate::{Format, Import, ImportError, MAX_IMPORT_BYTES, mspdi};

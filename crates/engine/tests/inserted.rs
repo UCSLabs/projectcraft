@@ -55,3 +55,36 @@ fn inserted_plans_have_the_figures_of_their_own() {
     let (staffed, kept) = check(0..400);
     assert!(kept * 100 >= staffed * 98, "only {kept} of {staffed} rows have their people");
 }
+
+/// Microsoft Project's file has an inserted plan's name and dates, not its tasks: it comes in as
+/// that, is written so again, and gets its tasks when the links are updated.
+#[test]
+fn an_inserted_plan_without_its_tasks_is_filled_from_its_file() {
+    use projectcraft_engine::interchange::{Format, Outcome};
+    use projectcraft_engine::model::{External, Manual, Project};
+    use projectcraft_engine::{Session, sample};
+    let mut p = Project::new("Site", "2026-11-02".parse().unwrap());
+    p.add_task("Clear", 480).unwrap();
+    let top = p.add_task("Office move", 480).unwrap();
+    let other = sample();
+    let dates = other.schedule.as_ref().unwrap().tasks[&projectcraft_engine::model::TaskId(1)];
+    let row = p.task_mut(top).unwrap();
+    row.details.external = Some(External::new("C:\\plans\\Move.mpp", None, true));
+    row.manual = Some(Manual { start: Some(dates.start_at), finish: Some(dates.finish_at) });
+    let e = Session::new(p).exported(Format::Mspdi, None).unwrap();
+    assert!(e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", e.report.text());
+    let mut back = Session::import(Format::Mspdi, &e.bytes).unwrap();
+    let t = back.project.task(top).unwrap();
+    assert_eq!(t.details.external, Some(External::new("C:\\plans\\Move.mpp", None, true)));
+    assert_eq!(back.project.inserted_dates(top).start, Some(dates.start_at));
+    let e = back.exported(Format::Mpp, None).unwrap();
+    assert!(e.report.text().contains("Inserted projects") && e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport));
+    back.project.update_external("Move.mpp", &other.project, other.schedule.as_ref().unwrap()).unwrap();
+    assert_eq!((back.project.tasks.len(), back.project.task(top).unwrap().manual), (2 + other.project.tasks.len(), None));
+    assert!(back.project.bad_external().is_empty());
+    // With no name it is an ordinary task, and the report says so.
+    let xml = String::from_utf8(Session::new(back.project).exported(Format::Mspdi, None).unwrap().bytes).unwrap();
+    let xml = xml.replacen("<Summary>0</Summary>", "<Summary>0</Summary><IsSubproject>1</IsSubproject>", 1);
+    let i = Session::import(Format::Mspdi, xml.as_bytes()).unwrap();
+    assert!(i.project.tasks.iter().all(|t| !t.is_external()));
+}

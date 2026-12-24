@@ -230,19 +230,30 @@ fn contoured(t: &Task, a: &crate::model::Assignment, under_way: bool) -> Spread 
     out
 }
 
-/// The task of another plan, if there is just one: its file as Microsoft Project has them.
-pub(crate) fn another_plans(p: &Project) -> Option<crate::mpp::Linked> {
-    let mut all = p.tasks.iter().filter(|t| !t.is_inserted()).filter_map(|t| Some((t, t.details.external.as_ref()?)));
-    let (t, x) = all.next().filter(|_| all.next().is_none())?;
-    // A larger one has no room in the file.
-    let theirs = x.task.map(|id| id.0).filter(|id| (1..0x80_0000).contains(id))?;
-    let path = match x.plan.rsplit_once('.') {
-        Some((stem, kind)) if !kind.contains(['/', '\\']) && !kind.eq_ignore_ascii_case("mpp") => format!("{stem}.mpp"),
-        Some(_) => x.plan.clone(),
-        None => format!("{}.mpp", x.plan),
-    };
-    let before = t.preds.iter().map(|l| l.pred.0).collect();
-    Some(crate::mpp::Linked { uid: t.id.0, theirs, path, before })
+/// The tasks of `p` that are other plans', by their Unique IDs there; those that have no place in an
+/// `.mpp` are left out.
+pub(crate) fn another_plans(p: &Project) -> crate::mpp::Linked {
+    let mut out = crate::mpp::Linked::default();
+    for t in p.tasks.iter().filter(|t| !t.is_inserted()) {
+        let Some(x) = &t.details.external else { continue };
+        let path = match x.plan.rsplit_once('.') {
+            Some((stem, kind)) if !kind.contains(['/', '\\']) && !kind.eq_ignore_ascii_case("mpp") => format!("{stem}.mpp"),
+            Some(_) => x.plan.clone(),
+            None => format!("{}.mpp", x.plan),
+        };
+        let Some(theirs) = x.task.map(|id| id.0).filter(|id| (1..crate::mpp::THEIRS).contains(id)) else { continue };
+        let known = out.plans.iter().position(|plan| *plan == path);
+        if known.is_none() && out.plans.len() >= crate::mpp::MAX_PLANS {
+            continue;
+        }
+        let Ok(plan) = u32::try_from(known.unwrap_or(out.plans.len())) else { continue };
+        if known.is_none() {
+            out.plans.push(path);
+        }
+        out.tasks.insert(t.id.0, (plan, theirs));
+        out.before.extend(t.preds.iter().map(|l| l.pred.0));
+    }
+    out
 }
 
 /// Where what is done of each task under way stops and the rest starts.
@@ -459,9 +470,18 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
     }
     budget_baselines(&mut p, &mut lines);
     custom_fields(&mut p, &mut lines);
-    let others: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external() && !t.is_inserted()).map(|(i, _)| i).collect();
-    if !others.is_empty() && another_plans(&p).is_none() {
-        let why = "written as this plan's own, at the same dates: only one, whose Unique ID there is known, can be; Microsoft Project XML keeps them";
+    let bare: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_inserted_project() && t.manual.is_some()).map(|(i, _)| i).collect();
+    if !bare.is_empty() {
+        let why = "written as an ordinary task at the same dates; Microsoft Project XML keeps it";
+        lines.push(line(Outcome::Dropped, "Inserted projects", &rows_named(&p.tasks, &bare), why));
+        let all = &mut p.to_mut().tasks;
+        bare.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.details.external = None));
+    }
+    let linked = another_plans(&p).tasks;
+    let others = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external() && !t.is_inserted() && !linked.contains_key(&t.id.0));
+    let others: Vec<usize> = others.map(|(i, _)| i).collect();
+    if !others.is_empty() {
+        let why = "written as this plan's own, at the same dates, where their Unique IDs there aren't known, or of more than 100 plans; Microsoft Project XML keeps them";
         lines.push(line(Outcome::Dropped, "Links to other plans", &rows_named(&p.tasks, &others), why));
         let all = &mut p.to_mut().tasks;
         others.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.details.external = None));
@@ -875,7 +895,8 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
             (u.details.text_font, u.details.highlight) = (t.details.text_font, t.details.highlight);
         }
     }
-    let inserted: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_inserted_project()).map(|(row, _)| row).collect();
+    let inserted: Vec<usize> =
+        p.tasks.iter().enumerate().filter(|(_, t)| t.is_inserted_project() && t.manual.is_none()).map(|(row, _)| row).collect();
     if !inserted.is_empty() {
         let why = "its tasks and resources are in the file as this plan's own";
         lines.push(line(Outcome::Converted, "Inserted projects", &rows_named(&p.tasks, &inserted), why));

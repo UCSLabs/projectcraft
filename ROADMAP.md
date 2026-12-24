@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M99: Microsoft Project XML in its published order) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M100: links to several plans in a `.mpp`, and inserted projects read as links) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -279,7 +279,9 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The other plan shows what follows it too, once told where to look (M60)
 - [x] Links between projects read from a `.mpp` (M83)
 - [x] A link to one task of another plan written to a `.mpp` (M88)
-- [ ] Links to several, and inserted projects, written to a `.mpp`
+- [x] Links to any number of tasks of several plans in a `.mpp`, both ways (M100)
+- [x] Inserted projects read from a `.mpp` and Microsoft Project XML as links, filled when the links are updated (M100)
+- [ ] Inserted projects written to a `.mpp`
 
 ## M38 — A start screen
 - [x] The program opens on a start screen: a blank project, one from another plan, a template or a recent file; it can be turned off
@@ -620,6 +622,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M97: a `.mpp` keeps, both ways: how WBS codes are made, a list's rules, scheduling from the finish date, a fiscal year named by its start, resource flags, who can't be leveled, and assignment hyperlinks. A person who can't be leveled no longer comes in from Microsoft Project as a material |
 | 2026-12-24 | M98: a `.mpp` keeps, both ways, custom fields' formulas, what summary tasks show, graphical indicators of number fields, and lists of text, number and date fields. Formulas in Microsoft Project XML name fields as Microsoft Project does, and its own are understood. Fixed: Average couldn't be chosen for summary tasks |
 | 2026-12-24 | M99: Microsoft Project XML is written in its published order, with the work left on each task and assignment. Microsoft Project read our earlier files with no units on assignments and without some links |
+| 2026-12-24 | M100: a `.mpp` keeps links to any number of tasks of several other plans. An inserted project in a Microsoft Project file comes in as one: its name and dates, and its tasks once the links are updated |
 
 ## Revision history
 | Date | Change | Summary |
@@ -812,3 +815,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M97: a project's own settings in a `.mpp` |
 | 2026-12-24 | patch | M98: formulas, roll-ups, marks and lists in a `.mpp` |
 | 2026-12-24 | patch | M99: Microsoft Project XML in its published order |
+| 2026-12-24 | patch | M100: links to several plans, and inserted projects read as links |

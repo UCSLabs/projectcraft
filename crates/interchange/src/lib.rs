@@ -196,7 +196,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
                 &mspdi_check::uneven(&held, schedule),
                 &mspdi_check::stops(&held, schedule),
                 &mspdi_check::own_dates(&held, schedule),
-                mspdi_check::another_plans(&held),
+                &mspdi_check::another_plans(&held),
                 &mpp::fields_of(&held),
             )?;
             let mut held = held.into_owned();

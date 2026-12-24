@@ -319,7 +319,7 @@ pub(crate) fn write(
     uneven: &Uneven,
     stops: &Stops,
     own: &OwnDates,
-    linked: Option<Linked>,
+    linked: &Linked,
     fields: &Fields,
 ) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
@@ -329,7 +329,7 @@ pub(crate) fn write(
     let mut dates = Dates::default();
     let mut out = Vec::new();
     let calendars = calendar_uids(&root);
-    tasks(&root, length, (uneven, &budgets), (stops, linked.as_ref()), &mut dates, &mut out);
+    tasks(&root, length, (uneven, &budgets), (stops, linked), &mut dates, &mut out);
     definitions_of(&root, TASK, "TBkndTask", &fields.ids, &mut out);
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars, &budgets, &mut dates).streams("TBkndRsc", &mut out);
@@ -337,8 +337,10 @@ pub(crate) fn write(
     assignments(&root, (uneven, &budgets), (stops, own), &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
-    if let Some(linked) = &linked {
-        for entry in [(0x0240_00A2, false, linked.table()), (0x0240_00A4, true, u32s(&[1]))] {
+    if !linked.plans.is_empty() {
+        let table = linked.table().ok_or_else(|| ExportError::Mpp("links to more tasks of other plans than a file holds".into()))?;
+        let count = u32::try_from(linked.plans.len()).unwrap_or(0);
+        for entry in [(0x0240_00A2, false, table), (0x0240_00A4, true, u32s(&[count]))] {
             let at = settings.iter().position(|e| e.0 > entry.0).unwrap_or(settings.len());
             settings.insert(at, entry);
         }
@@ -477,31 +479,45 @@ fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
     out
 }
 
-/// The task here that is another plan's.
+/// The tasks here that are other plans'.
+#[derive(Default)]
 pub(crate) struct Linked {
-    pub uid: u32,
-    /// Its Unique ID there.
-    pub theirs: u32,
-    /// That plan's file, with its folders when they are known.
-    pub path: String,
-    /// The tasks here it follows.
-    pub before: Vec<u32>,
+    /// Those plans' files, with their folders when they are known.
+    pub plans: Vec<String>,
+    /// By Unique ID, which of the plans each is of, and its Unique ID there.
+    pub tasks: BTreeMap<u32, (u32, u32)>,
+    /// The tasks here they follow.
+    pub before: HashSet<u32>,
 }
 
+/// Unique IDs there have room for this many; the plan's number is above them, from 2.
+pub(crate) const THEIRS: u32 = 0x40_0000;
+/// Most plans linked to: the places in the table, two numbers of 16 bits, have room for no more.
+pub(crate) const MAX_PLANS: usize = 100;
+
 impl Linked {
-    /// The plans linked to: how many, and of each what it is, the task here, and its file's place
-    /// twice, whole and beside this one.
-    /// lean: of one task of one plan; how Project has more waits for a file of its own that does.
-    fn table(&self) -> Vec<u8> {
-        let (whole, beside) = (moniker(0, &self.path, true), moniker(1, crate::model::file_name(&self.path), false));
-        let data = [u32s(&[1]), [vec![0; 16], u32s(&[0x0008_0008])].concat(), u32s(&[self.uid]), whole, beside];
+    /// The plans linked to: how many, and of each what it is, the tasks here, and its file's place
+    /// twice, whole and beside this one. None if the places run out of room.
+    fn table(&self) -> Option<Vec<u8>> {
+        let mut data = vec![(0u32, u32s(&[u32::try_from(self.plans.len()).ok()?]))];
+        for (n, path) in (0u32..).zip(&self.plans) {
+            let tasks: Vec<u32> = self.tasks.iter().filter(|(_, (plan, _))| *plan == n).map(|(uid, _)| *uid).collect();
+            let at = n * 0x40;
+            data.extend([
+                (at + 0x08, [vec![0; 16], u32s(&[0x0008_0008])].concat()),
+                (at + 0x18, u32s(&tasks)),
+                (at + 0x20, moniker(0, path, true)),
+                (at + 0x38, moniker(1, crate::model::file_name(path), false)),
+            ]);
+        }
         let mut at = 8 + 4 * data.len();
         let mut ends = Vec::new();
-        for (part, key) in data.iter().zip([0u32, 0x08, 0x18, 0x20, 0x38]) {
-            ends.push(u32::try_from(at).unwrap_or(0) & 0xFFFF | key << 16);
+        for (key, part) in &data {
+            ends.push(u32::from(u16::try_from(at).ok()?) | key << 16);
             at += part.len();
         }
-        [u32s(&[u32::try_from(at).unwrap_or(0), 5]), u32s(&ends), data.concat()].concat()
+        let head = [u32::try_from(at).ok()?, u32::try_from(data.len()).ok()?];
+        Some([u32s(&head), u32s(&ends), data.into_iter().flat_map(|(_, part)| part).collect()].concat())
     }
 }
 
@@ -570,7 +586,7 @@ fn tasks(
     root: &Node,
     length: i64,
     (uneven, budgets): (&Uneven, &Budgets),
-    (stops, linked): (&Stops, Option<&Linked>),
+    (stops, linked): (&Stops, &Linked),
     dates: &mut Dates,
     out: &mut Vec<(String, Vec<u8>)>,
 ) {
@@ -616,7 +632,7 @@ fn tasks(
         let (uid, id) = (t.num("UID").unwrap_or(0), t.num("ID").unwrap_or(0));
         let mut r = table.row(202);
         // Another plan's task has work, or Project would take it for a milestone; none here has it.
-        let theirs = linked.filter(|l| l.uid == uid);
+        let theirs = linked.tasks.get(&uid);
         let w = &theirs.map_or(*w, |_| (f64::from(t.tenths("Duration").unwrap_or(0)) * 100.0, 0.0));
         r.meta.bit((0x0F, 6), theirs.is_some());
         amounts(&mut r.fixed, *w, (t.float("Cost"), t.float("ActualCost")), t.float("FixedCost"));
@@ -699,13 +715,13 @@ fn tasks(
         if let Some(c) = calendar {
             table.var.push((uid, TASK | 0x0478, guid(CALENDAR, c).to_vec()));
         }
-        if let Some(l) = theirs {
-            // lean: its row there isn't known here; Project looks it up by the Unique ID.
-            table.var.push((uid, TASK | 0xF2, u32s(&[l.theirs | 0x80_0000])));
-            table.var.push((uid, TASK | 0xFF, u32s(&[l.theirs])));
+        if let Some((plan, theirs)) = theirs {
+            // lean: the second is its row there, which isn't known here; Project looks it up by the Unique ID.
+            table.var.push((uid, TASK | 0xF2, u32s(&[theirs | ((plan + 2) * THEIRS)])));
+            table.var.push((uid, TASK | 0xFF, u32s(&[*theirs])));
         }
-        if linked.is_some_and(|l| l.uid == uid || t.all("PredecessorLink").any(|p| p.num("PredecessorUID") == Some(l.uid)) || l.before.contains(&uid))
-        {
+        let after = |p: &Node| p.num("PredecessorUID").is_some_and(|u| linked.tasks.contains_key(&u));
+        if theirs.is_some() || linked.before.contains(&uid) || t.all("PredecessorLink").any(after) {
             table.var.push((uid, TASK | 0xF4, u32s(&[1])));
         }
         table.text(uid, TASK | 0x0E, t.text("Name"));

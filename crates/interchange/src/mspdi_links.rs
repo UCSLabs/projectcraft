@@ -43,6 +43,8 @@ pub(crate) struct FileRow {
     pub(crate) uid: Option<i64>,
     /// Whether it is another plan's task.
     pub(crate) external: bool,
+    /// Whether it is an inserted plan's row.
+    pub(crate) inserted: bool,
     links: Vec<FileLink>,
     /// The link being read.
     link: Option<FileLink>,

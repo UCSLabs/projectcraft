@@ -204,8 +204,8 @@ fn overtime_and_assignment_delays_are_kept() {
     }
 }
 
-/// A task that follows one of another plan still does, by its Unique ID there; two such tasks are
-/// written as this plan's own, which the report says.
+/// A task that follows one of another plan still does, by its Unique ID there; so do more, of that
+/// plan and of others.
 #[test]
 fn a_link_to_another_plan_is_kept() {
     use projectcraft_engine::model::{DurationUnit, LinkKind, TaskId};
@@ -232,12 +232,22 @@ fn a_link_to_another_plan_is_kept() {
     assert_eq!(theirs.0, Some(("C:\\plans\\Fit-out.mpp".to_owned(), Some(TaskId(1)))));
     assert_eq!((theirs.1, theirs.2), (ours.1, ours.2));
     link(&mut s, TaskId(2), TaskId(4));
-    let e = projectcraft_engine::Session::new(s.project).exported(Format::Mpp, None).unwrap();
+    for plan in ["D:\\Annexe.mpp", "Car park"] {
+        let link = (LinkKind::FS, 0, DurationUnit::Days);
+        s.project.link_external(plan, (&other.project, other.schedule.as_ref().unwrap()), TaskId(5), TaskId(7), link).unwrap();
+    }
+    let s = projectcraft_engine::Session::new(s.project);
+    let e = s.exported(Format::Mpp, None).unwrap();
     assert!(
-        e.report.text().contains("Links to other plans") && e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport),
+        !e.report.text().contains("Links to other plans") && e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport),
         "{}",
         e.report.text()
     );
+    let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap().project;
+    let mut found: Vec<_> = back.tasks.iter().filter_map(|t| t.details.external.as_ref()).map(|x| (x.plan.as_str(), x.task.map(|t| t.0))).collect();
+    found.sort();
+    let fit = "C:\\plans\\Fit-out.mpp";
+    assert_eq!(found, [(fit, Some(1)), (fit, Some(2)), ("Car park.mpp", Some(5)), ("D:\\Annexe.mpp", Some(5))]);
 }
 
 /// Days typed on a task with a break come back with both, in either kind of file: one resource's

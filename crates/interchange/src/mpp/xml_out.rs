@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
 use super::bin::{self, Row, Stamp, bit, f64_at, i32_at, list_rows, pt_tenths, pt_work, stamp_at, stamp32, u8_at, u16_at, u32_at, utf16};
+use super::write::THEIRS;
 use super::{Storage, Version};
 
 /// Field ID prefixes (layout spec §5).
@@ -791,17 +792,20 @@ fn tasks(o: &mut Out, s: &Storage) {
             o.text("Contact", &contact);
         }
         // Of another plan: its Unique ID there, under a mark, and which of the plans linked to.
-        if let Some(theirs) = s.tasks.var(uid, TASK | 0xF2).and_then(|b| u32_at(b, 0)).map(|n| n & 0x7F_FFFF).filter(|n| *n > 0) {
-            let nth = s.tasks.var(uid, TASK | 0xF4).and_then(|b| u32_at(b, 0)).and_then(|n| usize::try_from(n).ok()?.checked_sub(1));
-            // lean: the order of several plans is taken for their number; check with a plan linked to two.
+        if let Some(theirs) = s.tasks.var(uid, TASK | 0xF2).and_then(|b| u32_at(b, 0)).filter(|n| n % THEIRS > 0) {
+            let nth = (theirs / THEIRS).checked_sub(2).and_then(|n| usize::try_from(n).ok());
             let plan = if let [only] = plans.as_slice() { Some(only) } else { nth.and_then(|n| plans.get(n)) };
             o.el("ExternalTask", 1);
             o.text("ExternalTaskProject", plan.map_or("another plan", String::as_str));
             // No element of the published format, which has only the name.
-            o.el(super::THEIR_UID, theirs);
+            o.el(super::THEIR_UID, theirs % THEIRS);
         }
         // An inserted project's place in the plan: this row is all the file has of it.
-        o.el("IsSubproject", u8::from(s.tasks.var(uid, TASK | 0x1CA).is_some() && !plans.is_empty()));
+        if let Some(n) = s.tasks.var(uid, TASK | 0x1CA).and_then(|b| u32_at(b, 0)).filter(|_| !plans.is_empty()) {
+            let nth = (n / THEIRS).checked_sub(2).and_then(|n| usize::try_from(n).ok());
+            o.el("IsSubproject", 1);
+            o.text("SubprojectName", nth.and_then(|n| plans.get(n)).map_or("", String::as_str));
+        }
         o.el("IgnoreResourceCalendar", u8::from(bit(&r.meta, l.ignore_calendars.0, l.ignore_calendars.1)));
         o.el("FixedCost", money(f64_at(f, l.fixed_cost).unwrap_or(0.0)));
         o.el("FixedCostAccrual", u16_at(f, l.accrual).unwrap_or(3));

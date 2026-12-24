@@ -101,7 +101,9 @@ impl Project {
         self.tasks.iter_mut().for_each(|t| t.preds.retain(|l| here.contains(&l.pred)));
         self.bring_crew(plan, (other, s), &ids, &was)?;
         let name = if other.name.trim().is_empty() { file_name(plan) } else { &other.name };
-        self.task_mut(top)?.name = name.to_owned();
+        let top = self.task_mut(top)?;
+        // Its dates are its tasks' now, where only its own were known.
+        (top.name, top.manual) = (name.to_owned(), None);
         self.join_inserted();
         Ok(())
     }
@@ -207,6 +209,10 @@ impl Project {
     /// When the plan inserted at `top` starts and finishes, as it is here.
     pub fn inserted_dates(&self, top: TaskId) -> Manual {
         let row = self.row_index(top).unwrap_or(usize::MAX);
+        // Of a file that names the plan and hasn't its tasks.
+        if let Some(dates) = self.tasks.get(row).and_then(|t| t.manual) {
+            return dates;
+        }
         let below = row.saturating_add(1)..Outline::of(self).subtree_end(row).min(self.tasks.len());
         span(self.tasks.get(below).unwrap_or_default().iter().filter_map(|t| t.manual))
     }
@@ -241,7 +247,7 @@ impl Project {
             let above = over.get(row).copied().flatten().and_then(plan);
             let wrong = match (plan(row), above) {
                 (Some(x), above) if x.task.is_some() => above.is_none_or(|a| a.plan != x.plan),
-                (Some(x), above) => above.is_some() || !outline.is_summary(row) || !tops.insert(&x.plan),
+                (Some(x), above) => above.is_some() || (!outline.is_summary(row) && t.manual.is_none()) || !tops.insert(&x.plan),
                 (None, above) => above.is_some(),
             };
             wrong.then_some(t.id)

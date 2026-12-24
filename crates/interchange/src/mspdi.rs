@@ -760,7 +760,16 @@ impl FileProject {
                 None
             }
             "Recurring" => truthy(text).then_some(Note::Recurring),
-            "IsSubproject" => truthy(text).then_some(Note::Subproject),
+            "IsSubproject" => {
+                t.row.inserted = truthy(text);
+                None
+            }
+            "SubprojectName" => {
+                if !text.trim().is_empty() {
+                    t.details.external = Some(model::External::new(text.trim(), None, true));
+                }
+                None
+            }
             "Active" => {
                 t.inactive = matches!(text.trim(), "0" | "false");
                 None
@@ -913,8 +922,14 @@ impl FileProject {
         let (resource_lines, actuals) = resources::apply(&mut p, std::mem::take(&mut self.res), &uids, &built, &mut listed);
         lines.extend(resource_lines);
         // One without a plan, dates or room for another's is an ordinary task.
-        for (t, _) in p.tasks.iter_mut().zip(&rows).filter(|(_, r)| !r.external) {
-            t.details.external = None;
+        for (t, r) in p.tasks.iter_mut().zip(&rows) {
+            t.details.external.take_if(|x| if x.inserted { !r.inserted } else { !r.external });
+        }
+        // An inserted plan's tasks, where the file has them, aren't known as its own.
+        let outline = model::Outline::of(&p);
+        for (_, t) in p.tasks.iter_mut().enumerate().filter(|(row, t)| t.is_inserted() && outline.is_summary(*row)) {
+            // lean: one scheduled by hand is too, by its tasks; keep whose dates they were if it matters.
+            (t.details.external, t.manual) = (None, None);
         }
         for id in p.bad_external() {
             if let Some(t) = p.tasks.iter_mut().find(|t| t.id == id) {
@@ -925,6 +940,16 @@ impl FileProject {
         if !lost.is_empty() {
             let why = "kept as an ordinary task, without its link to the other plan";
             lines.push(line(Outcome::Dropped, "Task of another plan", &rows_named(&p.tasks, &lost), why));
+        }
+        let (inserted, whole): (Vec<usize>, Vec<usize>) =
+            rows.iter().enumerate().filter(|(_, r)| r.inserted).map(|(i, _)| i).partition(|i| p.tasks.get(*i).is_some_and(|t| t.is_inserted()));
+        if !inserted.is_empty() {
+            let why = "the file has its name and dates only: update the links between projects to bring its tasks";
+            lines.push(line(Outcome::Converted, "Inserted project", &rows_named(&p.tasks, &inserted), why));
+        }
+        if !whole.is_empty() {
+            let why = "inserted projects are imported as ordinary tasks";
+            lines.push(line(Outcome::Dropped, "Inserted project", &rows_named(&p.tasks, &whole), why));
         }
         let digits = p.currency.digits;
         lines.extend(tracking::apply(&mut p, &tracked, digits));
@@ -1390,9 +1415,10 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             estimated,
             inactive: t.inactive,
             // Another plan's is held where it is there.
-            manual: t
-                .manual()
-                .or_else(|| (t.fields.external && t.details.external.is_some()).then_some(model::Manual { start: t.dates[0], finish: t.dates[1] })),
+            manual: t.manual().or_else(|| {
+                ((t.fields.external || t.row.inserted) && t.details.external.is_some())
+                    .then_some(model::Manual { start: t.dates[0], finish: t.dates[1] })
+            }),
             splits: Vec::new(),
             details: std::mem::take(&mut t.details),
         };
