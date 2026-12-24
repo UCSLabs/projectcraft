@@ -848,6 +848,8 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("Work", duration(d.amounts.work));
         }
         w.flag("EffortDriven", t.effort_driven);
+        // Said, or Microsoft Project takes a manual task's duration for a guess.
+        w.flag("Estimated", t.estimated);
         w.flag("Milestone", t.milestone.unwrap_or(t.duration == 0) && !summary);
         w.flag("Summary", summary);
         if let Some(d) = dates {
@@ -868,7 +870,10 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         w.field("FixedCost", cost(t.fixed_cost, p.currency.digits));
         w.field("FixedCostAccrual", accrue_code(t.details.fixed_cost_accrual));
         w.field("PercentComplete", dates.map_or_else(|| t.percent_complete(), |d| d.percent_complete));
-        w.field("Cost", cost(costs.get(&t.id).copied().unwrap_or(0), p.currency.digits));
+        // Microsoft Project adds a manual task's to its resources' costs, as a fixed cost.
+        if t.manual.is_none() {
+            w.field("Cost", cost(costs.get(&t.id).copied().unwrap_or(0), p.currency.digits));
+        }
         progress(w, p, t, dates);
         let (code, date) = constraint(p, t.constraint);
         w.field("ConstraintType", code);
@@ -1129,8 +1134,9 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field("Delay", a.delay.saturating_mul(10));
         }
         let span = schedule.and_then(|s| p.assignment_span(s, a).ok());
-        if let Some((_, finish)) = span {
-            w.field("Finish", date_time(finish));
+        if let Some((start, finish)) = span {
+            // A cost is all at once: Microsoft Project takes one that lasts for no cost.
+            w.field("Finish", date_time(if kind == Some(ResourceType::Cost) { start } else { finish }));
         }
         if kind == Some(ResourceType::Material) {
             // One quantity, however long the task is.

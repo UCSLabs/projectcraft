@@ -62,6 +62,10 @@ impl Node {
     fn float(&self, name: &str) -> f64 {
         self.num(name).unwrap_or(0.0)
     }
+    /// A task's cost; a manual one's is told by its parts alone.
+    fn cost(&self) -> f64 {
+        self.num("Cost").unwrap_or_else(|| self.float("ActualCost") + self.float("RemainingCost"))
+    }
     /// A span in thousandths of a minute, as work is stored.
     fn work(&self, name: &str) -> f64 {
         // Whole milliseconds; well inside what an f64 holds exactly.
@@ -612,7 +616,7 @@ fn tasks(
     };
     let mut r = table.row(202);
     let total = (top(&|(_, w)| w.0), top(&|(_, w)| w.1));
-    let cost = (top(&|(t, _)| t.float("Cost")), top(&|(t, _)| t.float("ActualCost")));
+    let cost = (top(&|(t, _)| t.cost()), top(&|(t, _)| t.float("ActualCost")));
     amounts(&mut r.fixed, total, cost, 0.0);
     r.fixed.u16(0x4E, 500);
     let (start, finish) = (dates.stamp(root.text("StartDate")), dates.stamp(root.text("FinishDate").or_else(|| root.text("StartDate"))));
@@ -642,7 +646,7 @@ fn tasks(
         let theirs = linked.tasks.get(&uid);
         let w = &theirs.map_or(*w, |_| (f64::from(t.tenths("Duration").unwrap_or(0)) * 100.0, 0.0));
         r.meta.bit((0x0F, 6), theirs.is_some());
-        amounts(&mut r.fixed, *w, (t.float("Cost"), t.float("ActualCost")), t.float("FixedCost"));
+        amounts(&mut r.fixed, *w, (t.cost(), t.float("ActualCost")), t.float("FixedCost"));
         r.fixed.u16(0x40, t.num("ConstraintType").unwrap_or(0));
         r.fixed.put(0x42, &dates.on_day(t.text("ConstraintDate")));
         // Project counts a leveling delay in elapsed time: a working day of it is a day.

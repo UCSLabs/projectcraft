@@ -74,8 +74,25 @@ fn costs_and_materials_are_told_as_microsoft_project_tells_them() {
     for part in ["<Cost>15000<", "<RemainingCost>15000<", "<RemainingWork>PT0H0M0S<", "<Work>PT0H0M0S<"] {
         assert!(trip.contains(part), "{part} in {trip}");
     }
+    // A cost is all at once.
+    let at = |name: &str| trip.split(&format!("<{name}>")).nth(1).and_then(|x| x.split('<').next()).unwrap().to_owned();
+    assert_eq!(at("Start"), at("Finish"));
     let boxes = of("Assignment", "<ResourceUID>4</ResourceUID>");
     for part in ["<FixedMaterial>1<", "<RemainingWork>PT32H0M0S<", "<Units>32<", "<Work>PT32H0M0S<", "<Start>2026-11-18T08:00:00<"] {
         assert!(boxes.contains(part), "{part} in {boxes}");
     }
+}
+
+/// A manual task's cost isn't told beside its resources', which Microsoft Project would add it to;
+/// a `.mpp` has it all the same.
+#[test]
+fn a_manual_task_is_told_without_its_cost() {
+    let mut s = projectcraft_engine::sample();
+    s.run("task.setMode", &serde_json::json!({"ids": [1], "manual": true})).unwrap();
+    let xml = String::from_utf8(s.exported(Format::Mspdi, None).unwrap().bytes).unwrap();
+    let task = |id: u32| xml.split("<Task>").skip(1).find(|t| t.contains(&format!("<UID>{id}</UID>"))).unwrap().to_owned();
+    assert!(!task(1).contains("<Cost>") && task(1).contains("<RemainingCost>72000<") && task(1).contains("<Estimated>0<"));
+    assert!(task(2).contains("<Cost>117000<"));
+    let back = projectcraft_engine::Session::import(Format::Mpp, &s.exported(Format::Mpp, None).unwrap().bytes).unwrap();
+    assert_eq!(back.schedule.unwrap().tasks, s.schedule.unwrap().tasks);
 }
