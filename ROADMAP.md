@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M90: work done by day and assignments' dates in Microsoft Project XML) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M91: days typed on a split task in both kinds of file) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -296,7 +296,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Actual costs typed by day (M49, M52)
 - [x] Typed days kept in `.mpp` until work starts, both ways (M79)
 - [x] Typed days in `.mpp` once work has started (M86)
-- [ ] Typed days together with a split of the whole task, in both kinds of file
+- [x] Typed days together with a split of the whole task, in both kinds of file, before work starts (M91)
+- [ ] The same once work has started, or with a delay or overtime (the export report names them)
 
 ## M41 — Usage figures on paper
 - [x] Task Usage and Resource Usage print, and save as PDF, the figures the view shows, with materials and costs listed when there is money to show
@@ -601,6 +602,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M88: a `.mpp` export keeps a link to a task of another plan, by its Unique ID and as that plan's own `.mpp` file; with more than one, they are written as this plan's own tasks, which the report says |
 | 2026-12-24 | M89: a `.mpp` file's WBS code definition and the lists of its text fields come in, a value chosen from a list as its text; formulas and roll-ups, whose settings aren't read, are named in the import report; and the levels of a WBS code come in from Microsoft Project's own XML |
 | 2026-12-24 | M90: Microsoft Project XML has the work done of days typed as done, not as still to do, and when each work assignment starts and finishes; those dates tell a part-time assignment's length to the minute when they come in |
+| 2026-12-24 | M91: days typed on a split task keep their work and dates in `.mpp` and Microsoft Project XML, both ways, before work starts; a day typed as none on a task's only resource goes out as a break of the task, as Microsoft Project has it, and the export report says so |
 
 ## Revision history
 | Date | Change | Summary |
@@ -784,3 +786,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M88: a link to another plan in a `.mpp` export |
 | 2026-12-24 | patch | M89: WBS definitions and text fields' lists from `.mpp` |
 | 2026-12-24 | patch | M90: work done by day and assignments' dates in Microsoft Project XML |
+| 2026-12-24 | patch | M91: days typed on a split task in both kinds of file |

@@ -117,9 +117,10 @@ fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
     let changed: Vec<_> = e.report.lines.iter().filter(|l| l.outcome == Outcome::ChangedOnExport).collect();
     prop_assert!(changed.is_empty(), "the export check explains every difference:\n{}", e.report.text());
     // Said to come back otherwise: a minute of work out, which a part-time one's duration, and a
-    // summary's over it, show; or days typed on a task that waits, spread evenly.
-    // lean: exact once the file says when each assignment finishes, and has both days and splits.
-    if e.report.lines.iter().any(|l| ["Assignment durations", "Work typed by day"].contains(&l.feature.as_str())) {
+    // summary's over it, show; or days typed on a split task
+    // whose work has begun, spread evenly.
+    // lean: exact once the breaks are parted where the work done ends too.
+    if e.report.lines.iter().any(|l| ["Assignment durations", "Work typed by day", "Days without work"].contains(&l.feature.as_str())) {
         return Ok(());
     }
     let x0 = s0.export(Format::Mspdi).unwrap();
@@ -234,9 +235,10 @@ fn a_follower_in_another_plan_is_kept() {
 }
 
 /// Work typed by day comes back from Microsoft Project XML as it was; on a task split as a whole
-/// too, the report says it is evened out.
+/// too, on the same days, with the day off before it part of the break. Once work has begun, the report says
+/// it is evened out.
 #[test]
-fn typed_days_on_a_split_task_are_said_to_be_evened() {
+fn typed_days_on_a_split_task_come_back() {
     let mut s = projectcraft_engine::sample();
     let day = |s: &mut Session, date: &str, work: u32| {
         s.run("assignment.setDayWork", &serde_json::json!({"task": 5, "resource": 2, "date": date, "work": work})).unwrap();
@@ -251,9 +253,17 @@ fn typed_days_on_a_split_task_are_said_to_be_evened() {
     assert_eq!(cabling(&back), cabling(&s));
 
     s.run("task.split", &serde_json::json!({"id": 5, "stop": "2026-11-11", "resume": "2026-11-12"})).unwrap();
-    let e = interchange::export(Format::Mspdi, &s.project, s.schedule.as_ref().ok()).unwrap();
-    assert!(e.report.lines.iter().any(|l| l.feature == "Work typed by day"), "{}", e.report.text());
+    let e = s.exported(Format::Mspdi, None).unwrap();
+    let said = |e: &interchange::Export, what: &str| e.report.lines.iter().any(|l| l.feature == what);
+    assert!(said(&e, "Days without work") && !said(&e, "Work typed by day"), "{}", e.report.text());
     assert!(e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", e.report.text());
+    let days = |s: &Session| s.usage().unwrap().resources.iter().flat_map(|r| r.assignments.clone()).collect::<Vec<_>>();
+    let back = Session::import(Format::Mspdi, &e.bytes).unwrap();
+    assert_eq!((days(&back), back.project.tasks[4].splits.len()), (days(&s), 1));
+
+    s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": 20})).unwrap();
+    let e = s.exported(Format::Mspdi, None).unwrap();
+    assert!(said(&e, "Work typed by day"), "{}", e.report.text());
 }
 
 /// Day by day, every plan's costs and work done add up to its amounts exactly.

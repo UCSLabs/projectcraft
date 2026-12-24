@@ -21,6 +21,7 @@
 //! assignments) and clamps (durations, lags, units, work, money) apply.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod breaks;
 mod csv;
 mod csv_export;
 mod csv_loss;
@@ -167,9 +168,16 @@ impl Export {
 pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<Export, ExportError> {
     match format {
         Format::Mspdi => {
-            let held = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
-            let text = mspdi_export::export(&held, schedule);
-            let lines = mspdi_check::check(&held, &text);
+            let mut held = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
+            let off = breaks::days_off(&mut held, true);
+            let (mut days, left) = breaks::within(std::borrow::Cow::Borrowed(&*held), schedule);
+            if !left.is_empty() {
+                // Spread evenly round the break, which the check says.
+                days.to_mut().assignments.iter_mut().filter(|a| left.contains(&a.task)).for_each(|a| a.shape = None);
+            }
+            let text = mspdi_export::export(&days, schedule);
+            let mut lines = mspdi_check::check(&held, &text);
+            lines.extend(off);
             Ok(Export::new(format, project, text, lines))
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
@@ -189,6 +197,9 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
                 &mspdi_check::own_dates(&held, schedule),
                 mspdi_check::another_plans(&held),
             )?;
+            let mut held = held.into_owned();
+            let durations: Vec<i64> = held.tasks.iter().map(|t| t.duration).collect();
+            breaks::settle(&mut held, &durations, &Default::default());
             let mut lines = mspdi_check::check_mpp(&held, &bytes);
             lines.extend(changed);
             Ok(Export { bytes, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } })

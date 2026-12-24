@@ -62,15 +62,15 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
 }
 
 /// Whether an `.mpp` has this assignment's work as it is spread: a contour, breaks, days typed or
-/// none of them. Days typed, with work begun or not, but not with breaks of the task's too.
+/// none of them. Days typed have their task's breaks in them ([`crate::breaks`]).
 fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
     let whole = a.offset() == 0 && a.overtime == 0 && a.work > 0 && a.duration > 0;
     let on = |t: &Task| match t.actual_start {
-        None => a.shape.as_ref().is_none_or(|s| t.splits.is_empty() && varies(s)),
+        None => a.shape.as_ref().is_none_or(varies),
         Some(_) if a.shape.is_some() => {
             let mut settled = a.clone();
             settled.settle_shape();
-            settled.shape.is_some_and(|s| t.splits.is_empty() && crate::mpp::varies(s.parts()))
+            settled.shape.is_some_and(|s| crate::mpp::varies(s.parts()))
         }
         Some(_) => a.actual_work.is_none() && a.duration == t.duration && done_of(t) > 0,
     };
@@ -160,14 +160,18 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
 /// The stretches of an assignment's typed days, with those next to each other at one rate as one: an
 /// `.mpp` has none apart where the work done ends.
 fn joined(a: &crate::model::Assignment) -> Option<Vec<(i64, i64)>> {
+    a.shape.as_ref().map(|s| one_rate(s.parts()))
+}
+
+pub(crate) fn one_rate(parts: &[(i64, i64)]) -> Vec<(i64, i64)> {
     let mut out: Vec<(i64, i64)> = Vec::new();
-    for &(length, work) in a.shape.as_ref()?.parts() {
+    for &(length, work) in parts {
         match out.last_mut().filter(|l| crate::mpp::alike(**l, (l.0.saturating_add(length), l.1.saturating_add(work)))) {
             Some(last) => *last = (last.0.saturating_add(length), last.1.saturating_add(work)),
             None => out.push((length, work)),
         }
     }
-    Some(out)
+    out
 }
 
 /// Stretches of work, those in which the first `done` minutes of it are and those after.
@@ -436,6 +440,8 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         all.task_fields.retain(|_, s| *s != Default::default());
         all.resource_fields.retain(|_, s| *s != Default::default());
     }
+    lines.extend(crate::breaks::days_off(&mut p, false));
+    let (mut p, unbroken) = crate::breaks::within(p, schedule);
     unused_fields(&mut p, &mut lines);
     midnights(&mut p, &mut lines);
     // lean: the file's place for this option isn't known.
@@ -484,13 +490,19 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         }
         all.settle_wbs();
     }
-    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.splits.is_empty() && !splits_kept(&p, t)).map(|(i, _)| i).collect();
+    let rows: Vec<usize> = p
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.splits.is_empty() && (unbroken.contains(&t.id) || !splits_kept(&p, t)))
+        .map(|(i, _)| i)
+        .collect();
     if !rows.is_empty() {
         lines.push(line(
             Outcome::Dropped,
             "Split tasks",
             &rows_named(&p.tasks, &rows),
-            "with no resource, or with work typed by day, delayed or in overtime: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
+            "with no resource, delayed, in overtime, or with work typed by day that has begun or stops elsewhere too: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
         ));
         let all = &mut p.to_mut().tasks;
         rows.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.splits.clear()));
@@ -772,7 +784,7 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         let mut kept = l.clone();
         kept.settle_shape();
         let split = p.task(l.task).is_ok_and(|t| !t.splits.is_empty());
-        if split || kept.shape.is_none() {
+        if (split && a.shape.is_none()) || kept.shape.is_none() {
             // Even in the file, so perhaps shorter, and the task with it.
             (a.shape, a.duration) = (l.shape.clone(), l.duration);
             if let Some(row) = p.tasks.iter().position(|t| t.id == l.task) {

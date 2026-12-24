@@ -535,14 +535,14 @@ fn take_budgets(root: &mut Node) -> Budgets {
 
 /// By Unique ID, the tasks whose work stops and goes on again, that of all the resources on it; with
 /// the tenths of a minute their duration counts that Project's doesn't: days one resource, the only
-/// one, was typed no work on.
+/// one, was typed no work on once work had begun: before, they are breaks of the task's.
 fn split_tasks(root: &Node, uneven: &Uneven) -> HashMap<u32, u32> {
     let workers: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("1")).filter_map(|r| r.text("UID")).collect();
     let mut out: HashMap<u32, Option<u32>> = HashMap::new();
     for a in root.list("Assignments", "Assignment").filter(|a| a.text("ResourceUID").is_some_and(|r| workers.contains(r))) {
         let Some(key) = a.num("TaskUID").zip(a.num("ResourceUID")) else { continue };
         // All at one rate but for the gap, it would come back as a split of the task: the gap stays in.
-        let typed = |s: &Spread| s.left.iter().filter(|p| s.contour == TYPED && s.varies() && p.1 == 0.0).map(|p| p.0).sum::<i64>();
+        let typed = |s: &Spread| s.left.iter().filter(|p| s.under_way && s.contour == TYPED && s.varies() && p.1 == 0.0).map(|p| p.0).sum::<i64>();
         let idle = uneven.get(&key).filter(|s| s.has_gap()).and_then(|s| u32::try_from(typed(s)).ok());
         // Of several, days typed alike on all of them stay in the duration.
         out.entry(key.0).and_modify(|x| *x = x.and(idle).map(|_| 0)).or_insert(idle);
@@ -1695,7 +1695,7 @@ mod tests {
         assert!(split_tasks(&root, &HashMap::from([((7, 1), stops())])).is_empty());
         assert_eq!(split_tasks(&root, &HashMap::from([((7, 1), stops()), ((7, 2), stops())])), HashMap::from([(7, 0)]));
         // The only one's day typed as none isn't in the duration.
-        let typed = Spread { contour: TYPED, left: vec![(4_800, 100.0), (4_800, 0.0), (4_800, 50.0)], ..Spread::default() };
+        let typed = Spread { contour: TYPED, under_way: true, left: vec![(4_800, 100.0), (4_800, 0.0), (4_800, 50.0)], ..Spread::default() };
         assert_eq!(split_tasks(&root, &HashMap::from([((8, 1), typed)])), HashMap::from([(8, 4_800)]));
     }
 

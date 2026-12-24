@@ -92,12 +92,14 @@ fn days_typed_are_kept() {
     }
     assert!(s.project.assignments.iter().any(|a| a.shape.is_some()));
     let e = s.exported(Format::Mpp, None).unwrap();
-    assert!(!e.report.text().contains("ontour") && !e.report.text().contains("typed"), "{}", e.report.text());
+    assert!(!e.report.text().contains("ontour") && !e.report.text().contains("Remaining"), "{}", e.report.text());
     let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
     let days = |s: &projectcraft_engine::Session| s.usage().unwrap().resources.iter().flat_map(|r| r.assignments.clone()).collect::<Vec<_>>();
     assert_eq!(days(&back), days(&s));
     let typed = |s: &projectcraft_engine::Session| s.project.assignments.iter().map(|a| (a.shape.clone(), a.work, a.duration)).collect::<Vec<_>>();
-    assert_eq!(typed(&back), typed(&s));
+    // The day off is a break of the task, till work has begun.
+    let parts = |s: &projectcraft_engine::Session| s.project.assignments.iter().find_map(|a| Some(a.shape.as_ref()?.parts().to_vec())).unwrap();
+    assert_eq!((parts(&back), back.project.tasks[4].splits.len()), (vec![(480, 420), (480, 240), (480, 60), (480, 240)], 1));
     for percent in [20, 50, 100] {
         s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": percent})).unwrap();
         let e = s.exported(Format::Mpp, None).unwrap();
@@ -143,7 +145,7 @@ fn work_done_by_day_is_kept() {
 }
 
 /// A day off typed on the only resource isn't in the duration a `.mpp` has, as Microsoft Project
-/// counts it, and comes back; so does one among days all alike, which stays in it.
+/// counts it: it comes back as a break of the task, among days all alike or not.
 #[test]
 fn a_day_typed_as_none_comes_back() {
     for last in [2, 4] {
@@ -154,7 +156,10 @@ fn a_day_typed_as_none_comes_back() {
         let e = s.exported(Format::Mpp, None).unwrap();
         assert!(e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", e.report.text());
         let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
-        assert_eq!(back.project.tasks, s.project.tasks, "{last}");
+        assert!(e.report.text().contains("Days without work"), "{}", e.report.text());
+        // A break of the task, as Project has it: Monday, then from Wednesday.
+        let t = &back.project.tasks[4];
+        assert_eq!((t.duration, t.splits.as_slice()), (1_920, [projectcraft_engine::model::Split::new(480, 480)].as_slice()), "{last}");
         let days = |s: &projectcraft_engine::Session| s.usage().unwrap().resources.iter().flat_map(|r| r.assignments.clone()).collect::<Vec<_>>();
         assert_eq!(days(&back), days(&s), "{last}");
     }
@@ -224,4 +229,41 @@ fn a_link_to_another_plan_is_kept() {
         "{}",
         e.report.text()
     );
+}
+
+/// Days typed on a task with a break come back with both, in either kind of file: one resource's
+/// alone, or among others who work evenly or have a day off of their own besides.
+#[test]
+fn days_typed_on_a_split_task_are_kept() {
+    use projectcraft_engine::Session;
+    use projectcraft_engine::model::{Project, ResourceType, Split, schedule};
+    for (typed, evenly) in [(1, 0), (1, 1), (2, 0), (2, 1)] {
+        let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+        let t = p.add_task("Wire", 4 * 480).unwrap();
+        for n in 0..typed + evenly {
+            let r = p.add_resource(Some(&format!("R{n}")), ResourceType::Work, None).unwrap();
+            p.assign(t, r, None).unwrap();
+        }
+        let mut s = Session::new(p);
+        for r in 1..=typed {
+            // Short on the Tuesday; and the first has the Wednesday off, if there is another.
+            let off = (r == 1 && typed + evenly > 1).then_some(("2026-01-07", 0));
+            for (date, work) in [("2026-01-06", 3)].into_iter().chain(off) {
+                s.run("assignment.setDayWork", &serde_json::json!({"task": 1, "resource": r, "date": date, "work": work})).unwrap();
+            }
+        }
+        // Tuesday at noon to Friday at one.
+        let mut p = s.project.clone();
+        p.tasks[0].splits = vec![Split::new(720, 1_440)];
+        schedule(&p).unwrap();
+        let s = Session::new(p);
+        let days = |s: &Session| s.usage().unwrap().resources.iter().flat_map(|r| r.assignments.clone()).collect::<Vec<_>>();
+        for format in [Format::Mspdi, Format::Mpp] {
+            let e = s.exported(format, None).unwrap();
+            assert!(!e.report.text().contains("Split") && !e.report.text().contains("typed"), "{typed} {evenly}: {}", e.report.text());
+            let back = Session::import(format, &e.bytes).unwrap();
+            assert_eq!((&back.project.tasks, &back.project.assignments), (&s.project.tasks, &s.project.assignments), "{typed} {evenly} {format:?}");
+            assert_eq!(days(&back), days(&s));
+        }
+    }
 }

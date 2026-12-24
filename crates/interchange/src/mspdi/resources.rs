@@ -1177,9 +1177,9 @@ fn assign(
                 (Units::Cost(c), 0, 0)
             }
         };
-        // Typed day by day: its gaps are its own, not the task's.
+        // Typed day by day: its gaps are its own, till all the task's are in.
         let shape = match units {
-            Units::Work(u) if a.contour == Some(8) && u > 0 && task.splits.is_empty() => {
+            Units::Work(u) if a.contour == Some(8) && u > 0 => {
                 let read = a.task.zip(a.resource).and_then(|key| shapes.get(&key));
                 join_done(p, task, res, &mut a.worked, a.done);
                 read.and_then(|parts| crate::model::Shape::new(parts.clone(), u)).or_else(|| p.shape_of(task.id, rid, u, &mut a.worked))
@@ -1291,13 +1291,8 @@ fn assign(
             t.splits.dedup_by_key(|s| s.after);
         }
     }
-    // lean: with a split of the whole task too, its days are spread evenly.
-    let split: HashSet<crate::model::TaskId> = p.tasks.iter().filter(|t| !t.splits.is_empty()).map(|t| t.id).collect();
-    let mut evened = 0usize;
-    for a in p.assignments.iter_mut().filter(|a| a.shape.is_some() && split.contains(&a.task)) {
-        a.even_out();
-        evened += 1;
-    }
+    let begun = actuals.iter().filter(|a| a.work.as_deref().and_then(duration_minutes).is_some_and(|w| w > 0)).map(|a| a.task).collect();
+    let evened = crate::breaks::settle(p, &before, &begun);
     if evened > 0 {
         let (_, feature, why) = AsgNote::Contour.line();
         lines.push(line(Outcome::Converted, &feature, &plural(evened, "assignment"), why));

@@ -917,7 +917,9 @@ fn progress(w: &mut Writer, p: &Project, t: &crate::model::Task, dates: Option<&
     if let Some(m) = finish {
         w.field("ActualFinish", date_time(m));
     }
-    let (done, left) = dates.map_or((t.actual_duration, t.remaining_duration()), |d| (d.actual_duration, d.remaining_duration));
+    let own = (t.actual_duration, t.remaining_duration());
+    // A split task has its own, whatever the days off its schedule counted ([`crate::breaks`]).
+    let (done, left) = dates.filter(|_| t.splits.is_empty() || t.actual_start.is_some()).map_or(own, |d| (d.actual_duration, d.remaining_duration));
     w.field("ActualDuration", duration(done));
     if let Some(d) = dates {
         w.field("ActualCost", cost(d.amounts.actual_cost, p.currency.digits));
@@ -1098,7 +1100,7 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                     w.field("RegularWork", self::duration(a.regular_work()));
                     w.field("OvertimeWork", self::duration(a.overtime));
                 }
-                if a.shape.is_some() && p.task(a.task).is_ok_and(|t| t.splits.is_empty()) {
+                if a.shape.is_some() {
                     w.field("WorkContour", 8);
                 } else if !a.contour.is_flat() {
                     w.field("WorkContour", a.contour.code());
@@ -1114,13 +1116,11 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             Units::Cost(_) => {}
         }
         if let (Units::Work(_), Some(s)) = (a.units, schedule) {
-            // lean: a split task's work typed by day is written as its splits, spread evenly, which
-            // the export report says; both once a plan needs them.
             if let Ok((start, finish)) = p.assignment_span(s, a) {
                 w.field("Start", date_time(start));
                 w.field("Finish", date_time(finish));
             }
-            match periods(p, s, a).filter(|_| p.task(a.task).is_ok_and(|t| t.splits.is_empty())) {
+            match periods(p, s, a) {
                 Some(days) => {
                     let mut done = s.assignment_amounts.get(&(a.task, a.resource)).map_or(0, |x| x.actual_work);
                     for (from, to, work) in &days {
