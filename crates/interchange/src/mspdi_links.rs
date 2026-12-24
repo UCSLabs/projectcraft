@@ -50,6 +50,8 @@ pub(crate) struct FileRow {
     link: Option<FileLink>,
     start: Option<Date>,
     finish: Option<Date>,
+    /// The start with its time.
+    pub(crate) start_at: Option<crate::model::Moment>,
     /// Whether each is at midnight, the start of its day.
     midnight: (bool, bool),
 }

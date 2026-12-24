@@ -59,3 +59,19 @@ fn elements_are_in_the_published_order() {
         }
     }
 }
+
+/// Without these Microsoft Project makes a cost resource a person, and a material's quantity none.
+#[test]
+fn costs_and_materials_are_told_as_microsoft_project_tells_them() {
+    let xml = String::from_utf8(projectcraft_engine::sample().exported(Format::Mspdi, None).unwrap().bytes).unwrap();
+    let of = |element: &str, has: &str| {
+        let (open, close) = (format!("<{element}>"), format!("</{element}>"));
+        xml.split(&open).skip(1).filter_map(|b| b.split(&close).next()).find(|b| b.contains(has)).unwrap().to_owned()
+    };
+    let travel = of("Resource", "<Name>Travel</Name>");
+    assert!(travel.contains("<Type>0</Type>") && travel.contains("<IsCostResource>1</IsCostResource>"));
+    let boxes = of("Assignment", "<ResourceUID>4</ResourceUID>");
+    for part in ["<FixedMaterial>1<", "<RemainingWork>PT32H0M0S<", "<Units>32<", "<Work>PT32H0M0S<", "<Start>2026-11-18T08:00:00<"] {
+        assert!(boxes.contains(part), "{part} in {boxes}");
+    }
+}

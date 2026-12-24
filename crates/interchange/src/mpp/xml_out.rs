@@ -1401,16 +1401,23 @@ fn is_even(b: &[u8]) -> bool {
 }
 
 /// Whether a remaining-work blob stops where its task, `(duration, remaining)`, doesn't: a day typed
-/// as none, for that resource alone.
-fn has_own_gap(b: &[u8], task: Option<&(i64, i64)>) -> bool {
-    stops(b, true).is_some_and(|(_, worked)| task.is_some_and(|&(_, left)| worked != left))
+/// as none, for that resource alone, who starts `lead` minutes after the task.
+fn has_own_gap(b: &[u8], task: Option<&(i64, i64)>, lead: i64) -> bool {
+    stops(b, true).is_some_and(|(_, worked)| task.is_some_and(|&(_, left)| worked != left && worked.saturating_add(lead) != left))
+}
+
+/// How long after its task an assignment starts, in minutes: its own delay and leveling's.
+fn lead(s: &Storage, r: &Row) -> i64 {
+    // lean: where the 2007 layout has them isn't known.
+    let late = |at: usize| u32_at(&r.fixed, at).map_or(0, |d| i64::from(d) / 10);
+    if s.version == Version::Mpp14 { late(0x40).saturating_add(late(0x64)).min(crate::model::MAX_MINUTES) } else { 0 }
 }
 
 /// Whether the work of a remaining-work blob was typed by day: with no contour, or Contoured, and not
 /// all at one rate, or with a gap of its own.
-fn is_typed(b: &[u8], task: Option<&(i64, i64)>) -> bool {
+fn is_typed(b: &[u8], task: Option<&(i64, i64)>, lead: i64) -> bool {
     let rows = u16_at(b, 0).unwrap_or(0);
-    matches!(u8_at(b, 0x1C), Some(0 | 8)) && rows > 0 && (!is_even(b) || has_own_gap(b, task))
+    matches!(u8_at(b, 0x1C), Some(0 | 8)) && rows > 0 && (!is_even(b) || has_own_gap(b, task, lead))
 }
 
 /// Whether the stretches of a remaining-work blob are what its contour leaves after those of the
@@ -1449,13 +1456,22 @@ pub(super) fn splits(s: &Storage, typed: &BTreeMap<(i64, i64), Vec<(i64, i64)>>)
             let (uid, task) = (u32_at(&r.fixed, 0)?, u32_at(&r.fixed, 4)?);
             let &(duration, remaining) = durations.get(&task)?;
             let done = duration.checked_sub(remaining).filter(|d| *d >= 0)?;
+            // One who starts after the task: the time till then may be in its duration, and in what
+            // is done of it.
+            let lead = lead(s, r);
+            let own = s.assignments.var(uid, ASSIGNMENT | 0x32).filter(|_| lead > 0).and_then(|b| stretches(b, false)).unwrap_or_default();
+            let gone = own
+                .iter()
+                .zip(own.get(1..).unwrap_or_default())
+                .fold((0i64, 0.0f64), |(all, sum), (x, next)| (if x.1 - sum > 0.5 { all.saturating_add(next.0 - x.0) } else { all }, x.1));
+            let gone = if lead > 0 { (gone.0 + 40) / 80 } else { done };
             let of = |field: u32, left: bool, whole: i64, before: i64| {
                 let (stops, worked) = s.assignments.var(uid, ASSIGNMENT | field).and_then(|b| stops(b, left)).unwrap_or_default();
                 // One before any work is a delay, and one after all of it nothing.
-                let sound = worked == whole && stops.iter().all(|(after, _)| *after > 0 && *after < worked);
-                stops.into_iter().filter(move |_| sound).map(move |(after, gap)| Split::new(after + before, gap))
+                let sound = (worked == whole || worked.saturating_add(lead) == whole) && stops.iter().all(|(after, _)| *after > 0 && *after < worked);
+                stops.into_iter().filter(move |_| sound).map(move |(after, gap)| Split::new(after.saturating_add(before).saturating_add(lead), gap))
             };
-            let all: Vec<Split> = of(0x32, false, done, 0).chain(of(0x31, true, remaining, done)).collect();
+            let all: Vec<Split> = of(0x32, false, done, 0).chain(of(0x31, true, remaining, gone)).collect();
             (!all.is_empty()).then_some((i64::from(task), all))
         };
         if let Some((task, splits)) = found() {
@@ -1525,7 +1541,7 @@ fn typed_parts(s: &Storage, r: &Row, l: &AssignmentLayout, durations: &HashMap<u
     let (uid, task) = (u32_at(&r.fixed, 0)?, u32_at(&r.fixed, 4)?);
     let left = s.assignments.var(uid, ASSIGNMENT | 0x31)?;
     if f64_at(&r.fixed, l.actual_work).is_none_or(|w| w <= 0.0) {
-        return is_typed(left, durations.get(&task)).then(|| parts(left, true))?;
+        return is_typed(left, durations.get(&task), lead(s, r)).then(|| parts(left, true))?;
     }
     if !matches!(u8_at(left, 0x1C), Some(0 | 8)) {
         return None;

@@ -250,6 +250,40 @@ fn a_link_to_another_plan_is_kept() {
     assert_eq!(found, [(fit, Some(1)), (fit, Some(2)), ("Car park.mpp", Some(5)), ("D:\\Annexe.mpp", Some(5))]);
 }
 
+/// One who starts a day late on a split task: the break is where it is on the task, though a file
+/// counts it from when they start, in either kind; so are days typed, and one of them off.
+#[test]
+fn breaks_and_days_of_one_who_starts_late_are_kept() {
+    use projectcraft_engine::Session;
+    use projectcraft_engine::model::{Project, ResourceType, Split, schedule};
+    for (split, typed) in [(true, false), (false, true), (true, true)] {
+        let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+        let t = p.add_task("Wire", 5 * 480).unwrap();
+        let r = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        p.assign(t, r, None).unwrap();
+        let mut s = Session::new(p);
+        s.run("assignment.set", &serde_json::json!({"task": 1, "resource": 1, "delay": "1d"})).unwrap();
+        if typed {
+            s.run("assignment.setDayWork", &serde_json::json!({"task": 1, "resource": 1, "date": "2026-01-07", "work": 3})).unwrap();
+        }
+        let mut p = s.project;
+        if split {
+            p.tasks[0].splits = vec![Split::new(3 * 480, 960)];
+        }
+        let days = |p: &Project| {
+            let s = schedule(p).unwrap();
+            let a = &p.assignments[0];
+            (p.tasks[0].splits.clone(), a.offset(), p.assignment_span(&s, a).unwrap(), p.shape_periods(&s, a), s.segments.get(&t).cloned())
+        };
+        for format in [Format::Mpp, Format::Mspdi] {
+            let e = Session::new(p.clone()).exported(format, None).unwrap();
+            assert!(!e.report.text().contains("Split tasks") && !e.report.text().contains("contours"), "{}", e.report.text());
+            let back = Session::import(format, &e.bytes).unwrap().project;
+            assert_eq!(days(&back), days(&p), "{format:?} split {split} typed {typed}");
+        }
+    }
+}
+
 /// Days typed on a task with a break come back with both, in either kind of file: one resource's
 /// alone, or among others who work evenly or have a day off of their own besides.
 #[test]

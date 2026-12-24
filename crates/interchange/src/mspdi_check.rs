@@ -67,6 +67,8 @@ fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
     let whole = a.overtime == 0 && a.work > 0 && a.duration > 0;
     let on = |t: &Task| match t.actual_start {
         None => a.shape.as_ref().is_none_or(varies),
+        // lean: not one who starts late, till Project's own file of one is seen.
+        Some(_) if a.shape.is_some() && a.offset() > 0 => false,
         Some(_) if a.shape.is_some() => {
             let mut settled = a.clone();
             settled.settle_shape();
@@ -79,8 +81,8 @@ fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
                 && (t.is_complete() || done_of(t).saturating_sub(a.offset()) < a.duration)
         }
     };
-    // lean: a break or typed days of one that is delayed, once Project's own files show where they are counted from.
-    let on = |t: &Task| on(t) && (a.offset() == 0 || a.shape.is_none() && t.splits.is_empty());
+    // Each is counted from its own start: a break before that isn't in its work.
+    let on = |t: &Task| on(t) && (a.offset() == 0 || t.splits.iter().all(|s| s.after > a.offset()));
     whole && matches!(a.units, Units::Work(u) if u > 0) && p.task(a.task).is_ok_and(on)
 }
 
@@ -193,7 +195,9 @@ pub(crate) fn parted(parts: &[(i64, i64)], done: i64) -> (Vec<(i64, i64)>, Vec<(
 
 /// The stretches of a contoured or split assignment, those done and those left.
 fn contoured(t: &Task, a: &crate::model::Assignment, under_way: bool) -> Spread {
-    let mut breaks = t.splits.iter().filter(|s| s.after > 0 && s.after < a.duration && s.gap > 0).peekable();
+    // From its own start.
+    let own = t.splits.iter().map(|s| (s.after - a.offset(), s.gap));
+    let mut breaks = own.filter(|&(after, gap)| after > 0 && after < a.duration && gap > 0).peekable();
     // Each tenth of it, one of the same share as the last with it, and broken by each split.
     let mut pieces: Vec<(i64, i64)> = Vec::new();
     let mut add = |length: i64, share: i64| match pieces.last_mut().filter(|x| x.1 == share) {
@@ -204,10 +208,10 @@ fn contoured(t: &Task, a: &crate::model::Assignment, under_way: bool) -> Spread 
     let mut done = 0;
     for (i, share) in (1..).zip(a.contour.shares()) {
         let end = a.duration.saturating_mul(i);
-        while let Some(s) = breaks.next_if(|s| s.after * 10 <= end) {
-            add(s.after * 10 - done, share);
-            add(s.gap.saturating_mul(10), 0);
-            done = s.after * 10;
+        while let Some((after, gap)) = breaks.next_if(|(after, _)| after * 10 <= end) {
+            add(after * 10 - done, share);
+            add(gap.saturating_mul(10), 0);
+            done = after * 10;
         }
         add(end - done, share);
         done = end;
@@ -514,7 +518,7 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             Outcome::Dropped,
             "Split tasks",
             &rows_named(&p.tasks, &rows),
-            "with no resource, delayed, in overtime, or with work typed by day that has begun or stops elsewhere too: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
+            "with no resource, in overtime, broken before a delayed resource starts, or with work typed by day that has begun or stops elsewhere too: written without their breaks, so they finish sooner; Microsoft Project XML keeps them",
         ));
         let all = &mut p.to_mut().tasks;
         rows.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.splits.clear()));

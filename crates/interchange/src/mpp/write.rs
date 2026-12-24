@@ -1126,7 +1126,11 @@ fn calendar_uids(root: &Node) -> BTreeMap<u32, u32> {
 fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, budgets: &Budgets, dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { second: 40, placeholders: 3, uid_at: 0 });
     let listed = listed_values(root);
-    let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
+    let material: HashSet<&str> = root
+        .list("Resources", "Resource")
+        .filter(|r| r.text("Type") == Some("0") && !r.yes("IsCostResource"))
+        .filter_map(|r| r.text("UID"))
+        .collect();
     // Cost, work and actual work by resource.
     let mut totals: HashMap<&str, [f64; 3]> = HashMap::new();
     for a in root.list("Assignments", "Assignment") {
@@ -1433,7 +1437,11 @@ fn worked_tasks(root: &Node) -> HashSet<u32> {
 fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own): (&Stops, &OwnDates), dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { second: 48, placeholders: 0, uid_at: 0 });
     let by_uid: HashMap<&str, &Node> = root.list("Tasks", "Task").filter_map(|t| Some((t.text("UID")?, t))).collect();
-    let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
+    let material: HashSet<&str> = root
+        .list("Resources", "Resource")
+        .filter(|r| r.text("Type") == Some("0") && !r.yes("IsCostResource"))
+        .filter_map(|r| r.text("UID"))
+        .collect();
     let costs: HashSet<i32> = root.list("Resources", "Resource").filter(|r| r.yes("IsCostResource")).filter_map(|r| r.num("UID")).collect();
     let empty = Node::default();
     let mut uid = 0u32;

@@ -999,7 +999,8 @@ fn resources(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.field("UID", r.id.0);
         w.field("ID", row.saturating_add(1));
         w.field("Name", text(&r.name));
-        w.field("Type", u8::from(r.kind != ResourceType::Material));
+        // A cost is told by its own mark below: with this it would be a person.
+        w.field("Type", u8::from(r.kind == ResourceType::Work));
         w.field("Initials", text(&r.initials));
         // Kept whatever the type, as the resource keeps it, so switching back loses nothing.
         w.field("MaterialLabel", text(&r.material_label));
@@ -1123,7 +1124,7 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         if a.delay != 0 {
             w.field("Delay", a.delay.saturating_mul(10));
         }
-        let span = schedule.filter(|_| matches!(a.units, Units::Work(_))).and_then(|s| p.assignment_span(s, a).ok());
+        let span = schedule.and_then(|s| p.assignment_span(s, a).ok());
         if let Some((_, finish)) = span {
             w.field("Finish", date_time(finish));
         }
@@ -1191,7 +1192,18 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                         timephased(w, kind, n.saturating_add(1), *from, *to, *work);
                     }
                 }
-                None => stretches(w, s, a.task, n.saturating_add(1), a.work),
+                None => {
+                    // lean: a break before it starts, or that falls elsewhere on its own hours, has no
+                    // place in its own stretches: the task's are written, or it would be lost.
+                    let first = s.segments.get(&a.task).and_then(|x| x.first()).map(|x| x.1);
+                    let told = |start: &Moment| {
+                        let (t, r) = (p.task(a.task).ok()?, p.resource(a.resource).ok()?);
+                        let after = t.splits.first()?.after.checked_sub(a.offset()).filter(|n| *n > 0)?;
+                        (p.minutes_for(t, r, *start, first?) == after).then_some(())
+                    };
+                    let from = span.map(|x| x.0).filter(|start| a.offset() > 0 && told(start).is_some());
+                    stretches(w, s, (a.task, from), n.saturating_add(1), a.work);
+                }
             }
         }
         // Actual cost typed by day: type 6 (Assignment Actual Cost) of the published schema.
@@ -1214,7 +1226,7 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         w.field("TaskUID", t.id.0);
         w.field("ResourceUID", UNASSIGNED);
         if let Some(s) = schedule {
-            stretches(w, s, t.id, uid, t.duration);
+            stretches(w, s, (t.id, None), uid, t.duration);
         }
         w.close("Assignment");
     }
@@ -1240,14 +1252,14 @@ const UNASSIGNED: i32 = -65535;
 
 /// A split task's work as timephased data, a period for each stretch: the time between is its
 /// splits, the only place the published format has them.
-fn stretches(w: &mut Writer, s: &Schedule, task: crate::model::TaskId, uid: usize, work: i64) {
+fn stretches(w: &mut Writer, s: &Schedule, (task, from): (crate::model::TaskId, Option<Moment>), uid: usize, work: i64) {
     let Some(parts) = s.segments.get(&task) else { return };
-    // Nothing is done in an empty one.
-    let parts = || parts.iter().filter(|(a, b)| a < b);
+    // Nothing is done in an empty one, nor before the resource starts.
+    let parts = || parts.iter().map(|(a, b)| (from.map_or(*a, |f| f.max(*a)), *b)).filter(|(a, b)| a < b);
     let count = i64::try_from(parts().count()).unwrap_or(1).max(1);
     for (a, b) in parts() {
         // lean: an even share; by each stretch's length once Project is seen to use it.
-        timephased(w, 1, uid, *a, *b, (work / count).max(1));
+        timephased(w, 1, uid, a, b, (work / count).max(1));
     }
 }
 

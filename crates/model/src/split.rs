@@ -190,8 +190,9 @@ impl Project {
     }
 
     /// The splits a file's periods of work give a task: the working time between them, on the
-    /// calendar `resource` works it on, beside those it has. The periods are put in order.
-    pub fn splits_between(&self, id: TaskId, resource: Option<crate::ResourceId>, periods: &mut [(Moment, Moment)]) -> Vec<Split> {
+    /// calendar `resource` works it on, beside those it has, for one who starts `lead` minutes of it
+    /// after the task. The periods are put in order.
+    pub fn splits_between(&self, id: TaskId, resource: Option<crate::ResourceId>, lead: i64, periods: &mut [(Moment, Moment)]) -> Vec<Split> {
         if periods.len() < 2 {
             return Vec::new();
         }
@@ -200,12 +201,12 @@ impl Project {
         let time = self.working_time_for(t, resource.and_then(|r| self.resource(r).ok()));
         let cal = Counted::new(&time);
         let mut out: Vec<Split> = Vec::new();
-        let (mut worked, mut end): (i64, Option<i64>) = (0, None);
+        let (mut worked, mut end): (i64, Option<i64>) = (lead, None);
         for (a, b) in periods {
             let (a, b) = (count_to(&cal, self.start, *a), count_to(&cal, self.start, *b));
             let gap = end.map_or(0, |e| a - e);
             let after = t.without_splits(worked);
-            if gap > 0 && after > 0 && after < t.duration && out.len() < MAX_SPLITS {
+            if gap > 0 && after > 0 && after < t.duration.saturating_add(lead) && out.len() < MAX_SPLITS {
                 out.push(Split::new(after, gap.min(MAX_MINUTES)));
             }
             worked = worked.saturating_add((b - end.map_or(a, |e| e.max(a))).max(0));

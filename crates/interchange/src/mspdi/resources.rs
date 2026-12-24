@@ -722,12 +722,12 @@ fn names(file: &[FileResource], ids: &[ResourceId]) -> Vec<(String, bool)> {
 }
 
 /// Builds the project's resources and assignments from what was read, with their report lines.
-/// `task_uids` is each task's Unique ID in the file, by row; `calendars` the resource calendars
+/// `task_uids` is each task's Unique ID in the file and its start there, by row; `calendars` the resource calendars
 /// the resources name, built; amounts are in the project's currency.
 pub(super) fn apply(
     p: &mut Project,
     reader: Reader,
-    task_uids: &[Option<i64>],
+    task_uids: &[(Option<i64>, Option<Moment>)],
     calendars: &BTreeMap<i64, BuiltCalendar>,
     listed: &mut crate::lookup::Listed,
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
@@ -735,7 +735,7 @@ pub(super) fn apply(
     let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgets, budgeted, splits, shapes, .. } =
         reader;
     let outline = Outline::of(p);
-    for (row, uid) in task_uids.iter().enumerate().filter(|(row, _)| !outline.is_summary(*row)) {
+    for (row, (uid, _)) in task_uids.iter().enumerate().filter(|(row, _)| !outline.is_summary(*row)) {
         if let Some((t, s)) = p.tasks.get_mut(row).zip(uid.as_ref().and_then(|u| splits.get(u))) {
             t.splits.clone_from(s);
         }
@@ -995,14 +995,14 @@ fn assign(
     shapes: &Shapes,
     alone: Vec<(i64, Vec<(Moment, Moment)>)>,
     overflow: usize,
-    task_uids: &[Option<i64>],
+    task_uids: &[(Option<i64>, Option<Moment>)],
     by_uid: &HashMap<i64, usize>,
     ids: &[ResourceId],
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
     let mut actuals = Vec::new();
     let mut task_row: HashMap<i64, usize> = HashMap::new();
-    for (row, uid) in task_uids.iter().enumerate() {
+    for (row, (uid, _)) in task_uids.iter().enumerate() {
         if let Some(u) = uid {
             task_row.entry(*u).or_insert(row);
         }
@@ -1019,7 +1019,7 @@ fn assign(
     let mut splits: HashMap<usize, (i64, Vec<Split>)> = HashMap::new();
     for (uid, mut periods) in alone {
         if let Some((row, t)) = task_row.get(&uid).and_then(|&row| Some((row, p.tasks.get(row)?))) {
-            let own = p.splits_between(t.id, None, &mut periods);
+            let own = p.splits_between(t.id, None, 0, &mut periods);
             if !own.is_empty() {
                 splits.entry(row).or_insert((0, own));
             }
@@ -1195,9 +1195,11 @@ fn assign(
         // As it is scheduled: on the calendar of its longest working assignment, else its own.
         let drives = matches!(units, Units::Work(_)) && work > 0 && length > 0;
         let told = !a.periods.is_empty();
-        let own = p.splits_between(task.id, drives.then_some(rid), &mut a.periods);
-        // lean: a delayed resource's breaks are counted from its own start; move them on by the delay
-        // if a plan with both turns up.
+        // Counted from when it starts, unless they are the task's own ([`crate::mspdi_export`]'s, for a
+        // break that has no place in them).
+        let theirs = task_uids.get(row).and_then(|x| x.1);
+        let late = a.start != theirs && a.start.zip(a.periods.iter().map(|x| x.0).min()).is_none_or(|(start, first)| first == start);
+        let own = p.splits_between(task.id, drives.then_some(rid), if late { offset } else { 0 }, &mut a.periods);
         let rank = if drives { length.saturating_add(offset) } else { 0 };
         // One worked without a break has a say too: a material's periods don't follow the calendar.
         if ((drives && told) || !own.is_empty()) && splits.get(&row).is_none_or(|(l, _)| rank > *l) {

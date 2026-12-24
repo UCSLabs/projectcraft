@@ -71,15 +71,23 @@ fn take_out(parts: &[(i64, i64)], splits: &[Split]) -> Option<Parts> {
     Some(parts)
 }
 
-/// The breaks every one of a task's `crew` has, when they are all that makes the longest of them
-/// longer than the task's `duration`.
-fn shared(crew: &[&Shape], duration: i64) -> Option<Vec<Split>> {
-    let longest = crew.iter().map(|s| s.minutes()).max()?;
+/// The task's breaks as one who starts `lead` minutes after it has them, counted from their own
+/// start; `None` where one is before that.
+fn from_own(splits: &[Split], lead: i64) -> Option<Vec<Split>> {
+    splits.iter().map(|s| (s.after > lead).then(|| Split::new(s.after - lead, s.gap))).collect()
+}
+
+/// The breaks every one of a task's `crew` has, each with when it starts after the task, when they
+/// are all that makes the longest of them longer than the task's `duration`: with the time before
+/// any of them starts, or, as Microsoft Project counts it, without.
+fn shared(crew: &[(i64, &Shape)], duration: i64) -> Option<Vec<Split>> {
+    let longest = crew.iter().map(|(lead, s)| lead.saturating_add(s.minutes())).max()?;
+    let lead = crew.iter().map(|x| x.0).min()?;
     // Every one's time off, one after the other; after their last work too.
     let mut off: Option<Parts> = None;
-    for s in crew {
-        let mut at = 0i64;
-        let mut own: Parts = Vec::new();
+    for (lead, s) in crew {
+        let mut at = *lead;
+        let mut own: Parts = if at > 0 { vec![(0, at)] } else { Vec::new() };
         for &(l, w) in s.parts() {
             if w == 0 {
                 match own.last_mut().filter(|o| o.1 == at) {
@@ -98,6 +106,7 @@ fn shared(crew: &[&Shape], duration: i64) -> Option<Vec<Split>> {
     let mut gone = 0i64;
     let splits: Vec<Split> = off?
         .into_iter()
+        .map(|(a, b)| (a.max(lead), b))
         .filter(|(a, b)| a < b)
         .map(|(a, b)| {
             let s = Split::new(a - gone, b - a);
@@ -105,7 +114,8 @@ fn shared(crew: &[&Shape], duration: i64) -> Option<Vec<Split>> {
             s
         })
         .collect();
-    (gone > 0 && longest.checked_sub(gone) == Some(duration)).then_some(splits)
+    let whole = longest.checked_sub(gone).filter(|_| gone > 0)?;
+    (whole == duration || whole - lead == duration).then_some(splits)
 }
 
 /// Where two lists of stretches in order, each `(from, to)`, overlap.
@@ -132,7 +142,7 @@ fn works(a: &Assignment) -> bool {
 /// The breaks of a task whose work was imported by day, and each typed one's days without them:
 /// the breaks it has, else those its resources share. `None` when their days don't have them.
 fn told(t: &Task, crew: &[&Assignment], duration: i64) -> Option<(Vec<Split>, Vec<Shape>)> {
-    let shapes: Vec<&Shape> = crew.iter().filter_map(|a| a.shape.as_ref()).collect();
+    let shapes: Vec<(i64, &Shape)> = crew.iter().filter_map(|a| Some((a.offset(), a.shape.as_ref()?))).collect();
     let splits = if t.splits.is_empty() {
         // One who works through shows the task has none.
         shared(&shapes, duration).filter(|_| crew.iter().all(|a| a.shape.is_some() || !works(a)))?
@@ -141,7 +151,7 @@ fn told(t: &Task, crew: &[&Assignment], duration: i64) -> Option<(Vec<Split>, Ve
     };
     let out = crew.iter().filter_map(|a| Some((a, a.shape.as_ref()?))).map(|(a, s)| {
         let Units::Work(u) = a.units else { return None };
-        Shape::new(take_out(s.parts(), &splits)?, u)
+        Shape::new(take_out(s.parts(), &from_own(&splits, a.offset())?)?, u)
     });
     Some((splits.clone(), out.collect::<Option<_>>()?))
 }
@@ -171,8 +181,7 @@ pub(crate) fn settle(p: &mut Project, durations: &[i64], begun: &BTreeSet<TaskId
                 a.duration = s.minutes();
                 a.shape = Some(s);
                 // One who works evenly but for the break wasn't typed.
-                let even =
-                    matches!(a.units, Units::Work(u) if (a.work * i64::from(FULL_TIME) - a.duration * i64::from(u)).abs() <= i64::from(FULL_TIME));
+                let even = matches!(a.units, Units::Work(u) if (a.work * i64::from(FULL_TIME) - a.duration * i64::from(u)).abs() <= i64::from(FULL_TIME.max(u)));
                 if even && a.shape.as_ref().is_some_and(|s| crate::mspdi_check::one_rate(s.parts()).len() == 1) {
                     a.shape = None;
                 }
@@ -198,13 +207,13 @@ pub(crate) fn days_off(p: &mut Cow<'_, Project>, split: bool) -> Option<ReportLi
         let [a] = crews.get(&t.id)?.as_slice() else { return None };
         let mut a = (*a).clone();
         a.settle_shape();
-        let s = a.shape.as_ref().filter(|_| a.offset() == 0 && a.overtime == 0 && a.duration == t.duration)?;
+        let s = a.shape.as_ref().filter(|_| a.overtime == 0 && a.duration.saturating_add(a.offset()) == t.duration)?;
         let off: i64 = s.parts().iter().filter(|p| p.1 == 0).map(|p| p.0).sum();
         let left = t.duration.checked_sub(off).filter(|_| off > 0)?;
         let Units::Work(u) = a.units else { return None };
-        let whole = Shape::new(put_in(s.parts(), &t.splits), u)?;
-        let splits = shared(&[&whole], left)?;
-        let shape = Shape::new(take_out(whole.parts(), &splits)?, u)?;
+        let whole = Shape::new(put_in(s.parts(), &from_own(&t.splits, a.offset())?), u)?;
+        let splits = shared(&[(a.offset(), &whole)], left)?;
+        let shape = Shape::new(take_out(whole.parts(), &from_own(&splits, a.offset())?)?, u)?;
         a.duration = shape.minutes();
         a.shape = Some(shape);
         Some((splits, a))
@@ -219,10 +228,11 @@ pub(crate) fn days_off(p: &mut Cow<'_, Project>, split: bool) -> Option<ReportLi
         .filter_map(|(row, (splits, made))| {
             let p = p.to_mut();
             let t = p.tasks.get_mut(row)?;
-            let was = std::mem::replace(&mut t.duration, made.duration);
+            let length = made.duration.saturating_add(made.offset());
+            let was = std::mem::replace(&mut t.duration, length);
             t.splits = splits;
             // One with no work to do is there as long as the task is.
-            p.assignments.iter_mut().filter(|a| a.task == made.task && !works(a) && a.duration == was).for_each(|a| a.duration = made.duration);
+            p.assignments.iter_mut().filter(|a| a.task == made.task && !works(a) && a.duration == was).for_each(|a| a.duration = length);
             let a = p.assignments.iter_mut().find(|a| (a.task, a.resource) == (made.task, made.resource))?;
             *a = made;
             Some(row)
@@ -235,7 +245,7 @@ pub(crate) fn days_off(p: &mut Cow<'_, Project>, split: bool) -> Option<ReportLi
 /// The plan with the breaks of split tasks in the days typed on them, and the tasks it can't be
 /// done for: their days are left as they are.
 /// Those whose work has begun only where the file can have them (`begun`).
-/// lean: not with a delay or overtime, nor in a `.mpp` once work has begun; that needs the breaks
+/// lean: not with overtime, nor in a `.mpp` once work has begun; that needs the breaks
 /// parted at where the work done ends.
 pub(crate) fn within<'a>(mut p: Cow<'a, Project>, s: Option<&Schedule>, begun: bool) -> (Cow<'a, Project>, BTreeSet<TaskId>) {
     let typed: BTreeSet<TaskId> = p.assignments.iter().filter(|a| a.shape.is_some()).map(|a| a.task).collect();
@@ -290,18 +300,18 @@ fn with_breaks(p: &Project, s: &Schedule, t: &Task) -> Option<Vec<Assignment>> {
     let mut crew: Vec<Assignment> = p.assignments_of(t.id).cloned().collect();
     let mut before = Vec::new();
     for a in crew.iter_mut().filter(|a| matches!(a.units, Units::Work(_))) {
-        if a.offset() != 0 || a.overtime != 0 {
+        if a.overtime != 0 {
             return None;
         }
         let (Some(_), Units::Work(u)) = (&a.shape, a.units) else {
-            if (works(a) && a.duration != t.duration) || !on_their_hours(p, t, a, segments) {
+            if (works(a) && (a.duration != t.duration || a.offset() != 0)) || !on_their_hours(p, t, a, segments) {
                 return None;
             }
             continue;
         };
         a.settle_shape();
         let own = a.shape.take()?;
-        a.shape = Some(Shape::new(put_in(own.parts(), &t.splits), u)?);
+        a.shape = Some(Shape::new(put_in(own.parts(), &from_own(&t.splits, a.offset())?), u)?);
         a.duration = a.shape.as_ref()?.minutes();
         let periods = p.shape_periods(s, a)?;
         if !periods.iter().all(|(from, to, _)| segments.is_none_or(|s| s.iter().any(|(a, b)| a <= from && to <= b))) {

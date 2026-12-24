@@ -753,6 +753,7 @@ impl FileProject {
             }
             "Start" | "Finish" => {
                 t.dates[usize::from(name == "Finish")] = tracking::moment(text);
+                t.row.start_at = t.dates[0];
                 t.row.date_field(name, text);
                 if let Some(d) = date_of(text).filter(|_| name == "Start") {
                     self.first_start = Some(self.first_start.map_or(d, |f| f.min(d)));
@@ -918,7 +919,7 @@ impl FileProject {
         lines.extend(self.collections());
         lines.extend(outline_lines(&mut p));
         lines.extend(mspdi_links::links(&mut p, &rows, self.links_overflow));
-        let uids: Vec<Option<i64>> = rows.iter().map(|r| r.uid).collect();
+        let uids: Vec<_> = rows.iter().map(|r| (r.uid, r.start_at)).collect();
         let (resource_lines, actuals) = resources::apply(&mut p, std::mem::take(&mut self.res), &uids, &built, &mut listed);
         lines.extend(resource_lines);
         // One without a plan, dates or room for another's is an ordinary task.
