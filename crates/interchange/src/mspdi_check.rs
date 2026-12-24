@@ -506,6 +506,11 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         }
         all.settle_wbs();
     }
+    let rows: Vec<usize> = p.wbs_parts().iter().enumerate().filter(|(_, part)| part.is_none()).map(|(i, _)| i).collect();
+    if !rows.is_empty() && !(p.wbs.prefix.is_empty() && p.wbs.mask.is_empty()) {
+        let why = "typed codes that don't begin with their summary task's code, or the prefix: Microsoft Project shows none, but ProjectCraft reads them back";
+        lines.push(line(Outcome::Converted, "WBS codes", &rows_named(&p.tasks, &rows), why));
+    }
     let rows: Vec<usize> = p
         .tasks
         .iter()

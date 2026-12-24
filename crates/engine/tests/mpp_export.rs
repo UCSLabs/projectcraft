@@ -409,6 +409,32 @@ fn settings_of_the_project_and_its_rows_are_kept() {
     assert_eq!(of(&back), of(p));
 }
 
+/// WBS codes by a definition go out by their parts, as Microsoft Project keeps them, and come back
+/// whole: under summary tasks, typed ones, and one that doesn't fit, which the report names.
+#[test]
+fn wbs_codes_by_a_definition_are_kept() {
+    let mut s = projectcraft_engine::sample();
+    let level = |kind, length, separator| serde_json::json!({"type": kind, "length": length, "separator": separator});
+    let mask = [level("Upper", 2, "-"), level("Numbers", 0, "."), level("Lower", 1, ".")];
+    for (id, v) in [
+        ("task.insert", serde_json::json!({"name": "Phase", "before": 5})),
+        ("task.indent", serde_json::json!({"ids": [5]})),
+        ("project.setWbsCodes", serde_json::json!({"prefix": "OFF-", "mask": mask})),
+        ("task.setWbs", serde_json::json!({"id": 5, "code": "OFF-AE-7"})),
+        ("task.setWbs", serde_json::json!({"id": 6, "code": "Mine"})),
+    ] {
+        s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    let codes = s.project.wbs_codes();
+    assert_eq!(codes[3..], ["OFF-AD", "OFF-AE", "OFF-AE-7", "Mine", "OFF-AG", "OFF-AH"]);
+    for format in [Format::Mpp, Format::Mspdi] {
+        let e = s.exported(format, None).unwrap();
+        assert_eq!(e.report.text().contains("WBS codes (ID 7"), format == Format::Mpp, "{}", e.report.text());
+        let back = projectcraft_engine::Session::import(format, &e.bytes).unwrap().project;
+        assert_eq!((back.wbs_codes(), &back.wbs), (codes.clone(), &s.project.wbs), "{format:?}");
+    }
+}
+
 /// Formulas, what summary tasks show and the marks of values go out and come back, and the values
 /// they gave are on the rows for Microsoft Project to show.
 #[test]

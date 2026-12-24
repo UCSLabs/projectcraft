@@ -135,6 +135,28 @@ impl Project {
         self.wbs_pairs().into_iter().map(|(_, shown)| shown).collect()
     }
 
+    /// Each row's own part of its WBS code, after its summary task's code and the separator, or
+    /// after the prefix. None where codes are outline numbers, and for one typed that doesn't begin so.
+    pub fn wbs_parts(&self) -> Vec<Option<String>> {
+        if self.wbs.plain() {
+            return vec![None; self.tasks.len()];
+        }
+        let outline = Outline::of(self);
+        let mut above: Vec<String> = Vec::new();
+        let part = |(row, code): (usize, String)| {
+            let parent = usize::try_from(outline.level(row)).unwrap_or(1).saturating_sub(1);
+            above.truncate(parent);
+            let own = match above.last() {
+                Some(up) => code.strip_prefix(up.as_str()).and_then(|c| c.strip_prefix(self.wbs.level(parent.saturating_sub(1)).separator.as_str())),
+                None => code.strip_prefix(self.wbs.prefix.as_str()),
+            };
+            let own = own.filter(|c| !c.is_empty()).map(str::to_owned);
+            above.push(code);
+            own
+        };
+        self.wbs_codes().into_iter().enumerate().map(part).collect()
+    }
+
     /// Each row's WBS code were none typed over it.
     pub fn wbs_of_places(&self) -> Vec<String> {
         self.wbs_pairs().into_iter().map(|(place, _)| place).collect()
@@ -217,6 +239,8 @@ mod tests {
         assert_eq!(p.wbs_codes()[3], "Test-AA.002.*");
         p.set_wbs(p.tasks[3].id, "Test-AA.002.ThisIsATest").unwrap();
         assert_eq!(p.wbs_codes(), ["Test-AA", "Test-AA.001", "Test-AA.002", "Test-AA.002.ThisIsATest", "Test-AB"]);
+        let parts = |p: &Project| p.wbs_parts().into_iter().map(Option::unwrap_or_default).collect::<Vec<_>>();
+        assert_eq!(parts(&p), ["AA", "001", "002", "ThisIsATest", "AB"]);
     }
 
     #[test]

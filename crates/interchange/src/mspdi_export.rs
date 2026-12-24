@@ -790,7 +790,7 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         }
     };
     let costs = p.cost_by_task(schedule);
-    let (codes, numbers, inactive) = (p.wbs_codes(), outline.numbers(), p.inactive_rows());
+    let (codes, parts, numbers, inactive) = (p.wbs_codes(), p.wbs_parts(), outline.numbers(), p.inactive_rows());
     w.open("Tasks");
     if has_budget(p) {
         // The project itself, which the budgets are on.
@@ -826,6 +826,9 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         }
         if let (Some(code), Some(number)) = (codes.get(row), numbers.get(row)) {
             w.field("WBS", text(code));
+            if let Some(Some(part)) = parts.get(row) {
+                w.field("WBSLevel", text(part));
+            }
             w.field("OutlineNumber", number);
         }
         w.field("OutlineLevel", outline.level(row));

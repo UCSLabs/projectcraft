@@ -610,6 +610,10 @@ fn tasks(
     let split = split_tasks(root, uneven);
     let overtime = overtime_by_task(root, &tasks);
 
+    for (uid, part) in last_parts(&tasks) {
+        table.text(uid, super::lists::WBS_LAST, Some(part));
+    }
+
     // Row 0 is the project itself, a fixed-duration summary of everything.
     let top = |f: &dyn Fn(&(&&Node, &(f64, f64))) -> f64| -> f64 {
         tasks.iter().zip(&work).filter(|(t, _)| t.num::<u32>("OutlineLevel").unwrap_or(1) <= 1).map(|p| f(&p)).sum()
@@ -736,7 +740,9 @@ fn tasks(
             table.var.push((uid, TASK | 0xF4, u32s(&[1])));
         }
         table.text(uid, TASK | 0x0E, t.text("Name"));
-        table.text(uid, TASK | 0x10, t.text("WBS"));
+        // By a definition a code is its own part, and Project puts it together; else it is whole.
+        let part = t.text("WBSLevel");
+        table.text(uid, if part.is_some() { super::lists::WBS_PART } else { TASK | 0x10 }, part.or_else(|| t.text("WBS")));
         if let Some(notes) = t.text("Notes") {
             table.var.push((uid, TASK | 0x0F, rtf(notes)));
         }
@@ -770,6 +776,22 @@ fn tasks(
         }
     }
     table.streams("TBkndTask", out);
+}
+
+/// Under each summary task, and the project itself (0), the last part of a WBS code given.
+fn last_parts<'a>(tasks: &[&'a Node]) -> std::collections::BTreeMap<u32, &'a str> {
+    let (mut open, mut out) = (Vec::<(u32, u32)>::new(), std::collections::BTreeMap::new());
+    for t in tasks {
+        let (level, uid) = (t.num("OutlineLevel").unwrap_or(1), t.num("UID").unwrap_or(0));
+        while open.last().is_some_and(|(l, _)| *l >= level) {
+            open.pop();
+        }
+        if let Some(part) = t.text("WBSLevel") {
+            out.insert(open.last().map_or(0, |(_, uid)| *uid), part);
+        }
+        open.push((level, uid));
+    }
+    out
 }
 
 /// The definitions of a table's custom fields that have a name or a list, if any.

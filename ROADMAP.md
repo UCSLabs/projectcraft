@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M105: costs of cost resources and manual tasks in Microsoft Project XML) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M106: WBS codes by a definition, in a `.mpp` and in XML) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -629,6 +629,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M103: Microsoft Project XML says what is left of each cost, and that a cost resource has no work: Microsoft Project took it for a day's and priced that. With M99 and M101, our XML opens in Microsoft Project with the same tasks, dates, links, units and materials |
 | 2026-12-24 | M104: hyperlinks and the value lists of custom fields in our `.mpp` files, and listed dates in our XML, are written the way Microsoft Project reads them: it showed blank links, empty lists and dates of 1984 |
 | 2026-12-24 | M105: in Microsoft Project XML a cost falls at one moment, a manual task's cost isn't told twice, and every task says whether its duration is estimated: Microsoft Project showed no cost, a fixed cost beside it, and a question mark |
+| 2026-12-24 | M106: WBS codes made by a definition are read from Microsoft Project's `.mpp` files, and written so that it shows them; a typed code that doesn't fit is named in the export report |
 
 ## Revision history
 | Date | Change | Summary |
@@ -827,3 +828,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M103: costs of cost resources in Microsoft Project XML |
 | 2026-12-24 | patch | M104: hyperlinks and value lists Microsoft Project shows |
 | 2026-12-24 | patch | M105: costs of cost resources and manual tasks in Microsoft Project XML |
+| 2026-12-24 | patch | M106: WBS codes by a definition, in a `.mpp` and in XML |

@@ -730,6 +730,7 @@ fn tasks(o: &mut Out, s: &Storage) {
     let mut rows: Vec<(u32, u32, &Row)> =
         s.tasks.records(l.size).filter_map(|r| Some((u32_at(&r.fixed, l.id)?, u32_at(&r.fixed, l.uid)?, r))).collect();
     rows.sort_by_key(|&(id, uid, _)| (id, uid));
+    let mut wbs = super::lists::WbsParts::new(&props);
     o.open("Tasks");
     for (id, uid, r) in rows {
         let f = &r.fixed;
@@ -744,7 +745,9 @@ fn tasks(o: &mut Out, s: &Storage) {
         o.el("Active", u8::from(active));
         o.el("Manual", u8::from(manual));
         o.el("Type", u16_at(f, l.task_type).unwrap_or(0));
-        if let Some(wbs) = s.tasks.text(uid, TASK | 0x10) {
+        let level = u16_at(f, l.level).unwrap_or(1);
+        let own = Some(id).filter(|id| *id > 0).and_then(|_| s.tasks.text(uid, super::lists::WBS_PART));
+        if let Some(wbs) = wbs.code(level, own, s.tasks.text(uid, TASK | 0x10)) {
             o.text("WBS", &wbs);
         }
         o.el("OutlineLevel", u16_at(f, l.level).unwrap_or(1));

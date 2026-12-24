@@ -103,16 +103,50 @@ pub(super) const WBS_MADE: u32 = 1;
 pub(super) const WBS_KNOWN: u32 = 2;
 pub(super) const WBS_UNIQUE: u32 = 4;
 
-/// How WBS codes are made: the prefix, and the levels after their count.
-pub(super) fn wbs(o: &mut Out, props: &HashMap<u32, Vec<u8>>) {
+/// A task's own part of its WBS code, where the project defines how they are made; and on a summary
+/// task, or the project itself, the last part given under it.
+pub(super) const WBS_PART: u32 = 0x0B40_018D;
+pub(super) const WBS_LAST: u32 = 0x0B40_019F;
+
+/// The WBS codes put together from their parts, row by row.
+pub(super) struct WbsParts {
+    prefix: String,
+    levels: Vec<Level>,
+    above: Vec<String>,
+}
+
+impl WbsParts {
+    pub fn new(props: &HashMap<u32, Vec<u8>>) -> Self {
+        let (prefix, levels, _) = wbs_rules(props);
+        WbsParts { prefix, levels, above: Vec::new() }
+    }
+
+    /// The code of the next row: from its own part, or the whole one it has instead.
+    pub fn code(&mut self, level: u16, part: Option<String>, whole: Option<String>) -> Option<String> {
+        self.above.truncate(usize::from(level).saturating_sub(1));
+        let after = self.above.len().checked_sub(1).and_then(|n| self.levels.get(n)).map_or('.', |l| l.1);
+        let start = self.above.last().map_or_else(|| self.prefix.clone(), |up| format!("{up}{after}"));
+        let code = part.map(|p| start.chars().chain(p.chars()).take(crate::model::MAX_WBS).collect()).or(whole);
+        self.above.push(code.clone().unwrap_or_default());
+        code
+    }
+}
+
+/// The prefix, the levels and the marks of the project's WBS codes.
+fn wbs_rules(props: &HashMap<u32, Vec<u8>>) -> (String, Vec<Level>, u32) {
     let prefix = props.get(&WBS_PREFIX).map(|b| super::bin::utf16(b)).unwrap_or_default();
     let mask = props.get(&WBS).map(Vec::as_slice).unwrap_or_default();
     let count = u32_at(mask, 0).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
     let levels = levels(mask.get(4..).unwrap_or_default(), count);
+    (prefix, levels, u32_at(mask, 4 + 12 * count.min(MAX_LEVELS)).unwrap_or(WBS_MADE))
+}
+
+/// How WBS codes are made: the prefix, and the levels after their count.
+pub(super) fn wbs(o: &mut Out, props: &HashMap<u32, Vec<u8>>) {
+    let (prefix, levels, marks) = wbs_rules(props);
     if prefix.is_empty() && levels.is_empty() {
         return;
     }
-    let marks = u32_at(mask, 4 + 12 * count.min(MAX_LEVELS)).unwrap_or(WBS_MADE);
     o.open("WBSMasks");
     o.el("VerifyUniqueCodes", u8::from(marks & WBS_UNIQUE != 0));
     o.el("GenerateCodes", u8::from(marks & WBS_MADE != 0));

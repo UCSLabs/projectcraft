@@ -7,7 +7,7 @@ use projectcraft_engine::interchange::Format;
 
 /// The children of a task and of an assignment in the published schema's order (mspdi_pj12.xsd), and
 /// where Microsoft Project itself writes those the schema hasn't.
-const TASK: &str = "UID ID Name Active Manual Type IsNull CreateDate Contact WBS OutlineNumber OutlineLevel Priority Start Finish Duration \
+const TASK: &str = "UID ID Name Active Manual Type IsNull CreateDate Contact WBS WBSLevel OutlineNumber OutlineLevel Priority Start Finish Duration \
     ManualStart ManualFinish ManualDuration DurationFormat Work Stop Resume ResumeValid EffortDriven Recurring OverAllocated Estimated Milestone \
     Summary Critical IsSubproject IsSubprojectReadOnly SubprojectName ExternalTask ExternalTaskProject FreeSlack TotalSlack FixedCost \
     FixedCostAccrual PercentComplete PercentWorkComplete Cost OvertimeCost OvertimeWork ActualStart ActualFinish ActualDuration ActualCost \
