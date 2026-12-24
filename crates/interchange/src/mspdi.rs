@@ -731,6 +731,13 @@ impl FileProject {
                 t.details.external = (!text.trim().is_empty()).then(|| model::External::new(text.trim(), None, false));
                 None
             }
+            // From a `.mpp`: the published format has no such element.
+            crate::mpp::THEIR_UID => {
+                if let (Some(x), Some(id)) = (t.details.external.as_mut(), text.trim().parse().ok().filter(|n| *n > 0)) {
+                    x.task = Some(model::TaskId(id));
+                }
+                None
+            }
             "ManualStart" | "ManualFinish" | "ManualDuration" => {
                 t.own_dates = true;
                 match name {

@@ -378,6 +378,13 @@ impl Project {
         Some(out)
     }
 
+    /// The working minutes a resource has for a task from one moment to another.
+    pub fn minutes_for(&self, t: &crate::Task, resource: &crate::Resource, from: Moment, to: Moment) -> i64 {
+        let time = self.working_time_for(t, Some(resource));
+        let cal = Counted::new(&time);
+        count_to(&cal, from.date, to) - count_to(&cal, from.date, from)
+    }
+
     /// The shape of work done in these periods on a task by a resource at `units`. `None` when
     /// they aren't in order, or hold too much.
     pub fn shape_of(&self, task: TaskId, resource: ResourceId, units: u32, periods: &mut [(Moment, Moment, i64)]) -> Option<Shape> {

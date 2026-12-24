@@ -944,3 +944,24 @@ fn a_task_s_own_costs_by_day_go_as_a_total() {
         assert!(out.report.lines.iter().all(|l| l.feature != "Task costs by day"));
     }
 }
+
+/// Pour: 480 minutes at half time, an hour of its work in overtime. Its mark as another plan's task
+/// makes it that plan's, whose file isn't told here.
+#[test]
+fn overtime_and_a_task_of_another_plan_come_in() {
+    let overtime = and_values(&plan(), "TBkndAssn", &[(1, 0x0F40_0009, 60_000f64.to_le_bytes().to_vec())]);
+    let a = import(Format::Mpp, &container("   114", &overtime)).unwrap().project.assignments.remove(0);
+    assert_eq!((a.work, a.overtime, a.duration), (240, 60, 360));
+    // A row with no resource on it, which another plan's can't have, and nothing under it.
+    let p = import(Format::Mpp, &container("   114", &plan())).unwrap().project;
+    let outline = model::Outline::of(&p);
+    let free = |i: &usize| !outline.is_summary(*i) && p.assignments.iter().all(|a| a.task != p.tasks[*i].id);
+    let row = (0..p.tasks.len()).find(free).unwrap();
+    let id = p.tasks[row].id.0;
+    for (mark, theirs) in [(0x80_0007u32, Some(7)), (0, None)] {
+        let linked = and_values(&plan(), "TBkndTask", &[(id, 0x0B40_00F2, mark.to_le_bytes().to_vec())]);
+        let p = import(Format::Mpp, &container("   114", &linked)).unwrap().project;
+        let from = p.tasks[row].details.external.clone();
+        assert_eq!(from.and_then(|x| x.task).map(|t| t.0), theirs);
+    }
+}

@@ -124,6 +124,11 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
     })
 }
 
+/// The Unique ID, in its own plan, of a task of another plan.
+pub(crate) const THEIR_UID: &str = "ExternalTaskUID";
+/// When its task starts, of an assignment said to be delayed from then.
+pub(crate) const DELAYED_FROM: &str = "DelayedFrom";
+
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
     let storage = read(bytes)?;
     let xml = xml_out::write(&storage);

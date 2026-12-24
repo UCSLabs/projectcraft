@@ -669,7 +669,9 @@ fn tasks(o: &mut Out, s: &Storage) {
         Version::Mpp14 => &TASK14,
         Version::Mpp12 => &TASK12,
     };
-    let method = bin::props(&s.props).get(&0x0240_13A9).and_then(|v| u16_at(v, 0));
+    let props = bin::props(&s.props);
+    let method = props.get(&0x0240_13A9).and_then(|v| u16_at(v, 0));
+    let plans = props.get(&0x0240_00A2).map(|b| linked_plans(b)).unwrap_or_default();
     // Successor UID → its links.
     let mut links: BTreeMap<u32, Vec<&Row>> = BTreeMap::new();
     for r in s.links.records(20) {
@@ -743,6 +745,18 @@ fn tasks(o: &mut Out, s: &Storage) {
         if let Some(contact) = s.tasks.text(uid, TASK | 0x70) {
             o.text("Contact", &contact);
         }
+        // Of another plan: its Unique ID there, under a mark, and which of the plans linked to.
+        if let Some(theirs) = s.tasks.var(uid, TASK | 0xF2).and_then(|b| u32_at(b, 0)).map(|n| n & 0x7F_FFFF).filter(|n| *n > 0) {
+            let nth = s.tasks.var(uid, TASK | 0xF4).and_then(|b| u32_at(b, 0)).and_then(|n| usize::try_from(n).ok()?.checked_sub(1));
+            // lean: the order of several plans is taken for their number; check with a plan linked to two.
+            let plan = if let [only] = plans.as_slice() { Some(only) } else { nth.and_then(|n| plans.get(n)) };
+            o.el("ExternalTask", 1);
+            o.text("ExternalTaskProject", plan.map_or("another plan", String::as_str));
+            // No element of the published format, which has only the name.
+            o.el(super::THEIR_UID, theirs);
+        }
+        // An inserted project's place in the plan: this row is all the file has of it.
+        o.el("IsSubproject", u8::from(s.tasks.var(uid, TASK | 0x1CA).is_some() && !plans.is_empty()));
         o.el("IgnoreResourceCalendar", u8::from(bit(&r.meta, l.ignore_calendars.0, l.ignore_calendars.1)));
         o.el("FixedCost", money(f64_at(f, l.fixed_cost).unwrap_or(0.0)));
         o.el("FixedCostAccrual", u16_at(f, l.accrual).unwrap_or(3));
@@ -1136,7 +1150,10 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         Version::Mpp14 => &ASSIGNMENT14,
         Version::Mpp12 => &ASSIGNMENT12,
     };
-    let durations = durations(s, if s.version == Version::Mpp14 { &TASK14 } else { &TASK12 });
+    let of_task = if s.version == Version::Mpp14 { &TASK14 } else { &TASK12 };
+    let durations = durations(s, of_task);
+    let starts: HashMap<u32, Option<Stamp>> =
+        s.tasks.records(of_task.size).filter_map(|r| Some((u32_at(&r.fixed, of_task.uid)?, stamp_at(&r.fixed, of_task.start)))).collect();
     o.open("Assignments");
     for r in s.assignments.records(l.size) {
         let f = &r.fixed;
@@ -1157,6 +1174,15 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         }
         if kind == 0 {
             o.el("FixedMaterial", 1);
+        }
+        if kind == 1 && s.version == Version::Mpp14 {
+            if let Some(extra) = s.assignments.var(uid, ASSIGNMENT | 0x09).and_then(|b| f64_at(b, 0)).filter(|w| *w > 0.0) {
+                o.el("OvertimeWork", pt_work(extra));
+            }
+            // Only that it is delayed is kept: by how much is told from where it starts.
+            if u32_at(f, 0x60).is_some_and(|b| b & 0x1000 != 0) {
+                o.stamp(super::DELAYED_FROM, starts.get(&task).copied().flatten());
+            }
         }
         o.stamp("Start", stamp_at(f, l.start));
         o.stamp("Finish", stamp_at(f, l.finish));
@@ -1255,6 +1281,29 @@ fn durations(s: &Storage, l: &TaskLayout) -> HashMap<u32, (i64, i64)> {
     let minutes = |r: &Row, at: usize| u32_at(&r.fixed, at).filter(|&d| d != u32::MAX).map(|d| i64::from(d) / 10);
     let of = |r: &Row| Some((u32_at(&r.fixed, l.uid)?, (minutes(r, l.duration)?, minutes(r, l.remaining_duration)?)));
     s.tasks.records(l.size).filter_map(of).collect()
+}
+
+/// The files of the plans this one is linked to or has inserted, in order: each a Windows file moniker
+/// ([MS-OSHARED] 2.3.7.8), the whole path's having no parent folders to go up.
+fn linked_plans(blob: &[u8]) -> Vec<String> {
+    const FILE: [u8; 16] = [3, 3, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = blob;
+    while let Some(at) = rest.windows(FILE.len()).position(|w| w == FILE) {
+        rest = rest.get(at + FILE.len()..).unwrap_or_default();
+        let up = u16_at(rest, 0).unwrap_or(1);
+        let Some(length) = u32_at(rest, 2).and_then(|n| usize::try_from(n).ok()) else { continue };
+        let Some(end) = length.checked_add(6) else { continue };
+        let Some(ansi) = rest.get(6..end) else { continue };
+        // The path in Unicode, when it has one: after a mark and 20 bytes, its sizes and a number.
+        let size = end.checked_add(28).and_then(|i| u32_at(rest, i)).and_then(|n| usize::try_from(n).ok());
+        let wide = size.and_then(|n| rest.get(end + 34..(end + 34).checked_add(n)?)).map(utf16).filter(|t| !t.is_empty());
+        let path = wide.unwrap_or_else(|| ansi.iter().take_while(|b| **b != 0).map(|b| char::from(*b)).collect());
+        if up == 0 && !path.is_empty() {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// Whether the work of a remaining-work blob goes at one rate whenever it goes on.
@@ -1377,6 +1426,29 @@ mod tests {
         assert_eq!(rtf_text(rtf), "NOTE for T003 \u{e9}t\u{e9} ––\nline \u{2713}.");
         assert_eq!(rtf_text(b"plain"), "plain");
         assert_eq!(rtf_text(b"{\\rtf\\"), "");
+    }
+
+    #[test]
+    fn linked_plans_are_read_from_their_monikers() {
+        let moniker = |up: u16, ansi: &str, wide: &str| {
+            let wide: Vec<u8> = wide.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let head = [3, 3, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
+            let mut b =
+                [&head[..], &up.to_le_bytes(), &(ansi.len() as u32 + 1).to_le_bytes(), ansi.as_bytes(), &[0], &[0xFF, 0xFF, 0xAD, 0xDE], &[0; 20]]
+                    .concat();
+            let size = if wide.is_empty() { 0 } else { wide.len() as u32 + 6 };
+            b.extend(size.to_le_bytes());
+            if size > 0 {
+                b.extend([&(wide.len() as u32).to_le_bytes()[..], &[3, 0], &wide].concat());
+            }
+            b
+        };
+        let blob = [vec![9; 40], moniker(0, "C:\\a.mpp", "C:\\\u{e9}.mpp"), moniker(1, "a.mpp", ""), moniker(0, "D:\\b.mpp", "")].concat();
+        assert_eq!(linked_plans(&blob), ["C:\\\u{e9}.mpp", "D:\\b.mpp"]);
+        for cut in 0..blob.len() {
+            linked_plans(&blob[..cut]);
+        }
+        assert!(linked_plans(&[0xFF; 90]).is_empty());
     }
 
     #[test]
