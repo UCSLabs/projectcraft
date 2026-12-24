@@ -1,5 +1,9 @@
 //! ProjectCraft desktop app. `projectcraft [file.projectcraft | plan.xml | plan.csv] [--sample]`;
 //! a `.xml` (Microsoft Project XML) or `.csv` is imported as a new, untitled project.
+//! `--version` prints the version (a released Windows build has no console to print it on:
+//! `projectcraft-cli --version` does).
+// A released build opens no console window beside its own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use projectcraft_engine::Session;
@@ -48,8 +52,12 @@ impl eframe::App for Shell {
     }
 }
 
-fn main() -> eframe::Result {
+fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("projectcraft {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let path = args.iter().find(|a| !a.starts_with("--")).map(std::path::PathBuf::from);
     let sample = args.iter().any(|a| a == "--sample");
     // Microsoft Project XML and CSV are imported as a new, untitled project; the window opens on its report.
@@ -62,8 +70,7 @@ fn main() -> eframe::Result {
         Some(p) if p.exists() => match Session::open(p) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("{}: {e}", p.display());
-                std::process::exit(1);
+                refuse(&format!("{}: {e}", p.display()));
             }
         },
         _ => Session::new(projectcraft_engine::model::Project::new("New project", today())),
@@ -83,13 +90,16 @@ fn main() -> eframe::Result {
     if let Some(p) = import {
         app.import_path(&p);
         if app.shown_import_report().is_none() {
-            eprintln!("{}: {}", p.display(), app.status());
-            std::process::exit(1);
+            refuse(&format!("{}: {}", p.display(), app.status()));
         }
     }
-    eframe::run_native(
+    let ran = eframe::run_native(
         "ProjectCraft",
-        eframe::NativeOptions::default(),
+        eframe::NativeOptions {
+            // The name the desktop finds the program's entry and icon by (packaging/linux/).
+            viewport: eframe::egui::ViewportBuilder::default().with_app_id("io.github.ucslabs.projectcraft"),
+            ..Default::default()
+        },
         Box::new(|cc| {
             // macOS: an app menu whose Quit (Cmd+Q) asks about unsaved changes first; nothing
             // elsewhere. Without it Cmd+Q still quits, only without asking, so the app runs on.
@@ -98,7 +108,19 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now() }))
         }),
-    )
+    );
+    if let Err(e) = ran {
+        refuse(&format!("ProjectCraft can't open its window: {e}"));
+    }
+}
+
+/// Says why the file or the window can't be opened, and ends the program. A released Windows build has no
+/// console to say it on, so there it is a message box.
+fn refuse(why: &str) -> ! {
+    eprintln!("{why}");
+    #[cfg(windows)]
+    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("ProjectCraft").set_description(why).show();
+    std::process::exit(1);
 }
 
 fn today() -> projectcraft_engine::time::Date {

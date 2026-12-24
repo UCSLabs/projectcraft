@@ -15,4 +15,5 @@ These parts started from their source, licensed under the MIT License or the Apa
 Version 2.0:
 
 - workspace tooling: xtask (layers, assets, wasm, ci), rustfmt and clippy settings, the lint set;
-- the CI workflow (.github/workflows/ci.yml).
+- the CI workflow (.github/workflows/ci.yml);
+- the release workflow and packaging (.github/workflows/release.yml and package.yml, packaging/).

@@ -1,11 +1,36 @@
 # Releasing ProjectCraft
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-10-16 · **Change:** major (first version) · **Status:** no release workflow exists yet; nothing has been released.
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-24 · **Change:** major (the release workflow) · **Status:** the workflow is written; nothing has been released yet.
 
-ProjectCraft has no release workflow, no packaging and no signing yet. There are no published
-builds: build from source (`README.md`). This file holds the rules the release workflow must
-follow when it is written, so that it starts out safe rather than being made safe later. A
-release workflow that breaks one of them is a security bug.
+`.github/workflows/release.yml` and `package.yml` build, sign and draft a release, with the
+scripts in `packaging/`. They are MailCraft's, under the rules below; a change that breaks one
+of the rules is a security bug.
+
+## Making a release
+
+1. In a pull request: set `[workspace.package] version` in `Cargo.toml` (run any `cargo` command so
+   `Cargo.lock` follows) and bring `packaging/release-notes.md` up to date. Merge it, and wait for CI on `main`.
+2. Tag that commit and push the tag: `git tag -s v0.1.0 && git push origin v0.1.0`.
+3. Approve the jobs that wait for the `release` environment (Windows, macOS, then the draft).
+4. Check the draft's files against `SHA256SUMS.txt`, try one, and publish it.
+
+A run that stops can be re-run. If it had made a draft already, delete the draft first.
+
+**A dry run** builds the same files unsigned: Actions › Release › Run workflow, on any branch, or
+any pull request that changes the packaging. The files are on the run's page for three days.
+
+| System | Files | Signed with |
+|---|---|---|
+| Windows x64, x86, arm64 | `.msi`, `-portable.zip` | `WINDOWS_CERTIFICATE` (+ `_PASSWORD`), or `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT`, `AZURE_CERT_PROFILE` |
+| macOS universal | `.dmg`, CLI `.zip` | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`; notarized with `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` |
+| Linux x86_64, aarch64 | `.AppImage` (+ `.zsync`), `.deb`, `.rpm`, `.tar.gz`, `.flatpak` | build provenance only |
+| FreeBSD x86_64 | `.tar.gz`; left out with a warning if its build fails | build provenance only |
+
+Without its secrets a file comes out unsigned (macOS: signed ad hoc) and the run says so. The
+Azure sign-in needs a federated credential for this repository's `release` environment.
+
+**Who can release:** the allow-list in `packaging/ci/release-gate.sh`, and the `release`
+environment's required reviewers. Keep the two the same.
 
 The general recipe for a Craft app is [craftrules `release/playbook.md`](https://github.com/storytold/craftrules/blob/main/release/playbook.md).
 
@@ -20,7 +45,8 @@ The general recipe for a Craft app is [craftrules `release/playbook.md`](https:/
    never `secrets: inherit`.
 3. **A release is published as a draft.** The workflow creates the GitHub release as a draft with
    every file and a `SHA256SUMS.txt`; a maintainer checks it and publishes it by hand.
-4. **A dry run gets no secrets.** Run by hand (`workflow_dispatch`) on a branch, the workflow
+4. **A dry run gets no secrets.** Run by hand (`workflow_dispatch`) on a branch, or for a pull
+   request that changes the packaging, the workflow
    builds everything unsigned and keeps the files as workflow artifacts. It never enters the
    `release` environment and never creates a release.
 5. **The tag is the version.** The workflow refuses a tag that isn't the version in `Cargo.toml`
@@ -33,7 +59,9 @@ The general recipe for a Craft app is [craftrules `release/playbook.md`](https:/
    creates the draft release gets `contents: write`. Checkouts don't keep credentials
    (`persist-credentials: false`).
 8. **Checked like every workflow.** zizmor runs on it with no unexplained ignores, and
-   `cargo xtask ci` (including `cargo deny`) passes on the tagged commit.
+   `cargo xtask ci` (including `cargo deny`) passes on the tagged commit, which is on `main`.
+9. **A job that signs doesn't build.** Programs are compiled in jobs without secrets and handed on
+   by digest (`packaging/ci/handoff.sh`); a job with a secret never runs `cargo` or what was built.
 
 ## Before the first release (repository settings)
 
@@ -48,3 +76,4 @@ These are settings, not files, so the workflow can't set them:
 | Date | Change | Summary |
 |---|---|---|
 | 2026-10-16 | major | First version: no release workflow yet; the rules it must follow |
+| 2026-12-24 | major | The release workflow, how to make a release, and rule 9 |
