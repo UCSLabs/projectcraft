@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M108: value lists of every kind in a `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M109: marks of every kind of field, and the project's own dates in formulas, in a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -337,9 +337,10 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The names of custom fields are written the way Microsoft Project keeps them
 - [x] Which codes a list allows, and each level's kind and length (M97)
 - [x] The lists of text, number and date fields (M98)
-- [ ] The lists of cost, duration, start, finish and flag fields (the export report names them)
+- [x] The lists of cost, duration, start and finish fields (M108; a flag field has none)
 - [x] Formulas, what summary tasks show, and the marks of number fields, both ways (M98)
-- [ ] The marks of other fields, and formulas that read the project's own dates and hours
+- [x] The marks of other fields, and formulas that read the project's own dates and hours (M109)
+- [ ] Marks for values within a range, and other marks for summary tasks
 
 ## M48 — Work under way in a `.mpp`
 
@@ -632,6 +633,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M106: WBS codes made by a definition are read from Microsoft Project's `.mpp` files, and written so that it shows them; a typed code that doesn't fit is named in the export report |
 | 2026-12-24 | M107: a plan that links to one of our `.mpp` files stays open in Microsoft Project, which closed when it read ours: the file now names the yes-or-no fields it looks for there |
 | 2026-12-24 | M108: value lists of cost, duration, start and finish fields are written to and read from a `.mpp`, and told in Microsoft Project XML as it tells them |
+| 2026-12-24 | M109: graphical indicators of text, cost, duration, date and flag fields, and formulas that read the status date, the current date, the project's start or finish, or the minutes in a day or week, are written to and read from a `.mpp` |
 
 ## Revision history
 | Date | Change | Summary |
@@ -833,3 +835,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M106: WBS codes by a definition, in a `.mpp` and in XML |
 | 2026-12-24 | patch | M107: linked plans stay open in Microsoft Project |
 | 2026-12-24 | patch | M108: value lists of every kind in a `.mpp` |
+| 2026-12-24 | patch | M109: marks of every kind of field, and the project's own dates in formulas, in a `.mpp` |

@@ -413,6 +413,50 @@ fn settings_of_the_project_and_its_rows_are_kept() {
     assert_eq!(of(&back), of(p));
 }
 
+/// Tests of every kind of value mark the same values after a `.mpp`, and formulas can read the
+/// project's own dates and hours.
+#[test]
+fn marks_of_every_kind_and_the_projects_own_names_are_kept() {
+    use projectcraft_engine::model::{CustomField, FieldTable};
+    let mut s = projectcraft_engine::sample();
+    let mut run = |id: &str, v: serde_json::Value| s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+    for (field, value, tests) in [
+        ("Text1", "cab", vec![("equals", "a"), ("contains", "b")]),
+        ("Cost1", "20", vec![("is greater than", "£10.00")]),
+        ("Duration1", "2d", vec![("is less than", "1w"), ("equals", "2.5h")]),
+        ("Date1", "2026-11-05", vec![("is less than", "2026-11-05"), ("is less than or equal to", "2026-11-05")]),
+        ("Start1", "2026-11-05", vec![("is greater than", "2026-11-05"), ("equals", "2026-11-05")]),
+        ("Finish1", "2026-11-05", vec![("is greater than or equal to", "2026-11-05")]),
+        ("Flag1", "Yes", vec![("equals", "No"), ("equals", "Yes")]),
+        ("Number1", "2", vec![("equals", "1"), ("does not equal", "3.5")]),
+    ] {
+        run("task.setField", serde_json::json!({"ids": [1], "field": field, "value": value}));
+        let test = |(i, (compare, value)): (usize, &(&str, &str))| serde_json::json!({"test": compare, "value": value, "mark": "Circle", "colour": if i == 0 { "Green" } else { "Red" }});
+        let tests: Vec<_> = tests.iter().enumerate().map(test).collect();
+        run("project.setFieldIndicators", serde_json::json!({"field": field, "tests": tests}));
+    }
+    run(
+        "project.setFieldFormula",
+        serde_json::json!({"field": "Number2", "formula": "([Project Finish] - [project start]) * [Minutes Per Day] / [Minutes Per Week]"}),
+    );
+    let e = s.exported(Format::Mpp, None).unwrap();
+    assert!(!e.report.text().contains("indicators") && !e.report.text().contains("Formulas"), "{}", e.report.text());
+    let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
+    let marks = |s: &projectcraft_engine::Session| s.project.shown_fields(s.schedule.as_ref().ok()).marks;
+    assert_eq!(marks(&back), marks(&s));
+    assert_eq!(marks(&back).len(), 8 + 2 * 7, "the first task's eight, and Number1 and Flag1 on the others: {:?}", marks(&back));
+    let number2 = CustomField::from_name("Number2").unwrap();
+    let formula = |s: &projectcraft_engine::Session| s.project.fields(FieldTable::Task)[&number2].formula.to_lowercase();
+    assert_eq!(formula(&back), formula(&s));
+    // What it has no room for is said.
+    s.run(
+        "project.setFieldIndicators",
+        &serde_json::json!({"field": "Cost1", "tests": [{"test": "contains", "value": "2", "mark": "Flag", "colour": "Red"}]}),
+    )
+    .unwrap();
+    assert!(s.exported(Format::Mpp, None).unwrap().report.text().contains("indicators"));
+}
+
 /// WBS codes by a definition go out by their parts, as Microsoft Project keeps them, and come back
 /// whole: under summary tasks, typed ones, and one that doesn't fit, which the report names.
 #[test]
@@ -476,8 +520,8 @@ fn formulas_roll_ups_and_marks_are_kept() {
     let mut run = |id: &str, v: serde_json::Value| {
         s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
     };
-    run("project.setFieldFormula", serde_json::json!({"field": "Number1", "formula": "[Minutes Per Day]"}));
-    run("project.setFieldIndicators", serde_json::json!({"field": "Text1", "tests": [test("contains", "Dig", "Tick", "Green")]}));
+    run("project.setFieldFormula", serde_json::json!({"field": "Number1", "formula": "[Days Per Month] * 24"}));
+    run("project.setFieldIndicators", serde_json::json!({"field": "Cost1", "tests": [test("contains", "Dig", "Tick", "Green")]}));
     run("project.setFieldIndicators", serde_json::json!({"field": "Number5", "tests": [test("equals", "2", "Square", "Blue")]}));
     let e = s.exported(Format::Mpp, None).unwrap();
     let said = |feature: &str| e.report.lines.iter().filter(|l| l.feature == feature).count();

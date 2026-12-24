@@ -196,7 +196,7 @@ pub(crate) fn cost(value: i64, digits: u32) -> String {
 }
 
 /// The `DurationFormat` and `LagFormat` code of a unit.
-fn format_code(unit: DurationUnit) -> u8 {
+pub(crate) fn format_code(unit: DurationUnit) -> u8 {
     match unit {
         DurationUnit::Minutes => 3,
         DurationUnit::Hours => 5,

@@ -88,6 +88,11 @@ const RESOURCE: [(&str, u32); 28] = [
     ("Baseline Budget Cost", 757),
 ];
 
+/// The project's own, in the formulas of tasks and of resources.
+const PROJECT: [(&str, u32); 6] =
+    [("Status Date", 69), ("Current Date", 99), ("Project Start", 2), ("Project Finish", 3), ("Minutes Per Day", 29), ("Minutes Per Week", 30)];
+const PROJECT_BASE: i64 = 0x0240_0000;
+
 /// A task's baseline: the figure, its number in Baseline, and its place from the first of Baseline1's.
 const BASELINE: [(&str, u32, u32); 5] = [("Start", 43, 0), ("Finish", 44, 1), ("Cost", 6, 2), ("Work", 1, 3), ("Duration", 27, 5)];
 
@@ -104,7 +109,7 @@ fn base(table: FieldTable) -> i64 {
     if table == FieldTable::Task { crate::custom::TASK } else { crate::custom::RESOURCE }
 }
 
-/// The `FieldID` of the field a formula calls `name`; none for one with no number, such as Status Date.
+/// The `FieldID` of the field a formula calls `name`; none for one with no number, such as Days Per Month.
 fn number(p: &Project, table: FieldTable, name: &str) -> Option<i64> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     // As a formula looks them up: a custom field by the name it was given, first.
@@ -113,6 +118,9 @@ fn number(p: &Project, table: FieldTable, name: &str) -> Option<i64> {
     }
     if let Some((_, n)) = own(table).iter().find(|(own, _)| own.eq_ignore_ascii_case(&name)) {
         return Some(base(table) + i64::from(*n));
+    }
+    if let Some((_, n)) = PROJECT.iter().find(|(own, _)| own.eq_ignore_ascii_case(&name)) {
+        return Some(PROJECT_BASE + i64::from(*n));
     }
     let (slot, figure) = name.split_once(' ').filter(|_| table == FieldTable::Task)?;
     let slot = slot.get(8..).filter(|_| slot.get(..8).is_some_and(|b| b.eq_ignore_ascii_case("Baseline")))?;
@@ -128,6 +136,9 @@ fn number(p: &Project, table: FieldTable, name: &str) -> Option<i64> {
 fn name(id: i64) -> Option<String> {
     if let Some((_, f)) = field_of(id) {
         return Some(f.to_string());
+    }
+    if let Some((name, _)) = PROJECT.iter().find(|(_, n)| id == PROJECT_BASE + i64::from(*n)) {
+        return Some((*name).to_owned());
     }
     let find = |table| {
         let n = u32::try_from(id.checked_sub(base(table))?).ok()?;
@@ -168,7 +179,7 @@ fn fields(text: &str, with: impl Fn(&str) -> Option<String>) -> String {
 }
 
 /// A formula of `table`'s as a file has it.
-/// lean: a field with no number, such as Status Date, goes by its name.
+/// lean: a field with no number, such as Days Per Month, goes by its name.
 pub(crate) fn to_file(p: &Project, table: FieldTable, text: &str) -> String {
     fields(text, |field| Some(format!("{MARK}{}", number(p, table, field)?)))
 }
@@ -197,23 +208,23 @@ mod tests {
     fn fields_go_by_number_and_come_back_by_name() {
         let mut p = Project::new("t", "2026-01-05".parse().unwrap());
         p.set_field_name(FieldTable::Task, CustomField::from_name("Number3").unwrap(), "Crew").unwrap();
-        let text = "[duration]/480 & \"[Name] \"\"x\"\"\" & [Crew] + [Baseline10 Work] - [Status Date]";
-        let file = "[MSPJ188744967]/480 & \"[Name] \"\"x\"\"\" & [MSPJ188743769] + [MSPJ188744271] - [Status Date]";
+        let text = "[duration]/480 & \"[Name] \"\"x\"\"\" & [Crew] + [Baseline10 Work] - [status date] * [Days Per Month]";
+        let file = "[MSPJ188744967]/480 & \"[Name] \"\"x\"\"\" & [MSPJ188743769] + [MSPJ188744271] - [MSPJ37748805] * [Days Per Month]";
         assert_eq!(to_file(&p, FieldTable::Task, text), file);
-        assert_eq!(from_file(file), text.replace("[duration]", "[Duration]").replace("[Crew]", "[Number3]"));
+        assert_eq!(
+            from_file(file),
+            text.replace("[duration]", "[Duration]").replace("[Crew]", "[Number3]").replace("[status date]", "[Status Date]")
+        );
         assert_eq!(to_file(&p, FieldTable::Resource, "[Max Units]"), "[MSPJ205520900]");
         // The plain start, a field of no number known, and what isn't whole.
         assert_eq!(
             from_file("[MSPJ188743715] [MSPJ1] [MSPJ] [MSPJ99999999999999999999] [a \"b"),
             "[Start] [MSPJ1] [MSPJ] [MSPJ99999999999999999999] [a \"b"
         );
-        // Every field a formula can read has one, but the project's own.
+        // Every field a formula can read has one, but one Project hasn't either.
         for table in [FieldTable::Task, FieldTable::Resource] {
             let without: Vec<String> = formula_fields(table).into_iter().filter(|f| number(&p, table, f).is_none()).collect();
-            assert_eq!(
-                without,
-                ["Current Date", "Status Date", "Project Start", "Project Finish", "Minutes Per Day", "Minutes Per Week", "Days Per Month"]
-            );
+            assert_eq!(without, ["Days Per Month"]);
             for f in formula_fields(table).iter().filter(|f| !without.contains(f)) {
                 assert_eq!(from_file(&to_file(&p, table, &format!("[{f}]"))), format!("[{f}]"));
             }

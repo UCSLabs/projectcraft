@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use super::bin::{f64_at, u16_at, u32_at, utf16};
 use super::write::{u32s, utf16 as text16};
 use crate::custom::{field_id, field_of};
-use crate::model::{Compare, CustomField, FieldKind, FieldTable, Indicator, Mark, MarkColour, Project, Rollup};
+use crate::model::{Compare, CustomField, FieldKind, FieldTable, FieldValue, Indicator, Mark, MarkColour, Project, Rollup};
 
 /// The project's setting they are kept in, and the one that says there are any.
 pub(super) const FIELDS: u32 = 0x0240_1390;
@@ -26,9 +26,16 @@ const LISTED: u32 = 0x1_0000;
 /// Where the formula starts: after what the field has, a number no one reads, and seven ends. The
 /// formula's is first; the last three are the tests' of other tasks, summary tasks and the project.
 const HEAD: usize = 0x24;
-/// A test: its mark, its comparison, one value, the value's type, and the value: a number.
-const TEST: usize = 22;
-const NUMBER: u16 = 5;
+/// A test's values: each has a 1 and its type before it.
+const DURATION: u16 = 0x03;
+const NUMBER: u16 = 0x05;
+const TEXT: u16 = 0x08;
+const FLAG: u16 = 0x0B;
+const DATE: u16 = 0x13;
+/// Is within, and is not within: with two values.
+const BETWEEN: [u32; 2] = [1000, 1010];
+/// With none, or not known to have one.
+const ANY_VALUE: u32 = 1011;
 /// Fields read from a file; it has one entry each.
 const MAX_FIELDS: usize = 1000;
 
@@ -103,10 +110,83 @@ pub(crate) fn mark_of(n: u32) -> (Mark, MarkColour, bool) {
     (mark, colour, false)
 }
 
-/// The value of a test on a field, if it can be written.
-/// lean: a number's alone, until Project's own files show how the other types' are kept.
-pub(crate) fn test_value(field: CustomField, i: &Indicator) -> Option<f64> {
-    (field.kind() == FieldKind::Number).then(|| i.value.trim().parse().ok()).flatten().filter(|n: &f64| n.is_finite())
+/// The value of a test on a field with its type, and as it reads back; none if it can't be written.
+/// lean: none for a code's, for no value, or for a part of what a field but a text shows.
+pub(crate) fn test_value(p: &Project, field: CustomField, i: &Indicator) -> Option<(Vec<u8>, String)> {
+    let of = |kind: u16, value: &[u8]| [&kind.to_le_bytes()[..], value].concat();
+    let typed = i.value.trim();
+    match field.kind() {
+        FieldKind::Number => return typed.parse().ok().filter(|n: &f64| n.is_finite()).map(|n| (of(NUMBER, &n.to_le_bytes()), n.to_string())),
+        FieldKind::Text => return (!i.value.is_empty()).then(|| (of(TEXT, &text16(&i.value)), i.value.clone())),
+        FieldKind::OutlineCode => return None,
+        _ if typed.is_empty() || matches!(i.compare, Compare::Contains | Compare::DoesNotContain) => return None,
+        _ => {}
+    }
+    let value = p.parse_field(field, typed).ok()?;
+    let bytes = match &value {
+        None | Some(FieldValue::Yes) if field.kind() == FieldKind::Flag => {
+            return Some((of(FLAG, &u16::from(value.is_some()).to_le_bytes()), if value.is_some() { "Yes" } else { "No" }.to_owned()));
+        }
+        Some(FieldValue::Cost(n)) => of(NUMBER, &crate::mspdi_export::cost(*n, p.currency.digits).parse::<f64>().ok()?.to_le_bytes()),
+        Some(FieldValue::Duration(m, unit)) => {
+            let tenths = u32::try_from(m.saturating_mul(10)).ok()?;
+            of(DURATION, &[&tenths.to_le_bytes()[..], &u16::from(crate::mspdi_export::format_code(*unit)).to_le_bytes()].concat())
+        }
+        Some(FieldValue::Date(d)) => {
+            // Ours is of the day, Project's of the minute: the day's start or end, whichever says the same.
+            let time = match i.compare {
+                Compare::IsLessThan | Compare::IsAtLeast => "00:00",
+                Compare::IsGreaterThan | Compare::IsAtMost => "23:59",
+                _ if field.kind() == FieldKind::Finish => "17:00",
+                _ => "08:00",
+            };
+            of(DATE, &super::write::date_number(&format!("{d}T{time}:00"))?.to_le_bytes())
+        }
+        _ => return None,
+    };
+    Some((bytes, p.field_text(value.as_ref()?)))
+}
+
+/// A value of a test on a field, if it is of the field's type, and how long it is.
+fn value_at(p: &Project, field: CustomField, b: &[u8]) -> Option<(Option<String>, usize)> {
+    if u32_at(b, 0)? != 1 {
+        return None;
+    }
+    let (kind, b) = (u16_at(b, 4)?, b.get(6..)?);
+    let as_file = |value: String, format: Option<i64>| {
+        let read = crate::custom::FileValue { value, format, ..Default::default() }.value_of(p, field).0?;
+        Some(p.field_text(&read))
+    };
+    let own = field.kind();
+    let (value, size) = match kind {
+        DURATION => {
+            let (tenths, unit) = (u32_at(b, 0)?, u16_at(b, 4)?);
+            let text = format!("PT{}M{}S", tenths / 10, tenths % 10 * 6);
+            ((own == FieldKind::Duration).then(|| as_file(text, Some(unit.into()))).flatten(), 6)
+        }
+        NUMBER => {
+            let n = f64_at(b, 0)?;
+            let value = match own {
+                FieldKind::Number if n.is_finite() => Some(n.to_string()),
+                FieldKind::Cost if n.is_finite() => as_file(n.to_string(), None),
+                _ => None,
+            };
+            (value, 8)
+        }
+        TEXT => {
+            let text = utf16(b);
+            let size = 2 * (text.encode_utf16().count() + 1);
+            ((own == FieldKind::Text).then_some(text), size)
+        }
+        FLAG => ((own == FieldKind::Flag).then_some(if u16_at(b, 0)? != 0 { "Yes" } else { "No" }.to_owned()), 2),
+        DATE => {
+            let day = super::bin::stamp_at(b, 0).map(|s| s.date_at(""));
+            let dated = matches!(own, FieldKind::Date | FieldKind::Start | FieldKind::Finish);
+            (day.filter(|_| dated).and_then(|d| as_file(d.trim_end_matches('T').to_owned(), None)), 4)
+        }
+        _ => return None,
+    };
+    Some((value, 6 + size))
 }
 
 /// The settings of a project's fields, and the `FieldID`s of those that have any.
@@ -135,8 +215,8 @@ pub(crate) fn of(p: &Project) -> Fields {
                 .iter()
                 .filter_map(|i| {
                     let compare = COMPARES.iter().find(|(c, _)| *c == i.compare)?.1;
-                    let value = test_value(*f, i)?;
-                    Some([&u32s(&[mark_number(i).0, compare, 1])[..], &NUMBER.to_le_bytes(), &value.to_le_bytes()].concat())
+                    let value = test_value(p, *f, i)?.0;
+                    Some([&u32s(&[mark_number(i).0, compare, 1])[..], &value].concat())
                 })
                 .flatten()
                 .collect();
@@ -181,7 +261,7 @@ struct Read {
     unlike: bool,
 }
 
-fn read(b: &[u8], id: u32, at: usize) -> Option<Read> {
+fn read(p: &Project, b: &[u8], id: u32, at: usize) -> Option<Read> {
     let r = b.get(at..)?;
     let has = u32_at(r, 0)?;
     let (table, field) = field_of(i64::from(id))?;
@@ -200,20 +280,34 @@ fn read(b: &[u8], id: u32, at: usize) -> Option<Read> {
     };
     if has & MARKS != 0 {
         let own = text(before, tests);
-        out.unlike = !own.len().is_multiple_of(TEST) || text(tests, on_summaries) != own || text(on_summaries, on_project) != own;
-        for t in own.as_chunks::<TEST>().0.iter().take(crate::model::MAX_INDICATORS) {
-            let compare = COMPARES.iter().find(|c| u32_at(t, 4) == Some(c.1)).map(|c| c.0);
-            let value = f64_at(t, 14).filter(|n| n.is_finite() && u32_at(t, 8) == Some(1) && u16_at(t, 12) == Some(NUMBER));
+        out.unlike = text(tests, on_summaries) != own || text(on_summaries, on_project) != own;
+        let mut rest = own;
+        while let (Some(mark), Some(number)) = (u32_at(rest, 0), u32_at(rest, 4)) {
+            let mut values = rest.get(8..).unwrap_or_default();
+            let first = if number == ANY_VALUE { None } else { value_at(p, field, values) };
+            let Some((value, size)) = first else { break };
+            values = values.get(size..).unwrap_or_default();
+            if BETWEEN.contains(&number) {
+                let Some((_, size)) = value_at(p, field, values) else { break };
+                values = values.get(size..).unwrap_or_default();
+            }
+            rest = values;
+            let compare = COMPARES.iter().find(|c| c.1 == number).map(|c| c.0);
             let (Some(compare), Some(value)) = (compare, value) else {
-                // Where the next one starts can't be told.
+                // Not one ProjectCraft has; those after it are read all the same.
                 out.unlike = true;
-                break;
+                continue;
             };
-            let (mark, colour, same) = mark_of(u32_at(t, 0).unwrap_or(0));
+            let (mark, colour, same) = mark_of(mark);
             out.unlike |= !same;
-            out.indicators.push(Indicator { compare, value: value.to_string(), mark, colour });
+            if out.indicators.len() < crate::model::MAX_INDICATORS {
+                out.indicators.push(Indicator { compare, value, mark, colour });
+            } else {
+                out.unlike = true;
+            }
         }
-        out.unlike |= own.len() / TEST > out.indicators.len();
+        // Where the next one starts couldn't be told.
+        out.unlike |= !rest.is_empty();
     }
     Some(out)
 }
@@ -231,7 +325,7 @@ pub(super) fn apply(p: &mut Project, block: &[u8]) -> Unread {
     let mut out = Unread::default();
     let count = u32_at(block, 4).and_then(|n| usize::try_from(n).ok()).unwrap_or(0).min(MAX_FIELDS);
     let entries = block.get(8..).unwrap_or_default().as_chunks::<8>().0.iter().take(count);
-    let all: Vec<Read> = entries.filter_map(|e| read(block, u32_at(e, 0)?, u32_at(e, 4).and_then(|n| usize::try_from(n).ok())?)).collect();
+    let all: Vec<Read> = entries.filter_map(|e| read(p, block, u32_at(e, 0)?, u32_at(e, 4).and_then(|n| usize::try_from(n).ok())?)).collect();
     for r in &all {
         if r.rollup.is_some() && (r.table == FieldTable::Resource || p.set_rollup(r.field, r.rollup).is_err()) {
             out.rollups.push(r.field.to_string());

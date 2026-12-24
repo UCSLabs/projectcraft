@@ -314,8 +314,7 @@ fn own_cost_days(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
 }
 
 /// The formulas an `.mpp` can have, and the tests and marks of its fields' values.
-/// lean: how a formula there names the project's own dates and hours isn't known, nor how a test has
-/// a value that isn't a number.
+/// lean: Microsoft Project knows no Days Per Month in a formula, though this does.
 fn field_settings(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
     use crate::model::{CustomField, FieldSetup, FieldTable};
     let all = |p: &Project| -> Vec<(FieldTable, CustomField, FieldSetup)> {
@@ -329,11 +328,11 @@ fn field_settings(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportL
             (s.formula, s.formula_on_summaries) = (String::new(), false);
         }
         let count = s.indicators.len();
-        s.indicators.retain(|i| crate::mpp::test_value(field, i).is_some());
+        s.indicators.retain(|i| crate::mpp::test_value(p, field, i).is_some());
         tests |= s.indicators.len() < count;
         for i in &mut s.indicators {
-            if let Some(n) = crate::mpp::test_value(field, i) {
-                i.value = n.to_string();
+            if let Some((_, value)) = crate::mpp::test_value(p, field, i) {
+                i.value = value;
             }
             let (n, same) = crate::mpp::mark_number(i);
             if !same {
@@ -352,9 +351,14 @@ fn field_settings(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportL
             formulas,
             Outcome::Converted,
             "Formulas",
-            "one that reads the project's own dates or hours is left out, and the values it gives now are kept; Microsoft Project XML keeps the formula",
+            "one that reads Days Per Month is left out, and the values it gives now are kept; Microsoft Project XML keeps the formula",
         ),
-        (tests, Outcome::Dropped, "Graphical indicators", "only the tests of number fields are written"),
+        (
+            tests,
+            Outcome::Dropped,
+            "Graphical indicators",
+            "tests of outline codes, for no value, or for a part of what a field but a text shows aren't written",
+        ),
         (marks, Outcome::Converted, "Graphical indicators", "a mark Microsoft Project doesn't have in its colour is written in another"),
     ] {
         if some {
