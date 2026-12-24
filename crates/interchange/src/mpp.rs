@@ -129,6 +129,12 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
 pub(crate) use fields::{mark_number, mark_of, of as fields_of, test_value};
 pub(crate) use lists::listable;
 
+/// A date and time as the number Microsoft Project's files keep, and its XML for a listed one; none
+/// outside its bounds.
+pub(crate) fn date_number(text: &str) -> Option<u32> {
+    write::date_number(text)
+}
+
 /// A date from its number: the day in the top half, tenths of a minute in the bottom one.
 pub(crate) fn date_of(n: u32) -> Option<String> {
     bin::stamp_at(&n.to_le_bytes(), 0).map(bin::Stamp::iso)

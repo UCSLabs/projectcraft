@@ -721,7 +721,10 @@ fn tables(w: &mut Writer, p: &Project) {
                 FieldKind::Finish => 27,
             };
             w.field("Type", code);
-            w.field("Value", text(&custom::value_text(p, field, &v.value, |d| day_bounds(p, d))));
+            let value = custom::value_text(p, field, &v.value, |d| day_bounds(p, d));
+            // Microsoft Project has a listed date as the number it is in its own files.
+            let number = (field.kind() == FieldKind::Date).then_some(&value).and_then(|v| crate::mpp::date_number(v));
+            w.field("Value", number.map_or_else(|| text(&value).to_string(), |n| n.to_string()));
             if !v.description.is_empty() {
                 w.field("Description", text(&v.description));
             }

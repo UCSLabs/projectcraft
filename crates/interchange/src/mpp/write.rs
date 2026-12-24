@@ -160,6 +160,13 @@ impl Dates {
     }
 }
 
+/// [`Dates::stamp`] as a number; none for one outside Project's bounds.
+pub(crate) fn date_number(text: &str) -> Option<u32> {
+    let mut dates = Dates::default();
+    let stamp = dates.stamp(Some(text));
+    (!dates.outside).then(|| u32::from_le_bytes(stamp))
+}
+
 /// The day number of `YYYY-MM-DD`, between Project's own bounds: 1984-01-01 to 2149-12-31.
 fn day_number(date: &str) -> Option<u16> {
     let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
@@ -824,13 +831,15 @@ fn rtf(text: &str) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// A hyperlink blob, as [`super::xml_out`] reads it: text, address and sub-address.
+/// A hyperlink blob, as [`super::xml_out`] reads it: its size and how many parts, then the text,
+/// address, sub-address and screen tip. Project shows none without the first two.
 fn hyperlink(t: &Node) -> Option<Vec<u8>> {
-    let parts = ["Hyperlink", "HyperlinkAddress", "HyperlinkSubAddress"].map(|n| t.text(n).unwrap_or(""));
+    let parts = ["Hyperlink", "HyperlinkAddress", "HyperlinkSubAddress", ""].map(|n| t.text(n).unwrap_or(""));
     if parts.iter().all(|p| p.is_empty()) {
         return None;
     }
-    let mut out = vec![0; 0x0C];
+    let size = 0x0C + parts.iter().map(|p| 0x0C + utf16(p).len()).sum::<usize>();
+    let mut out = u32s(&[u32::try_from(size).unwrap_or(0), 0x1_0000, 4]);
     for (index, part) in (0u32..).zip(parts) {
         let text = utf16(part);
         for n in [u32::try_from(text.len()).unwrap_or(0), index, 0x0C] {
@@ -985,7 +994,11 @@ fn definitions(fields: &[&Node]) -> Vec<u8> {
         let mut r = Record::new(DEFINITION);
         r.put(0, &u32s(&[field, kept, u32::MAX, kind]));
         r.put(0x14, &guid(0x0440_0000, field));
-        r.put(super::lists::LIST_AT, &f.text("Ltuid").and_then(guid_bytes).unwrap_or_default());
+        if let Some(list) = f.text("Ltuid").and_then(guid_bytes) {
+            r.put(super::lists::LIST_AT, &list);
+            // It has a list: without this Project shows an empty one. A code always has.
+            r.put(0x10, &u32s(&[u32::from(custom.kind() != FieldKind::OutlineCode)]));
+        }
         records.extend(r.0);
     }
     let count = |n: usize| u32::try_from(n).unwrap_or(0);
@@ -1023,7 +1036,9 @@ fn codes(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) -> Ve
             match n.text("Value").filter(|_| kind != 21) {
                 // As its field's own values are: a number, or a date.
                 Some(v) => {
-                    table.var.push((id, CODE | 0x16, if kind == 4 { dates.stamp(Some(v)).to_vec() } else { n.float("Value").to_le_bytes().to_vec() }))
+                    // A date is that number already, unless it is outside Project's bounds.
+                    let mut date = || v.parse::<u32>().map_or_else(|_| dates.stamp(Some(v)), u32::to_le_bytes).to_vec();
+                    table.var.push((id, CODE | 0x16, if kind == 4 { date() } else { n.float("Value").to_le_bytes().to_vec() }))
                 }
                 None => table.text(id, CODE | 0x16, n.text("Value")),
             }
@@ -1756,6 +1771,26 @@ fn calendar_table(root: &Node, resources: &BTreeMap<u32, u32>, dates: &mut Dates
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link begins with its size and its count of parts, and a listed field's definition says it
+    /// has a list, as the files of Microsoft Project do: it shows none otherwise.
+    #[test]
+    fn links_and_lists_are_told_as_microsoft_project_tells_them() {
+        let mut tree = Tree::default();
+        let xml = "<P><HyperlinkAddress>https://x.org</HyperlinkAddress><A><FieldID>188743734</FieldID>\
+                   <Ltuid>0B400036-5043-8000-8000-000000000000</Ltuid></A><A><FieldID>188743731</FieldID><Alias>a</Alias></A></P>";
+        xml::walk(xml, &mut tree).unwrap();
+        let root = tree.0.pop().unwrap();
+        let link = hyperlink(&root).unwrap();
+        assert_eq!(link[..12], u32s(&[u32::try_from(link.len()).unwrap(), 0x1_0000, 4])[..]);
+        assert_eq!(link[link.len() - 14..], [2, 0, 0, 0, 3, 0, 0, 0, 12, 0, 0, 0, 0, 0]);
+        let fields: Vec<&Node> = root.all("A").collect();
+        let all = definitions(&fields);
+        let of = |n: usize| all[all.len() - n * DEFINITION..][0x10..0x14].to_vec();
+        assert_eq!((of(2), of(1)), (vec![1, 0, 0, 0], vec![0; 4]));
+        assert_eq!(date_number("2026-11-02T08:00:00"), Some(1_025_446_592));
+        assert_eq!(date_number("1950-01-01T08:00:00"), None);
+    }
 
     #[test]
     fn dates_are_the_readers_backwards() {
