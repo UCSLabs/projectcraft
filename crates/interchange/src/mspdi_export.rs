@@ -650,8 +650,13 @@ fn wbs_masks(w: &mut Writer, p: &Project) {
     if !p.wbs.prefix.is_empty() {
         w.field("Prefix", text(&p.wbs.prefix));
     }
-    for (i, m) in p.wbs.mask.iter().enumerate() {
-        mask(w, "WBSMask", i + 1, m);
+    // In an element of their own, as Microsoft Project writes them, though not in the schema.
+    if !p.wbs.mask.is_empty() {
+        w.open("Masks");
+        for (i, m) in p.wbs.mask.iter().enumerate() {
+            mask(w, "WBSMask", i + 1, m);
+        }
+        w.close("Masks");
     }
     w.close("WBSMasks");
 }

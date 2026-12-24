@@ -69,20 +69,82 @@ fn defined(t: &Table) -> Vec<(u32, Guid)> {
     records.as_chunks::<DEFINITION>().0.iter().take(count).filter_map(list).collect()
 }
 
-/// What follows each level of a list's codes.
-fn separators(s: &Storage) -> HashMap<Guid, Vec<char>> {
+/// A level of a code: its kind, what follows it and its length, as Project XML numbers them.
+type Level = (u32, char, u32);
+
+/// The levels of a code from here: twelve bytes each.
+fn levels(b: &[u8], count: usize) -> Vec<Level> {
+    let level = |r: &[u8; 12]| {
+        let separator = u32_at(r, 4).and_then(char::from_u32).filter(|c| !c.is_control()).unwrap_or('.');
+        (u32_at(r, 0).filter(|k| *k <= 3).unwrap_or(3), separator, u32_at(r, 8).unwrap_or(0))
+    };
+    b.as_chunks::<12>().0.iter().take(count.min(MAX_LEVELS)).map(level).collect()
+}
+
+fn write_levels(o: &mut Out, element: &str, levels: &[Level]) {
+    o.open("Masks");
+    for (i, (kind, separator, length)) in levels.iter().enumerate() {
+        o.open(element);
+        o.el("Level", i + 1);
+        o.el("Type", kind);
+        o.el("Length", length);
+        o.text("Separator", &separator.to_string());
+        o.close(element);
+    }
+    o.close("Masks");
+}
+
+/// How WBS codes are made: the prefix, and the levels after their count.
+/// lean: whether they must be unique isn't read; one file with the default isn't enough to tell.
+pub(super) fn wbs(o: &mut Out, props: &HashMap<u32, Vec<u8>>) {
+    let prefix = props.get(&0x0240_13BE).map(|b| super::bin::utf16(b)).unwrap_or_default();
+    let mask = props.get(&0x0240_138B).map(Vec::as_slice).unwrap_or_default();
+    let count = u32_at(mask, 0).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    let levels = levels(mask.get(4..).unwrap_or_default(), count);
+    if prefix.is_empty() && levels.is_empty() {
+        return;
+    }
+    o.open("WBSMasks");
+    if !prefix.is_empty() {
+        o.text("Prefix", &prefix);
+    }
+    write_levels(o, "WBSMask", &levels);
+    o.close("WBSMasks");
+}
+
+/// The fields with settings of their own, a formula or a roll-up, that aren't read: by ID, and those
+/// whose only one is a list left out.
+/// lean: a formula's text is known, but not which of a formula and a roll-up is on.
+pub(super) fn unread(s: &Storage) -> Vec<u32> {
+    let props = super::bin::props(&s.props);
+    let known: HashSet<u32> = defined(&s.tasks).into_iter().chain(defined(&s.resources)).map(|(field, _)| field).collect();
+    let b = props.get(&0x0240_1390).map(Vec::as_slice).unwrap_or_default();
+    let count = u32_at(b, 4).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    let entries = b.get(8..).unwrap_or_default().as_chunks::<8>().0.iter().take(count);
+    let kept = |e: &[u8; 8]| {
+        let (field, at) = (u32_at(e, 0)?, usize::try_from(u32_at(e, 4)?).ok()?);
+        // Its texts end where these say: with the first of them empty, it has no formula.
+        let formula = u32_at(b, at.checked_add(8)?)? > 0x24;
+        (formula || !known.contains(&field)).then_some(field)
+    };
+    entries.filter_map(kept).collect()
+}
+
+/// The levels of each list's codes.
+fn masks(s: &Storage) -> HashMap<Guid, Vec<Level>> {
     let props = super::bin::props(&s.props);
     let mut out = HashMap::new();
     let Some(b) = props.get(&RULES) else { return out };
     let mut at = 4usize;
     while let (Some(list), Some(levels)) = (guid_at(b, at), at.checked_add(16).and_then(|at| u32_at(b, at)).and_then(|n| usize::try_from(n).ok())) {
-        if levels == 0 || levels > MAX_LEVELS {
+        if levels > MAX_LEVELS {
             break;
         }
-        // lean: only each level's separator is read; how its other settings are kept isn't known.
-        let after = |i: usize| u16_at(b, at + 24 + 12 * i).and_then(|c| char::from_u32(c.into())).filter(|c| !c.is_control()).unwrap_or('.');
-        out.insert(list, (0..levels).map(after).collect());
-        at += 20 + 12 * levels + 6;
+        // The table's own has none, and nothing after; it can be the first.
+        if levels > 0 {
+            out.insert(list, self::levels(b.get(at + 20..).unwrap_or_default(), levels));
+        }
+        at += 20 + if levels > 0 { 12 * levels + 6 } else { 0 };
     }
     out
 }
@@ -116,6 +178,18 @@ fn chosen(t: &Table, uid: u32, code: u32) -> Option<Guid> {
     guid_at(v, 6)
 }
 
+/// By GUID, the rows of every list, with their text when they are text.
+pub(super) type Picks = HashMap<Guid, Option<String>>;
+
+pub(super) fn picks(s: &Storage) -> Picks {
+    values(s).iter().map(|v| (v.guid, s.codes.text(v.id, TEXT))).collect()
+}
+
+/// The row of a list a field's own value names, if it does.
+pub(super) fn picked<'a>(v: &[u8], picks: &'a Picks) -> Option<&'a Option<String>> {
+    picks.get(&guid_at(v, 6).filter(|_| matches!(v, [1, 4 | 7, ..]))?)
+}
+
 fn code_fields(table: FieldTable) -> impl Iterator<Item = u32> {
     CustomField::all().filter(|f| f.kind() == FieldKind::OutlineCode).filter_map(move |f| u32::try_from(field_id(table, f)).ok())
 }
@@ -126,6 +200,9 @@ fn claimed(s: &Storage, values: &[Value]) -> Vec<(u32, Guid)> {
     let mut out = BTreeMap::new();
     for (table, t) in [(FieldTable::Task, &s.tasks), (FieldTable::Resource, &s.resources)] {
         let defined: HashMap<u32, Guid> = defined(t).into_iter().collect();
+        // A text field's list is told by its definition alone: its values are plain text.
+        let texts = CustomField::all().filter(|f| f.kind() == FieldKind::Text).filter_map(|f| u32::try_from(field_id(table, f)).ok());
+        out.extend(texts.filter_map(|f| Some((f, *defined.get(&f)?))));
         for code in code_fields(table) {
             if let Some(list) = defined.get(&code) {
                 out.insert(code, *list);
@@ -155,20 +232,12 @@ pub(super) fn tables(o: &mut Out, s: &Storage) {
     if claimed.is_empty() {
         return;
     }
-    let separators = separators(s);
+    let masks = masks(s);
     o.open("OutlineCodes");
     for (field, list) in claimed {
         o.open("OutlineCode");
         o.el("FieldID", field);
-        o.open("Masks");
-        for (level, separator) in separators.get(&list).into_iter().flatten().enumerate() {
-            o.open("Mask");
-            o.el("Level", level + 1);
-            o.el("Type", 3);
-            o.text("Separator", &separator.to_string());
-            o.close("Mask");
-        }
-        o.close("Masks");
+        write_levels(o, "Mask", masks.get(&list).map(Vec::as_slice).unwrap_or_default());
         o.open("Values");
         for v in values.iter().filter(|v| v.list == list) {
             o.open("Value");

@@ -299,6 +299,7 @@ pub(crate) fn write(s: &Storage) -> String {
         o.text(name, text);
     }
     project(&mut o, &props, project_calendar);
+    super::lists::wbs(&mut o, &bin::props(&s.props));
     super::lists::tables(&mut o, s);
     let mut defs = definitions(&s.tasks);
     defs.extend(definitions(&s.resources));
@@ -634,7 +635,11 @@ pub(super) const FLAGS: [(u32, usize, u8); 20] = {
     out
 };
 
-fn custom_value(kind: FieldKind, v: &[u8]) -> Option<String> {
+fn custom_value(kind: FieldKind, v: &[u8], picks: &super::lists::Picks) -> Option<String> {
+    // Chosen from the field's list: it names the row. Only a text's is read.
+    if let Some(row) = super::lists::picked(v, picks) {
+        return row.clone().filter(|_| kind == FieldKind::Text);
+    }
     match kind {
         FieldKind::Text => Some(utf16(v)).filter(|t| !t.is_empty()),
         FieldKind::Number => f64_at(v, 0).map(|n| n.to_string()),
@@ -675,6 +680,7 @@ fn tasks(o: &mut Out, s: &Storage) {
     };
     let props = bin::props(&s.props);
     let method = props.get(&0x0240_13A9).and_then(|v| u16_at(v, 0));
+    let picks = super::lists::picks(s);
     let plans = props.get(&0x0240_00A2).map(|b| linked_plans(b)).unwrap_or_default();
     // Successor UID → its links.
     let mut links: BTreeMap<u32, Vec<&Row>> = BTreeMap::new();
@@ -812,7 +818,7 @@ fn tasks(o: &mut Out, s: &Storage) {
             o.el("EarnedValueMethod", v);
         }
         super::lists::codes(o, &s.tasks, FieldTable::Task, uid);
-        custom_values(o, custom_fields(FieldTable::Task).filter_map(|(id, kind)| Some((id, custom_value(kind, s.tasks.var(uid, id)?)?))));
+        custom_values(o, custom_fields(FieldTable::Task).filter_map(|(id, kind)| Some((id, custom_value(kind, s.tasks.var(uid, id)?, &picks)?))));
         if s.version == Version::Mpp14 {
             custom_values(o, FLAGS.iter().filter(|&&(_, byte, b)| bit(&r.meta, byte, b)).map(|&(n, _, _)| (TASK | n, "1".to_string())));
         }
@@ -1009,6 +1015,7 @@ fn resources(o: &mut Out, s: &Storage, start: Option<Stamp>) -> HashMap<u32, u8>
         Version::Mpp14 => &RESOURCE14,
         Version::Mpp12 => &RESOURCE12,
     };
+    let picks = super::lists::picks(s);
     let mut kinds = HashMap::new();
     let mut rows: Vec<(u32, u32, &Row)> =
         s.resources.records(l.size).filter_map(|r| Some((u32_at(&r.fixed, l.id)?, u32_at(&r.fixed, l.uid)?, r))).collect();
@@ -1039,7 +1046,10 @@ fn resources(o: &mut Out, s: &Storage, start: Option<Stamp>) -> HashMap<u32, u8>
         if let Some(v) = s.resources.var(uid, RESOURCE | 0x02) {
             o.text("Initials", &utf16(v));
         }
-        custom_values(o, custom_fields(FieldTable::Resource).filter_map(|(id, kind)| Some((id, custom_value(kind, s.resources.var(uid, id)?)?))));
+        custom_values(
+            o,
+            custom_fields(FieldTable::Resource).filter_map(|(id, kind)| Some((id, custom_value(kind, s.resources.var(uid, id)?, &picks)?))),
+        );
         for (field, name) in [(0x03, "Group"), (0x0A, "Code"), (0x23, "EmailAddress"), (0x12B, "MaterialLabel")] {
             if let Some(v) = text(field) {
                 o.text(name, &v);

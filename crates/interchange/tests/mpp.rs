@@ -465,6 +465,62 @@ fn outline_codes_come_in_with_their_lists() {
     assert_eq!(import(Format::Mpp, &container("   114", &ring)).unwrap().project.tasks[0].details.custom.len(), 1);
 }
 
+/// The plan with one more project setting.
+fn and_setting(s: &[(String, Vec<u8>)], key: u32, value: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut s = s.to_vec();
+    let at = s.iter().position(|(n, _)| n == "Props").unwrap();
+    let props = &mut s[at].1;
+    props.extend(u32s(&[value.len() as u32, key, 0]));
+    props.extend(value);
+    let n = u32::from_le_bytes(props[12..16].try_into().unwrap());
+    put(props, 12, &(n + 1).to_le_bytes());
+    s
+}
+
+/// A value chosen from a text field's list is its text, and one of a number's isn't a number.
+#[test]
+fn a_value_chosen_from_a_list_is_its_text() {
+    use model::CustomField;
+    let coded = with(plan(), "TBkndOutlCode", &places(0x77));
+    let used = and_values(&coded, "TBkndTask", &[(5, 0x0B40_0033, choice(0x14)), (5, 0x0B40_0057, choice(0x14)), (3, 0x0B40_0033, utf16("West"))]);
+    let i = import(Format::Mpp, &container("   114", &used)).unwrap();
+    let text = CustomField::from_name("Text1").unwrap();
+    let held = |t: &model::Task| t.details.custom.iter().map(|(f, v)| (*f, i.project.field_text(v))).collect::<Vec<_>>();
+    assert_eq!(i.project.tasks.iter().map(held).collect::<Vec<_>>(), [[(text, "South".into())], [(text, "West".into())]]);
+    assert!(i.report.lines.iter().any(|l| l.feature == "Lookup tables"));
+}
+
+#[test]
+fn a_wbs_definition_comes_in_and_a_formula_is_reported() {
+    use model::{CodeKind, MaskLevel};
+    // Numbers, a dash; then up to three capitals.
+    let levels = [u32s(&[2, 0, '-' as u32, 0, 1, '.' as u32, 3, 7]), utf16("OM-")].concat();
+    let coded = and_setting(&and_setting(&plan(), 0x0240_138B, &levels), 0x0240_13BE, &utf16("OM-"));
+    let p = import(Format::Mpp, &container("   114", &coded)).unwrap().project;
+    let level = |kind, length, separator: &str| MaskLevel { kind, length, separator: separator.into() };
+    assert_eq!((p.wbs.prefix.as_str(), p.wbs.mask), ("OM-", vec![level(CodeKind::Numbers, 0, "-"), level(CodeKind::Uppercase, 3, ".")]));
+    // The same levels in an XML file, where Microsoft Project has them and where the schema does.
+    let level = "<WBSMask><Level>1</Level><Type>1</Type><Length>3</Length><Separator>-</Separator></WBSMask>";
+    for masks in [level.to_owned(), format!("<Masks>{level}</Masks>")] {
+        let xml = format!(
+            "<Project xmlns=\"http://schemas.microsoft.com/project\"><StartDate>2026-01-05T08:00:00</StartDate><WBSMasks><Prefix>A</Prefix>{masks}</WBSMasks>\
+             <Tasks><Task><UID>1</UID><ID>1</ID><Name>Dig</Name></Task></Tasks></Project>"
+        );
+        let mask = import(Format::Mspdi, xml.as_bytes()).unwrap().project.wbs.mask;
+        assert_eq!(mask, [MaskLevel { kind: CodeKind::Uppercase, length: 3, separator: "-".into() }]);
+    }
+    // Number1, whose one text ends after the ends of them all.
+    let formula = [u32s(&[0, 1, 0x0B40_0057, 16, 0x5D, u32::MAX, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C]), utf16("1+2")].concat();
+    let i = import(Format::Mpp, &container("   114", &and_setting(&plan(), 0x0240_1390, &formula))).unwrap();
+    let line = i.report.lines.iter().find(|l| l.feature == "Formulas and roll-ups").unwrap();
+    assert_eq!(line.place, "Number1");
+    for key in [0x0240_138B, 0x0240_1390, 0x0240_138C] {
+        for size in [0, 3, 8, 30, 99] {
+            import(Format::Mpp, &container("   114", &and_setting(&plan(), key, &vec![0xFF; size]))).unwrap();
+        }
+    }
+}
+
 /// The work left on an assignment: `(start, work done by its end)` in minutes, and the end.
 fn work_left(rows: &[(u32, f64)], end: u32) -> Vec<u8> {
     let mut b = vec![0u8; 0x28];

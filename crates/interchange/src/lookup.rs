@@ -168,11 +168,20 @@ pub(crate) struct Tables {
     pub wbs_by_hand: bool,
 }
 
+/// Within the WBS definition: Microsoft Project has the levels in an element of their own, which the
+/// published schema doesn't.
+fn wbs_level(rest: &[String]) -> &[String] {
+    match rest {
+        [masks, inner @ ..] if masks == "Masks" => inner,
+        _ => rest,
+    }
+}
+
 impl Tables {
     /// An element opened; whether it was one of these.
     pub fn open(&mut self, path: &[String]) -> bool {
         if let Some(rest) = within(path, &WBS) {
-            if matches!(rest, [a] if a == "WBSMask") && self.wbs.mask.len() < MAX_CODE_LEVELS {
+            if matches!(wbs_level(rest), [a] if a == "WBSMask") && self.wbs.mask.len() < MAX_CODE_LEVELS {
                 self.wbs.mask.push(MaskLevel::default());
             }
             return true;
@@ -199,7 +208,7 @@ impl Tables {
     /// An element closed with its text; whether it was one of these.
     pub fn close(&mut self, path: &[String], text: &str) -> bool {
         if let Some(rest) = within(path, &WBS) {
-            match rest {
+            match wbs_level(rest) {
                 [a] if a == "Prefix" => text.trim().clone_into(&mut self.wbs.prefix),
                 [a] if a == "VerifyUniqueCodes" => self.wbs.unique = truthy(text),
                 [a] if a == "GenerateCodes" => self.wbs_by_hand = !truthy(text),

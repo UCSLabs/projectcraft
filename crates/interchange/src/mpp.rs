@@ -143,13 +143,20 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
         (
             lists::unclaimed(&storage),
             "Lookup tables",
-            "a list of a field that isn't an outline code, or whose field can't be told; the values chosen from it are kept",
+            "a list of a field that is neither text nor an outline code, or whose field can't be told, and the values chosen from it, but for text",
         ),
         (named, "Resource flags", "a resource's Flag1 to Flag20 aren't read from this kind of file; Microsoft Project XML has them"),
     ] {
         if unread {
             import.report.lines.push(mspdi::line(crate::Outcome::Dropped, feature, "Project", why));
         }
+    }
+    let settings = lists::unread(&storage);
+    if !settings.is_empty() {
+        let name = |id: &u32| crate::custom::field_of(i64::from(*id)).map_or_else(|| "a field".to_owned(), |(_, f)| f.name().to_string());
+        let place = mspdi::named_list(settings.iter().take(mspdi::NAMED_IN_LINE).map(name).collect(), settings.len(), "more field");
+        let why = "the values it gave are kept as they are; Microsoft Project XML has the formula and the roll-up";
+        import.report.lines.push(mspdi::line(crate::Outcome::Dropped, "Formulas and roll-ups", &place, why));
     }
     Ok(import)
 }
