@@ -12,6 +12,7 @@ mod calendars;
 mod export;
 mod file;
 mod import;
+mod inserted;
 mod templates;
 
 use std::cell::{OnceCell, RefCell};
@@ -105,6 +106,9 @@ pub struct Session {
     undo: Vec<Project>,
     redo: Vec<Project>,
     today: Option<model::Date>,
+    /// This plan's folder, and where the other plans looked at are, by file name ([`Session::plan_path`]).
+    folder: Option<std::path::PathBuf>,
+    found: std::collections::BTreeMap<String, std::path::PathBuf>,
 }
 
 /// The plan and its undo history as they were when a group of commands started
@@ -143,6 +147,8 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             today: None,
+            folder: None,
+            found: std::collections::BTreeMap::new(),
         };
         s.reschedule();
         s
@@ -237,7 +243,11 @@ impl Session {
     pub fn run(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
         let spec = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| CmdError::Unknown(id.chars().take(60).collect()))?;
         check_params(&(spec.schema)(), params)?;
+        if let Some(done) = self.run_there(id, params) {
+            return done;
+        }
         match id {
+            "project.saveInserted" => return self.save_inserted_command(params),
             "edit.undo" => return self.step(true),
             "edit.redo" => return self.step(false),
             "file.import" => return self.import_command(params),
@@ -263,7 +273,7 @@ impl Session {
             _ => {}
         }
         let today = self.today.filter(|_| matches!(id, "task.add" | "task.insert"));
-        self.apply_to(id, &named_tasks(params), |p| {
+        self.apply_to(id, Some(&named_tasks(params)), |p| {
             // Unique IDs only count up.
             let first = p.next_id;
             (spec.run)(p, params)?;
@@ -296,16 +306,17 @@ impl Session {
     /// Runs `edit` on the project as command `id`, then reschedules: one undo step when it
     /// changed anything. On error, or if it panics, the project is left exactly as it was.
     fn apply(&mut self, id: &str, edit: impl FnOnce(&mut Project) -> Result<(), CmdError>) -> Result<(), CmdError> {
-        self.apply_to(id, &[], edit)
+        self.apply_to(id, Some(&[]), edit)
     }
 
-    /// [`Session::apply`], for an edit that names these tasks.
-    fn apply_to(&mut self, id: &str, named: &[TaskId], edit: impl FnOnce(&mut Project) -> Result<(), CmdError>) -> Result<(), CmdError> {
+    /// [`Session::apply`], for an edit that names these tasks; none for one that may change those of
+    /// other plans.
+    fn apply_to(&mut self, id: &str, named: Option<&[TaskId]>, edit: impl FnOnce(&mut Project) -> Result<(), CmdError>) -> Result<(), CmdError> {
         let before = self.project.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
             edit(&mut self.project)?;
             self.project.settle_manual(&before);
-            if !matches!(id, "task.linkExternal" | "project.updateExternal" | "project.showFollowers" | "project.insertProject") {
+            if let Some(named) = named {
                 self.project.keep_external(&before, named)?;
             }
             // One that can't be scheduled keeps its start; the schedule says why.
@@ -3571,7 +3582,7 @@ const COMMANDS: &[CommandSpec] = &[
         schema: || {
             object(
                 json!({
-                    "path": {"type": "string", "description": "the plan to insert: a .projectcraft file, or one file.import takes; it is only read. Its tasks go under a summary task of its name, as they are there now, until project.updateExternal"},
+                    "path": {"type": "string", "description": "the plan to insert: a .projectcraft file, or one file.import takes; it is only read. Its tasks go under a summary task of its name, as they are there now, until project.updateExternal. Commands that change its tasks change the project itself, held here until project.saveInserted"},
                     "before": {"type": "integer", "description": "the Unique ID of the task to insert it above; at the end if absent"},
                 }),
                 &["path"],
@@ -3585,8 +3596,26 @@ const COMMANDS: &[CommandSpec] = &[
         effect: Effect::Edit,
         schema: || {
             object(
-                json!({"path": {"type": "string", "description": "the plan, of the same file name as when linked, whose tasks here to bring up to date: name, duration and dates; it is only read"}}),
+                json!({
+                    "path": {"type": "string", "description": "the plan, of the same file name as when linked, whose tasks here to bring up to date: name, duration and dates; it is only read"},
+                    "dropChanges": {"type": "boolean", "description": "drop what was changed here of an inserted project and not saved to its file; absent, it is refused then"},
+                }),
                 &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.saveInserted",
+        label: "Save Inserted Project",
+        effect: Effect::File,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "the file name of an inserted project whose tasks were changed here: they are written to its own file, unless that has been changed since. Not undone by edit.undo"},
+                    "path": {"type": "string", "description": "where the file is; absent, where it was last looked at, or beside this plan"},
+                }),
+                &["name"],
             )
         },
         run: |_, _| Ok(()),
@@ -4454,6 +4483,11 @@ mod tests {
                 std::fs::write(&path, other.save_json().unwrap()).unwrap();
                 vec![json!({"path": path.display().to_string(), "name": own.file_name().unwrap().to_string_lossy()})]
             }
+            "project.saveInserted" => {
+                let path = hostile_held_path();
+                let name = path.file_name().unwrap().to_string_lossy();
+                vec![json!({"name": name}), json!({"name": name, "path": path.display().to_string()})]
+            }
             "project.forgetPlan" => vec![json!({"name": "Other.projectcraft"})],
             "file.compare" => vec![json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")})],
             "file.import" => {
@@ -4485,6 +4519,19 @@ mod tests {
     const BUDGET: u32 = 6;
 
     fn hostile_base() -> Session {
+        thread_local!(static BASE: OnceCell<(Project, String)> = const { OnceCell::new() });
+        BASE.with(|b| {
+            let (project, held) = b.get_or_init(hostile_plan);
+            // As it was, whatever a command wrote there.
+            std::fs::write(hostile_held_path(), held).unwrap();
+            let mut s = Session::new(project.clone());
+            s.found(&hostile_held_path());
+            s
+        })
+    }
+
+    /// The plan, and the text of the one inserted in it.
+    fn hostile_plan() -> (Project, String) {
         let mut s = sample();
         for (id, params) in [
             ("task.indent", json!({"ids": [3]})),
@@ -4521,7 +4568,23 @@ mod tests {
         s.project.save_table(model::SavedTable { name: "Costs".into(), columns: vec!["Cost".into()] }).unwrap();
         s.project.other_plans =
             vec![model::OtherPlan { name: "Other.projectcraft".into(), work: [(ResourceId(1), vec![(day, 60)])].into(), times: Default::default() }];
-        s
+        // Another plan inserted last, and changed here.
+        let path = hostile_held_path();
+        let mut held = Session::new(Project::new("Held", s.project.start));
+        for name in ["Dig", "Pour", "Cure"] {
+            held.run("task.add", &json!({"name": name})).unwrap();
+        }
+        let held = held.save_json().unwrap();
+        std::fs::write(&path, &held).unwrap();
+        s.run("project.insertProject", &json!({"path": path.display().to_string()})).unwrap();
+        let dig = s.project.tasks.iter().find(|t| t.name == "Dig").unwrap().id.0;
+        s.run("task.rename", &json!({"id": dig, "name": "Dig out"})).unwrap();
+        (s.project, held)
+    }
+
+    /// A file of its own for each test running at once.
+    fn hostile_held_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("projectcraft-hostile-held-{}-{:?}.projectcraft", std::process::id(), std::thread::current().id()))
     }
 
     /// Junk built from valid params and the schema: each property wrong-typed, out of range or

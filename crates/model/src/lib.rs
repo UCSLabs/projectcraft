@@ -104,7 +104,7 @@ pub use details::{Details, Hyperlink, MAX_DETAIL, MAX_NOTES, MAX_PROPERTY, MAX_W
 pub use duration::{
     DurationUnit, UnitLabels, duration_text, lag_text, parse_duration, parse_lag, parse_work, parse_working_duration, split_estimate,
 };
-pub use external::{External, ExternalChange, file_name, same_plan};
+pub use external::{External, ExternalChange, Held, file_name, same_plan};
 pub use level::{DEFAULT_PRIORITY, LevelBasis, LevelOptions, LevelOrder, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority};
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
 pub use progress::{MAX_ACTUAL_DAYS, Progress};

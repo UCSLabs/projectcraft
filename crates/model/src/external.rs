@@ -7,6 +7,7 @@
 //! task in it, found by its name.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,11 +30,23 @@ pub struct External {
     /// The tasks of other inserted plans it follows in place of such rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joined: Vec<TaskId>,
+    /// On an inserted plan's summary task: the plan as changed from here, not yet saved to its file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Held>,
+}
+
+/// An inserted plan changed from here, until it is saved to its own file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    /// The plan, as its file is to be. It is checked as a file is whenever it is read.
+    pub text: Arc<str>,
+    /// Which version of its file it was made from.
+    pub base: u64,
 }
 
 impl External {
     pub fn new(plan: &str, task: Option<TaskId>, inserted: bool) -> External {
-        External { plan: plan.to_owned(), task, inserted, stands_for: None, joined: Vec::new() }
+        External { plan: plan.to_owned(), task, inserted, stands_for: None, joined: Vec::new(), held: None }
     }
 }
 
@@ -225,8 +238,8 @@ impl Project {
     pub fn update_external(&mut self, plan: &str, other: &Project, s: &Schedule) -> Result<(), ModelError> {
         for c in self.external_changes(plan, other, s)? {
             let t = self.task_mut(c.id)?;
-            if let Some(plan) = t.details.external.as_ref().filter(|x| x.inserted).map(|x| x.plan.clone()) {
-                self.fill_inserted(c.id, &plan, (other, s))?;
+            if t.is_inserted() {
+                self.change_inserted(c.id, (other, s), None)?;
                 continue;
             }
             let found = t.details.external.as_ref().and_then(|x| Theirs::find(t, x, other, s));

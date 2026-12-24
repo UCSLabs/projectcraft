@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M92: the same in Microsoft Project XML once work has begun) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M93: inserted projects changed from the master) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -213,7 +213,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The break in a task that stopped and resumes later comes in
 - [x] Assignment notes, options and earned value settings go out
 - [x] A material's days no longer split a task when a Microsoft Project XML file is imported
-- [ ] Splits still to come checked against a file from Microsoft Project
+- [x] Splits still to come checked against a file from Microsoft Project
 - [x] Contours and splits of work not begun go out (M46)
 - [x] Outline codes go out with their values (M47)
 - [x] Contours and splits of work under way go out (M48)
@@ -322,7 +322,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 ## M46 — Contours and splits in a `.mpp`
 - [x] The work of an assignment not begun is written as it is spread: by its contour, with its task's breaks
-- [ ] A split opened in Microsoft Project
+- [x] A split opened in Microsoft Project
 
 ## M47 — Outline codes in a `.mpp`
 
@@ -388,7 +388,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
 - [x] Links between two inserted projects joined up (M81)
-- [ ] Inserted projects: changed from the master, and their resources and work
+- [x] Inserted projects changed from the master, and saved to their own files when asked (M93)
+- [ ] Inserted projects: their resources, work and costs
 - [x] When each assignment starts and finishes, in Microsoft Project XML both ways (M90)
 - [x] Views and tables of one's own, saved under a name (M68)
 - [x] Zoom to the whole project or the selected tasks (M62)
@@ -605,6 +606,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M90: Microsoft Project XML has the work done of days typed as done, not as still to do, and when each work assignment starts and finishes; those dates tell a part-time assignment's length to the minute when they come in |
 | 2026-12-24 | M91: days typed on a split task keep their work and dates in `.mpp` and Microsoft Project XML, both ways, before work starts; a day typed as none on a task's only resource goes out as a break of the task, as Microsoft Project has it, and the export report says so |
 | 2026-12-24 | M92: days typed on a split task keep their work and dates in Microsoft Project XML once work has begun too |
+| 2026-12-24 | M93: the tasks of an inserted project are changed from the master, held there until saved to its own file; splits checked in Microsoft Project both ways |
 
 ## Revision history
 | Date | Change | Summary |
@@ -790,3 +792,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M90: work done by day and assignments' dates in Microsoft Project XML |
 | 2026-12-24 | patch | M91: days typed on a split task in both kinds of file |
 | 2026-12-24 | patch | M92: days typed on a split task under way in Microsoft Project XML |
+| 2026-12-24 | patch | M93: inserted projects changed from the master |

@@ -89,8 +89,9 @@ impl Session {
     }
 
     /// How the tasks here of the plan at `path` are there now ([`Project::external_changes`]).
-    pub fn external_changes(&self, path: &Path) -> Result<Vec<crate::model::ExternalChange>, CmdError> {
+    pub fn external_changes(&mut self, path: &Path) -> Result<Vec<crate::model::ExternalChange>, CmdError> {
         let other = Session::open_any(path)?;
+        self.found(path);
         let s = other.schedule.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
         Ok(self.project.external_changes(&own_name(path), &other.project, s)?)
     }
@@ -102,7 +103,12 @@ impl Session {
         let s = other.schedule.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
         let name = own_name(path);
         let here = self.schedule.clone();
-        self.apply(id, |p| {
+        self.found(path);
+        let drop = params.get("dropChanges").and_then(Value::as_bool).unwrap_or(false);
+        if id == "project.updateExternal" && !drop && self.project.inserted_plan(&name).is_some_and(|(_, held)| held.is_some()) {
+            return Err(CmdError::Params(format!("{name} was changed here and not saved to its file: save it there, or say to drop the changes")));
+        }
+        self.apply_to(id, None, |p| {
             if id == "project.showFollowers" {
                 let here = here.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
                 return Ok(p.show_followers((crate::str_param(params, "name")?, here), &name, (&other.project, s))?);

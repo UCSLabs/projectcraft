@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-23 · **Change:** minor (windows) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-24 · **Change:** minor (inserted projects) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -120,6 +120,11 @@ have produced.
   panic (`crates/interchange/tests/mspdi.rs`, `crates/interchange/tests/mspdi_resources.rs`,
   `crates/interchange/tests/csv.rs`), and `file.import` is in
   `hostile_params_never_panic`.
+- **Another plan's file is written only when asked:** changing a task of an inserted project changes
+  a copy held in the open plan, checked as a file each time it is read. Only
+  `project.saveInserted` writes it, to a `.projectcraft` file whose plan is still the one the copy
+  was made from. The name kept in a plan is looked for in the plan's own folder, never by a path in it
+  (`crates/engine/src/inserted.rs`).
 - **An export never overwrites a project:** `file.export` only takes a name with the format's
   extension (`.xml`, `.csv`, `.xlsx`, `.pdf` or `.mpp`), so never a `.projectcraft` or the project's own file; it is
   written atomically, all text is XML-escaped and characters XML can't hold are dropped
@@ -284,3 +289,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-23 | minor | Formulas in custom fields: what they can't reach, and their caps |
 | 2026-12-23 | minor | Autosave, the recovery copy and one window for a plan |
 | 2026-12-23 | minor | Reading Excel workbooks |
+| 2026-12-24 | minor | Inserted projects changed from the plan they are in |

@@ -21,6 +21,8 @@ pub(crate) enum ExternalForm {
     Link { path: PathBuf, successor: TaskId, tasks: Vec<(TaskId, String, String)>, find: String, chosen: Option<TaskId>, kind: usize, lag: String },
     /// The tasks of other plans, and how those of the plan at the path are there now.
     List(Option<(PathBuf, Vec<ExternalChange>)>),
+    /// This plan is saved: whether to save those inserted in it and changed here too.
+    Save,
 }
 
 const KINDS: [(&str, &str); 4] = [("FS", "Finish-to-Start"), ("SS", "Start-to-Start"), ("FF", "Finish-to-Finish"), ("SF", "Start-to-Finish")];
@@ -97,6 +99,62 @@ impl App {
         };
     }
 
+    /// After a save: asks about the inserted plans changed here, if any.
+    pub(crate) fn offer_inserted(&mut self) {
+        if !self.session.project.held_plans().is_empty() {
+            self.external = Some(ExternalForm::Save);
+        }
+    }
+
+    /// Saves the inserted plans changed here to their own files, then this one, which holds the
+    /// changes until then.
+    fn save_inserted(&mut self) {
+        self.session.set_folder(self.path.as_deref().and_then(Path::parent));
+        let plans: Vec<String> = self.session.project.held_plans().into_iter().map(str::to_owned).collect();
+        let mut failed = Vec::new();
+        for name in &plans {
+            // Not under another window that has it open.
+            let lock = self.session.plan_path(name).map(|p| self.hold(&p)).transpose();
+            match lock {
+                Err(why) => failed.push(why),
+                Ok(_lock) => {
+                    if !self.run("project.saveInserted", json!({"name": name})) {
+                        failed.push(self.status.clone());
+                    }
+                }
+            }
+        }
+        if failed.len() < plans.len()
+            && let Some(own) = self.path.clone()
+            && let Err(e) = self.write_file(&own)
+        {
+            failed.push(e.to_string());
+        }
+        self.status = match failed.is_empty() {
+            true => tl!("Saved, with the inserted projects").to_owned(),
+            false => i18n::fmt(tl!("Couldn't save every inserted project: {error}"), &[("error", &failed.join("; "))]),
+        };
+    }
+
+    /// Whether it is done.
+    fn save_form(&mut self, ui: &mut egui::Ui, t: &Tokens) -> bool {
+        ui.heading(tl!("Save the inserted projects too?"));
+        ui.label(tl!("Tasks of these projects were changed here. Until they are saved to their own files, the changes are only in this plan."));
+        ui.add_space(6.0);
+        for name in self.session.project.held_plans() {
+            ui.label(RichText::new(projectcraft_engine::model::file_name(name)).color(t.text_dim));
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let save = ui.button(tl!("Save to Their Files")).clicked();
+            if save {
+                self.save_inserted();
+            }
+            ui.button(tl!("Keep Them Here")).clicked() || save
+        })
+        .inner
+    }
+
     pub(crate) fn external_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.external.take() else { return };
         let t = Tokens::get(ctx);
@@ -106,6 +164,7 @@ impl App {
             match &mut form {
                 ExternalForm::Link { .. } => self.link_form(ui, &t, height, &mut form),
                 ExternalForm::List(checked) => self.link_list(ui, &t, height, checked),
+                ExternalForm::Save => self.save_form(ui, &t),
             }
         });
         if !modal.inner && !modal.should_close() {
@@ -196,6 +255,7 @@ impl App {
                     ui.label(here.as_ref().map(dates).unwrap_or_default());
                     let change = checked.as_ref().and_then(|(_, list)| list.iter().find(|c| c.id == task.id));
                     match change {
+                        _ if x.held.is_some() => ui.label(tl!("changed here, not saved there")),
                         None => ui.label(RichText::new(tl!("not checked")).color(t.text_dim)),
                         Some(c) if c.is_same() => ui.label(tl!("the same")),
                         Some(ExternalChange { now: None, .. }) => ui.label(RichText::new(tl!("no longer there")).color(t.warning)),
@@ -219,17 +279,29 @@ impl App {
                 self.file_request = Some(FileRequest::Followers);
             }
             let changed = checked.as_ref().filter(|(_, list)| list.iter().any(|c| !c.is_same() && c.now.is_some()));
-            if ui.add_enabled(changed.is_some(), egui::Button::new(tl!("Accept Changes"))).clicked()
+            let held = !self.session.project.held_plans().is_empty();
+            let save = held && ui.button(tl!("Save to Their Files")).clicked();
+            // Of the plan checked: what was changed here goes.
+            let drops = checked.as_ref().is_some_and(|(_, list)| {
+                let of = |c: &ExternalChange| self.session.project.task(c.id).ok()?.details.external.as_ref()?.held.as_ref();
+                list.iter().any(|c| of(c).is_some())
+            });
+            let accept = if drops { tl!("Drop the Changes Made Here") } else { tl!("Accept Changes") };
+            if ui.add_enabled(changed.is_some(), egui::Button::new(accept)).clicked()
                 && let Some((path, _)) = changed
             {
                 let path = path.clone();
-                if self.run("project.updateExternal", json!({"path": path.display().to_string()})) {
+                if self.run("project.updateExternal", json!({"path": path.display().to_string(), "dropChanges": drops})) {
                     self.check_links_with(&path);
                     // Shown again as it is now.
                     if let Some(ExternalForm::List(now)) = self.external.take() {
                         *checked = now;
                     }
                 }
+            }
+            if save {
+                self.save_inserted();
+                *checked = None;
             }
             ui.button(tl!("Close")).clicked()
         })

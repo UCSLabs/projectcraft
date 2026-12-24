@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::external::{Theirs, file_name, plan_key, same_plan};
+use crate::external::{Held, Theirs, file_name, plan_key, same_plan};
 use crate::{
     Constraint, External, ExternalChange, Link, MAX_OUTLINE_LEVEL, MAX_TASKS, Manual, ModelError, Outline, Project, Schedule, Task, TaskId,
     check_money,
@@ -155,6 +155,37 @@ impl Project {
                 self.tasks.remove(i);
             }
         }
+    }
+
+    /// The inserted plan's summary task `id` is under, the plan, and the task's Unique ID there. None for
+    /// that summary task itself.
+    pub fn inserted_task(&self, id: TaskId) -> Option<(TaskId, &str, TaskId)> {
+        let x = self.task(id).ok()?.details.external.as_ref().filter(|x| x.inserted)?;
+        Some((self.inserted_plan(&x.plan)?.0, &x.plan, x.task?))
+    }
+
+    /// The summary task of the inserted plan in the file `plan`, and what is held of it.
+    pub fn inserted_plan(&self, plan: &str) -> Option<(TaskId, Option<&Held>)> {
+        let of = |t: &&Task| t.is_inserted_project() && t.details.external.as_ref().is_some_and(|x| same_plan(&x.plan, plan));
+        let top = self.tasks.iter().find(of)?;
+        Some((top.id, top.details.external.as_ref().and_then(|x| x.held.as_ref())))
+    }
+
+    /// The files of the inserted plans changed from here and not saved to them.
+    pub fn held_plans(&self) -> Vec<&str> {
+        self.tasks.iter().filter_map(|t| t.details.external.as_ref().filter(|x| x.held.is_some())).map(|x| x.plan.as_str()).collect()
+    }
+
+    /// Makes the plan inserted at `top` that of `other`, scheduled as `s`: as it is in its file, or
+    /// `held` here until it is saved there.
+    pub fn change_inserted(&mut self, top: TaskId, other: (&Project, &Schedule), held: Option<Held>) -> Result<(), ModelError> {
+        let x = self.task_mut(top)?.details.external.as_mut().ok_or(ModelError::NoTask(top))?;
+        x.held = held;
+        let plan = x.plan.clone();
+        if other.0.tasks.is_empty() {
+            return Err(ModelError::Invalid(format!("{} has no tasks left: delete it here instead", file_name(&plan))));
+        }
+        self.fill_inserted(top, &plan, other)
     }
 
     /// How the inserted plan at `top` is here, and there now.

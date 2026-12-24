@@ -636,6 +636,7 @@ impl App {
 
     /// Runs a command; an error goes to the status bar. True when it ran.
     fn run(&mut self, id: &str, params: Value) -> bool {
+        self.session.set_folder(self.path.as_deref().and_then(std::path::Path::parent));
         self.status = match self.session.run(id, &params) {
             Ok(()) => String::new(),
             Err(e) => e.to_string(),
@@ -3032,10 +3033,23 @@ mod tests {
         h.run_steps(3);
         assert!(h.state().status().contains("inserted"), "{}", h.state().status());
         assert!(h.state().session.project.tasks[2].is_inserted_project());
-        // Its tasks are changed there.
+        // Its tasks are changed here, and saved to it when this plan is, if wanted.
         let first = h.state().session.project.tasks[3].id;
-        assert!(!h.state_mut().run("task.rename", json!({"id": first.0, "name": "Mine"})));
-        assert!(h.state().status().contains("change it there"), "{}", h.state().status());
+        let own = path.with_extension("own.projectcraft");
+        let there = |path: &std::path::Path| Session::open(path).unwrap().project.tasks[0].name.clone();
+        for (name, answer, saved) in [("Mine", "Keep Them Here", "Agree the brief"), ("Ours", "Save to Their Files", "Ours")] {
+            assert!(h.state_mut().run("task.rename", json!({"id": first.0, "name": name})), "{}", h.state().status());
+            h.state_mut().file_picked(files::FileRequest::SaveAs, Some(own.clone()));
+            h.run_steps(3);
+            click(&mut h, answer, Modifiers::NONE);
+            assert_eq!(there(&path), saved, "{}", h.state().status());
+            assert!(!h.state().is_dirty());
+        }
+        assert!(h.state().session.project.held_plans().is_empty());
+        for file in [&own, &path].map(|p| std::path::PathBuf::from(format!("{}.bak", p.display()))) {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_file(&own).unwrap();
 
         // A name moves no date, and still counts as a change.
         other.run("task.rename", &json!({"id": 1, "name": "Agree it all"})).unwrap();

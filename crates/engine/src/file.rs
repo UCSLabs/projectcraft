@@ -70,7 +70,9 @@ impl Session {
             return Err(CmdError::Io(format!("{}: larger than {} MB", path.display(), MAX_FILE_BYTES / 1024 / 1024)));
         }
         let text = String::from_utf8(bytes).map_err(|_| CmdError::Io(format!("{}: not a ProjectCraft project (not UTF-8 text)", path.display())))?;
-        Session::load_json(&text)
+        let mut s = Session::load_json(&text)?;
+        s.set_folder(path.parent());
+        Ok(s)
     }
 
     /// Saves atomically: the file at `path` is always the previous save or this one, never half of

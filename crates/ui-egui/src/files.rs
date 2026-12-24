@@ -431,6 +431,7 @@ impl App {
             Ok(()) => {
                 self.status = i18n::fmt(tl!("Saved {path}"), &[("path", &path.display().to_string())]);
                 self.sweep_temps(path);
+                self.offer_inserted();
                 true
             }
             Err(e) => {
