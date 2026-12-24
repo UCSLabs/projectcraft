@@ -32,15 +32,13 @@ const NUMBER: u16 = 0x05;
 const TEXT: u16 = 0x08;
 const FLAG: u16 = 0x0B;
 const DATE: u16 = 0x13;
-/// Is within, and is not within: with two values.
-const BETWEEN: [u32; 2] = [1000, 1010];
 /// With none, or not known to have one.
 const ANY_VALUE: u32 = 1011;
 /// Fields read from a file; it has one entry each.
 const MAX_FIELDS: usize = 1000;
 
 /// Each comparison's number, 1000 more than Microsoft's published one (PjComparison).
-const COMPARES: [(Compare, u32); 8] = [
+const COMPARES: [(Compare, u32); 10] = [
     (Compare::Equals, 1005),
     (Compare::DoesNotEqual, 1006),
     (Compare::IsGreaterThan, 1001),
@@ -49,6 +47,9 @@ const COMPARES: [(Compare, u32); 8] = [
     (Compare::IsAtMost, 1004),
     (Compare::Contains, 1007),
     (Compare::DoesNotContain, 1009),
+    // With two values.
+    (Compare::IsWithin, 1000),
+    (Compare::IsNotWithin, 1008),
 ];
 
 /// The marks ProjectCraft has too, by Microsoft's published numbers (PjIndicator).
@@ -113,13 +114,24 @@ pub(crate) fn mark_of(n: u32) -> (Mark, MarkColour, bool) {
 /// The value of a test on a field with its type, and as it reads back; none if it can't be written.
 /// lean: none for a code's, for no value, or for a part of what a field but a text shows.
 pub(crate) fn test_value(p: &Project, field: CustomField, i: &Indicator) -> Option<(Vec<u8>, String)> {
+    if !i.compare.is_range() {
+        return one_value(p, field, i.compare, &i.value);
+    }
+    let (from, to) = Compare::ends(&i.value)?;
+    // A date from its day's start to its day's end.
+    let of = |compare, text: &str| one_value(p, field, compare, text);
+    let (from, to) = (of(Compare::IsAtLeast, from)?, of(Compare::IsAtMost, to)?);
+    Some(([from.0, 1u32.to_le_bytes().to_vec(), to.0].concat(), format!("{}; {}", from.1, to.1)))
+}
+
+fn one_value(p: &Project, field: CustomField, compare: Compare, text: &str) -> Option<(Vec<u8>, String)> {
     let of = |kind: u16, value: &[u8]| [&kind.to_le_bytes()[..], value].concat();
-    let typed = i.value.trim();
+    let typed = text.trim();
     match field.kind() {
         FieldKind::Number => return typed.parse().ok().filter(|n: &f64| n.is_finite()).map(|n| (of(NUMBER, &n.to_le_bytes()), n.to_string())),
-        FieldKind::Text => return (!i.value.is_empty()).then(|| (of(TEXT, &text16(&i.value)), i.value.clone())),
+        FieldKind::Text => return (!text.is_empty()).then(|| (of(TEXT, &text16(text)), text.to_owned())),
         FieldKind::OutlineCode => return None,
-        _ if typed.is_empty() || matches!(i.compare, Compare::Contains | Compare::DoesNotContain) => return None,
+        _ if typed.is_empty() || matches!(compare, Compare::Contains | Compare::DoesNotContain) => return None,
         _ => {}
     }
     let value = p.parse_field(field, typed).ok()?;
@@ -134,7 +146,7 @@ pub(crate) fn test_value(p: &Project, field: CustomField, i: &Indicator) -> Opti
         }
         Some(FieldValue::Date(d)) => {
             // Ours is of the day, Project's of the minute: the day's start or end, whichever says the same.
-            let time = match i.compare {
+            let time = match compare {
                 Compare::IsLessThan | Compare::IsAtLeast => "00:00",
                 Compare::IsGreaterThan | Compare::IsAtMost => "23:59",
                 _ if field.kind() == FieldKind::Finish => "17:00",
@@ -285,14 +297,15 @@ fn read(p: &Project, b: &[u8], id: u32, at: usize) -> Option<Read> {
         while let (Some(mark), Some(number)) = (u32_at(rest, 0), u32_at(rest, 4)) {
             let mut values = rest.get(8..).unwrap_or_default();
             let first = if number == ANY_VALUE { None } else { value_at(p, field, values) };
-            let Some((value, size)) = first else { break };
+            let Some((mut value, size)) = first else { break };
             values = values.get(size..).unwrap_or_default();
-            if BETWEEN.contains(&number) {
-                let Some((_, size)) = value_at(p, field, values) else { break };
+            let compare = COMPARES.iter().find(|c| c.1 == number).map(|c| c.0);
+            if compare.is_some_and(Compare::is_range) {
+                let Some((to, size)) = value_at(p, field, values) else { break };
                 values = values.get(size..).unwrap_or_default();
+                value = value.zip(to).map(|(from, to)| format!("{from}; {to}"));
             }
             rest = values;
-            let compare = COMPARES.iter().find(|c| c.1 == number).map(|c| c.0);
             let (Some(compare), Some(value)) = (compare, value) else {
                 // Not one ProjectCraft has; those after it are read all the same.
                 out.unlike = true;

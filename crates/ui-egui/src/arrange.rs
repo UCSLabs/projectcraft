@@ -53,6 +53,15 @@ pub(crate) struct ArrangeForm {
     group: Vec<RowKey>,
 }
 
+/// A test's value for the command: a date as it takes them, or both of a range's.
+fn typed_value(t: &TestRow) -> String {
+    match Compare::ends(&t.value).filter(|_| t.compare.is_range()) {
+        _ if !t.field.is_date() => t.value.clone(),
+        Some((from, to)) => format!("{}; {}", crate::dates::typed(from), crate::dates::typed(to)),
+        None => crate::dates::typed(&t.value),
+    }
+}
+
 impl ArrangeForm {
     fn new(p: &Project) -> ArrangeForm {
         let a = &p.arrangement;
@@ -62,7 +71,10 @@ impl ArrangeForm {
                 or: i > 0 && k == 0,
                 field: t.field,
                 compare: t.compare,
-                value: crate::dates::row_field(t.field, t.value.clone()),
+                value: match Compare::ends(&t.value).filter(|_| t.compare.is_range()) {
+                    Some((from, to)) => [from, to].map(|v| crate::dates::row_field(t.field, v.to_owned())).join("; "),
+                    None => crate::dates::row_field(t.field, t.value.clone()),
+                },
             })
         });
         ArrangeForm {
@@ -79,7 +91,7 @@ impl ArrangeForm {
     fn filter(&self) -> Value {
         let mut any: Vec<Vec<Value>> = Vec::new();
         for t in &self.tests {
-            let test = json!({"field": t.field.name(), "test": t.compare.name(), "value": if t.field.is_date() { crate::dates::typed(&t.value) } else { t.value.clone() }});
+            let test = json!({"field": t.field.name(), "test": t.compare.name(), "value": typed_value(t)});
             match any.last_mut().filter(|_| !t.or) {
                 Some(l) => l.push(test),
                 None => any.push(vec![test]),
@@ -289,7 +301,11 @@ impl App {
                                 }
                             },
                         );
-                        let e = ui.add(egui::TextEdit::singleline(&mut test.value).desired_width(90.0).hint_text(tl!("no value")));
+                        let e = ui.add(egui::TextEdit::singleline(&mut test.value).desired_width(90.0).hint_text(if test.compare.is_range() {
+                            tl!("10; 20")
+                        } else {
+                            tl!("no value")
+                        }));
                         let label = format!("{} {}", tl!("Value"), i + 1);
                         e.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &label));
                         if ui.button(tl!("Remove")).clicked() {

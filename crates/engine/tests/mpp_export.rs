@@ -429,6 +429,10 @@ fn marks_of_every_kind_and_the_projects_own_names_are_kept() {
         ("Finish1", "2026-11-05", vec![("is greater than or equal to", "2026-11-05")]),
         ("Flag1", "Yes", vec![("equals", "No"), ("equals", "Yes")]),
         ("Number1", "2", vec![("equals", "1"), ("does not equal", "3.5")]),
+        ("Number3", "2", vec![("is not within", "2; 5"), ("is within", "3,1")]),
+        ("Duration3", "2d", vec![("is within", "1d; 3d")]),
+        ("Date3", "2026-11-05", vec![("is not within", "2026-11-01; 2026-11-05"), ("is within", "2026-11-05; 2026-11-05")]),
+        ("Text3", "cab", vec![("is within", "a; d")]),
     ] {
         run("task.setField", serde_json::json!({"ids": [1], "field": field, "value": value}));
         let test = |(i, (compare, value)): (usize, &(&str, &str))| serde_json::json!({"test": compare, "value": value, "mark": "Circle", "colour": if i == 0 { "Green" } else { "Red" }});
@@ -444,7 +448,7 @@ fn marks_of_every_kind_and_the_projects_own_names_are_kept() {
     let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
     let marks = |s: &projectcraft_engine::Session| s.project.shown_fields(s.schedule.as_ref().ok()).marks;
     assert_eq!(marks(&back), marks(&s));
-    assert_eq!(marks(&back).len(), 8 + 2 * 7, "the first task's eight, and Number1 and Flag1 on the others: {:?}", marks(&back));
+    assert_eq!(marks(&back).len(), 12 + 2 * 7, "the first task's twelve, and Number1 and Flag1 on the others: {:?}", marks(&back));
     let number2 = CustomField::from_name("Number2").unwrap();
     let formula = |s: &projectcraft_engine::Session| s.project.fields(FieldTable::Task)[&number2].formula.to_lowercase();
     assert_eq!(formula(&back), formula(&s));

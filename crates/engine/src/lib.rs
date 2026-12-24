@@ -1874,7 +1874,7 @@ const COMMANDS: &[CommandSpec] = &[
             let rule = object(
                 json!({
                     "test": {"type": "string", "enum": model::Compare::NAMES},
-                    "value": {"type": "string", "description": "as typed in the field; empty for a task with no value"},
+                    "value": {"type": "string", "description": "as typed in the field; empty for a task with no value; for a range, both ends: 10; 20"},
                     "mark": {"type": "string", "enum": model::Mark::NAMES},
                     "colour": {"type": "string", "enum": model::MarkColour::NAMES},
                 }),
@@ -3184,7 +3184,7 @@ const COMMANDS: &[CommandSpec] = &[
                 json!({
                     "field": {"type": "string", "description": "a task sheet heading, a custom field, ID, Task Name, % Complete, Total Slack, Actual Start, Actual Finish, Critical, Milestone, Summary, Active or Estimated"},
                     "test": {"type": "string", "enum": model::Compare::NAMES},
-                    "value": {"type": "string", "maxLength": model::MAX_FIELD_TEXT, "description": "as typed in the sheet; empty, or absent, for a task with none"},
+                    "value": {"type": "string", "maxLength": model::MAX_FIELD_TEXT, "description": "as typed in the sheet; empty, or absent, for a task with none; for a range, both ends: 10; 20"},
                 }),
                 &["field", "test"],
             );

@@ -99,7 +99,10 @@ impl App {
             ui.heading(tl!("Graphical Indicators"));
             ui.label(RichText::new(self.session.project.field_name(form.table, form.field)).strong());
             ui.label(
-                RichText::new(tl!("A value gets the mark of the first test it passes; leave a value empty for one with none")).color(t.text_dim),
+                RichText::new(tl!(
+                    "A value gets the mark of the first test it passes; leave a value empty for one with none, and type a range as 10; 20"
+                ))
+                .color(t.text_dim),
             );
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {

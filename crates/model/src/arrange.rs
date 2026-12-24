@@ -190,10 +190,13 @@ pub enum Compare {
     IsAtMost,
     Contains,
     DoesNotContain,
+    /// From one value to another, both of them too: [`Compare::ends`].
+    IsWithin,
+    IsNotWithin,
 }
 
 impl Compare {
-    pub const ALL: [Compare; 8] = [
+    pub const ALL: [Compare; 10] = [
         Compare::Equals,
         Compare::DoesNotEqual,
         Compare::IsGreaterThan,
@@ -202,8 +205,10 @@ impl Compare {
         Compare::IsAtMost,
         Compare::Contains,
         Compare::DoesNotContain,
+        Compare::IsWithin,
+        Compare::IsNotWithin,
     ];
-    pub const NAMES: [&'static str; 8] = [
+    pub const NAMES: [&'static str; 10] = [
         "equals",
         "does not equal",
         "is greater than",
@@ -212,7 +217,19 @@ impl Compare {
         "is less than or equal to",
         "contains",
         "does not contain",
+        "is within",
+        "is not within",
     ];
+
+    pub fn is_range(self) -> bool {
+        matches!(self, Compare::IsWithin | Compare::IsNotWithin)
+    }
+
+    /// The two ends of a range as typed: `10; 20`, or `10,20` where that is the only comma.
+    pub fn ends(text: &str) -> Option<(&str, &str)> {
+        let (from, to) = text.split_once(';').or_else(|| text.split_once(',').filter(|(_, to)| !to.contains(',')))?;
+        Some((from.trim(), to.trim())).filter(|(from, to)| !from.is_empty() && !to.is_empty() && !to.contains(';'))
+    }
 
     pub fn name(self) -> &'static str {
         Compare::NAMES.get(self as usize).copied().unwrap_or("equals")
@@ -241,6 +258,8 @@ pub struct RowTest {
 pub(crate) struct Ready<'a> {
     test: &'a RowTest,
     value: Option<RowValue>,
+    /// The end of a range; its start is `value`.
+    to: Option<RowValue>,
     /// What Contains looks for.
     part: String,
 }
@@ -249,8 +268,16 @@ impl<'a> Ready<'a> {
     /// A test ready to put to rows; refused when its value isn't one its field has.
     pub(crate) fn of(p: &Project, test: &'a RowTest) -> Result<Ready<'a>, ModelError> {
         let contains = matches!(test.compare, Compare::Contains | Compare::DoesNotContain);
-        let value = if contains { None } else { typed(p, test.field, &test.value)? };
-        Ok(Ready { test, value, part: test.value.trim().to_lowercase() })
+        let (value, to) = if test.compare.is_range() {
+            let (from, to) = Compare::ends(&test.value)
+                .ok_or_else(|| ModelError::Invalid(format!("{}: a range has two values, such as 10; 20", test.field.name())))?;
+            let (from, to) = (typed(p, test.field, from)?, typed(p, test.field, to)?);
+            // Either way round.
+            if from > to { (to, from) } else { (from, to) }
+        } else {
+            (if contains { None } else { typed(p, test.field, &test.value)? }, None)
+        };
+        Ok(Ready { test, value, to, part: test.value.trim().to_lowercase() })
     }
 
     pub(crate) fn passes(&self, sheet: &SheetText, row: usize) -> bool {
@@ -278,6 +305,10 @@ impl<'a> Ready<'a> {
             Compare::IsAtMost => order(&[Ordering::Less, Ordering::Equal]),
             Compare::Contains => part(true),
             Compare::DoesNotContain => part(false),
+            Compare::IsWithin | Compare::IsNotWithin => match (value(), &self.value, &self.to) {
+                (Some(v), Some(from), Some(to)) => (*from <= v && v <= *to) == (self.test.compare == Compare::IsWithin),
+                _ => false,
+            },
         }
     }
 }
@@ -331,8 +362,7 @@ impl Filter {
 
     /// Refuses a value its field can't be compared with.
     fn check_values(&self, p: &Project) -> Result<(), ModelError> {
-        let read = |t: &&RowTest| !matches!(t.compare, Compare::Contains | Compare::DoesNotContain);
-        self.any.iter().flatten().filter(read).try_for_each(|t| typed(p, t.field, &t.value).map(|_| ()))
+        self.any.iter().flatten().try_for_each(|t| Ready::of(p, t).map(|_| ()))
     }
 }
 
@@ -696,6 +726,21 @@ mod tests {
         assert_eq!(arrange(&mut p, |a| (a.filter, a.highlight) = (filter("Milestone", Compare::Equals, "yes"), true)).len(), 6);
         let s = crate::schedule(&p).unwrap();
         assert_eq!(SheetText::new(&p, Some(&s)).rows().highlighted, BTreeSet::from([5]));
+    }
+
+    #[test]
+    fn a_range_has_both_its_ends_in_it() {
+        assert_eq!(Compare::ends("1,000; 2,000"), Some(("1,000", "2,000")));
+        assert_eq!(Compare::ends("1d,3d"), Some(("1d", "3d")));
+        for bad in ["", "5", "5;", ";5", "1,2,3", "1;2;3"] {
+            assert_eq!(Compare::ends(bad), None, "{bad}");
+        }
+        let mut p = plan();
+        let rows = |p: &mut Project, compare, value| arrange(p, |a| (a.filter, a.without_summaries) = (filter("ID", compare, value), true));
+        let all = rows(&mut p, Compare::IsAtLeast, "1");
+        assert_eq!(rows(&mut p, Compare::IsWithin, "2; 4"), all[1..4]);
+        assert_eq!(rows(&mut p, Compare::IsWithin, "4,2"), all[1..4], "either way round");
+        assert_eq!(rows(&mut p, Compare::IsNotWithin, "2; 4"), [&all[..1], &all[4..]].concat());
     }
 
     #[test]
