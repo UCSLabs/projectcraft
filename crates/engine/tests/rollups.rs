@@ -36,7 +36,7 @@ fn amounts(s: &Session, id: u32) -> Amounts {
 }
 
 fn assignment(s: &Session, task: u32, resource: u32) -> Amounts {
-    s.schedule.as_ref().unwrap().assignment_amounts[&(TaskId(task), ResourceId(resource))]
+    s.schedule.as_ref().unwrap().assignment_amounts.get(&(TaskId(task), ResourceId(resource))).copied().unwrap()
 }
 
 /// (work, actual work, remaining work, cost, actual cost, remaining cost).

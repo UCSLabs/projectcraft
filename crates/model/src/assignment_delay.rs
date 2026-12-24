@@ -101,7 +101,7 @@ mod tests {
         p.set_assignment_delay(id, both[1], Some(480), None).unwrap();
         p.set_progress(id, &crate::Progress { percent: Some(50), ..Default::default() }).unwrap();
         let s = crate::schedule(&p).unwrap();
-        assert_eq!(both.map(|r| s.assignment_amounts[&(id, r)].actual_work), [480, 240]);
+        assert_eq!(both.map(|r| s.assignment_amounts.get(&(id, r)).copied().unwrap().actual_work), [480, 240]);
         // Uneven work too: a back loaded task has little done at half time.
         let mut p = crate::Project::new("Fit-out", "2026-11-04".parse().unwrap());
         let id = p.add_task("Survey", 6 * 480).unwrap();
@@ -111,7 +111,7 @@ mod tests {
         p.set_progress(id, &crate::Progress { percent: Some(50), ..Default::default() }).unwrap();
         let s = crate::schedule(&p).unwrap();
         // 10, 15, 25, 50 and 50% of its units, of 600 in all.
-        assert_eq!(s.assignment_amounts[&(id, r)].actual_work, 6 * 480 * 150 / 600);
+        assert_eq!(s.assignment_amounts.get(&(id, r)).copied().unwrap().actual_work, 6 * 480 * 150 / 600);
     }
 
     #[test]

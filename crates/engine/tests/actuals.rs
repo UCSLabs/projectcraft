@@ -155,7 +155,7 @@ fn a_task_on_a_resource_calendar_is_pinned_too() {
     run(&mut s, "calendar.addException", json!({"date": "2026-01-07", "resource": 1}));
     run(&mut s, "task.setProgress", json!({"id": 1, "actualStart": "2026-01-06"}));
     assert_eq!(span(&s, 1), (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
-    let worked = s.schedule.as_ref().unwrap().assignments[&(TaskId(1), ResourceId(1))];
+    let worked = s.schedule.as_ref().unwrap().assignments.get(&(TaskId(1), ResourceId(1))).copied().unwrap();
     assert_eq!(worked, (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
 }
 

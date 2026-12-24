@@ -126,7 +126,7 @@ impl Project {
         let Some(total) = total else { return Ok(()) };
         let s = self.worked_out(id)?;
         let complete = self.task(id)?.is_complete();
-        let costs = s.assignment_amounts.range((id, ResourceId(0))..=(id, ResourceId(u32::MAX))).map(|((_, r), x)| (*r, x.cost));
+        let costs = s.assignment_amounts.of(id).map(|(r, x)| (r, x.cost));
         let costs: Vec<(ResourceId, i64)> = costs.collect();
         let all: i128 = costs.iter().map(|(_, c)| i128::from(*c)).sum::<i128>() + i128::from(self.task(id)?.fixed_cost);
         let (mut upto, mut given) = (0i128, 0i64);
@@ -449,7 +449,7 @@ mod tests {
         p.assign(id, travel, Some(Units::Cost(5_000))).unwrap();
         p.set_actual_costs_by_hand(true).unwrap();
         let of = |p: &Project| {
-            let a = schedule(p).unwrap().assignment_amounts[&(id, travel)];
+            let a = schedule(p).unwrap().assignment_amounts.get(&(id, travel)).copied().unwrap();
             (a.actual_cost, a.remaining_cost, a.cost)
         };
         assert_eq!(of(&p), (2_500, 2_500, 5_000));

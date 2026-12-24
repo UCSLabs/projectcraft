@@ -12,6 +12,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::row_of::RowOf;
 use crate::{
     Calendar, CalendarException, Date, DaySource, MINUTES_IN_DAY, ModelError, Project, Resource, ResourceCalendar, ResourceId, ResourceType, Rules,
     Task, TaskId, WorkWeek, WorkingTime, calendar_rules::Days,
@@ -395,29 +396,53 @@ pub(crate) struct Worked<'a> {
     // Asked for every assignment, and few: quicker in order than hashed.
     by: BTreeMap<Key, Option<usize>>,
     resources: BTreeMap<ResourceId, &'a Resource>,
+    /// The same for a task with no calendar of its own, as nearly all are, by the resource's row:
+    /// asked for every assignment of the plan.
+    plain: Vec<Option<usize>>,
+    rows: RowOf<ResourceId>,
+}
+
+/// Whether a task works on the project calendar but for its resources.
+fn is_plain(t: &Task) -> bool {
+    t.calendar.is_none() && !t.duration_unit.is_elapsed()
 }
 
 impl<'a> Worked<'a> {
     /// `leaf` says whether a row is scheduled itself (not a summary).
     pub fn of(p: &'a Project, leaf: impl Fn(usize) -> bool) -> Result<Worked<'a>, ModelError> {
         let work = p.resources.iter().filter(|r| r.kind == ResourceType::Work);
-        let mut w = Worked { each: Vec::new(), by: BTreeMap::new(), resources: work.map(|r| (r.id, r)).collect() };
+        let mut w = Worked {
+            each: Vec::new(),
+            by: BTreeMap::new(),
+            resources: work.map(|r| (r.id, r)).collect(),
+            plain: vec![None; p.resources.len()],
+            rows: RowOf::resources(&p.resources),
+        };
         if p.tasks.iter().all(|t| t.calendar.is_none() && !t.duration_unit.is_elapsed()) && !w.resources.values().any(|r| differs(r)) {
             return Ok(w);
         }
-        let rows = crate::row_of::RowOf::new(&p.tasks);
+        let rows = RowOf::new(&p.tasks);
         let mut days = 0usize;
         for (_, t) in p.tasks.iter().enumerate().filter(|(i, t)| (t.calendar.is_some() || t.duration_unit.is_elapsed()) && leaf(*i)) {
             w.add(p, t, None, &mut days)?;
         }
         // A task's assignments are mostly together.
         let mut last: Option<(TaskId, Option<&Task>)> = None;
+        let mut seen = vec![false; p.resources.len()];
         for a in p.assignments.iter().filter(|a| crate::schedule::works(a)) {
             let t =
                 last.filter(|(id, _)| *id == a.task).map_or_else(|| rows.get(a.task).filter(|i| leaf(*i)).and_then(|i| p.tasks.get(i)), |(_, t)| t);
             last = Some((a.task, t));
-            if let Some(t) = t {
-                w.add(p, t, Some(a.resource), &mut days)?;
+            let Some(t) = t else { continue };
+            let row = w.rows.get(a.resource).filter(|_| is_plain(t));
+            if row.and_then(|r| seen.get(r)) == Some(&true) {
+                continue;
+            }
+            w.add(p, t, Some(a.resource), &mut days)?;
+            if let Some(row) = row {
+                let at = w.by.get(&w.key(t, Some(a.resource))).copied().flatten();
+                w.plain.get_mut(row).into_iter().for_each(|x| *x = at);
+                seen.get_mut(row).into_iter().for_each(|x| *x = true);
             }
         }
         Ok(w)
@@ -473,6 +498,9 @@ impl<'a> Worked<'a> {
 
     /// Which of [`Worked::each`] `t` works on with `r`; `None` for the project calendar.
     pub fn index(&self, t: &Task, r: Option<ResourceId>) -> Option<usize> {
+        if let Some(r) = r.filter(|_| is_plain(t)) {
+            return self.rows.get(r).and_then(|row| self.plain.get(row).copied().flatten());
+        }
         self.by.get(&self.key(t, r)).copied().flatten()
     }
 }
@@ -538,8 +566,8 @@ mod tests {
         p.assign(t, bea, Some(crate::Units::Work(5_000))).unwrap();
         let s = schedule(&p).unwrap();
         // Mo skips the holiday; Bea works no Fridays.
-        assert_eq!(s.assignments[&(t, mo)].1.date, d("2027-01-25"));
-        assert_eq!(s.assignments[&(t, bea)].1.date, d("2027-01-26"));
+        assert_eq!(s.assignments.get(&(t, mo)).copied().unwrap().1.date, d("2027-01-25"));
+        assert_eq!(s.assignments.get(&(t, bea)).copied().unwrap().1.date, d("2027-01-26"));
         assert_eq!(s.tasks[&t].finish, d("2027-01-26"));
         let work: Vec<i64> = p.assignments.iter().map(|a| a.work).collect();
         assert_eq!(work, [80 * 60, 40 * 60]);

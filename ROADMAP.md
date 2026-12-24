@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M116: Level All is quicker; M107 corrected: linked plans still close Microsoft Project) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M121: quicker scheduling of plans with very many assignments) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -648,6 +648,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M115: a baseline's budget of work or material keeps its days in a `.mpp` too, and one Microsoft Project spread evenly comes in with its days |
 | 2026-12-24 | M116: Level All takes about a tenth less processor time on large plans, with the same results. **Correction to M107:** a plan linked to one of our `.mpp` files still makes Microsoft Project close when it is opened by itself; with the plan it links to open first it works, and follows a change |
 | 2026-12-24 | Release workflow after MailCraft's: a `v*` tag builds, signs and drafts a release for Windows (msi, portable), macOS (dmg), Linux (AppImage, deb, rpm, tar.gz, flatpak) and FreeBSD; dry runs unsigned; an app icon, in the Windows program too; `--version` |
+| 2026-12-24 | M121: a plan with very many assignments is scheduled with about a fifth less processor time, the dates and amounts the same: people are found by a list, not a search, each assignment's dates and amounts are kept in one list in order, and work not begun is not divided up |
 
 ## Revision history
 | Date | Change | Summary |
@@ -858,3 +859,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M115: the days of every budget a baseline saved, in a `.mpp` |
 | 2026-12-24 | patch | M116: Level All is quicker; M107 corrected: linked plans still close Microsoft Project |
 | 2026-12-24 | minor | Release workflow and packaging; nothing released yet |
+| 2026-12-24 | patch | M121: scheduling a plan with very many assignments is quicker |
