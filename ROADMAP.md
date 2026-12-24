@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M114: inserted projects, in a `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M115: the days of every budget a baseline saved, in a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -235,7 +235,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Budgets as baselines saved them, in a `.mpp` (M112)
 - [x] What a task without resources cost by day, in a `.mpp` (M113)
 - [ ] The same beside resources or a fixed cost (the export report names them)
-- [ ] The days of a baseline's budget of work or material in a `.mpp` (the export report names them)
+- [x] The days of a baseline's budget of work or material in a `.mpp` (M115)
 
 ## M30 — Work around the status date
 - [x] Entering progress can move the done part back, or the rest forward, to the status date, splitting the task between them
@@ -644,6 +644,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M112: a budget as each baseline saved it is kept both ways in a `.mpp`, one of money with its days |
 | 2026-12-24 | M113: actual costs typed by day on a task without resources or a fixed cost are kept both ways in a `.mpp` |
 | 2026-12-24 | M114: a row that is a plan inserted from its own file, without its tasks here, is written to a `.mpp` as that link, beside links to tasks of other plans |
+| 2026-12-24 | M115: a baseline's budget of work or material keeps its days in a `.mpp` too, and one Microsoft Project spread evenly comes in with its days |
 
 ## Revision history
 | Date | Change | Summary |
@@ -851,3 +852,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M112: budgets saved by baselines, in a `.mpp` |
 | 2026-12-24 | patch | M113: what a task without resources cost by day, in a `.mpp` |
 | 2026-12-24 | patch | M114: inserted projects, in a `.mpp` |
+| 2026-12-24 | patch | M115: the days of every budget a baseline saved, in a `.mpp` |

@@ -1520,11 +1520,9 @@ fn saved_budgets(o: &mut Out, s: &Storage, uid: u32) {
         let amount = |part: u32| var(part).and_then(|v| f64_at(v, 0)).filter(|v| *v > 0.0);
         let Some(whole) = amount(0).map(pt_work).or_else(|| amount(1).map(money)) else { continue };
         let mut text = format!("{slot} {whole}");
-        let days = curve(var(3).unwrap_or_default());
-        // One stretch of several days doesn't say what each has.
-        if days.iter().all(|(from, to, _)| from.day == to.day) {
-            days.iter().for_each(|(from, _, cost)| text.push_str(&format!(" {}={}", from.iso().get(..10).unwrap_or_default(), money(*cost))));
-        }
+        let (days, shown): (_, fn(f64) -> String) =
+            if amount(0).is_some() { (work_curve(var(2).unwrap_or_default()), pt_work) } else { (curve(var(3).unwrap_or_default()), money) };
+        days.iter().for_each(|(from, to, n)| text.push_str(&format!(" {}/{}={}", from.iso(), to.iso(), shown(*n))));
         o.el(super::SAVED_BUDGET, text);
     }
 }
@@ -1544,11 +1542,25 @@ fn costs_by_day(o: &mut Out, b: &[u8]) {
 /// The stretches of a cost by day and what each has, from rows of when one starts and the cost up to
 /// its end.
 fn curve(b: &[u8]) -> Vec<(Stamp, Stamp, f64)> {
-    let mut out = Vec::new();
     let rows = b.get(0x20..).unwrap_or_default().as_chunks::<20>().0;
     let count = usize::from(u16_at(b, 0).unwrap_or(0)).saturating_sub(1);
     let rows: Vec<(Option<Stamp>, f64)> =
         rows.iter().take(count).map(|r| (u32_at(r, 0).and_then(stamp32), f64_at(r, 12).filter(|c| c.is_finite()).unwrap_or(0.0))).collect();
+    shares(&rows)
+}
+
+/// The same of a baseline's work by day, whose rows are: when a stretch starts, the work up to its
+/// end, its working time, and whether nothing is done in it.
+fn work_curve(b: &[u8]) -> Vec<(Stamp, Stamp, f64)> {
+    let rows = b.get(0x2C..).unwrap_or_default().as_chunks::<20>().0;
+    let count = usize::from(u16_at(b, 0).unwrap_or(0)).saturating_sub(1);
+    let row = |r: &[u8; 20]| (u32_at(r, 0).and_then(stamp32), f64_at(r, 4).filter(|w| w.is_finite()).unwrap_or(0.0));
+    shares(&rows.iter().take(count).map(row).collect::<Vec<_>>())
+}
+
+/// What is in each stretch, of rows of when one starts and what there is up to its end.
+fn shares(rows: &[(Option<Stamp>, f64)]) -> Vec<(Stamp, Stamp, f64)> {
+    let mut out = Vec::new();
     let mut before = 0.0;
     for (i, (from, upto)) in rows.iter().enumerate() {
         let cost = upto - before;

@@ -478,13 +478,11 @@ fn budgets_survive_xml() {
     let out = projectcraft_interchange::export(projectcraft_interchange::Format::Mspdi, &p, Some(&s)).unwrap();
     assert!(out.report.lines.iter().any(|l| l.feature == "Budgets by day" && l.outcome == Outcome::Dropped), "{:?}", out.report.lines);
     assert_eq!(amounts(&mspdi(&out.text()).project), [6_000, 525, 200_000]);
-    // Nor has a budget a baseline saved, which a `.mpp` has, by day when it is money.
+    // Nor has a budget a baseline saved, which a `.mpp` has.
     p.set_baseline(&s, 0, None, None).unwrap();
-    for (format, lost) in
-        [(projectcraft_interchange::Format::Mspdi, "Baseline budgets"), (projectcraft_interchange::Format::Mpp, "Baseline budgets by day")]
-    {
+    for (format, lost) in [(projectcraft_interchange::Format::Mspdi, true), (projectcraft_interchange::Format::Mpp, false)] {
         let out = projectcraft_interchange::export(format, &p, Some(&s)).unwrap();
-        assert!(out.report.lines.iter().any(|l| l.feature == lost), "{}", out.report.text());
+        assert_eq!(out.report.lines.iter().any(|l| l.feature == "Baseline budgets"), lost, "{}", out.report.text());
         assert!(out.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", out.report.text());
     }
     // On one that isn't a budget resource there is nowhere to hold it.

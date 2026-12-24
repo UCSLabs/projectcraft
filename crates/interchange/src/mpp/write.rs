@@ -568,13 +568,15 @@ fn moniker(up: u16, path: &str, unicode: bool) -> Vec<u8> {
 /// By the resource's Unique ID, the budget work and cost on the project as a whole.
 type Budgets = BTreeMap<u32, (f64, f64)>;
 
+/// The whole of something, and what of it each day has when that is known.
+type ByDay = (f64, BTreeMap<crate::model::Date, f64>);
+
 /// A budget as a baseline saved it, in the file's own units.
+#[derive(Default)]
 pub(crate) struct SavedBudget {
     pub slot: u8,
-    pub work: f64,
-    pub cost: f64,
-    /// The cost of each day, when it was kept by day.
-    pub days: BTreeMap<crate::model::Date, f64>,
+    pub work: ByDay,
+    pub cost: ByDay,
 }
 
 /// By the resource's Unique ID, its budget as each baseline saved it.
@@ -585,10 +587,35 @@ pub(crate) type SavedBudgets = BTreeMap<u32, Vec<SavedBudget>>;
 fn put_saved<'a>(table: &mut Table, (uid, first, step): (u32, u32, u32), saved: impl IntoIterator<Item = &'a SavedBudget>) {
     for b in saved {
         let at = first + step * u32::from(b.slot);
-        table.var.push((uid, at, b.work.to_le_bytes().to_vec()));
-        table.var.push((uid, at + 1, b.cost.to_le_bytes().to_vec()));
-        table.var.extend(day_curve(&b.days).map(|b| (uid, at + 3, b)));
+        table.var.push((uid, at, b.work.0.to_le_bytes().to_vec()));
+        table.var.push((uid, at + 1, b.cost.0.to_le_bytes().to_vec()));
+        table.var.extend(work_curve(&b.work.1).map(|b| (uid, at + 2, b)));
+        table.var.extend(day_curve(&b.cost.1).map(|b| (uid, at + 3, b)));
     }
+}
+
+/// Work by day as a baseline keeps it: all of it and its working time, then rows of when a stretch
+/// starts, the work up to its end, its working time, and whether nothing is done in it.
+fn work_curve(days: &BTreeMap<crate::model::Date, f64>) -> Option<Vec<u8>> {
+    // lean: eight hours for any day; the day's own once Project is seen to go by it.
+    const DAY: u32 = 4_800;
+    let rows = stretches(&whole_days(days));
+    let count = u16::try_from(rows.len() + 1).ok().filter(|n| *n > 1)?;
+    let long = |gap: u32| if gap == 0 { DAY } else { 0 };
+    let all: u32 = rows.iter().map(|r| long(r.1)).sum();
+    let mut b = [count.to_le_bytes(), [0x10, 0]].concat();
+    b.extend(u32s(&[0x1C]));
+    b.extend(rows.last()?.2.to_le_bytes());
+    b.extend(u32s(&[0, all, 0]));
+    b.extend(NO_AMOUNT);
+    b.extend(u32s(&[0, 1]));
+    for (at, gap, so_far) in rows {
+        b.extend(at.to_le_bytes());
+        b.extend(so_far.to_le_bytes());
+        b.extend(u32s(&[long(gap), gap]));
+    }
+    b.extend(LIST_END.to_le_bytes());
+    Some(b)
 }
 
 /// By Unique ID, what a task without resources cost each day.
@@ -596,8 +623,13 @@ pub(crate) type OwnCosts = BTreeMap<u32, BTreeMap<crate::model::Date, f64>>;
 
 /// [`cost_curve`] of whole days.
 fn day_curve(days: &BTreeMap<crate::model::Date, f64>) -> Option<Vec<u8>> {
+    cost_curve(&whole_days(days))
+}
+
+/// Days from midnight to midnight, in tenths of a minute.
+fn whole_days(days: &BTreeMap<crate::model::Date, f64>) -> Vec<(u32, u32, f64)> {
     let day = |d: &crate::model::Date| tenths_from(&format!("{d}T00:00:00"));
-    cost_curve(&days.iter().map(|(d, cost)| (day(d), day(d).saturating_add(14_400), *cost)).collect::<Vec<_>>())
+    days.iter().map(|(d, n)| (day(d), day(d).saturating_add(14_400), *n)).collect()
 }
 
 /// Takes the project's own row, there for the budgets on it, out of the tasks, and those of the
@@ -688,12 +720,15 @@ fn tasks(
     }
     let mut all: BTreeMap<u8, SavedBudget> = BTreeMap::new();
     for b in saved.values().flatten() {
-        let sum = all.entry(b.slot).or_insert_with(|| SavedBudget { slot: b.slot, work: 0.0, cost: 0.0, days: BTreeMap::new() });
-        (sum.work, sum.cost) = (sum.work + b.work, sum.cost + b.cost);
-        b.days.iter().for_each(|(d, n)| *sum.days.entry(*d).or_default() += n);
+        let sum = all.entry(b.slot).or_insert_with(|| SavedBudget { slot: b.slot, ..Default::default() });
+        for (sum, one) in [(&mut sum.work, &b.work), (&mut sum.cost, &b.cost)] {
+            sum.0 += one.0;
+            one.1.iter().for_each(|(d, n)| *sum.1.entry(*d).or_default() += n);
+        }
     }
-    // By day only when every cost in it is.
-    all.values_mut().filter(|s| (s.days.values().sum::<f64>() - s.cost).abs() > 0.5).for_each(|s| s.days.clear());
+    // By day only when all that is in it is.
+    let whole = |s: &ByDay| (s.1.values().sum::<f64>() - s.0).abs() <= 0.5;
+    all.values_mut().flat_map(|s| [&mut s.work, &mut s.cost]).filter(|s| !whole(s)).for_each(|s| s.1.clear());
     put_saved(&mut table, (0, TASK | 0x498, 7), all.values());
 
     let mut open: Vec<(u32, u32)> = Vec::new();
@@ -1527,14 +1562,7 @@ fn costs_by_day(a: &Node) -> Option<Vec<u8>> {
 
 /// Costs from one moment to another, in tenths of a minute, as rows of the cost up to the end of each.
 fn cost_curve(days: &[(u32, u32, f64)]) -> Option<Vec<u8>> {
-    let (mut rows, mut so_far) = (Vec::new(), 0.0);
-    for (i, (from, to, cost)) in days.iter().enumerate() {
-        so_far += cost;
-        rows.push((*from, 0, so_far));
-        if days.get(i + 1).is_none_or(|next| next.0 > *to) {
-            rows.push((*to, 1, so_far));
-        }
-    }
+    let rows = stretches(days);
     if rows.is_empty() {
         return None;
     }
@@ -1548,6 +1576,19 @@ fn cost_curve(days: &[(u32, u32, f64)]) -> Option<Vec<u8>> {
     }
     b.extend(LIST_END.to_le_bytes());
     Some(b)
+}
+
+/// Stretches as rows: when one starts, whether it is a gap after one, and what there is up to its end.
+fn stretches(days: &[(u32, u32, f64)]) -> Vec<(u32, u32, f64)> {
+    let (mut rows, mut so_far) = (Vec::new(), 0.0);
+    for (i, (from, to, n)) in days.iter().enumerate() {
+        so_far += n;
+        rows.push((*from, 0, so_far));
+        if days.get(i + 1).is_none_or(|next| next.0 > *to) {
+            rows.push((*to, 1, so_far));
+        }
+    }
+    rows
 }
 
 /// How the cost of a cost resource is spread, as Project keeps one typed on the assignment: with

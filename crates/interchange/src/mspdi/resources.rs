@@ -478,7 +478,7 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
 
 /// A budget as a baseline saved it ([`crate::mpp::SAVED_BUDGET`]), when it is one a resource of
 /// `kind` can have.
-fn saved_budget(kind: ResourceType, digits: u32, text: &str) -> Option<(u8, crate::model::BudgetBaseline)> {
+fn saved_budget(p: &Project, kind: ResourceType, digits: u32, text: &str) -> Option<(u8, crate::model::BudgetBaseline)> {
     let amount = |text: &str| {
         let n = match kind {
             ResourceType::Work => duration_minutes(text)?,
@@ -490,8 +490,16 @@ fn saved_budget(kind: ResourceType, digits: u32, text: &str) -> Option<(u8, crat
     let mut parts = text.split_whitespace();
     let slot = parts.next()?.parse().ok().filter(|n| *n < crate::model::BASELINE_SLOTS)?;
     let amount_of_all = amount(parts.next()?).filter(|n| *n > 0)?;
-    let day = |p: &str| p.split_once('=').and_then(|(day, n)| Some((day.parse().ok()?, amount(n)?)));
-    let days: Option<std::collections::BTreeMap<crate::model::Date, i64>> = parts.map(day).collect();
+    let mut days = std::collections::BTreeMap::new();
+    for part in parts.take(2 * crate::model::MAX_COST_DAYS) {
+        let (when, n) = part.split_once('=')?;
+        let (from, to) = when.split_once('/')?;
+        for (day, n) in p.spread_evenly(amount(n)?, super::tracking::moment(from)?, super::tracking::moment(to)?) {
+            let e = days.entry(day).or_insert(0i64);
+            *e = e.saturating_add(n);
+        }
+    }
+    let days = Some(days);
     // Days that aren't the whole of it say nothing.
     let days = days.filter(|d| d.len() <= crate::model::MAX_COST_DAYS && d.values().try_fold(0i64, |a, n| a.checked_add(*n)) == Some(amount_of_all));
     Some((slot, crate::model::BudgetBaseline { amount: amount_of_all, days: days.unwrap_or_default() }))
@@ -906,7 +914,7 @@ pub(super) fn apply(
         let held = amount.filter(|n| res.details.budget && (0..=crate::model::max_budget(kind)).contains(n));
         res.details.budget_amount = held.unwrap_or(0);
         for text in r.uid.and_then(|u| saved.get(&u)).into_iter().flatten().filter(|_| res.details.budget) {
-            match saved_budget(kind, digits, text) {
+            match saved_budget(p, kind, digits, text) {
                 Some((slot, b)) => drop(res.details.budget_baselines.insert(slot, b)),
                 None => n |= ResNote::Budget.bit(),
             }

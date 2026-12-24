@@ -132,6 +132,18 @@ pub(crate) fn budget_days(p: &Project, s: &Schedule, r: &crate::Resource) -> Res
     Ok(out)
 }
 
+impl Project {
+    /// `amount` over the project calendar's working time between two moments, by day; all of it on the
+    /// first day when there is none, or more days than are walked.
+    pub fn spread_evenly(&self, amount: i64, from: crate::Moment, to: crate::Moment) -> BTreeMap<Date, i64> {
+        let days = crate::usage::walk(&self.calendar, from, Some(to), crate::MAX_MINUTES, &mut crate::MAX_USAGE_DAYS.clone());
+        let shares: Shares = days.unwrap_or_default().into_iter().map(|(d, m)| (d, i128::from(m))).collect();
+        let mut out = BTreeMap::new();
+        put(&mut out, amount, &shares, from.date);
+        out
+    }
+}
+
 /// Days with their share of something.
 type Shares = Vec<(Date, i128)>;
 

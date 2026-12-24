@@ -292,36 +292,18 @@ fn budget_baselines(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<Repor
     p.to_mut().resources.iter_mut().for_each(|r| r.details.budget_baselines.clear());
 }
 
-/// An `.mpp` has a budget as a baseline saved it, its days only when it is money.
-fn saved_days(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
-    let by_day = |r: &crate::model::Resource| r.kind != ResourceType::Cost && r.details.budget_baselines.values().any(|b| !b.days.is_empty());
-    let named: Vec<String> = p.resources.iter().filter(|r| by_day(r)).map(|r| r.name.clone()).collect();
-    if named.is_empty() {
-        return;
-    }
-    let place = crate::mspdi::named_list(named.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), named.len(), "more resource");
-    lines.push(line(
-        Outcome::Dropped,
-        "Baseline budgets by day",
-        &place,
-        "a baseline's budget of work or material is written whole, without its days",
-    ));
-    let others = p.to_mut().resources.iter_mut().filter(|r| r.kind != ResourceType::Cost);
-    others.flat_map(|r| r.details.budget_baselines.values_mut()).for_each(|b| b.days.clear());
-}
-
 /// The budgets baselines saved, in an `.mpp`'s units: thousandths of a minute, and hundredths.
 pub(crate) fn saved_budgets(p: &Project) -> crate::mpp::SavedBudgets {
-    let cost = |n: i64| crate::mspdi_export::cost(n, p.currency.digits).parse().unwrap_or(0.0);
     let of = |r: &crate::model::Resource, (slot, b): (&u8, &crate::model::BudgetBaseline)| {
-        let (work, money) = match r.kind {
-            ResourceType::Work => (b.amount as f64 * 1_000.0, 0.0),
+        let amount = |n: i64| match r.kind {
+            ResourceType::Work => n as f64 * 1_000.0,
             // An hour for one.
-            ResourceType::Material => (b.amount as f64 * 600.0, 0.0),
-            ResourceType::Cost => (0.0, cost(b.amount)),
+            ResourceType::Material => n as f64 * 600.0,
+            ResourceType::Cost => crate::mspdi_export::cost(n, p.currency.digits).parse().unwrap_or(0.0),
         };
-        let days = b.days.iter().filter(|_| r.kind == ResourceType::Cost).map(|(d, n)| (*d, cost(*n))).collect();
-        crate::mpp::SavedBudget { slot: *slot, work, cost: money, days }
+        let all = (amount(b.amount), b.days.iter().map(|(d, n)| (*d, amount(*n))).collect());
+        let (work, cost) = if r.kind == ResourceType::Cost { (Default::default(), all) } else { (all, Default::default()) };
+        crate::mpp::SavedBudget { slot: *slot, work, cost }
     };
     let saved = p.resources.iter().filter(|r| r.details.budget && !r.details.budget_baselines.is_empty());
     saved.map(|r| (r.id.0, r.details.budget_baselines.iter().map(|b| of(r, b)).collect())).collect()
@@ -522,7 +504,6 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         lines.push(line(Outcome::Dropped, "Budgets by day", &place, "only the whole budget is written, which is spread evenly over the project"));
         p.to_mut().resources.iter_mut().for_each(|r| r.details.budget_days.clear());
     }
-    saved_days(&mut p, &mut lines);
     custom_fields(&mut p, &mut lines);
     let crate::mpp::Linked { tasks: linked, inserted, .. } = another_plans(&p);
     let bare = p.tasks.iter().enumerate().filter(|(_, t)| t.is_inserted_project() && t.manual.is_some() && !inserted.contains_key(&t.id.0));

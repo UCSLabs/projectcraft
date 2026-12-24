@@ -112,7 +112,7 @@ fn too_long() -> ModelError {
 /// Walks a calendar from `from`, day by day: the working minutes of each day up to `to` (if
 /// given) and no more than `budget` minutes in all. Counts each day it steps against `steps`;
 /// `None` when that runs out.
-fn walk(cal: &Calendar, from: Moment, to: Option<Moment>, budget: i64, steps: &mut usize) -> Option<Vec<(Date, i64)>> {
+pub(crate) fn walk(cal: &Calendar, from: Moment, to: Option<Moment>, budget: i64, steps: &mut usize) -> Option<Vec<(Date, i64)>> {
     let mut out = Vec::new();
     let mut left = budget.clamp(0, MAX_MINUTES);
     let mut d = from.date;

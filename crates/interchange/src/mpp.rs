@@ -143,8 +143,8 @@ pub(crate) fn date_of(n: u32) -> Option<String> {
 pub(crate) const THEIR_UID: &str = "ExternalTaskUID";
 
 /// A budget as a baseline saved it, on the project's own assignment: the baseline's number, the
-/// whole of it, and `date=amount` for each day it says, a space between them. The published format
-/// has none.
+/// whole of it, and `from/to=amount` for each stretch it is even over, a space between them. The
+/// published format has none.
 pub(crate) const SAVED_BUDGET: &str = "BaselineBudget";
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {

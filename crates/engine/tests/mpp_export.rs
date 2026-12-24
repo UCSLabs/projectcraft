@@ -556,7 +556,7 @@ fn formulas_roll_ups_and_marks_are_kept() {
     assert_eq!(back.field_text(&back.tasks[0].details.custom[&number1]), "480");
 }
 
-/// Each baseline keeps the budgets it saved, a budget of money with its days, whatever is budgeted now.
+/// Each baseline keeps the budgets it saved, with their days, whatever is budgeted now.
 #[test]
 fn budgets_saved_by_baselines_are_kept() {
     let mut s = projectcraft_engine::sample();
@@ -575,19 +575,13 @@ fn budgets_saved_by_baselines_are_kept() {
     // Nothing is budgeted for the fees now, but it was.
     run(&mut s, "resource.set", serde_json::json!({"id": ids[1].0, "budgetAmount": ""}));
     let e = s.exported(Format::Mpp, None).unwrap();
-    assert!(
-        !e.report.lines.iter().any(|l| l.feature == "Baseline budgets") && e.report.text().contains("Baseline budgets by day"),
-        "{}",
-        e.report.text()
-    );
+    assert!(!e.report.text().contains("Baseline budgets"), "{}", e.report.text());
     let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
     let saved = |s: &projectcraft_engine::Session, i: usize| s.project.resource(ids[i]).unwrap().details.budget_baselines.clone();
     for i in 0..4 {
-        let mut want = saved(&s, i);
-        assert_eq!(want.len(), 2, "{i}");
-        // Only a budget of money keeps its days.
-        want.values_mut().filter(|_| i > 1).for_each(|b| b.days.clear());
-        assert_eq!(saved(&back, i), want, "{i}");
+        assert_eq!(saved(&s, i).len(), 2, "{i}");
+        assert!(saved(&s, i).values().all(|b| b.days.len() >= 15), "{i}");
+        assert_eq!(saved(&back, i), saved(&s, i), "{i}");
     }
     assert_eq!(back.project.resource(ids[1]).unwrap().details.budget_amount, 0);
 }
