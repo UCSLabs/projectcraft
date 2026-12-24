@@ -123,24 +123,6 @@ pub(super) fn wbs(o: &mut Out, props: &HashMap<u32, Vec<u8>>) {
     o.close("WBSMasks");
 }
 
-/// The fields with settings of their own, a formula or a roll-up, that aren't read: by ID, and those
-/// whose only one is a list left out.
-/// lean: a formula's text is known, but not which of a formula and a roll-up is on.
-pub(super) fn unread(s: &Storage) -> Vec<u32> {
-    let props = super::bin::props(&s.props);
-    let known: HashSet<u32> = defined(&s.tasks).into_iter().chain(defined(&s.resources)).map(|(field, _)| field).collect();
-    let b = props.get(&0x0240_1390).map(Vec::as_slice).unwrap_or_default();
-    let count = u32_at(b, 4).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-    let entries = b.get(8..).unwrap_or_default().as_chunks::<8>().0.iter().take(count);
-    let kept = |e: &[u8; 8]| {
-        let (field, at) = (u32_at(e, 0)?, usize::try_from(u32_at(e, 4)?).ok()?);
-        // Its texts end where these say: with the first of them empty, it has no formula.
-        let formula = u32_at(b, at.checked_add(8)?)? > 0x24;
-        (formula || !known.contains(&field)).then_some(field)
-    };
-    entries.filter_map(kept).collect()
-}
-
 /// The marks after a list's levels: no values but those listed, and none with others under it. One
 /// more is always on, and another once there is such a rule.
 pub(super) const ONLY_LISTED: u32 = 1;
@@ -197,16 +179,22 @@ fn chosen(t: &Table, uid: u32, code: u32) -> Option<Guid> {
     guid_at(v, 6)
 }
 
-/// By GUID, the rows of every list, with their text when they are text.
-pub(super) type Picks = HashMap<Guid, Option<String>>;
+/// Kinds of field whose list is known both ways: its values are kept as the field's own are.
+/// lean: the others', once a file of Project's own shows them.
+pub(crate) fn listable(kind: FieldKind) -> bool {
+    matches!(kind, FieldKind::Text | FieldKind::Number | FieldKind::Date | FieldKind::OutlineCode)
+}
 
-pub(super) fn picks(s: &Storage) -> Picks {
-    values(s).iter().map(|v| (v.guid, s.codes.text(v.id, TEXT))).collect()
+/// By GUID, the rows of every list, each as its field's values are kept.
+pub(super) type Picks<'a> = HashMap<Guid, &'a [u8]>;
+
+pub(super) fn picks(s: &Storage) -> Picks<'_> {
+    values(s).iter().map(|v| (v.guid, s.codes.var(v.id, TEXT).unwrap_or_default())).collect()
 }
 
 /// The row of a list a field's own value names, if it does.
-pub(super) fn picked<'a>(v: &[u8], picks: &'a Picks) -> Option<&'a Option<String>> {
-    picks.get(&guid_at(v, 6).filter(|_| matches!(v, [1, 4 | 7, ..]))?)
+pub(super) fn picked<'a>(v: &[u8], picks: &Picks<'a>) -> Option<&'a [u8]> {
+    picks.get(&guid_at(v, 6).filter(|_| matches!(v, [1, 4 | 7, ..]))?).copied()
 }
 
 fn code_fields(table: FieldTable) -> impl Iterator<Item = u32> {
@@ -219,8 +207,10 @@ fn claimed(s: &Storage, values: &[Value]) -> Vec<(u32, Guid)> {
     let mut out = BTreeMap::new();
     for (table, t) in [(FieldTable::Task, &s.tasks), (FieldTable::Resource, &s.resources)] {
         let defined: HashMap<u32, Guid> = defined(t).into_iter().collect();
-        // A text field's list is told by its definition alone: its values are plain text.
-        let texts = CustomField::all().filter(|f| f.kind() == FieldKind::Text).filter_map(|f| u32::try_from(field_id(table, f)).ok());
+        // Another field's list is told by its definition alone.
+        let texts = CustomField::all()
+            .filter(|f| f.kind() != FieldKind::OutlineCode && listable(f.kind()))
+            .filter_map(|f| u32::try_from(field_id(table, f)).ok());
         out.extend(texts.filter_map(|f| Some((f, *defined.get(&f)?))));
         for code in code_fields(table) {
             if let Some(list) = defined.get(&code) {
@@ -254,6 +244,8 @@ pub(super) fn tables(o: &mut Out, s: &Storage) {
     let masks = masks(s);
     o.open("OutlineCodes");
     for (field, list) in claimed {
+        let kind = crate::custom::field_of(i64::from(field)).map_or(FieldKind::Text, |(_, f)| f.kind());
+        let kind = if kind == FieldKind::OutlineCode { FieldKind::Text } else { kind };
         o.open("OutlineCode");
         o.el("FieldID", field);
         let (levels, marks) = masks.get(&list).map(|(l, m)| (l.as_slice(), *m)).unwrap_or_default();
@@ -266,8 +258,9 @@ pub(super) fn tables(o: &mut Out, s: &Storage) {
             o.el("ValueID", v.id);
             o.el("FieldGUID", guid_text(&v.guid));
             o.el("ParentValueID", v.parent);
-            for (name, id) in [("Value", TEXT), ("Description", DESCRIPTION)] {
-                if let Some(text) = s.codes.text(v.id, id) {
+            let value = s.codes.var(v.id, TEXT).and_then(|b| super::xml_out::custom_value(kind, b, &Picks::new()));
+            for (name, text) in [("Value", value), ("Description", s.codes.text(v.id, DESCRIPTION))] {
+                if let Some(text) = text {
                     o.text(name, &text);
                 }
             }

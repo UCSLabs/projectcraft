@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::fields::Fields;
 use super::lists::{DEFINITION, guid_bytes};
 use super::xml_out::{FLAGS, RESOURCE_FLAGS};
 use super::{container, layout};
@@ -319,6 +320,7 @@ pub(crate) fn write(
     stops: &Stops,
     own: &OwnDates,
     linked: Option<Linked>,
+    fields: &Fields,
 ) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
@@ -328,9 +330,10 @@ pub(crate) fn write(
     let mut out = Vec::new();
     let calendars = calendar_uids(&root);
     tasks(&root, length, (uneven, &budgets), (stops, linked.as_ref()), &mut dates, &mut out);
+    definitions_of(&root, TASK, "TBkndTask", &fields.ids, &mut out);
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars, &budgets, &mut dates).streams("TBkndRsc", &mut out);
-    definitions_of(&root, RESOURCE, "TBkndRsc", &mut out);
+    definitions_of(&root, RESOURCE, "TBkndRsc", &fields.ids, &mut out);
     assignments(&root, (uneven, &budgets), (stops, own), &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
@@ -340,7 +343,7 @@ pub(crate) fn write(
             settings.insert(at, entry);
         }
     }
-    let codes = codes(&root, &mut out);
+    let codes = codes(&root, &mut dates, &mut out);
     if let Some(rules) = list_rules(&root) {
         let at = settings.iter().position(|e| e.0 > super::lists::RULES).unwrap_or(settings.len());
         settings.insert(at, (super::lists::RULES, false, rules));
@@ -348,6 +351,13 @@ pub(crate) fn write(
     for (key, rules) in [super::lists::WBS, super::lists::WBS_PREFIX].into_iter().zip(wbs_rules(&root).into_iter().flatten()) {
         let at = settings.iter().position(|e| e.0 > key).unwrap_or(settings.len());
         settings.insert(at, (key, false, rules));
+    }
+    if !fields.ids.is_empty() {
+        for (key, inline, value) in [(super::fields::FIELDS, false, fields.block.clone()), (super::fields::ANY, true, vec![1, 0])] {
+            settings.retain(|e| e.0 != key);
+            let at = settings.iter().position(|e| e.0 > key).unwrap_or(settings.len());
+            settings.insert(at, (key, inline, value));
+        }
     }
     if !codes.is_empty() {
         settings.iter_mut().filter(|e| e.0 == TABLES).for_each(|e| e.2 = utf16(&format!("{TABLE_NAMES},TBkndOutlCode")));
@@ -733,13 +743,14 @@ fn tasks(
         }
     }
     table.streams("TBkndTask", out);
-    definitions_of(root, TASK, "TBkndTask", out);
 }
 
 /// The definitions of a table's custom fields that have a name or a list, if any.
-fn definitions_of(root: &Node, table: u32, name: &str, out: &mut Vec<(String, Vec<u8>)>) {
-    let its =
-        |d: &&Node| d.num::<u32>("FieldID").is_some_and(|id| id & 0xFFFF_0000 == table) && (d.text("Alias").is_some() || d.text("Ltuid").is_some());
+fn definitions_of(root: &Node, table: u32, name: &str, set: &[u32], out: &mut Vec<(String, Vec<u8>)>) {
+    let its = |d: &&Node| {
+        let id = d.num::<u32>("FieldID").unwrap_or(0);
+        id & 0xFFFF_0000 == table && (d.text("Alias").is_some() || d.text("Ltuid").is_some() || set.contains(&id))
+    };
     let named: Vec<&Node> = root.list("ExtendedAttributes", "ExtendedAttribute").filter(its).collect();
     if !named.is_empty() {
         out.push((format!("   114/{name}/Props"), props(&[(0x0440_0001, false, definitions(&named))])));
@@ -756,21 +767,19 @@ fn listed_values(root: &Node) -> HashMap<&str, u32> {
 fn custom_values(table: &mut Table, dates: &mut Dates, uid: u32, n: &Node, listed: &HashMap<&str, u32>) {
     for a in n.all("ExtendedAttribute") {
         let Some((id, (_, field))) = a.num::<u32>("FieldID").and_then(|id| Some((id, field_of(i64::from(id))?))) else { continue };
+        // By the listed value it is, as one picked from the list in Project: its number and its GUID.
+        // A code's is beside the code's own field.
+        let code = field.kind() == FieldKind::OutlineCode;
+        if let Some((number, value)) = a.text("ValueGUID").and_then(|v| Some((listed.get(v)?, guid_bytes(v)?))) {
+            table.var.push((uid, id + u32::from(code), [&[1, 7][..], &number.to_le_bytes(), &value, &[0; 4]].concat()));
+            continue;
+        }
         let bytes = match field.kind() {
             FieldKind::Text => {
                 table.text(uid, id, a.text("Value"));
                 continue;
             }
-            FieldKind::Flag => continue,
-            // By the listed value it is, beside the code's own field.
-            FieldKind::OutlineCode => {
-                // As one picked from the list in Project is: its number and its GUID.
-                let value = a.text("ValueGUID").and_then(|v| Some((listed.get(v)?, guid_bytes(v)?)));
-                if let Some((number, value)) = value {
-                    table.var.push((uid, id + 1, [&[1, 7][..], &number.to_le_bytes(), &value, &[0; 4]].concat()));
-                }
-                continue;
-            }
+            FieldKind::Flag | FieldKind::OutlineCode => continue,
             FieldKind::Number | FieldKind::Cost => a.float("Value").to_le_bytes().to_vec(),
             FieldKind::Duration => a.tenths("Value").unwrap_or(0).to_le_bytes().to_vec(),
             FieldKind::Date | FieldKind::Start | FieldKind::Finish => dates.stamp(a.text("Value")).to_vec(),
@@ -977,7 +986,7 @@ fn definitions(fields: &[&Node]) -> Vec<u8> {
 
 /// The outline codes' values (layout §12b), after a row for the table itself. Gives back the fields
 /// they are for.
-fn codes(root: &Node, out: &mut Vec<(String, Vec<u8>)>) -> Vec<u32> {
+fn codes(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) -> Vec<u32> {
     let mut table = Table::new(Shape { second: 34, placeholders: 3, uid_at: 0 });
     let values = root.list("OutlineCodes", "OutlineCode").flat_map(|l| l.list("Values", "Value"));
     let parents: HashSet<u32> = values.filter_map(|v| v.num("ParentValueID")).filter(|id| *id > 0).collect();
@@ -995,7 +1004,13 @@ fn codes(root: &Node, out: &mut Vec<(String, Vec<u8>)>) -> Vec<u32> {
         table.var.push((id, CODE | 0x17, f64::from(id).to_le_bytes().to_vec()));
         if let Some(n) = n {
             table.text(id, CODE | 0x08, n.text("Description"));
-            table.text(id, CODE | 0x16, n.text("Value"));
+            match n.text("Value").filter(|_| kind != 21) {
+                // As its field's own values are: a number, or a date.
+                Some(v) => {
+                    table.var.push((id, CODE | 0x16, if kind == 4 { dates.stamp(Some(v)).to_vec() } else { n.float("Value").to_le_bytes().to_vec() }))
+                }
+                None => table.text(id, CODE | 0x16, n.text("Value")),
+            }
         }
     };
     add(0, 0, -1, guid(CODE, 0), 0, super::lists::NO_LIST, None);

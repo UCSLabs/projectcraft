@@ -665,11 +665,16 @@ pub(super) const RESOURCE_FLAGS: [(u32, usize, u8); 20] = {
     out
 };
 
-fn custom_value(kind: FieldKind, v: &[u8], picks: &super::lists::Picks) -> Option<String> {
-    // Chosen from the field's list: it names the row. Only a text's is read.
-    if let Some(row) = super::lists::picked(v, picks) {
-        return row.clone().filter(|_| kind == FieldKind::Text);
-    }
+pub(super) fn custom_value(kind: FieldKind, v: &[u8], picks: &super::lists::Picks) -> Option<String> {
+    // Chosen from the field's list: it names the row, which has it.
+    let v = match super::lists::picked(v, picks) {
+        // A row of another kind of list isn't the field's.
+        Some(row) if super::lists::listable(kind) && (kind != FieldKind::Number || row.len() == 8) && (kind != FieldKind::Date || row.len() == 4) => {
+            row
+        }
+        Some(_) => return None,
+        None => v,
+    };
     match kind {
         FieldKind::Text => Some(utf16(v)).filter(|t| !t.is_empty()),
         FieldKind::Number => f64_at(v, 0).map(|n| n.to_string()),

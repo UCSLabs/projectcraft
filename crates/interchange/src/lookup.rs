@@ -131,7 +131,12 @@ impl FileTable {
             let Some(r) = self.rows.get(i) else { continue };
             // Under a value that was left out: left out too.
             let above = usize::from(level).saturating_sub(1);
-            let (value, fits) = r.value.value_of(p, field);
+            let mut own = r.value.clone();
+            // Microsoft Project writes a listed date as the number it is in its own files.
+            if let Some(d) = own.value.parse::<u32>().ok().filter(|_| field.kind() == FieldKind::Date).and_then(crate::mpp::date_of) {
+                own.value = d;
+            }
+            let (value, fits) = own.value_of(p, field);
             whole &= fits;
             let Some(value) = value.filter(|v| above <= path.len() && v.check(field).is_ok()) else {
                 path.truncate(above);

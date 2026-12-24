@@ -623,17 +623,23 @@ fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
             if s.formula_on_summaries {
                 w.field("CalculationType", 2);
             }
-            w.field("Formula", text(&s.formula));
+            w.field("Formula", text(&crate::formula::to_file(p, table, &s.formula)));
         }
         w.close("ExtendedAttribute");
     }
     w.close("ExtendedAttributes");
 }
 
-fn mask(w: &mut Writer, name: &'static str, level: usize, m: &crate::model::MaskLevel) {
+fn mask(w: &mut Writer, name: &'static str, level: usize, m: &crate::model::MaskLevel, kind: FieldKind) {
     w.open(name);
     w.field("Level", level);
-    w.field("Type", m.kind as u8);
+    // As Microsoft Project writes a list of numbers and of dates.
+    let of = match kind {
+        FieldKind::Number => 7,
+        FieldKind::Date => 4,
+        _ => m.kind as u8,
+    };
+    w.field("Type", of);
     w.field("Length", m.length);
     w.field("Separator", text(&m.separator));
     w.close(name);
@@ -654,7 +660,7 @@ fn wbs_masks(w: &mut Writer, p: &Project) {
     if !p.wbs.mask.is_empty() {
         w.open("Masks");
         for (i, m) in p.wbs.mask.iter().enumerate() {
-            mask(w, "WBSMask", i + 1, m);
+            mask(w, "WBSMask", i + 1, m, FieldKind::OutlineCode);
         }
         w.close("Masks");
     }
@@ -687,7 +693,7 @@ fn tables(w: &mut Writer, p: &Project) {
         let levels = l.values.iter().map(|v| usize::from(v.level)).max().unwrap_or(1).max(l.mask.len());
         for i in 0..levels {
             let m = l.mask.get(i).cloned().unwrap_or_default();
-            mask(w, "Mask", i + 1, &m);
+            mask(w, "Mask", i + 1, &m, field.kind());
         }
         w.close("Masks");
         w.open("Values");

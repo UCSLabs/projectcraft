@@ -116,6 +116,10 @@ impl AccrueAt {
 pub(crate) fn pick<T: Copy>(text: &str, all: &[T], name: fn(T) -> &'static str, what: &str) -> Result<T, ModelError> {
     let typed = text.trim().to_lowercase();
     let names = || all.iter().map(|t| name(*t)).collect::<Vec<_>>().join(", ");
+    // A whole name is that one, though another starts with it.
+    if let Some(one) = all.iter().find(|t| name(**t).to_lowercase() == typed) {
+        return Ok(*one);
+    }
     let hits: Vec<T> = all.iter().copied().filter(|t| !typed.is_empty() && name(*t).to_lowercase().starts_with(&typed)).collect();
     match hits.as_slice() {
         [one] => Ok(*one),

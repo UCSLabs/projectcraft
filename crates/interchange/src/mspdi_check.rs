@@ -24,8 +24,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::model::{
-    AssignmentWork, CalendarException, Columns, Date, DaySource, Moment, Options, Outline, Project, Recurrence, Resource, ResourceType, Rules, Task,
-    Units, assignment_work,
+    AssignmentWork, CalendarException, Columns, CustomField, Date, DaySource, FieldSetup, FieldTable, FieldValues, Moment, Options, Outline, Project,
+    Recurrence, Resource, ResourceType, Rules, Task, Units, assignment_work,
 };
 use crate::mpp::Spread;
 use crate::mspdi::{named_list, plural, rows_named};
@@ -298,6 +298,56 @@ fn own_cost_days(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
     }
 }
 
+/// The formulas an `.mpp` can have, and the tests and marks of its fields' values.
+/// lean: how a formula there names the project's own dates and hours isn't known, nor how a test has
+/// a value that isn't a number.
+fn field_settings(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
+    use crate::model::{CustomField, FieldSetup, FieldTable};
+    let all = |p: &Project| -> Vec<(FieldTable, CustomField, FieldSetup)> {
+        [FieldTable::Task, FieldTable::Resource].iter().flat_map(|t| p.fields(*t).iter().map(|(f, s)| (*t, *f, s.clone()))).collect()
+    };
+    let (mut formulas, mut tests, mut marks) = (false, false, false);
+    for (table, field, mut s) in all(p) {
+        let before = s.clone();
+        if !s.formula.is_empty() && !crate::formula::numbered(p, table, &s.formula) {
+            formulas = true;
+            (s.formula, s.formula_on_summaries) = (String::new(), false);
+        }
+        let count = s.indicators.len();
+        s.indicators.retain(|i| crate::mpp::test_value(field, i).is_some());
+        tests |= s.indicators.len() < count;
+        for i in &mut s.indicators {
+            if let Some(n) = crate::mpp::test_value(field, i) {
+                i.value = n.to_string();
+            }
+            let (n, same) = crate::mpp::mark_number(i);
+            if !same {
+                marks = true;
+                i.colour = crate::mpp::mark_of(n).1;
+            }
+        }
+        if s != before {
+            let p = p.to_mut();
+            let fields = if table == FieldTable::Task { &mut p.task_fields } else { &mut p.resource_fields };
+            if s == FieldSetup::default() { drop(fields.remove(&field)) } else { drop(fields.insert(field, s)) }
+        }
+    }
+    for (some, outcome, feature, why) in [
+        (
+            formulas,
+            Outcome::Converted,
+            "Formulas",
+            "one that reads the project's own dates or hours is left out, and the values it gives now are kept; Microsoft Project XML keeps the formula",
+        ),
+        (tests, Outcome::Dropped, "Graphical indicators", "only the tests of number fields are written"),
+        (marks, Outcome::Converted, "Graphical indicators", "a mark Microsoft Project doesn't have in its colour is written in another"),
+    ] {
+        if some {
+            lines.push(line(outcome, feature, "Project", why));
+        }
+    }
+}
+
 /// `p` as an `.mpp` can hold its calendars, with a line about what that changes: the format has
 /// no exception every few days, so each such day is written by itself.
 /// lean: where the file keeps the unit a custom duration shows in isn't known.
@@ -330,15 +380,20 @@ fn code_lists(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>
     let (mut lists, mut long) = (false, Vec::new());
     for (table, fields) in [(FieldTable::Task, &p.task_fields), (FieldTable::Resource, &p.resource_fields)] {
         for (f, FieldSetup { lookup, .. }) in fields.iter().filter(|(_, s)| !s.lookup.is_empty()) {
-            if f.kind() != FieldKind::OutlineCode {
+            if !crate::mpp::listable(f.kind()) {
                 lists = true;
-            } else if !lookup.mask.iter().all(one) {
+            } else if f.kind() == FieldKind::OutlineCode && !lookup.mask.iter().all(one) {
                 long.push((table, *f));
             }
         }
     }
     if lists {
-        lines.push(line(Outcome::Dropped, "Lookup tables", "Project", "not written, but the values chosen are; Microsoft Project XML keeps them"));
+        lines.push(line(
+            Outcome::Dropped,
+            "Lookup tables",
+            "Project",
+            "written for text, number, date and outline code fields only, but the values chosen are; Microsoft Project XML keeps them",
+        ));
     }
     if !long.is_empty() {
         lines.push(line(
@@ -356,7 +411,7 @@ fn code_lists(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>
     all.resources.iter_mut().for_each(|r| r.details.custom.retain(|f, _| !long.contains(&(FieldTable::Resource, *f))));
     for (table, fields) in [(FieldTable::Task, &mut all.task_fields), (FieldTable::Resource, &mut all.resource_fields)] {
         for (f, FieldSetup { lookup, .. }) in fields.iter_mut() {
-            if f.kind() != FieldKind::OutlineCode || long.contains(&(table, *f)) {
+            if !crate::mpp::listable(f.kind()) || long.contains(&(table, *f)) {
                 *lookup = Default::default();
             }
         }
@@ -372,26 +427,8 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
     let mut lines = Vec::new();
     let mut p = std::borrow::Cow::Borrowed(p);
     // First, while every option its values can depend on is as the owner has it.
-    // lean: where the file says a field is rolled up or has a formula isn't known.
-    let (rollups, formulas) =
-        (p.task_fields.values().any(|s| s.rollup.is_some()), p.task_fields.values().chain(p.resource_fields.values()).any(|s| !s.formula.is_empty()));
-    if rollups {
-        lines.push(line(
-            Outcome::Converted,
-            "Roll-ups",
-            "Project",
-            "summary tasks keep the values they show now; Microsoft Project XML keeps the roll-up",
-        ));
-    }
-    if formulas {
-        lines.push(line(
-            Outcome::Converted,
-            "Formulas",
-            "Project",
-            "tasks and resources keep the values they show now, but a negative duration; Microsoft Project XML keeps the formula",
-        ));
-    }
-    if rollups || formulas {
+    let worked = |p: &Project| p.task_fields.values().chain(p.resource_fields.values()).any(|s| s.rollup.is_some() || !s.formula.is_empty());
+    if worked(&p) {
         let schedule = crate::model::schedule(&p).ok();
         let mut rolled = p.shown_fields(schedule.as_ref()).rows;
         let mut worked = p.shown_resource_fields(schedule.as_ref()).rows;
@@ -408,13 +445,9 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
                 t.details.custom = values;
             }
         }
-        for s in all.task_fields.values_mut().chain(all.resource_fields.values_mut()) {
-            (s.rollup, s.formula, s.formula_on_summaries) = (None, String::new(), false);
-        }
-        all.task_fields.retain(|_, s| *s != Default::default());
-        all.resource_fields.retain(|_, s| *s != Default::default());
     }
     lines.extend(crate::breaks::days_off(&mut p, false));
+    field_settings(&mut p, &mut lines);
     let (mut p, unbroken) = crate::breaks::within(p, schedule, false);
     unused_fields(&mut p, &mut lines);
     midnights(&mut p, &mut lines);
@@ -887,7 +920,28 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         ));
         b.options.periods.week_start = p.options.periods.week_start;
     }
-    if p.task_fields.values().chain(p.resource_fields.values()).any(|s| !s.indicators.is_empty()) {
+    // A formula with its fields called otherwise is the same one, and works its values out again.
+    for (table, all, own) in
+        [(FieldTable::Task, &mut b.task_fields, &p.task_fields), (FieldTable::Resource, &mut b.resource_fields, &p.resource_fields)]
+    {
+        for (f, s) in own.iter().filter(|(_, s)| !s.formula.is_empty()) {
+            if let Some(kept) = all.get_mut(f).filter(|k| k.formula == crate::formula::from_file(&crate::formula::to_file(p, table, &s.formula))) {
+                kept.formula.clone_from(&s.formula);
+            }
+        }
+    }
+    let worked = |own: &BTreeMap<CustomField, FieldSetup>, was: &FieldValues, now: &mut FieldValues| {
+        for (f, v) in was.iter().filter(|(f, _)| own.get(f).is_some_and(|s| !s.formula.is_empty())) {
+            now.entry(*f).or_insert_with(|| v.clone());
+        }
+    };
+    p.tasks.iter().zip(&mut b.tasks).for_each(|(t, u)| worked(&p.task_fields, &t.details.custom, &mut u.details.custom));
+    p.resources.iter().zip(&mut b.resources).for_each(|(t, u)| worked(&p.resource_fields, &t.details.custom, &mut u.details.custom));
+    let marked = |p: &Project| {
+        [&p.task_fields, &p.resource_fields]
+            .map(|all| all.iter().map(|(f, s)| (*f, s.indicators.clone())).filter(|s| !s.1.is_empty()).collect::<Vec<_>>())
+    };
+    if marked(p) != marked(b) {
         lines.push(line(
             Outcome::Dropped,
             "Graphical indicators",

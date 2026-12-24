@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M97: a project's own settings in a `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M98: formulas, roll-ups, marks and lists in a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -333,7 +333,10 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A code's list comes in even when nothing uses it
 - [x] The names of custom fields are written the way Microsoft Project keeps them
 - [x] Which codes a list allows, and each level's kind and length (M97)
-- [ ] The lists of other fields (the export report names them)
+- [x] The lists of text, number and date fields (M98)
+- [ ] The lists of cost, duration, start, finish and flag fields (the export report names them)
+- [x] Formulas, what summary tasks show, and the marks of number fields, both ways (M98)
+- [ ] The marks of other fields, and formulas that read the project's own dates and hours
 
 ## M48 — Work under way in a `.mpp`
 
@@ -615,6 +618,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M95: the resources of an inserted project are changed from the master |
 | 2026-12-24 | M96: % complete is of time: a resource that starts late, finishes early or works unevenly has done what it does by then, and actual work typed by day takes the days it took, as in Microsoft Project. A `.mpp` export keeps assignment delays (Project ignored them before), leveling delays, overtime and contours of work under way, and assignment baselines 2 to 10 |
 | 2026-12-24 | M97: a `.mpp` keeps, both ways: how WBS codes are made, a list's rules, scheduling from the finish date, a fiscal year named by its start, resource flags, who can't be leveled, and assignment hyperlinks. A person who can't be leveled no longer comes in from Microsoft Project as a material |
+| 2026-12-24 | M98: a `.mpp` keeps, both ways, custom fields' formulas, what summary tasks show, graphical indicators of number fields, and lists of text, number and date fields. Formulas in Microsoft Project XML name fields as Microsoft Project does, and its own are understood. Fixed: Average couldn't be chosen for summary tasks |
 
 ## Revision history
 | Date | Change | Summary |
@@ -805,3 +809,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M95: inserted projects' resources changed from the master |
 | 2026-12-24 | patch | M96: work done counted by time; delays and overtime under way in `.mpp` |
 | 2026-12-24 | patch | M97: a project's own settings in a `.mpp` |
+| 2026-12-24 | patch | M98: formulas, roll-ups, marks and lists in a `.mpp` |

@@ -17,6 +17,7 @@
 
 mod bin;
 mod container;
+mod fields;
 mod layout;
 mod lists;
 mod write;
@@ -125,6 +126,14 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
     })
 }
 
+pub(crate) use fields::{mark_number, mark_of, of as fields_of, test_value};
+pub(crate) use lists::listable;
+
+/// A date from its number: the day in the top half, tenths of a minute in the bottom one.
+pub(crate) fn date_of(n: u32) -> Option<String> {
+    bin::stamp_at(&n.to_le_bytes(), 0).map(bin::Stamp::iso)
+}
+
 /// The Unique ID, in its own plan, of a task of another plan.
 pub(crate) const THEIR_UID: &str = "ExternalTaskUID";
 
@@ -140,19 +149,28 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
         (
             lists::unclaimed(&storage),
             "Lookup tables",
-            "a list of a field that is neither text nor an outline code, or whose field can't be told, and the values chosen from it, but for text",
+            "a list of a field that is neither text, a number, a date nor an outline code, or whose field can't be told, and the values chosen from it",
         ),
     ] {
         if unread {
             import.report.lines.push(mspdi::line(crate::Outcome::Dropped, feature, "Project", why));
         }
     }
-    let settings = lists::unread(&storage);
-    if !settings.is_empty() {
-        let name = |id: &u32| crate::custom::field_of(i64::from(*id)).map_or_else(|| "a field".to_owned(), |(_, f)| f.name().to_string());
-        let place = mspdi::named_list(settings.iter().take(mspdi::NAMED_IN_LINE).map(name).collect(), settings.len(), "more field");
-        let why = "the values it gave are kept as they are; Microsoft Project XML has the formula and the roll-up";
-        import.report.lines.push(mspdi::line(crate::Outcome::Dropped, "Formulas and roll-ups", &place, why));
+    let settings = bin::props(&storage.props);
+    let unread = fields::apply(&mut import.project, settings.get(&fields::FIELDS).map(Vec::as_slice).unwrap_or_default());
+    for (fields, feature, why) in [
+        (unread.formulas, "Formulas", "with something ProjectCraft doesn't have: the values they last gave are kept, as if typed"),
+        (unread.rollups, "Roll-ups", "of resources in groups, or of a kind the field can't have"),
+        (
+            unread.marks,
+            "Graphical indicators",
+            "some tests aren't read, are other ones for summary tasks, or have a mark ProjectCraft doesn't: a circle in its place",
+        ),
+    ] {
+        if !fields.is_empty() {
+            let place = mspdi::named_list(fields.iter().take(mspdi::NAMED_IN_LINE).cloned().collect(), fields.len(), "more field");
+            import.report.lines.push(mspdi::line(crate::Outcome::Converted, feature, &place, why));
+        }
     }
     Ok(import)
 }

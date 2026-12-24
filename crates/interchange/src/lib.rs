@@ -26,6 +26,7 @@ mod csv;
 mod csv_export;
 mod csv_loss;
 mod custom;
+mod formula;
 mod links;
 mod lookup;
 mod mpp;
@@ -196,6 +197,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
                 &mspdi_check::stops(&held, schedule),
                 &mspdi_check::own_dates(&held, schedule),
                 mspdi_check::another_plans(&held),
+                &mpp::fields_of(&held),
             )?;
             let mut held = held.into_owned();
             let durations: Vec<i64> = held.tasks.iter().map(|t| t.duration).collect();

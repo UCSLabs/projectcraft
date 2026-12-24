@@ -295,6 +295,19 @@ fn settings_of_the_project_and_its_rows_are_kept() {
     ] {
         s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
     }
+    for (table, field, values, chosen) in [
+        ("Task", "Text2", ["Red", "Amber"], "Amber"),
+        ("Task", "Number2", ["1.5", "-2"], "-2"),
+        ("Task", "Date2", ["2026-11-02", "2026-11-03"], "2026-11-03"),
+        ("Resource", "Text2", ["Own", "Hired"], "Hired"),
+    ] {
+        let values = values.map(|v| serde_json::json!({"value": v, "description": format!("{v} it is")}));
+        s.run("project.setFieldList", &serde_json::json!({"table": table, "field": field, "values": values, "onlyListed": field == "Text2"}))
+            .unwrap();
+        let (id, on) = if table == "Task" { ("task.setField", "ids") } else { ("resource.setField", "id") };
+        let to = if table == "Task" { serde_json::json!([1]) } else { serde_json::json!(1) };
+        s.run(id, &serde_json::json!({on: to, "field": field, "value": chosen})).unwrap();
+    }
     let p = &mut s.project;
     p.options.periods.fiscal_month = 4;
     p.options.periods.fiscal_by_start = true;
@@ -322,4 +335,52 @@ fn settings_of_the_project_and_its_rows_are_kept() {
         )
     };
     assert_eq!(of(&back), of(p));
+}
+
+/// Formulas, what summary tasks show and the marks of values go out and come back, and the values
+/// they gave are on the rows for Microsoft Project to show.
+#[test]
+fn formulas_roll_ups_and_marks_are_kept() {
+    use projectcraft_engine::interchange::{Outcome, import};
+    use projectcraft_engine::model::{CustomField, Rollup};
+    let mut s = projectcraft_engine::sample();
+    let mut run = |id: &str, v: serde_json::Value| {
+        s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+    };
+    run("project.setFieldName", serde_json::json!({"field": "Number3", "name": "Crew"}));
+    run("project.setFieldFormula", serde_json::json!({"field": "Number1", "formula": "[duration]/480 + [Crew]"}));
+    run("project.setFieldFormula", serde_json::json!({"field": "Text1", "formula": "[Name] & \"[Name]\""}));
+    run("project.setFieldFormula", serde_json::json!({"field": "Date1", "formula": "[Baseline2 Finish]+1", "onSummaries": true}));
+    run("project.setFieldFormula", serde_json::json!({"table": "Resource", "field": "Cost1", "formula": "[Cost]*2"}));
+    for (n, r) in (4..).zip(Rollup::ALL) {
+        run("project.setFieldRollup", serde_json::json!({"field": format!("Number{n}"), "rollup": r.name()}));
+    }
+    run("project.setFieldRollup", serde_json::json!({"field": "Number1", "rollup": "Sum"}));
+    let test =
+        |compare: &str, value: &str, mark: &str, colour: &str| serde_json::json!({"test": compare, "value": value, "mark": mark, "colour": colour});
+    let tests = [test("equals", "1", "Circle", "Green"), test("is greater than", "-2.5", "Flag", "Red"), test("is less than", "0", "Cross", "Red")];
+    run("project.setFieldIndicators", serde_json::json!({"field": "Number1", "tests": tests}));
+    let p = s.project.clone();
+    let e = s.exported(Format::Mpp, None).unwrap();
+    assert!(e.report.lines.iter().all(|l| l.outcome == Outcome::Converted && !l.feature.contains("ormula")), "{:?}", e.report.lines);
+    let back = import(Format::Mpp, &e.bytes).unwrap();
+    let odd = |f: &str| ["Formulas", "Roll-ups", "Graphical indicators"].contains(&f);
+    assert!(!back.report.lines.iter().any(|l| odd(&l.feature)), "{:?}", back.report.lines);
+    let number1 = CustomField::from_name("Number1").unwrap();
+    let mut want = p.task_fields.clone();
+    want.get_mut(&number1).unwrap().formula = "[Duration]/480 + [Number3]".into();
+    assert_eq!((back.project.task_fields, back.project.resource_fields), (want, p.resource_fields.clone()));
+    // What can't go is said, and its values stay.
+    let mut run = |id: &str, v: serde_json::Value| {
+        s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+    };
+    run("project.setFieldFormula", serde_json::json!({"field": "Number1", "formula": "[Minutes Per Day]"}));
+    run("project.setFieldIndicators", serde_json::json!({"field": "Text1", "tests": [test("contains", "Dig", "Tick", "Green")]}));
+    run("project.setFieldIndicators", serde_json::json!({"field": "Number5", "tests": [test("equals", "2", "Square", "Blue")]}));
+    let e = s.exported(Format::Mpp, None).unwrap();
+    let said = |feature: &str| e.report.lines.iter().filter(|l| l.feature == feature).count();
+    assert_eq!((said("Formulas"), said("Graphical indicators")), (1, 2), "{:?}", e.report.lines);
+    assert!(e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{:?}", e.report.lines);
+    let back = import(Format::Mpp, &e.bytes).unwrap().project;
+    assert_eq!(back.field_text(&back.tasks[0].details.custom[&number1]), "480");
 }

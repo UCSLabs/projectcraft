@@ -238,6 +238,16 @@ mod tests {
         }
     }
 
+    /// Average was refused: Average First Sublevel starts with it too.
+    #[test]
+    fn every_roll_up_is_known_by_its_name() {
+        for r in Rollup::ALL {
+            assert_eq!(Rollup::from_name(r.name()).ok(), Some(r));
+        }
+        assert_eq!(Rollup::from_name("max").ok(), Some(Rollup::Maximum));
+        assert!(Rollup::from_name("Count").is_err());
+    }
+
     #[test]
     fn numbers_roll_up_every_way() {
         let mut p = plan();

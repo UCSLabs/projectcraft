@@ -489,7 +489,7 @@ fn a_value_chosen_from_a_list_is_its_text() {
 }
 
 #[test]
-fn a_wbs_definition_comes_in_and_a_formula_is_reported() {
+fn a_wbs_definition_and_a_formula_come_in() {
     use model::{CodeKind, MaskLevel};
     // Numbers, a dash; then up to three capitals.
     let levels = [u32s(&[2, 0, '-' as u32, 0, 1 | 3 << 16, '.' as u32, 0, 7]), utf16("OM-")].concat();
@@ -511,8 +511,13 @@ fn a_wbs_definition_comes_in_and_a_formula_is_reported() {
     // Number1, whose one text ends after the ends of them all.
     let formula = [u32s(&[0, 1, 0x0B40_0057, 16, 0x5D, u32::MAX, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C]), utf16("1+2")].concat();
     let i = import(Format::Mpp, &container("   114", &and_setting(&plan(), 0x0240_1390, &formula))).unwrap();
-    let line = i.report.lines.iter().find(|l| l.feature == "Formulas and roll-ups").unwrap();
-    assert_eq!(line.place, "Number1");
+    let number1 = model::CustomField::from_name("Number1").unwrap();
+    let s = &i.project.task_fields[&number1];
+    assert_eq!((s.formula.as_str(), s.rollup), ("1+2", Some(model::Rollup::Maximum)));
+    // One with something we don't have is said, and the rest kept.
+    let odd = [u32s(&[0, 1, 0x0B40_0057, 16, 0x5D, u32::MAX, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C, 0x2C]), utf16("1+*")].concat();
+    let i = import(Format::Mpp, &container("   114", &and_setting(&plan(), 0x0240_1390, &odd))).unwrap();
+    assert_eq!(i.report.lines.iter().find(|l| l.feature == "Formulas").unwrap().place, "Number1");
     for key in [0x0240_138B, 0x0240_1390, 0x0240_138C] {
         for size in [0, 3, 8, 30, 99] {
             import(Format::Mpp, &container("   114", &and_setting(&plan(), key, &vec![0xFF; size]))).unwrap();
@@ -684,7 +689,7 @@ fn custom_fields_survive_an_mpp() {
     let says = |bytes: &[u8], what: &str| import(Format::Mpp, bytes).unwrap().report.lines.iter().any(|l| l.feature == what);
     assert!(says(&container("   112", &plan()), "Flag fields") && !says(&container("   114", &plan()), "Flag fields"));
     p.set_rollup(CustomField::from_name("Number1").unwrap(), Some(model::Rollup::Sum)).unwrap();
-    assert!(losses(&p).contains(&"Converted Roll-ups".to_owned()));
+    assert!(!losses(&p).iter().any(|l| l.contains("Roll-ups")));
 }
 
 /// Outline codes of tasks and resources, with their lists: the first and the last of each, a name,
@@ -738,7 +743,8 @@ fn outline_codes_survive_an_mpp() {
     assert_eq!(kept.task_fields, strict.task_fields);
     p.task_fields.get_mut(&code(1)).unwrap().lookup.mask[0].separator = "--".into();
     assert!(losses(&p).contains(&"Dropped Outline codes".to_owned()));
-    p.set_lookup(FieldTable::Task, CustomField::from_name("Text5").unwrap(), Lookup { values: vec![v(1, "Ops", "")], ..Default::default() }).unwrap();
+    let cost = LookupValue { value: V::Cost(1_250), ..v(1, "", "") };
+    p.set_lookup(FieldTable::Task, CustomField::from_name("Cost5").unwrap(), Lookup { values: vec![cost], ..Default::default() }).unwrap();
     assert!(losses(&p).contains(&"Dropped Lookup tables".to_owned()));
 }
 
