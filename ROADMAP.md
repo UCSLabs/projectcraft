@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M95: inserted projects' resources changed from the master) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M96: work done counted by time, delays and overtime in `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -298,6 +298,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Typed days in `.mpp` once work has started (M86)
 - [x] Typed days together with a split of the whole task, in both kinds of file, before work starts (M91)
 - [x] The same in Microsoft Project XML once work has started (M92)
+- [x] Delays, leveling delays and overtime of assignments whose work has started, and delays of contoured ones, in `.mpp` both ways (M96)
+- [x] Work done counted by the time the task has reached, for each resource, as Microsoft Project counts it (M96)
 - [ ] The same in a `.mpp` once work has started, or with a delay or overtime (the export report names them)
 
 ## M41 — Usage figures on paper
@@ -610,6 +612,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M93: the tasks of an inserted project are changed from the master, held there until saved to its own file; splits checked in Microsoft Project both ways |
 | 2026-12-24 | M94: an inserted project brings its resources, assignments and costs, at the figures of its own file |
 | 2026-12-24 | M95: the resources of an inserted project are changed from the master |
+| 2026-12-24 | M96: % complete is of time: a resource that starts late, finishes early or works unevenly has done what it does by then, and actual work typed by day takes the days it took, as in Microsoft Project. A `.mpp` export keeps assignment delays (Project ignored them before), leveling delays, overtime and contours of work under way, and assignment baselines 2 to 10 |
 
 ## Revision history
 | Date | Change | Summary |
@@ -798,3 +801,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M93: inserted projects changed from the master |
 | 2026-12-24 | patch | M94: inserted projects' resources, work and costs |
 | 2026-12-24 | patch | M95: inserted projects' resources changed from the master |
+| 2026-12-24 | patch | M96: work done counted by time; delays and overtime under way in `.mpp` |

@@ -132,8 +132,7 @@ struct FileAssignment {
     custom: bool,
     /// Its `Delay`, and its `LevelingDelay` with the unit it shows in, in tenths of a minute.
     delay: Option<String>,
-    /// Where its delay is from and, with that, to: for a file that has it so.
-    delayed: [Option<Moment>; 2],
+    start: Option<Moment>,
     finish: Option<Moment>,
     leveling_delay: Option<String>,
     leveling_delay_format: Option<i64>,
@@ -446,9 +445,7 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
             None => a.odd_overtime |= kept(text).is_some(),
         },
         "Delay" => a.delay = kept(text),
-        // From a `.mpp`, in place of its delay.
-        crate::mpp::DELAYED_FROM => a.delayed[0] = super::tracking::moment(text),
-        "Start" => a.delayed[1] = super::tracking::moment(text),
+        "Start" => a.start = super::tracking::moment(text),
         "Finish" => a.finish = super::tracking::moment(text),
         "LevelingDelay" => a.leveling_delay = kept(text),
         "LevelingDelayFormat" => a.leveling_delay_format = int(text),
@@ -1069,10 +1066,6 @@ fn assign(
             kept
         };
         let (delay, leveling_delay) = (wait(&a.delay, None), wait(&a.leveling_delay, a.leveling_delay_format));
-        let delay = match a.delayed {
-            [Some(from), Some(to)] if waits => p.minutes_for(task, res, from, to).clamp(0, MAX_MINUTES / 4),
-            _ => delay,
-        };
         let offset = delay.saturating_add(leveling_delay);
         // Its own length: what is left of the task's after its delay.
         let whole = task.duration.clamp(0, MAX_MINUTES);
@@ -1134,7 +1127,7 @@ fn assign(
                 };
                 // The minute the work's rounding leaves open is told by when it starts and finishes.
                 let open = u64::from(FULL_TIME / units.max(1)).max(1);
-                let length = match (a.delayed[1], a.finish) {
+                let length = match (a.start, a.finish) {
                     (Some(from), Some(to)) if units > 0 && units != FULL_TIME && from < to && length > 0 => {
                         Some(p.minutes_for(task, res, from, to)).filter(|m| *m > 0 && m.abs_diff(length) <= open).unwrap_or(length)
                     }

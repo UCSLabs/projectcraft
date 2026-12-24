@@ -55,8 +55,6 @@ fn explained(name: &str, line: &str) -> bool {
     // Day-by-day work is dropped from both; Project's XML writes it out for more assignments than
     // the file stores it for.
     line.contains("imephased data (")
-        // Where the file keeps an assignment's delay isn't known, so an `.mpp`'s isn't reported.
-        || line.contains("Dropped: Assignment delay (")
         // The generated fixtures' stub resource calendars: see `without_stub_calendars`.
         || line.contains("Converted: Resource calendar (") || line.contains("Resource calendars (Unassigned (UID 10")
         // The days those calendars had off look like breaks in Project's day-by-day work.

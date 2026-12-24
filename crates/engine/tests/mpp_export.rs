@@ -180,19 +180,28 @@ fn overtime_and_assignment_delays_are_kept() {
     });
     p.set_overtime(t, ann, 240).unwrap();
     p.set_assignment_delay(t, bob, Some(300), Some(180)).unwrap();
-    let s = schedule(&p).unwrap();
-    let e = projectcraft_engine::interchange::export(Format::Mpp, &p, Some(&s)).unwrap();
-    let said: Vec<_> = e.report.lines.iter().map(|l| l.feature.as_str()).filter(|f| *f != "Microsoft Project file").collect();
-    assert_eq!(said, ["Assignment delays made by leveling"]);
-    let back = projectcraft_engine::interchange::import(Format::Mpp, &e.bytes).unwrap().project;
-    let of = |p: &Project| p.assignments.iter().map(|a| (a.work, a.overtime, a.offset(), a.duration)).collect::<Vec<_>>();
-    assert_eq!(of(&back), of(&p));
-    assert_eq!((back.assignments[0].overtime, back.assignments[1].delay), (240, 480));
-    let again = schedule(&back).unwrap();
-    assert_eq!(
-        (again.assignments, again.tasks[&t].finish_at, again.assignment_amounts),
-        (s.assignments, s.tasks[&t].finish_at, s.assignment_amounts)
-    );
+    // As planned, with Bob's work back loaded, and each half done and complete.
+    for (bent, percent) in [(false, 0), (true, 0), (false, 50), (true, 50), (false, 100), (true, 100)] {
+        let mut p = p.clone();
+        if bent {
+            p.set_contour(t, bob, projectcraft_engine::model::Contour::BackLoaded).unwrap();
+        }
+        p.set_progress(t, &projectcraft_engine::model::Progress { percent: Some(percent), ..Default::default() }).unwrap();
+        let s = schedule(&p).unwrap();
+        let e = projectcraft_engine::interchange::export(Format::Mpp, &p, Some(&s)).unwrap();
+        let said: Vec<_> = e.report.lines.iter().map(|l| l.feature.as_str()).filter(|f| *f != "Microsoft Project file").collect();
+        assert!(said.is_empty(), "{bent} {percent}: {said:?}");
+        let back = projectcraft_engine::interchange::import(Format::Mpp, &e.bytes).unwrap().project;
+        let of = |p: &Project| {
+            p.assignments.iter().map(|a| (a.work, a.overtime, a.delay, a.leveling_delay, a.duration, a.contour, a.actual_work)).collect::<Vec<_>>()
+        };
+        assert_eq!(of(&back), of(&p), "{bent} {percent}");
+        let again = schedule(&back).unwrap();
+        assert_eq!(
+            (again.assignments, again.tasks[&t].finish_at, again.assignment_amounts),
+            (s.assignments, s.tasks[&t].finish_at, s.assignment_amounts)
+        );
+    }
 }
 
 /// A task that follows one of another plan still does, by its Unique ID there; two such tasks are

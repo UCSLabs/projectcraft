@@ -8,7 +8,8 @@
 //!   tasks weigh more; 100 only when all of them are complete.
 //! - **Actual work** of an assignment is its work × the task's share done (actual duration ÷
 //!   duration, exact, not the rounded %), rounded half to even to the minute (a material: to the
-//!   hundredth). Remaining work is the rest.
+//!   hundredth). Remaining work is the rest. One that starts late, is done sooner or doesn't work
+//!   evenly has done what it does by the time its task has reached.
 //! - **Actual cost** follows the resource's Accrue At: Prorated, the actual work at its rate (a
 //!   cost resource: its amount × the share done); Start, all of it once the task has started;
 //!   End, none until it is complete. A cost per use accrues when the task starts; a task's fixed
@@ -150,16 +151,16 @@ impl Project {
             return;
         }
         let amount = |a: &crate::Assignment| s.assignment_amounts.get(&(a.task, a.resource)).map_or(0, |x| x.actual_work);
-        let shares: BTreeMap<TaskId, Share> = self
+        let shares: BTreeMap<TaskId, (&crate::Task, Share)> = self
             .tasks
             .iter()
             .filter(|t| typed.contains_key(&t.id))
-            .map(|t| (t.id, Share { done: t.actual_duration.into(), all: t.duration.into(), started: true, complete: t.is_complete() }))
+            .map(|t| (t.id, (t, Share { done: t.actual_duration.into(), all: t.duration.into(), started: true, complete: t.is_complete() })))
             .collect();
         let work = |a: &&crate::Assignment| matches!(a.units, Units::Work(_));
         for a in self.assignments.iter().filter(work) {
-            if let (Some(own), Some(sh)) = (typed.get_mut(&a.task), shares.get(&a.task)) {
-                *own |= sh.of(a.work) != amount(a);
+            if let (Some(own), Some((t, sh))) = (typed.get_mut(&a.task), shares.get(&a.task)) {
+                *own |= gone(a, t, *sh).of(a.work) != amount(a);
             }
         }
         for a in self.assignments.iter_mut().filter(|a| matches!(a.units, Units::Work(_))) {
@@ -168,6 +169,39 @@ impl Project {
             }
         }
     }
+}
+
+/// How much of its work an assignment has done once its task has got as far as `task`, as Microsoft
+/// Project counts it: what it does up to then, which isn't the task's share for one that starts
+/// late, is done sooner or doesn't work evenly.
+fn gone(a: &crate::Assignment, t: &crate::Task, task: Share) -> Share {
+    let whole = a.is_even() && a.offset() == 0 && a.duration == t.duration;
+    if whole || !task.started || task.complete || a.duration <= 0 || a.work <= 0 || !matches!(a.units, Units::Work(_)) {
+        return task;
+    }
+    let at = i128::from(t.actual_duration.saturating_sub(a.offset()).clamp(0, a.duration));
+    let all = i128::from(a.duration);
+    if a.is_even() {
+        return Share { done: at, all, ..task };
+    }
+    // To the nearest minute: half of twice as much.
+    let twice = a.work.saturating_mul(2);
+    let done = if a.shape.is_some() {
+        // In whole minutes, as a file has it.
+        let mut own = a.clone();
+        own.settle_shape();
+        own.shape.map_or(0, |s| s.work_by(twice, at, all))
+    } else {
+        a.contour.work_after(twice, at, all)
+    };
+    let done = (done.saturating_add(1) / 2).min(a.work);
+    Share { done: done.into(), all: a.work.into(), ..task }
+}
+
+/// The work an assignment of `t` has done by where the task has got to.
+pub fn work_gone(a: &crate::Assignment, t: &crate::Task) -> i64 {
+    let share = Share { done: t.actual_duration.into(), all: t.duration.into(), started: t.actual_start.is_some(), complete: t.is_complete() };
+    gone(a, t, share).of(a.work)
 }
 
 /// One assignment's amounts on a task `share` done, with `duration` its task's working minutes.
@@ -287,6 +321,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
         } else {
             None
         };
+        let sh = if summary(row) { sh } else { gone(a, t, sh) };
         // One with work done of its own is as far on as that. What is paid at the start or the end
         // is still the task's, as it is in a file, which has the work done and no more.
         let its = a.actual_work.filter(|_| sh.started && !sh.complete).map_or(sh, |w| Share { done: i128::from(w), all: i128::from(a.work), ..sh });

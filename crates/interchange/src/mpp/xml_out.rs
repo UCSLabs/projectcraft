@@ -16,9 +16,16 @@ const RESOURCE: u32 = 0x0C40_0000;
 const CALENDAR: u32 = 0x0D40_0000;
 const ASSIGNMENT: u32 = 0x0F40_0000;
 
-/// An assignment's work, cost, start and finish in Baseline and Baseline 1.
-/// lean: the others' aren't known; Project numbers them as it does a task's, perhaps.
-pub(super) const ASSIGNMENT_BASELINES: [[u32; 4]; 2] = [[0x10, 0x20, 0x92, 0x93], [0x121, 0x122, 0x127, 0x128]];
+/// An assignment's work, cost, start and finish in Baseline and Baseline 1 to 10, nine fields apart.
+pub(super) const ASSIGNMENT_BASELINES: [[u32; 4]; 11] = {
+    let mut all = [[0x10, 0x20, 0x92, 0x93]; 11];
+    let (mut n, mut first) = (1, 0x121);
+    while n < 11 {
+        all[n] = [first, first + 1, first + 6, first + 7];
+        (n, first) = (n + 1, first + 9);
+    }
+    all
+};
 
 /// Where a version keeps a task's fields in its fixed record; `None` where it isn't known.
 struct TaskLayout {
@@ -1166,8 +1173,6 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
     };
     let of_task = if s.version == Version::Mpp14 { &TASK14 } else { &TASK12 };
     let durations = durations(s, of_task);
-    let starts: HashMap<u32, Option<Stamp>> =
-        s.tasks.records(of_task.size).filter_map(|r| Some((u32_at(&r.fixed, of_task.uid)?, stamp_at(&r.fixed, of_task.start)))).collect();
     o.open("Assignments");
     for r in s.assignments.records(l.size) {
         let f = &r.fixed;
@@ -1193,9 +1198,12 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
             if let Some(extra) = s.assignments.var(uid, ASSIGNMENT | 0x09).and_then(|b| f64_at(b, 0)).filter(|w| *w > 0.0) {
                 o.el("OvertimeWork", pt_work(extra));
             }
-            // Only that it is delayed is kept: by how much is told from where it starts.
-            if u32_at(f, 0x60).is_some_and(|b| b & 0x1000 != 0) {
-                o.stamp(super::DELAYED_FROM, starts.get(&task).copied().flatten());
+            // In tenths of a minute.
+            if let Some(delay) = u32_at(f, 0x40).filter(|d| *d > 0) {
+                o.el("Delay", delay);
+            }
+            if let Some(delay) = u32_at(f, 0x64).filter(|d| *d > 0) {
+                o.el("LevelingDelay", delay);
             }
         }
         o.stamp("Start", stamp_at(f, l.start));
@@ -1248,7 +1256,7 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         // Of one under way too, when what is left is the rest of its contour and nothing waits.
         let rest = |b: &[u8]| {
             let waits = stamp_at(f, l.stop) < stamp_at(f, l.resume);
-            !waits && (even || durations.get(&task).is_some_and(|&(all, left)| is_rest_of_contour(b, all, left)))
+            !waits && (even || s.assignments.var(uid, ASSIGNMENT | 0x32).is_some_and(|did| is_rest_of_contour(did, b)))
         };
         let told = timephased.is_some_and(|b| (even || (1..8).contains(&contour)) && stops(b, true).is_none() && (!begun || rest(b)));
         if !told && timephased.and_then(|b| u16_at(b, 0)).is_some_and(|rows| rows > 0) {
@@ -1359,16 +1367,17 @@ fn is_typed(b: &[u8], task: Option<&(i64, i64)>) -> bool {
     matches!(u8_at(b, 0x1C), Some(0 | 8)) && rows > 0 && (!is_even(b) || has_own_gap(b, task))
 }
 
-/// Whether the stretches of a remaining-work blob are what its contour leaves of a task of
-/// `duration` minutes with `left` to do, each to the minute: then the contour says it all.
-fn is_rest_of_contour(b: &[u8], duration: i64, left: i64) -> bool {
+/// Whether the stretches of a remaining-work blob are what its contour leaves after those of the
+/// work done, each to the minute: then the contour says it all.
+fn is_rest_of_contour(did: &[u8], b: &[u8]) -> bool {
     let Some(contour) = u8_at(b, 0x1C).and_then(|c| crate::model::Contour::from_code(c.into())) else { return false };
-    let done = duration.saturating_sub(left).saturating_mul(10);
+    // In tenths of a minute, of the assignment's own time.
+    let [Some(done), Some(left)] = [did, b].map(|b| u32_at(b, 0x18).map(|t| i64::from(t) / 8)) else { return false };
+    let duration = done.saturating_add(left);
     let (mut starts, mut last) = (Vec::new(), None);
-    // In tenths of a minute.
     for (i, share) in (0..).zip(contour.shares()) {
-        if duration.saturating_mul(i + 1) > done && last.replace(share) != Some(share) {
-            starts.push((duration.saturating_mul(i) - done).max(0));
+        if duration.saturating_mul(i + 1) / 10 > done && last.replace(share) != Some(share) {
+            starts.push((duration.saturating_mul(i) / 10 - done).max(0));
         }
     }
     let rows = b.get(0x28..).unwrap_or_default().as_chunks::<28>().0.iter().take(u16_at(b, 0).map_or(0, usize::from));

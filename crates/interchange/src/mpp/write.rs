@@ -1294,15 +1294,15 @@ fn even(units: f64, left: f64, length: f64, under_way: bool) -> Vec<u8> {
 }
 
 /// The work done of an assignment: a row a stretch, from its start in 1/80 of a working minute, with
-/// the work done by its end and its rate. Even, but for the breaks, unless it was typed by day.
-fn worked_so_far(done: f64, pieces: &[(i64, f64)], typed: bool) -> Vec<u8> {
+/// the work done by its end and its rate.
+fn worked_so_far(done: f64, pieces: &[(i64, f64)]) -> Vec<u8> {
     let ends = |tenths: i64| u32::try_from(tenths.saturating_mul(8)).unwrap_or(u32::MAX);
-    let area = |(length, share): &(i64, f64)| if *share > 0.0 { *length as f64 * if typed { *share } else { 1.0 } } else { 0.0 };
+    let area = |(length, share): &(i64, f64)| *length as f64 * share.max(0.0);
     let worked: f64 = pieces.iter().map(area).sum();
-    // At 100% of its units, if typed.
+    // At all of its units.
     let rate = if worked > 0.0 { done / worked * 100.0 } else { 0.0 };
     let last = pieces.iter().rposition(|p| p.1 > 0.0).unwrap_or(0);
-    let most = if typed { pieces.iter().map(|p| p.1).fold(0.0, f64::max) } else { 1.0 };
+    let most = pieces.iter().map(|p| p.1).fold(0.0, f64::max);
     let (mut at, mut so_far, mut rows) = (0i64, 0.0, Vec::<u8>::new());
     for (i, piece) in pieces.iter().enumerate() {
         let (length, share) = piece;
@@ -1311,7 +1311,7 @@ fn worked_so_far(done: f64, pieces: &[(i64, f64)], typed: bool) -> Vec<u8> {
         r.u32(0, ends(at));
         // The last exactly.
         r.f64(4, if i >= last { done } else { done * so_far / worked.max(1.0) });
-        r.f64(12, if *share > 0.0 { rate * if typed { *share } else { 1.0 } } else { 0.0 });
+        r.f64(12, rate * share.max(0.0));
         rows.extend(r.0);
         at += length;
     }
@@ -1394,6 +1394,7 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
         let done = if nobody { tenths("ActualDuration") * 100.0 } else { a.work("ActualWork") };
         // Done outside the working time, on top of the regular work.
         let extra = a.work("OvertimeWork");
+        let extra_done = if work > 0.0 { extra * done / work } else { 0.0 };
         for (at, v) in [(0x14, work), (0x1C, done), (0x24, work - extra), (0x2C, work - done)] {
             r.fixed.f64(at, v);
         }
@@ -1423,11 +1424,19 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
         let late = own.and_then(|o| o.0);
         if let Some(start) = late {
             let start = dates.stamp(Some(&date_time(start)));
-            for at in [0x34, 0x3C, 0x68] {
-                r.fixed.put(at, &start);
+            r.fixed.put(0x34, &start);
+            // Nor has any of it been done before it starts.
+            if done <= 0.0 {
+                r.fixed.put(0x3C, &start);
+                r.fixed.put(0x68, &start);
             }
         }
-        r.fixed.u32(0x60, if late.is_some() { 0x1000 } else { 0 } | if extra > 0.0 { 4 } else { 0 });
+        // By how long, in tenths of a minute: without it, Project starts the work with the task.
+        let [delay, leveling] = ["Delay", "LevelingDelay"].map(|name| late.and_then(|_| a.num::<u32>(name)).unwrap_or(0));
+        r.fixed.u32(0x40, delay);
+        r.fixed.u32(0x64, leveling);
+        r.meta.bit((0x0C, 2), leveling > 0);
+        r.fixed.u32(0x60, if delay > 0 { 0x1000 } else { 0 } | if extra > 0.0 { 4 } else { 0 });
         r.meta.bit((0x0A, 3), done > 0.0);
         let by_day = costs_by_day(a);
         r.meta.bit((0x0A, 4), by_day.is_some());
@@ -1448,7 +1457,7 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
             }
             timephased(units, left, spread.contour % TYPED, &spread.left)
         } else {
-            let left = (work - extra - done).max(0.0);
+            let left = (work - extra - (done - extra_done)).max(0.0);
             // A material, and nobody, take what is left of the task.
             let length = if is_material || nobody {
                 tenths("RemainingDuration") * 8.0
@@ -1481,23 +1490,26 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
             table.var.push((uid, ASSIGNMENT | finish, dates.stamp(b.text("Finish")).to_vec()));
         }
         if extra > 0.0 {
-            // All of it, done and left, and what those two cost.
-            // lean: which of the last two is which isn't known; Project works both out from the rate.
-            for (field, v) in [(0x09, extra), (0x0D, 0.0), (0x0E, extra), (0x1E, 0.0), (0x1F, 0.0)] {
+            // All of it, done and left, and what those two cost, which Project works out from the rate.
+            for (field, v) in [(0x09, extra), (0x0D, extra_done), (0x0E, extra - extra_done), (0x1E, 0.0), (0x1F, 0.0)] {
                 table.var.push((uid, ASSIGNMENT | field, v.to_le_bytes().to_vec()));
             }
         }
         table.var.push((uid, ASSIGNMENT | 0x31, blob));
         if done > 0.0 {
             // A resource's own time at its units, which can be less than the task's.
+            let regular = done - extra_done;
             let length = if is_material || nobody || units <= 0.0 {
                 i64::from(task.tenths("ActualDuration").unwrap_or(0))
             } else {
-                (done / units / 100.0).round() as i64
+                (regular / units / 100.0).round() as i64
             };
             let whole = [(length, 100.0)];
             let pieces = spread.map(|s| &*s.done).filter(|d| !d.is_empty()).unwrap_or(&whole);
-            table.var.push((uid, ASSIGNMENT | 0x32, worked_so_far(done, pieces, spread.is_some_and(|s| s.contour == TYPED))));
+            table.var.push((uid, ASSIGNMENT | 0x32, worked_so_far(regular, pieces)));
+            if extra_done > 0.0 {
+                table.var.push((uid, ASSIGNMENT | 0x33, worked_so_far(extra_done, pieces)));
+            }
         }
         if let Some(b) = by_day {
             table.var.push((uid, ASSIGNMENT | 0x90, b));

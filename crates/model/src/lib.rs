@@ -123,7 +123,7 @@ pub use shape::{MAX_STRETCHES, Shape};
 pub use sheet::{SheetText, work_text};
 pub use status_moves::StatusMoves;
 pub use task_type::{MAX_WORK, TaskType};
-pub use tracking::{Amounts, Variance};
+pub use tracking::{Amounts, Variance, work_gone};
 pub use usage::{MAX_USAGE_DAYS, ResourceUsage, Usage, usage};
 pub use view::{Column, Columns};
 pub use working_time::{

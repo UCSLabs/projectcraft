@@ -75,6 +75,11 @@ impl Shape {
         })
     }
 
+    /// The work done of `work` after `at` of `all` minutes. Rounded down.
+    pub(crate) fn work_by(&self, work: i64, at: i128, all: i128) -> i64 {
+        self.work_after(work, std::iter::once(at), all).first().copied().unwrap_or(0)
+    }
+
     /// The work done of `work` after each of `ends`, in order, out of `all` minutes. Rounded down.
     fn work_after(&self, work: i64, ends: impl Iterator<Item = i128>, all: i128) -> Vec<i64> {
         let (length, whole) = total(&self.parts);
@@ -205,7 +210,9 @@ impl Project {
     /// Types the work a resource did on `day`. What it leaves of the day's work is still to do,
     /// after the rest (<https://support.microsoft.com/en-us/project/remaining-work-fields>: the work
     /// less the actual work); more than was planned is more work. The days before are typed first.
-    /// The others' work done stays as it is, and the task is as far on as all of it together.
+    /// The others' work done stays as it is. The task is as far on as the last day worked if no one
+    /// else is on it, as in Microsoft Project, however little was done by then.
+    /// lean: with others, as all their work together, until how Project counts that is checked.
     pub fn set_day_actual_work(&mut self, s: &Schedule, task: TaskId, resource: ResourceId, day: Date, work: i64) -> Result<(), ModelError> {
         let amount = |r: ResourceId| s.assignment_amounts.get(&(task, r)).map_or(0, |a| a.actual_work);
         let done = amount(resource);
@@ -242,17 +249,43 @@ impl Project {
         } else if sum >= all {
             crate::Progress { percent: Some(100), ..Default::default() }
         } else {
-            let share = crate::div_half_even(i128::from(sum) * i128::from(duration), i128::from(all.max(1)));
+            let through = if each.len() == 1 { self.worked_through(task, resource, sum) } else { None };
+            let share = through.unwrap_or_else(|| crate::div_half_even(i128::from(sum) * i128::from(duration), i128::from(all.max(1))));
             let share = i64::try_from(share).unwrap_or(duration).min(duration.saturating_sub(1)).max(1);
             crate::Progress { actual_duration: Some(share), ..Default::default() }
         };
         self.set_progress(task, &progress)?;
-        if sum > 0 && sum < all {
+        // On its own, it is as far as the task: nothing to say.
+        let alone = each.len() == 1 && {
+            let t = self.task(task)?;
+            self.assignments.iter().any(|a| a.task == task && a.resource == resource && crate::tracking::work_gone(a, t) == own)
+        };
+        if sum > 0 && sum < all && !alone {
             for a in self.assignments.iter_mut().filter(|a| a.task == task) {
                 a.actual_work = each.get(&a.resource).copied();
             }
         }
         Ok(())
+    }
+
+    /// The working minutes of the task when the assignment's first `done` minutes of work are, if it
+    /// has days typed.
+    fn worked_through(&self, task: TaskId, resource: ResourceId, done: i64) -> Option<i128> {
+        let a = self.assignments.iter().find(|a| a.task == task && a.resource == resource)?;
+        let shape = a.shape.as_ref()?;
+        let (length, work) = total(&shape.parts);
+        let (mut at, mut so_far) = (0i128, 0i128);
+        // In the shape's own work, which is stretched to the assignment's.
+        let goal = i128::from(done) * i128::from(work);
+        for &(l, w) in &shape.parts {
+            let (l, w) = (i128::from(l), i128::from(w) * i128::from(a.work));
+            if so_far + w >= goal {
+                at += if w > 0 { l * (goal - so_far) / w } else { 0 };
+                break;
+            }
+            (at, so_far) = (at + l, so_far + w);
+        }
+        Some(i128::from(a.offset()) + at * i128::from(a.duration) / i128::from(length.max(1)))
     }
 
     /// [`Self::set_day_work`], or with `did` [`Self::set_day_actual_work`]'s days.
@@ -530,6 +563,30 @@ mod tests {
         assert_eq!(done(&p, id, ann), (vec![], vec![(6, 8), (7, 8), (8, 8), (9, 8)]));
         did(&mut p, id, ann, 6, 4).unwrap();
         assert_eq!(done(&p, id, ann).0, [(6, 4)]);
+    }
+
+    /// As Microsoft Project counts it: 3 and 1 hours done of 8 a day are two days gone of what is now
+    /// six, 33% complete, with 20% of the work done.
+    #[test]
+    fn work_done_takes_the_days_it_took() {
+        let mut p = half_time();
+        let (id, tom) = (p.tasks[0].id, p.resources[0].id);
+        did(&mut p, id, tom, 5, 3).unwrap();
+        did(&mut p, id, tom, 6, 1).unwrap();
+        let t = p.task(id).unwrap();
+        assert_eq!((t.duration, t.actual_duration, t.percent_complete()), (6 * 480, 2 * 480, 33));
+        let s = schedule(&p).unwrap();
+        assert_eq!((s.tasks[&id].amounts.work, s.tasks[&id].amounts.actual_work), (1_200, 240));
+        assert_eq!(done(&p, id, tom).1, [(5, 3), (6, 1), (7, 4), (8, 4), (9, 4), (12, 4)]);
+    }
+
+    /// Five days at half time.
+    fn half_time() -> Project {
+        let mut p = Project::new("Fit-out", day(5));
+        let id = p.add_task("Cabling", 5 * 480).unwrap();
+        let tom = p.add_resource(Some("Tom"), crate::ResourceType::Work, None).unwrap();
+        p.assign(id, tom, Some(Units::Work(5_000))).unwrap();
+        p
     }
 
     /// Two on a task, each with their own hours: Bob's stay as Ann's are typed.

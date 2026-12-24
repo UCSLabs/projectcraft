@@ -3194,7 +3194,8 @@ mod tests {
         assert!(h.state().day_edit.as_ref().is_some_and(resource_usage::DayEdit::is_done));
         h.key_press(Key::Escape);
         h.run_steps(2);
-        assert_eq!(h.state().session.project.tasks[0].percent_complete(), 38);
+        // The first of its days has gone, 8 of its 18 hours now, though 6 were worked.
+        assert_eq!(h.state().session.project.tasks[0].percent_complete(), 44);
     }
 
     /// A budget is typed by day on its resource's own line in Resource Usage.
