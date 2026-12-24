@@ -746,11 +746,17 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
             }
         }
     };
-    let has_succs: BTreeSet<TaskId> = p.tasks.iter().flat_map(|t| t.preds.iter().map(|l| l.pred)).collect();
     let rows = Rows::of(p);
     let row = &rows.row;
+    let n = p.tasks.len();
+    // By row, as all that is asked for every task of every clash.
+    let mut has_succs = vec![false; n];
+    for i in p.tasks.iter().flat_map(|t| &t.preds).filter_map(|l| row.get(l.pred)) {
+        if let Some(x) = has_succs.get_mut(i) {
+            *x = true;
+        }
+    }
     let outline = crate::Outline::of(p);
-    let summaries: BTreeSet<TaskId> = p.tasks.iter().enumerate().filter(|(i, _)| outline.is_summary(*i)).map(|(_, t)| t.id).collect();
     let moves = Moves::of(p);
     let mut track: BTreeMap<TaskId, Track> = BTreeMap::new();
     // Days given up on, for a resource: nothing there levelling can move.
@@ -759,7 +765,10 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
     let mut pending: Vec<Moved> = Vec::new();
     // The Standard order's slack and start are the plan's before levelling, so the order stays
     // the same through the rounds: a task kept before another is never delayed for it later.
-    let unlevelled = schedule_dates(p)?;
+    let unlevelled: Vec<Option<(i64, Moment)>> = {
+        let s = schedule_dates(p)?;
+        p.tasks.iter().map(|t| s.tasks.get(&t.id).map(|d| (d.slack, d.start_at))).collect()
+    };
     let mut report = LevelReport::default();
     let mut done = false;
     while report.rounds < rounds {
@@ -769,8 +778,14 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
         let held = p.with_waits(&s);
         let load = load(&held, &s, &rows, &room, basis)?;
         let periods = over_in(&load);
+        let mut frozen = vec![false; n];
+        for i in track.iter().filter(|(_, k)| k.frozen).filter_map(|(id, _)| row.get(*id)) {
+            if let Some(x) = frozen.get_mut(i) {
+                *x = true;
+            }
+        }
         // Whether task `id` can leave where it is too much.
-        let movable = |i: usize, when: When, track: &BTreeMap<TaskId, Track>| -> bool {
+        let movable = |i: usize, when: When| -> bool {
             let Some(t) = held.tasks.get(i) else { return false };
             let id = t.id;
             let fixed = matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_))
@@ -780,9 +795,9 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                 || (t.manual.is_some() && !options.manual)
                 || t.is_external()
                 || fixed
-                || summaries.contains(&id)
+                || outline.is_summary(i)
                 || t.leveling_delay >= MAX_MINUTES
-                || track.get(&id).is_some_and(|k| k.frozen)
+                || frozen.get(i).copied().unwrap_or(false)
             {
                 return false;
             }
@@ -827,14 +842,14 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
                 let mut order: Vec<(Key, TaskId, i64)> = Vec::with_capacity(work.len());
                 for (id, w) in work {
                     let Some(i) = row.get(id) else { continue };
-                    let (Some(t), Some(d)) = (p.tasks.get(i), unlevelled.tasks.get(&id)) else { continue };
+                    let (Some(t), Some(&Some((slack, start)))) = (p.tasks.get(i), unlevelled.get(i)) else { continue };
                     let key = (
-                        movable(i, soon, &track),
+                        movable(i, soon),
                         Reverse(if options.order == LevelOrder::PriorityStandard { t.priority } else { 0 }),
                         if options.order == LevelOrder::IdOnly { i } else { 0 },
-                        !has_succs.contains(&id),
-                        d.slack,
-                        d.start_at,
+                        !has_succs.get(i).copied().unwrap_or(false),
+                        slack,
+                        start,
                         Reverse(t.priority),
                         t.constraint.is_asap(),
                         i,
