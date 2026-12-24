@@ -24,7 +24,7 @@ mod xml_out;
 
 use std::io::{Cursor, Read};
 
-pub(crate) use write::{Spread, Stops, TYPED, Uneven, write};
+pub(crate) use write::{OwnDates, Spread, Stops, TYPED, Uneven, write};
 
 use crate::{Format, Import, ImportError, MAX_IMPORT_BYTES, mspdi};
 

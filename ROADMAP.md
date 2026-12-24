@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M84: budgets and assignment baselines in `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M85: overtime and assignment delays in a `.mpp` export) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -592,6 +592,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M82: checked in Microsoft Project: a `.mpp` export's costs, split tasks, breaks already past and a wait for a summary's late predecessor are right there. Every gap is now marked, in contoured work and in days typed too; a day typed as none isn't in the task's duration there; a material's total quantity is written. Days typed in Microsoft Project come in from a `.mpp`, day for day |
 | 2026-12-23 | M83: from a `.mpp` file, a task of another plan comes in as one, with its file and Unique ID, where it was taken for this plan's own and its cost counted; overtime work and an assignment's delay come in too; and an inserted project's row is reported |
 | 2026-12-24 | M84: a `.mpp` file's budgets, and its assignments' Baseline and Baseline 1 with their dates, come in and are written; budgets by day, budgets in a baseline and assignments' Baseline 2 to 10 are named in the export report |
+| 2026-12-24 | M85: a `.mpp` export keeps overtime work and assignment delays on tasks not begun, without a contour or a split (the rest are still named in the report), and gives each assignment its own finish, not its task's |
 
 ## Revision history
 | Date | Change | Summary |
@@ -769,3 +770,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | patch | M82: gaps in `.mpp` bars |
 | 2026-12-23 | patch | M83: linked plans, overtime and delays from `.mpp` |
 | 2026-12-24 | patch | M84: budgets and assignment baselines in `.mpp` |
+| 2026-12-24 | patch | M85: overtime and assignment delays in a `.mpp` export |

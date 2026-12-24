@@ -244,7 +244,7 @@ impl Project {
     /// When an assignment starts and finishes in `s`: on its resource's calendar where the
     /// schedule lists it, else from its task's start for its own duration on the project calendar
     /// (a work resource), or its task's start and finish (a material or cost).
-    fn assignment_span(&self, s: &Schedule, a: &Assignment) -> Result<(Moment, Moment), ModelError> {
+    pub fn assignment_span(&self, s: &Schedule, a: &Assignment) -> Result<(Moment, Moment), ModelError> {
         if let Some(span) = s.assignments.get(&(a.task, a.resource)) {
             return Ok(*span);
         }

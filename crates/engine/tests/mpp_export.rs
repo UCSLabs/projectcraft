@@ -119,3 +119,33 @@ fn a_day_typed_as_none_comes_back() {
         assert_eq!(days(&back), days(&s), "{last}");
     }
 }
+
+/// Overtime, and an assignment that waits, by its own delay or leveling's, come back with the same
+/// dates and cost.
+#[test]
+fn overtime_and_assignment_delays_are_kept() {
+    use projectcraft_engine::model::{Project, ResourceField, ResourceType, schedule};
+    let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+    let t = p.add_task("Wire", 3 * 480).unwrap();
+    let [ann, bob] = ["Ann", "Bob"].map(|name| {
+        let id = p.add_resource(Some(name), ResourceType::Work, None).unwrap();
+        p.set_resource(id, &[ResourceField::StandardRate(2_000), ResourceField::OvertimeRate(3_000)]).unwrap();
+        p.assign(t, id, None).unwrap();
+        id
+    });
+    p.set_overtime(t, ann, 240).unwrap();
+    p.set_assignment_delay(t, bob, Some(300), Some(180)).unwrap();
+    let s = schedule(&p).unwrap();
+    let e = projectcraft_engine::interchange::export(Format::Mpp, &p, Some(&s)).unwrap();
+    let said: Vec<_> = e.report.lines.iter().map(|l| l.feature.as_str()).filter(|f| *f != "Microsoft Project file").collect();
+    assert_eq!(said, ["Assignment delays made by leveling"]);
+    let back = projectcraft_engine::interchange::import(Format::Mpp, &e.bytes).unwrap().project;
+    let of = |p: &Project| p.assignments.iter().map(|a| (a.work, a.overtime, a.offset(), a.duration)).collect::<Vec<_>>();
+    assert_eq!(of(&back), of(&p));
+    assert_eq!((back.assignments[0].overtime, back.assignments[1].delay), (240, 480));
+    let again = schedule(&back).unwrap();
+    assert_eq!(
+        (again.assignments, again.tasks[&t].finish_at, again.assignment_amounts),
+        (s.assignments, s.tasks[&t].finish_at, s.assignment_amounts)
+    );
+}

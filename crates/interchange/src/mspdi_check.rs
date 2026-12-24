@@ -73,6 +73,35 @@ fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
     whole && matches!(a.units, Units::Work(u) if u > 0) && p.task(a.task).is_ok_and(on)
 }
 
+/// Whether an `.mpp` has this assignment's overtime and delay: of even work not begun, on a task
+/// without breaks. A delay is told by where the work starts, so only where that tells it again.
+/// lean: with a contour, a break or work done, once Project's own files show how.
+fn extra_kept(p: &Project, s: Option<&crate::model::Schedule>, a: &crate::model::Assignment) -> bool {
+    let plain = a.is_even() && a.work > 0 && a.duration > 0 && a.actual_work.is_none();
+    plain
+        && matches!(a.units, Units::Work(u) if u > 0)
+        && p.task(a.task).is_ok_and(|t| t.actual_start.is_none() && t.splits.is_empty())
+        && (a.offset() == 0 || s.and_then(|s| waits_from(p, s, a)).is_some())
+}
+
+/// When a delayed assignment starts and finishes, if its delay and duration can be counted from it.
+fn waits_from(p: &Project, s: &crate::model::Schedule, a: &crate::model::Assignment) -> Option<(Moment, Moment)> {
+    let (t, r) = (p.task(a.task).ok()?, p.resource(a.resource).ok()?);
+    let (start, finish) = p.assignment_span(s, a).ok()?;
+    let from = s.tasks.get(&a.task)?.start_at;
+    (p.minutes_for(t, r, from, start) == a.offset() && p.minutes_for(t, r, start, finish) == a.duration).then_some((start, finish))
+}
+
+/// When each work assignment finishes, and starts if it is delayed.
+pub(crate) fn own_dates(p: &Project, s: Option<&crate::model::Schedule>) -> crate::mpp::OwnDates {
+    let Some(s) = s else { return Default::default() };
+    let own = |a: &crate::model::Assignment| {
+        let start = if a.offset() > 0 && extra_kept(p, Some(s), a) { Some(waits_from(p, s, a)?.0) } else { None };
+        Some(((a.task.0, a.resource.0), (start, p.assignment_span(s, a).ok()?.1)))
+    };
+    p.assignments.iter().filter(|a| matches!(a.units, Units::Work(_))).filter_map(own).collect()
+}
+
 /// Whether days typed aren't all alike: those are an even stretch to an `.mpp`.
 fn varies(s: &crate::model::Shape) -> bool {
     let Some(&(length, work)) = s.parts().first() else { return false };
@@ -407,13 +436,23 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         let ids: std::collections::BTreeSet<crate::model::TaskId> = p.assignments.iter().filter(|a| on(a)).map(|a| a.task).collect();
         p.tasks.iter().enumerate().filter(|(_, t)| ids.contains(&t.id)).map(|(i, _)| i).collect()
     };
-    let extra = rows_of(&p, &|a| a.overtime > 0);
+    let plain = |p: &Project, a: &crate::model::Assignment| extra_kept(p, schedule, a);
+    let extra = rows_of(&p, &|a| a.overtime > 0 && !plain(&p, a));
+    let leveled = rows_of(&p, &|a| a.leveling_delay > 0 && plain(&p, a));
+    if !leveled.is_empty() {
+        let why = "written as part of the assignment's own delay, with the same dates: Clear Leveling won't take them away";
+        lines.push(line(Outcome::Converted, "Assignment delays made by leveling", &rows_named(&p.tasks, &leveled), why));
+        let ids: std::collections::BTreeSet<_> = p.assignments.iter().filter(|a| plain(&p, a)).map(|a| (a.task, a.resource)).collect();
+        for a in p.to_mut().assignments.iter_mut().filter(|a| ids.contains(&(a.task, a.resource))) {
+            (a.delay, a.leveling_delay) = (a.offset(), 0);
+        }
+    }
     if !extra.is_empty() {
         lines.push(line(
             Outcome::Dropped,
             "Overtime work",
             &rows_named(&p.tasks, &extra),
-            "written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
+            "on work begun, contoured or split: written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
         ));
     }
     own_cost_days(&mut p, &mut lines);
@@ -444,9 +483,10 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         all.normalize_actual_costs();
     }
     // One of a contour whose work has begun, too.
-    let kept: std::collections::BTreeSet<_> = p.assignments.iter().filter(|a| spread_kept(&p, a)).map(|a| (a.task, a.resource)).collect();
+    let kept: std::collections::BTreeSet<_> =
+        p.assignments.iter().filter(|a| spread_kept(&p, a) || plain(&p, a)).map(|a| (a.task, a.resource)).collect();
     let bent = |a: &crate::model::Assignment| (!a.is_even() || a.offset() > 0) && !kept.contains(&(a.task, a.resource));
-    let spread = |a: &crate::model::Assignment| bent(a) || a.overtime > 0;
+    let spread = |a: &crate::model::Assignment| bent(a) || (a.overtime > 0 && !kept.contains(&(a.task, a.resource)));
     let shaped = rows_of(&p, &bent);
     if !shaped.is_empty() || !extra.is_empty() {
         if !shaped.is_empty() {

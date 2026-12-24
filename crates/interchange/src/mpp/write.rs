@@ -312,7 +312,7 @@ pub(super) fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
 /// The `.mpp` file of a project's Microsoft Project XML.
 /// `length`: the whole project's working minutes, which the XML hasn't.
 /// `stops`: where the work done on each task under way ends, and where the rest starts.
-pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven, stops: &Stops) -> Result<Vec<u8>, ExportError> {
+pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven, stops: &Stops, own: &OwnDates) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
     let mut root = tree.0.pop().unwrap_or_default();
@@ -324,7 +324,7 @@ pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven, stops: &Stops) ->
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars, &budgets, &mut dates).streams("TBkndRsc", &mut out);
     definitions_of(&root, RESOURCE, "TBkndRsc", &mut out);
-    assignments(&root, (uneven, &budgets), stops, &mut dates).streams("TBkndAssn", &mut out);
+    assignments(&root, (uneven, &budgets), (stops, own), &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
     let codes = codes(&root, &mut out);
@@ -497,6 +497,7 @@ fn tasks(root: &Node, length: i64, (uneven, budgets): (&Uneven, &Budgets), stops
     let worked = worked_tasks(root);
     let above = above(&tasks, &worked);
     let split = split_tasks(root, uneven);
+    let overtime = overtime_by_task(root, &tasks);
 
     // Row 0 is the project itself, a fixed-duration summary of everything.
     let top = |f: &dyn Fn(&(&&Node, &(f64, f64))) -> f64| -> f64 {
@@ -517,7 +518,7 @@ fn tasks(root: &Node, length: i64, (uneven, budgets): (&Uneven, &Budgets), stops
     }
     r.second.u16(0x3E, 7);
     r.meta.bit((0x10, 4), !worked.is_empty());
-    finish_task(&mut table, r, 0, 0, None, None, true, None, [NA; 3]);
+    finish_task(&mut table, r, 0, 0, None, None, true, None, [NA; 3], overtime.get(&0).copied().unwrap_or(0.0));
     table.text(0, TASK | 0x0E, root.text("Title"));
     if !budgets.is_empty() {
         let sum = budgets.values().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
@@ -605,7 +606,8 @@ fn tasks(root: &Node, length: i64, (uneven, budgets): (&Uneven, &Budgets), stops
                 r.meta.bit((*byte, *bit), true);
             }
         }
-        finish_task(&mut table, r, uid, id, parent, calendar, t.text("Active") != Some("0"), manual, stop);
+        let extra = overtime.get(&uid).copied().unwrap_or(0.0);
+        finish_task(&mut table, r, uid, id, parent, calendar, t.text("Active") != Some("0"), manual, stop, extra);
         if let Some(c) = calendar {
             table.var.push((uid, TASK | 0x0478, guid(CALENDAR, c).to_vec()));
         }
@@ -769,6 +771,28 @@ fn above(tasks: &[&Node], worked: &HashSet<u32>) -> HashSet<u32> {
     out
 }
 
+/// By Unique ID, the overtime work on each task and under it; 0 is the project's.
+fn overtime_by_task(root: &Node, tasks: &[&Node]) -> HashMap<u32, f64> {
+    let mut own: HashMap<u32, f64> = HashMap::new();
+    for a in root.list("Assignments", "Assignment") {
+        let extra = a.work("OvertimeWork");
+        if extra > 0.0 {
+            *own.entry(a.num("TaskUID").unwrap_or(0)).or_default() += extra;
+        }
+    }
+    let mut all = own.clone();
+    let mut open: Vec<(u32, u32)> = vec![(0, 0)];
+    for t in tasks {
+        let (level, uid) = (t.num("OutlineLevel").unwrap_or(1).max(1), t.num("UID").unwrap_or(0));
+        open.retain(|(l, _)| *l < level);
+        if let Some(extra) = own.get(&uid) {
+            open.iter().for_each(|(_, above)| *all.entry(*above).or_default() += extra);
+        }
+        open.push((level, uid));
+    }
+    all
+}
+
 /// The fields every task record has.
 fn finish_task(
     table: &mut Table,
@@ -781,6 +805,7 @@ fn finish_task(
     manual: Option<[[u8; 4]; 3]>,
     // Where the rest of the work resumes, where what is done stops, and its actual start.
     stop: [[u8; 4]; 3],
+    overtime: f64,
 ) {
     r.fixed.put(0, &u32s(&[id, uid]));
     if uid == 0 {
@@ -794,9 +819,9 @@ fn finish_task(
     for (at, v) in [0x84, 0x88, 0xAE].into_iter().zip(stop) {
         r.fixed.put(at, &v);
     }
-    // Zeros, and dates that only an inactive task has: every row keeps them.
-    for field in [0xA4, 0xA5, 0xA8, 0xA9, 0xAA] {
-        table.var.push((uid, TASK | field, vec![0; 8]));
+    // Its overtime, zeros, and dates that only an inactive task has: every row keeps them.
+    for (field, v) in [(0xA4, 0.0), (0xA5, overtime), (0xA8, 0.0), (0xA9, 0.0), (0xAA, 0.0)] {
+        table.var.push((uid, TASK | field, v.to_le_bytes().to_vec()));
     }
     for field in [0x563, 0x564] {
         table.var.push((uid, TASK | field, NA.to_vec()));
@@ -1103,6 +1128,9 @@ fn rate_rows(rows: &[&Node]) -> Vec<u8> {
 /// By Unique ID of the task, for those with work done.
 pub(crate) type Stops = HashMap<u32, (Moment, Moment)>;
 
+/// By the task's and the resource's Unique ID, when a work assignment starts, if it waits, and finishes.
+pub(crate) type OwnDates = HashMap<(u32, u32), (Option<Moment>, Moment)>;
+
 /// By the task's and the resource's Unique ID, the assignments whose work isn't an even stretch.
 pub(crate) type Uneven = HashMap<(u32, u32), Spread>;
 
@@ -1222,7 +1250,7 @@ fn worked_tasks(root: &Node) -> HashSet<u32> {
     assigned.filter_map(|a| a.num("TaskUID")).collect()
 }
 
-fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), stops: &Stops, dates: &mut Dates) -> Table {
+fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own): (&Stops, &OwnDates), dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { second: 48, placeholders: 0, uid_at: 0 });
     let by_uid: HashMap<&str, &Node> = root.list("Tasks", "Task").filter_map(|t| Some((t.text("UID")?, t))).collect();
     let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
@@ -1247,7 +1275,9 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), stops: &Stop
             () => a.work("Work"),
         };
         let done = if nobody { tenths("ActualDuration") * 100.0 } else { a.work("ActualWork") };
-        for (at, v) in [(0x14, work), (0x1C, done), (0x24, work), (0x2C, work - done)] {
+        // Done outside the working time, on top of the regular work.
+        let extra = a.work("OvertimeWork");
+        for (at, v) in [(0x14, work), (0x1C, done), (0x24, work - extra), (0x2C, work - done)] {
             r.fixed.f64(at, v);
         }
         let cost_resource = costs.contains(&resource);
@@ -1268,10 +1298,22 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), stops: &Stop
             .map_or((start, start), |(stop, resume)| (dates.stamp(Some(&date_time(*stop))), dates.stamp(Some(&date_time(*resume)))));
         r.fixed.put(0x68, &stop);
         r.fixed.put(0x3C, &resume);
+        let key = task.num("UID").zip(u32::try_from(resource).ok());
+        let own = key.and_then(|k| own.get(&k));
+        if let Some((_, finish)) = own {
+            r.fixed.put(0x38, &dates.stamp(Some(&date_time(*finish))));
+        }
+        let late = own.and_then(|o| o.0);
+        if let Some(start) = late {
+            let start = dates.stamp(Some(&date_time(start)));
+            for at in [0x34, 0x3C, 0x68] {
+                r.fixed.put(at, &start);
+            }
+        }
+        r.fixed.u32(0x60, if late.is_some() { 0x1000 } else { 0 } | if extra > 0.0 { 4 } else { 0 });
         r.meta.bit((0x0A, 3), done > 0.0);
         r.meta2.bit((0x09, 3), !nobody);
         r.meta2.bit((0x08, 4), cost_resource);
-        let key = task.num("UID").zip(u32::try_from(resource).ok());
         let spread = key.and_then(|k| uneven.get(&k));
         // Its work has a break or days typed, and Project calls it Contoured: without this, it draws
         // no gap in the bar.
@@ -1287,7 +1329,7 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), stops: &Stop
             }
             timephased(units, left, spread.contour % TYPED, &spread.left)
         } else {
-            let left = (work - done).max(0.0);
+            let left = (work - extra - done).max(0.0);
             // A material, and nobody, take what is left of the task.
             let length = if is_material || nobody {
                 tenths("RemainingDuration") * 8.0
@@ -1318,6 +1360,13 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), stops: &Stop
             table.var.push((uid, ASSIGNMENT | cost, b.float("Cost").to_le_bytes().to_vec()));
             table.var.push((uid, ASSIGNMENT | start, dates.stamp(b.text("Start")).to_vec()));
             table.var.push((uid, ASSIGNMENT | finish, dates.stamp(b.text("Finish")).to_vec()));
+        }
+        if extra > 0.0 {
+            // All of it, done and left, and what those two cost.
+            // lean: which of the last two is which isn't known; Project works both out from the rate.
+            for (field, v) in [(0x09, extra), (0x0D, 0.0), (0x0E, extra), (0x1E, 0.0), (0x1F, 0.0)] {
+                table.var.push((uid, ASSIGNMENT | field, v.to_le_bytes().to_vec()));
+            }
         }
         table.var.push((uid, ASSIGNMENT | 0x31, blob));
         if done > 0.0 {
@@ -1358,7 +1407,9 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), stops: &Stop
         r.second.put(0x10, &guid(TASK, 0));
         r.second.put(0x20, &guid(RESOURCE, *resource));
         table.rows.push(r);
-        table.var.push((uid, ASSIGNMENT | 0x31, even(0.0, 0.0, 0.0, false)));
+        let mut none = Record(even(0.0, 0.0, 0.0, false));
+        none.u32(0x20, 0);
+        table.var.push((uid, ASSIGNMENT | 0x31, none.0));
         table.var.push((uid, ASSIGNMENT | 0x299, vec![0; 16]));
         let (field, v) = if *cost > 0.0 { (0x29E, cost) } else { (0x29D, work) };
         table.var.push((uid, ASSIGNMENT | field, v.to_le_bytes().to_vec()));
