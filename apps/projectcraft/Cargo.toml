@@ -28,3 +28,7 @@ muda = { version = "0.21.2", default-features = false }
 [dev-dependencies]
 egui_kittest = { workspace = true }
 serde_json = { workspace = true }
+
+[build-dependencies]
+# The icon and version details of projectcraft.exe (build.rs); approved 2026-12-24, as MailCraft.
+winresource = "0.1.34"

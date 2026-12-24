@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=ProjectCraft
+GenericName=Project Scheduler
+Comment=Plan projects: tasks, links, resources and the Gantt Chart
+Exec=projectcraft %f
+TryExec=projectcraft
+Icon=io.github.ucslabs.projectcraft
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.ucslabs.projectcraft
+Categories=Office;ProjectManagement;
+Keywords=project;plan;schedule;gantt;task;resource;critical path;
+MimeType=application/x-projectcraft;
