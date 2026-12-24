@@ -36,7 +36,7 @@
     <Property Id="ARPURLUPDATEINFO" Value="https://github.com/UCSLabs/projectcraft" />
     <Property Id="ARPHELPLINK" Value="https://github.com/UCSLabs/projectcraft/issues" />
 
-    <!-- Installer UI (#198): WixUI_Minimal is welcome + license, progress, then a finish page so
+    <!-- Installer UI: WixUI_Minimal is welcome + license, progress, then a finish page so
          people can see the install worked. Its dialogs and bitmaps are WiX's own
          (WixToolset.UI.wixext); package.ps1 builds the license RTF from LICENSE-MIT and
          LICENSE-APACHE. The finish page offers to launch ProjectCraft (ticked by default) through
@@ -80,7 +80,7 @@
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\projectcraft.exe" Name="FriendlyAppName" Value="ProjectCraft" Type="string" KeyPath="yes" />
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\projectcraft.exe\shell\open\command" Value="&quot;[#ProjectcraftExe]&quot; &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\Applications\projectcraft.exe\SupportedTypes" Name=".projectcraft" Value="" Type="string" />
-        <ProgId Id="ProjectCraft.Project" Description="ProjectCraft Project" Icon="ProjectcraftIcon.ico" IconIndex="0" />
+        <ProgId Id="ProjectCraft.Project" Description="ProjectCraft Project" Icon="ProjectcraftExe" IconIndex="0" />
         <RegistryValue Root="HKLM" Key="Software\Classes\ProjectCraft.Project\shell\open\command" Value="&quot;[#ProjectcraftExe]&quot; &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.projectcraft\OpenWithProgids" Name="ProjectCraft.Project" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.projectcraft" Value="ProjectCraft.Project" Type="string" />
