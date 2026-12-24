@@ -48,7 +48,9 @@ overrides:
     # Match shared-library provides across Fedora and openSUSE. All of the Linux RPM
     # targets built by package.sh are 64-bit.
     depends:
-      - libc.so.6(GLIBC_2.35)(64bit)
+      - libc.so.6(GLIBC_2.34)(64bit)
+      # The maths library's own 2.35: RHEL 9 has libc's but not this, and the window can't start there.
+      - libm.so.6(GLIBC_2.35)(64bit)
       - libgcc_s.so.1()(64bit)
       - libxkbcommon.so.0()(64bit)
       - libxkbcommon-x11.so.0()(64bit)
