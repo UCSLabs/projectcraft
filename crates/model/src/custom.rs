@@ -199,6 +199,16 @@ pub struct FieldSetup {
     /// The marks its values are given ([`Project::set_indicators_in`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub indicators: Vec<crate::Indicator>,
+    /// Summary tasks' own marks, in place of those ([`Project::set_summary_indicators`]). Tasks' fields only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_indicators: Option<Vec<crate::Indicator>>,
+}
+
+impl FieldSetup {
+    /// Every test its values are put to.
+    pub fn all_indicators(&self) -> impl Iterator<Item = &crate::Indicator> {
+        self.indicators.iter().chain(self.summary_indicators.iter().flatten())
+    }
 }
 
 /// Whose fields: tasks and resources each have the whole set.
@@ -395,6 +405,7 @@ fn check_fields(fields: &BTreeMap<CustomField, FieldSetup>) -> Result<(), ModelE
         crate::rollup::check_rollup(*f, s.rollup)?;
         within(&s.formula, crate::MAX_FORMULA, "a formula")?;
         crate::indicator::check_indicators(&s.indicators)?;
+        crate::indicator::check_indicators(s.summary_indicators.as_deref().unwrap_or_default())?;
         let on_summaries = s.formula_on_summaries && (s.rollup.is_some() || s.formula.is_empty());
         if on_summaries || (!s.formula.is_empty() && (!s.lookup.is_empty() || f.kind == FieldKind::OutlineCode)) {
             return Err(ModelError::Invalid(format!("{f} can't have that and a formula")));

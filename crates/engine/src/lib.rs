@@ -1885,6 +1885,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
                     "field": field_name(),
                     "tests": {"type": "array", "items": rule, "maxItems": model::MAX_INDICATORS, "description": "a value gets the mark of the first test it passes; absent or empty for no marks"},
+                    "summaryTests": {"type": "array", "items": rule, "maxItems": model::MAX_INDICATORS, "description": "summary tasks' own, empty for no marks on them; absent for the same as other tasks. A task's field only"},
                 }),
                 &["field"],
             )
@@ -1892,7 +1893,6 @@ const COMMANDS: &[CommandSpec] = &[
         run: |p, v| {
             let table = table_param(v)?;
             let field = p.field_named(table, str_param(v, "field")?)?;
-            let list = v.get("tests").and_then(Value::as_array).into_iter().flatten().take(model::MAX_INDICATORS.saturating_add(1));
             let rule = |x: &Value| {
                 Ok::<_, CmdError>(model::Indicator {
                     compare: model::Compare::from_name(str_param(x, "test")?)?,
@@ -1901,7 +1901,17 @@ const COMMANDS: &[CommandSpec] = &[
                     colour: model::MarkColour::from_name(str_param(x, "colour")?)?,
                 })
             };
-            Ok(p.set_indicators_in(table, field, list.map(rule).collect::<Result<_, _>>()?)?)
+            let list = |name: &str| {
+                let all = v.get(name).and_then(Value::as_array);
+                all.map(|l| l.iter().take(model::MAX_INDICATORS.saturating_add(1)).map(rule).collect::<Result<Vec<_>, _>>()).transpose()
+            };
+            let (tests, summaries) = (list("tests")?.unwrap_or_default(), list("summaryTests")?);
+            if table == FieldTable::Task {
+                p.set_summary_indicators(field, summaries)?;
+            } else if summaries.is_some() {
+                return Err(CmdError::Params("resources have no summary tasks: leave out `summaryTests`".into()));
+            }
+            Ok(p.set_indicators_in(table, field, tests)?)
         },
     },
     CommandSpec {
@@ -4397,7 +4407,7 @@ mod tests {
             "resource.setField" => vec![json!({"id": 1, "field": "Cost1", "value": "12.50"})],
             "project.setFieldIndicators" => {
                 vec![
-                    json!({"field": "Number7", "tests": [{"test": "is greater than", "value": "3", "mark": "Flag", "colour": "Red"}]}),
+                    json!({"field": "Number7", "tests": [{"test": "is greater than", "value": "3", "mark": "Flag", "colour": "Red"}], "summaryTests": [{"test": "is within", "value": "1; 3", "mark": "Tick", "colour": "Green"}]}),
                     json!({"table": "Resource", "field": "Number7", "tests": [{"test": "equals", "mark": "Circle", "colour": "Blue"}]}),
                 ]
             }

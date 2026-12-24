@@ -327,10 +327,13 @@ fn field_settings(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportL
             formulas = true;
             (s.formula, s.formula_on_summaries) = (String::new(), false);
         }
-        let count = s.indicators.len();
+        let count = s.all_indicators().count();
         s.indicators.retain(|i| crate::mpp::test_value(p, field, i).is_some());
-        tests |= s.indicators.len() < count;
-        for i in &mut s.indicators {
+        s.summary_indicators.iter_mut().for_each(|l| l.retain(|i| crate::mpp::test_value(p, field, i).is_some()));
+        tests |= s.all_indicators().count() < count;
+        // The same as the other tasks' is kept as theirs.
+        s.summary_indicators.take_if(|l| *l == s.indicators);
+        for i in s.indicators.iter_mut().chain(s.summary_indicators.iter_mut().flatten()) {
             if let Some((_, value)) = crate::mpp::test_value(p, field, i) {
                 i.value = value;
             }
@@ -956,8 +959,12 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     p.tasks.iter().zip(&mut b.tasks).for_each(|(t, u)| worked(&p.task_fields, &t.details.custom, &mut u.details.custom));
     p.resources.iter().zip(&mut b.resources).for_each(|(t, u)| worked(&p.resource_fields, &t.details.custom, &mut u.details.custom));
     let marked = |p: &Project| {
-        [&p.task_fields, &p.resource_fields]
-            .map(|all| all.iter().map(|(f, s)| (*f, s.indicators.clone())).filter(|s| !s.1.is_empty()).collect::<Vec<_>>())
+        [&p.task_fields, &p.resource_fields].map(|all| {
+            all.iter()
+                .map(|(f, s)| (*f, s.indicators.clone(), s.summary_indicators.clone()))
+                .filter(|s| !s.1.is_empty() || s.2.is_some())
+                .collect::<Vec<_>>()
+        })
     };
     if marked(p) != marked(b) {
         lines.push(line(
@@ -967,8 +974,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
             "the marks beside a field's values have no place in the file; the values are in it",
         ));
         for (all, own) in [(&mut b.task_fields, &p.task_fields), (&mut b.resource_fields, &p.resource_fields)] {
-            for (f, s) in own.iter().filter(|(_, s)| !s.indicators.is_empty()) {
-                all.entry(*f).or_default().indicators.clone_from(&s.indicators);
+            for (f, s) in own.iter().filter(|(_, s)| !s.indicators.is_empty() || s.summary_indicators.is_some()) {
+                let to = all.entry(*f).or_default();
+                to.indicators.clone_from(&s.indicators);
+                to.summary_indicators.clone_from(&s.summary_indicators);
             }
         }
     }

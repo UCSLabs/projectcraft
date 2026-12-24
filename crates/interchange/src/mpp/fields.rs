@@ -222,17 +222,17 @@ pub(crate) fn of(p: &Project) -> Fields {
             if let Some(r) = s.rollup {
                 has |= ROLLUP | (r as u32) << KIND;
             }
-            let tests: Vec<u8> = s
-                .indicators
-                .iter()
-                .filter_map(|i| {
+            let tests = |list: &[Indicator]| -> Vec<u8> {
+                let test = |i: &Indicator| {
                     let compare = COMPARES.iter().find(|(c, _)| *c == i.compare)?.1;
                     let value = test_value(p, *f, i)?.0;
                     Some([&u32s(&[mark_number(i).0, compare, 1])[..], &value].concat())
-                })
-                .flatten()
-                .collect();
-            if !tests.is_empty() {
+                };
+                list.iter().filter_map(test).flatten().collect()
+            };
+            let on_summaries = tests(s.summary_indicators.as_ref().unwrap_or(&s.indicators));
+            let tests = tests(&s.indicators);
+            if !tests.is_empty() || !on_summaries.is_empty() {
                 has |= MARKS;
             }
             if has == PLAIN {
@@ -243,10 +243,11 @@ pub(crate) fn of(p: &Project) -> Fields {
                 formula = text16(&crate::formula::to_file(p, table, &s.formula));
                 formula.resize(formula.len().next_multiple_of(8), 0);
             }
-            let end = |tests_in: usize| u32::try_from(HEAD + formula.len() + tests.len() * tests_in).unwrap_or(u32::MAX);
-            let head = u32s(&[has, u32::MAX, end(0), end(0), end(0), end(0), end(1), end(2), end(3)]);
+            let end = |tests: usize| u32::try_from(HEAD + formula.len() + tests).unwrap_or(u32::MAX);
+            let (own, both) = (tests.len(), tests.len() + on_summaries.len());
+            let head = u32s(&[has, u32::MAX, end(0), end(0), end(0), end(0), end(own), end(both), end(both + own)]);
             if let Ok(id) = u32::try_from(field_id(table, *f)) {
-                records.insert(id, [&head[..], &formula, &tests, &tests, &tests].concat());
+                records.insert(id, [&head[..], &formula, &tests, &on_summaries, &tests].concat());
             }
         }
     }
@@ -269,7 +270,8 @@ struct Read {
     on_summaries: bool,
     rollup: Option<Rollup>,
     indicators: Vec<Indicator>,
-    /// A test that can't be read or has another mark here, or other tests for summary tasks.
+    summary_indicators: Option<Vec<Indicator>>,
+    /// A test that can't be read or has another mark here, or other tests for the project itself.
     unlike: bool,
 }
 
@@ -288,41 +290,53 @@ fn read(p: &Project, b: &[u8], id: u32, at: usize) -> Option<Read> {
         on_summaries: has & ON_SUMMARIES != 0,
         rollup: (has & ROLLUP != 0).then(|| usize::try_from(has >> KIND & 0xF).ok().and_then(|n| Rollup::ALL.get(n).copied())).flatten(),
         indicators: Vec::new(),
+        summary_indicators: None,
         unlike: false,
     };
     if has & MARKS != 0 {
-        let own = text(before, tests);
-        out.unlike = text(tests, on_summaries) != own || text(on_summaries, on_project) != own;
-        let mut rest = own;
-        while let (Some(mark), Some(number)) = (u32_at(rest, 0), u32_at(rest, 4)) {
-            let mut values = rest.get(8..).unwrap_or_default();
-            let first = if number == ANY_VALUE { None } else { value_at(p, field, values) };
-            let Some((mut value, size)) = first else { break };
-            values = values.get(size..).unwrap_or_default();
-            let compare = COMPARES.iter().find(|c| c.1 == number).map(|c| c.0);
-            if compare.is_some_and(Compare::is_range) {
-                let Some((to, size)) = value_at(p, field, values) else { break };
-                values = values.get(size..).unwrap_or_default();
-                value = value.zip(to).map(|(from, to)| format!("{from}; {to}"));
-            }
-            rest = values;
-            let (Some(compare), Some(value)) = (compare, value) else {
-                // Not one ProjectCraft has; those after it are read all the same.
-                out.unlike = true;
-                continue;
-            };
-            let (mark, colour, same) = mark_of(mark);
-            out.unlike |= !same;
-            if out.indicators.len() < crate::model::MAX_INDICATORS {
-                out.indicators.push(Indicator { compare, value, mark, colour });
-            } else {
-                out.unlike = true;
-            }
-        }
-        // Where the next one starts couldn't be told.
-        out.unlike |= !rest.is_empty();
+        let (own, theirs, whole) = (text(before, tests), text(tests, on_summaries), text(on_summaries, on_project));
+        let mut list = |b| {
+            let (list, unlike) = tests_at(p, field, b);
+            out.unlike |= unlike;
+            list
+        };
+        let (indicators, summaries) = (list(own), (theirs != own && table == FieldTable::Task).then(|| list(theirs)));
+        (out.indicators, out.summary_indicators) = (indicators, summaries);
+        out.unlike |= whole != own && whole != theirs;
     }
     Some(out)
+}
+
+/// A list of tests, and whether there is one that can't be read or has another mark here.
+fn tests_at(p: &Project, field: CustomField, mut rest: &[u8]) -> (Vec<Indicator>, bool) {
+    let (mut out, mut unlike) = (Vec::new(), false);
+    while let (Some(mark), Some(number)) = (u32_at(rest, 0), u32_at(rest, 4)) {
+        let mut values = rest.get(8..).unwrap_or_default();
+        let first = if number == ANY_VALUE { None } else { value_at(p, field, values) };
+        let Some((mut value, size)) = first else { break };
+        values = values.get(size..).unwrap_or_default();
+        let compare = COMPARES.iter().find(|c| c.1 == number).map(|c| c.0);
+        if compare.is_some_and(Compare::is_range) {
+            let Some((to, size)) = value_at(p, field, values) else { break };
+            values = values.get(size..).unwrap_or_default();
+            value = value.zip(to).map(|(from, to)| format!("{from}; {to}"));
+        }
+        rest = values;
+        let (Some(compare), Some(value)) = (compare, value) else {
+            // Not one ProjectCraft has; those after it are read all the same.
+            unlike = true;
+            continue;
+        };
+        let (mark, colour, same) = mark_of(mark);
+        unlike |= !same;
+        if out.len() < crate::model::MAX_INDICATORS {
+            out.push(Indicator { compare, value, mark, colour });
+        } else {
+            unlike = true;
+        }
+    }
+    // Where the next one starts couldn't be told.
+    (out, unlike || !rest.is_empty())
 }
 
 /// The fields with something that couldn't be kept as it is, by what it was.
@@ -344,6 +358,7 @@ pub(super) fn apply(p: &mut Project, block: &[u8]) -> Unread {
             out.rollups.push(r.field.to_string());
         }
         let set = r.indicators.is_empty() || p.set_indicators_in(r.table, r.field, r.indicators.clone()).is_ok();
+        let set = set && (r.summary_indicators.is_none() || p.set_summary_indicators(r.field, r.summary_indicators.clone()).is_ok());
         if r.unlike || !set {
             out.marks.push(r.field.to_string());
         }

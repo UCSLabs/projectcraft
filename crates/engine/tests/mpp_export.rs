@@ -452,6 +452,15 @@ fn marks_of_every_kind_and_the_projects_own_names_are_kept() {
     let number2 = CustomField::from_name("Number2").unwrap();
     let formula = |s: &projectcraft_engine::Session| s.project.fields(FieldTable::Task)[&number2].formula.to_lowercase();
     assert_eq!(formula(&back), formula(&s));
+    // Summary tasks have marks of their own, or none.
+    for summaries in [serde_json::json!([{"test": "is within", "value": "1; 90", "mark": "Cross", "colour": "Red"}]), serde_json::json!([])] {
+        s.run("task.indent", &serde_json::json!({"ids": [2]})).ok();
+        let tests = serde_json::json!([{"test": "does not equal", "value": "3", "mark": "Circle", "colour": "Green"}]);
+        s.run("project.setFieldIndicators", &serde_json::json!({"field": "Number3", "tests": tests, "summaryTests": summaries})).unwrap();
+        let back = projectcraft_engine::Session::import(Format::Mpp, &s.exported(Format::Mpp, None).unwrap().bytes).unwrap();
+        let number3 = CustomField::from_name("Number3").unwrap();
+        assert_eq!(back.project.task_fields[&number3], s.project.task_fields[&number3]);
+    }
     // What it has no room for is said.
     s.run(
         "project.setFieldIndicators",

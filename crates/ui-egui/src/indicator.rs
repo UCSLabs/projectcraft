@@ -62,11 +62,15 @@ pub(crate) struct MarkForm {
     table: FieldTable,
     field: CustomField,
     list: Vec<Indicator>,
+    /// Summary tasks' own, while they have any, and whether those are the ones shown.
+    summaries: Option<Vec<Indicator>>,
+    of_summaries: bool,
 }
 
 impl MarkForm {
     pub fn new(p: &Project, table: FieldTable, field: CustomField) -> MarkForm {
-        MarkForm { table, field, list: p.fields(table).get(&field).map_or_else(Vec::new, |s| s.indicators.clone()) }
+        let s = p.fields(table).get(&field).cloned().unwrap_or_default();
+        MarkForm { table, field, list: s.indicators, summaries: s.summary_indicators, of_summaries: false }
     }
 }
 
@@ -105,9 +109,25 @@ impl App {
                 .color(t.text_dim),
             );
             ui.add_space(6.0);
+            if form.table == FieldTable::Task {
+                let mut own = form.summaries.is_some();
+                if ui.checkbox(&mut own, tl!("Summary tasks have tests of their own")).changed() {
+                    // The same to begin with.
+                    form.summaries = own.then(|| form.list.clone());
+                    form.of_summaries = own;
+                }
+                if own {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut form.of_summaries, false, tl!("Other tasks"));
+                        ui.radio_value(&mut form.of_summaries, true, tl!("Summary tasks"));
+                    });
+                }
+                ui.add_space(6.0);
+            }
+            let list = form.summaries.as_mut().filter(|_| form.of_summaries).unwrap_or(&mut form.list);
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 egui::Grid::new("marks").num_columns(6).spacing([8.0, 6.0]).show(ui, |ui| {
-                    for (i, x) in form.list.iter_mut().enumerate() {
+                    for (i, x) in list.iter_mut().enumerate() {
                         choose(ui, ("Test", i), &mut x.compare, &Compare::ALL, Compare::name, 190.0);
                         crate::field_list::named(ui, &mut x.value, "Value", i, 120.0);
                         choose(ui, ("Mark", i), &mut x.mark, &Mark::ALL, Mark::name, 80.0);
@@ -120,8 +140,8 @@ impl App {
                     }
                 });
             });
-            if ui.add_enabled(form.list.len() < MAX_INDICATORS, egui::Button::new(tl!("Add Test"))).clicked() {
-                form.list.push(Indicator { compare: Compare::Equals, value: String::new(), mark: Mark::Circle, colour: MarkColour::Green });
+            if ui.add_enabled(list.len() < MAX_INDICATORS, egui::Button::new(tl!("Add Test"))).clicked() {
+                list.push(Indicator { compare: Compare::Equals, value: String::new(), mark: Mark::Circle, colour: MarkColour::Green });
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -132,24 +152,20 @@ impl App {
                 ui.label(RichText::new(self.status.as_str()).color(t.warning));
             }
         });
-        if let Some(i) = remove.filter(|i| *i < form.list.len()) {
-            form.list.remove(i);
+        let list = form.summaries.as_mut().filter(|_| form.of_summaries).unwrap_or(&mut form.list);
+        if let Some(i) = remove.filter(|i| *i < list.len()) {
+            list.remove(i);
         }
         if cancel || modal.should_close() {
             self.status.clear();
             return None;
         }
-        let tests: Vec<_> =
-            form.list.iter().map(|x| json!({"test": x.compare.name(), "value": x.value, "mark": x.mark.name(), "colour": x.colour.name()})).collect();
-        if ok
-            && self.run(
-                "project.setFieldIndicators",
-                json!({"table": crate::custom_fields::whose(form.table), "field": form.field.name(), "tests": tests}),
-            )
-        {
-            None
-        } else {
-            Some(form)
+        let test = |x: &Indicator| json!({"test": x.compare.name(), "value": x.value, "mark": x.mark.name(), "colour": x.colour.name()});
+        let all = |l: &Vec<Indicator>| l.iter().map(test).collect::<Vec<_>>();
+        let mut params = json!({"table": crate::custom_fields::whose(form.table), "field": form.field.name(), "tests": all(&form.list)});
+        if let Some(l) = &form.summaries {
+            params["summaryTests"] = json!(all(l));
         }
+        if ok && self.run("project.setFieldIndicators", params) { None } else { Some(form) }
     }
 }
