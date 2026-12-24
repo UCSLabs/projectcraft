@@ -986,6 +986,8 @@ impl FileProject {
             }
             lines.extend(mspdi_links::date_lines(&p, &rows, &s));
         }
+        // Days read that no cost was seen to be.
+        p.normalize_actual_costs();
         lines.sort_by_key(|l| l.outcome);
         Ok(Import { project: p, report: Report { direction: Direction::Import, format: Format::Mspdi, tasks: count, lines } })
     }

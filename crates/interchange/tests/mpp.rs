@@ -978,8 +978,34 @@ proptest! {
     }
 }
 
-/// What a task cost by day apart from its resources has no place in either format: the total goes,
-/// and the report says so.
+/// A task with no resource and no fixed cost keeps what it cost by day in a `.mpp`, done or, where
+/// costs are always typed, under way.
+#[test]
+fn a_task_without_resources_keeps_its_costs_by_day() {
+    let start: model::Date = "2026-01-05".parse().unwrap();
+    for (percent, by_hand) in [(100, false), (100, true), (50, true)] {
+        let mut p = model::Project::new("t", start);
+        p.options.actual_costs.by_hand = by_hand;
+        let id = p.add_task("Hire", 960).unwrap();
+        p.add_task("Plain", 960).unwrap();
+        p.set_progress(id, &model::Progress { percent: Some(percent), ..Default::default() }).unwrap();
+        for (day, cost) in [(0, 10_000), (1, 5_050)] {
+            p.set_task_day_actual_cost(&model::schedule(&p).unwrap(), id, start.add_days(day).unwrap(), cost).unwrap();
+        }
+        let out = export(Format::Mpp, &p, model::schedule(&p).ok().as_ref()).unwrap();
+        assert!(out.report.lines.iter().all(|l| l.feature != "Task costs by day" && l.outcome != Outcome::ChangedOnExport), "{}", out.report.text());
+        let back = import(Format::Mpp, &out.bytes).unwrap().project;
+        let own = |p: &model::Project| (p.tasks[0].details.actual_fixed_cost, p.tasks[0].details.actual_fixed_days.clone());
+        assert_eq!(own(&p).0, Some(15_050));
+        assert_eq!(own(&back), own(&p), "{percent} {by_hand}");
+        assert!(back.tasks[1].details.actual_fixed_days.is_empty());
+        let cost = |p: &model::Project| model::schedule(p).unwrap().project.unwrap().amounts;
+        assert_eq!(cost(&back), cost(&p));
+    }
+}
+
+/// What a task cost by day apart from its resources has no place in Microsoft Project XML, nor in a
+/// `.mpp` beside a fixed cost: the total goes, and the report says so.
 #[test]
 fn a_task_s_own_costs_by_day_go_as_a_total() {
     let start: model::Date = "2026-01-05".parse().unwrap();

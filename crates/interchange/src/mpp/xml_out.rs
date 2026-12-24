@@ -1232,6 +1232,15 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         let f = &r.fixed;
         let (Some(uid), Some(task), Some(resource)) = (u32_at(f, 0), u32_at(f, 4), i32_at(f, 8)) else { continue };
         if resource == UNASSIGNED {
+            // Nobody's, of a task without resources: what that cost by day.
+            let days = s.assignments.var(uid, ASSIGNMENT | 0x90).filter(|b| s.version == Version::Mpp14 && !curve(b).is_empty());
+            if let Some(days) = days {
+                o.open("Assignment");
+                o.el("TaskUID", task);
+                o.el("ResourceUID", resource);
+                costs_by_day(o, days);
+                o.close("Assignment");
+            }
             continue;
         }
         let kind = u32::try_from(resource).ok().and_then(|r| kinds.get(&r)).copied().unwrap_or(1);

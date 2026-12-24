@@ -47,7 +47,7 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
         ));
         p.to_mut().tasks.iter_mut().flat_map(|t| &mut t.splits).for_each(|s| s.leveling = 0);
     }
-    own_cost_days(&mut p, &mut lines);
+    own_cost_days(&mut p, &mut lines, false);
     // The published format has no timephased budget.
     let by_day: Vec<String> = p.resources.iter().filter(|r| !r.details.budget_days.is_empty()).map(|r| r.name.clone()).collect();
     if !by_day.is_empty() {
@@ -320,16 +320,33 @@ pub(crate) fn saved_budgets(p: &Project) -> crate::mpp::SavedBudgets {
     saved.map(|r| (r.id.0, r.details.budget_baselines.iter().map(|b| of(r, b)).collect())).collect()
 }
 
-/// Neither format is known to hold what a task cost by day apart from its resources: the total goes.
-fn own_cost_days(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
-    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.details.actual_fixed_days.is_empty()).map(|(i, _)| i).collect();
+/// The tasks whose own cost an `.mpp` has by day, and that: those with no resource and no fixed cost.
+pub(crate) fn own_costs(p: &Project) -> crate::mpp::OwnCosts {
+    let crewed: std::collections::HashSet<_> = p.assignments.iter().map(|a| a.task).collect();
+    let outline = crate::model::Outline::of(p);
+    let has = |row: usize, t: &crate::model::Task| {
+        let sum = t.details.actual_fixed_days.values().fold(0i64, |a, c| a.saturating_add(*c));
+        let plain = t.fixed_cost == 0 && t.details.external.is_none() && !crewed.contains(&t.id) && !outline.is_summary(row);
+        plain && !t.details.actual_fixed_days.is_empty() && t.details.actual_fixed_cost == Some(sum)
+    };
+    let cost = |n: i64| crate::mspdi_export::cost(n, p.currency.digits).parse().unwrap_or(0.0);
+    let kept = p.tasks.iter().enumerate().filter(|(row, t)| has(*row, t));
+    kept.map(|(_, t)| (t.id.0, t.details.actual_fixed_days.iter().map(|(d, c)| (*d, cost(*c))).collect())).collect()
+}
+
+/// The published format isn't known to hold what a task cost by day apart from its resources, nor
+/// `.mpp` that of every task: the total goes.
+fn own_cost_days(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>, mpp: bool) {
+    let kept = if mpp { own_costs(p) } else { Default::default() };
+    let lost = |t: &crate::model::Task| !t.details.actual_fixed_days.is_empty() && !kept.contains_key(&t.id.0);
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| lost(t)).map(|(i, _)| i).collect();
     if rows.is_empty() {
         return;
     }
     let why = "what a task cost by day apart from its resources is written as a total, which is spread evenly";
     lines.push(line(Outcome::Dropped, "Task costs by day", &rows_named(&p.tasks, &rows), why));
     let all = p.to_mut();
-    all.tasks.iter_mut().for_each(|t| t.details.actual_fixed_days.clear());
+    all.tasks.iter_mut().filter(|t| !kept.contains_key(&t.id.0)).for_each(|t| t.details.actual_fixed_days.clear());
     if all.options.actual_costs.by_hand {
         return;
     }
@@ -568,7 +585,7 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             "on work typed by day: written as regular work over the same dates, so it costs the standard rate; Microsoft Project XML keeps it",
         ));
     }
-    own_cost_days(&mut p, &mut lines);
+    own_cost_days(&mut p, &mut lines, true);
     // One of a contour whose work has begun, too.
     let kept: std::collections::BTreeSet<_> =
         p.assignments.iter().filter(|a| spread_kept(&p, a) || plain(&p, a)).map(|a| (a.task, a.resource)).collect();

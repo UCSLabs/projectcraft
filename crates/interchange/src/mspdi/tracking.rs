@@ -389,6 +389,17 @@ pub(super) struct AssignmentActuals {
     pub(super) cost_days: Vec<(Option<Date>, String)>,
 }
 
+/// Costs by day added up, when each is of one day and within what ProjectCraft holds.
+pub(super) fn cost_days(file: &[(Option<Date>, String)], digits: u32) -> Option<BTreeMap<Date, i64>> {
+    let mut days = BTreeMap::new();
+    for (day, text) in file {
+        let cost = i64::try_from(number::cost(text, digits)?.0).ok().filter(|v| (0..=crate::model::MAX_MONEY).contains(v))?;
+        let e = days.entry((*day)?).or_insert(0i64);
+        *e = e.saturating_add(cost);
+    }
+    Some(days).filter(|d| d.len() <= crate::model::MAX_COST_DAYS)
+}
+
 /// Whether the file's actual work `text` (a work resource's minutes, a material's hundredths)
 /// isn't `ours`.
 fn work_differs(text: Option<&str>, kind: ResourceType, ours: i64) -> bool {
@@ -445,14 +456,7 @@ pub(super) fn typed_costs(p: &mut Project, s: &Schedule, file: &[TaskTracking], 
     let by_day: HashMap<(TaskId, ResourceId), BTreeMap<Date, i64>> = assignments
         .iter()
         .filter(|a| !a.cost_days.is_empty())
-        .filter_map(|a| {
-            let mut days = BTreeMap::new();
-            for (day, text) in &a.cost_days {
-                let e = days.entry((*day)?).or_insert(0i64);
-                *e = e.saturating_add(read(&Some(text.clone()))?);
-            }
-            Some(((a.task, a.resource), days))
-        })
+        .filter_map(|a| Some(((a.task, a.resource), cost_days(&a.cost_days, digits)?)))
         .collect();
     // On other days than ours, though the total is the same.
     let spread = if by_day.is_empty() { None } else { crate::model::day_amounts(p, s).ok() };
@@ -488,7 +492,9 @@ pub(super) fn typed_costs(p: &mut Project, s: &Schedule, file: &[TaskTracking], 
     for (row, (t, f)) in p.tasks.iter_mut().zip(file).enumerate() {
         let (file_held, our_held) = held.get(&t.id).copied().unwrap_or_default();
         let Some(own) = read(&f.actual_cost).map(|c| c.saturating_sub(file_held)).filter(|c| *c >= 0) else { continue };
-        if done.contains(&t.id) && (by_hand || !outline.is_summary(row)) && far(own, ours(t.id).saturating_sub(our_held)) {
+        let days = &t.details.actual_fixed_days;
+        let by_day = !days.is_empty() && days.values().fold(0i64, |sum, c| sum.saturating_add(*c)) == own;
+        if done.contains(&t.id) && (by_hand || !outline.is_summary(row)) && (by_day || far(own, ours(t.id).saturating_sub(our_held))) {
             t.details.actual_fixed_cost = Some(own);
             any = true;
         }

@@ -331,7 +331,7 @@ pub(crate) fn write(
     stops: &Stops,
     own: &OwnDates,
     linked: &Linked,
-    (fields, saved): (&Fields, &SavedBudgets),
+    (fields, saved, own_costs): (&Fields, &SavedBudgets, &OwnCosts),
 ) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
@@ -349,7 +349,7 @@ pub(crate) fn write(
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars, (&budgets, saved), &mut dates).streams("TBkndRsc", &mut out);
     definitions_of(&root, RESOURCE, "TBkndRsc", &fields.ids, &mut out);
-    assignments(&root, (uneven, &budgets, saved), (stops, own), &mut dates).streams("TBkndAssn", &mut out);
+    assignments(&root, (uneven, &budgets, saved), (stops, own), own_costs, &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
     if !linked.plans.is_empty() {
@@ -578,10 +578,17 @@ fn put_saved<'a>(table: &mut Table, (uid, first, step): (u32, u32, u32), saved: 
         let at = first + step * u32::from(b.slot);
         table.var.push((uid, at, b.work.to_le_bytes().to_vec()));
         table.var.push((uid, at + 1, b.cost.to_le_bytes().to_vec()));
-        let day = |d: &crate::model::Date| tenths_from(&format!("{d}T00:00:00"));
-        let days: Vec<_> = b.days.iter().map(|(d, cost)| (day(d), day(d).saturating_add(14_400), *cost)).collect();
-        table.var.extend(cost_curve(&days).map(|b| (uid, at + 3, b)));
+        table.var.extend(day_curve(&b.days).map(|b| (uid, at + 3, b)));
     }
+}
+
+/// By Unique ID, what a task without resources cost each day.
+pub(crate) type OwnCosts = BTreeMap<u32, BTreeMap<crate::model::Date, f64>>;
+
+/// [`cost_curve`] of whole days.
+fn day_curve(days: &BTreeMap<crate::model::Date, f64>) -> Option<Vec<u8>> {
+    let day = |d: &crate::model::Date| tenths_from(&format!("{d}T00:00:00"));
+    cost_curve(&days.iter().map(|(d, cost)| (day(d), day(d).saturating_add(14_400), *cost)).collect::<Vec<_>>())
 }
 
 /// Takes the project's own row, there for the budgets on it, out of the tasks, and those of the
@@ -1528,6 +1535,7 @@ fn assignments(
     root: &Node,
     (uneven, budgets, saved): (&Uneven, &Budgets, &SavedBudgets),
     (stops, own): (&Stops, &OwnDates),
+    own_costs: &OwnCosts,
     dates: &mut Dates,
 ) -> Table {
     let mut table = Table::new(Shape { second: 48, placeholders: 0, uid_at: 0 });
@@ -1569,7 +1577,9 @@ fn assignments(
         // A cost takes no time, as in plans made in Project.
         // lean: whether this is why Project makes ours 0 waits for a check there.
         r.fixed.put(0x38, &dates.stamp(task.text(if cost_resource { "Start" } else { "Finish" })));
-        let (cost, spent) = (a.float("Cost"), a.float("ActualCost"));
+        let own_days = task.num("UID").filter(|_| nobody).and_then(|t: u32| own_costs.get(&t));
+        let own_cost = own_days.map_or(0.0, |d| d.values().sum());
+        let (cost, spent) = (a.float("Cost") + own_cost, a.float("ActualCost") + own_cost);
         for (at, v) in [(0x44, cost), (0x4C, spent), (0x54, cost - spent)] {
             r.fixed.f64(at, v);
         }
@@ -1609,7 +1619,7 @@ fn assignments(
         if let Some(link) = link {
             table.var.push((uid, ASSIGNMENT | 0x96, link));
         }
-        let by_day = costs_by_day(a);
+        let by_day = own_days.map_or_else(|| costs_by_day(a), day_curve);
         r.meta.bit((0x0A, 4), by_day.is_some());
         r.meta2.bit((0x09, 3), !nobody);
         r.meta2.bit((0x08, 4), cost_resource);

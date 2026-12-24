@@ -193,6 +193,8 @@ pub(super) struct Reader {
     budgeted: HashSet<i64>,
     /// The work periods of tasks with no resource, by the task's UID.
     pub(super) alone: Vec<(i64, Vec<(Moment, Moment)>)>,
+    /// What those cost by day, by the task's UID.
+    own_costs: Vec<(i64, Vec<(Option<crate::model::Date>, String)>)>,
     /// Splits read from elsewhere than the periods, by the task's UID.
     pub(super) splits: BTreeMap<i64, Vec<Split>>,
     /// Work typed by day read from elsewhere.
@@ -374,6 +376,9 @@ impl Reader {
     fn keep_assignment(&mut self, mut a: FileAssignment) {
         // A task without resources has an assignment to resource -65535.
         if a.resource.is_some_and(|r| r < 0) {
+            if let Some(t) = a.task.filter(|_| !a.cost_days.is_empty() && self.own_costs.len() < MAX_ASSIGNMENTS) {
+                self.own_costs.push((t, std::mem::take(&mut a.cost_days)));
+            }
             if let Some(t) = a.task.filter(|_| !a.periods.is_empty() && self.alone.len() < MAX_ASSIGNMENTS) {
                 self.alone.push((t, a.periods));
             }
@@ -768,6 +773,7 @@ pub(super) fn apply(
         assignments,
         assignment_overflow,
         alone,
+        own_costs,
         budgets,
         saved,
         budgeted,
@@ -952,6 +958,15 @@ pub(super) fn apply(
     p.resources = out;
     let (assign_lines, actuals) = assign(p, assignments, &shapes, alone, assignment_overflow, task_uids, &by_uid, &ids);
     lines.extend(assign_lines);
+    // Kept once the task's own cost is seen to be these ([`super::tracking::typed_costs`]).
+    let row_of: HashMap<i64, usize> = task_uids.iter().enumerate().filter_map(|(row, (uid, _))| Some(((*uid)?, row))).collect();
+    let crewed: HashSet<TaskId> = p.assignments.iter().map(|a| a.task).collect();
+    for (uid, days) in own_costs {
+        let task = row_of.get(&uid).and_then(|row| p.tasks.get_mut(*row));
+        if let Some(t) = task.filter(|t| !crewed.contains(&t.id)) {
+            t.details.actual_fixed_days = super::tracking::cost_days(&days, digits).unwrap_or_default();
+        }
+    }
     if let Err(e) = p.check_resources() {
         // Only a bug could get here: everything above is within the model's checks.
         p.resources.clear();
