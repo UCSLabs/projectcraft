@@ -48,7 +48,7 @@ impl ActualCosts {
 }
 
 /// The most days with an amount typed on them, of one actual cost or budget: over ten years of them.
-const MAX_COST_DAYS: usize = 4_000;
+pub const MAX_COST_DAYS: usize = 4_000;
 
 /// Refuses days no command could have made.
 pub(crate) fn check_days(days: &BTreeMap<Date, i64>) -> Result<(), ModelError> {

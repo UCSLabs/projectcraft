@@ -139,6 +139,8 @@ struct FileAssignment {
     notes: String,
     /// `BudgetWork` and `BudgetCost`, when they aren't nothing.
     budget: [Option<String>; 2],
+    /// The same as each baseline saved it, from a `.mpp` ([`crate::mpp::SAVED_BUDGET`]).
+    saved: Vec<String>,
     timephased: bool,
     /// The periods with work in them, as far as [`MAX_PERIODS`]; and the one being read, with
     /// whether it has any.
@@ -185,6 +187,8 @@ pub(super) struct Reader {
     assignment_overflow: usize,
     /// By resource UID: its budget work and cost on the project as a whole.
     budgets: HashMap<i64, [Option<String>; 2]>,
+    /// The same, for those of its baselines.
+    saved: HashMap<i64, Vec<String>>,
     /// Those with budget work or cost on a task.
     budgeted: HashSet<i64>,
     /// The work periods of tasks with no resource, by the task's UID.
@@ -367,7 +371,7 @@ impl Reader {
         }
     }
 
-    fn keep_assignment(&mut self, a: FileAssignment) {
+    fn keep_assignment(&mut self, mut a: FileAssignment) {
         // A task without resources has an assignment to resource -65535.
         if a.resource.is_some_and(|r| r < 0) {
             if let Some(t) = a.task.filter(|_| !a.periods.is_empty() && self.alone.len() < MAX_ASSIGNMENTS) {
@@ -382,6 +386,9 @@ impl Reader {
                 } else {
                     self.budgeted.insert(r);
                 }
+            }
+            if let Some(r) = a.resource.filter(|_| a.task == Some(0) && !a.saved.is_empty()) {
+                self.saved.insert(r, std::mem::take(&mut a.saved));
             }
             self.assignments.push(a);
         } else {
@@ -459,8 +466,30 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "ActualCost" => a.actual_cost = kept(text),
         "BudgetWork" if nonzero_work() => a.budget[0] = kept(text),
         "BudgetCost" if nonzero() => a.budget[1] = kept(text),
+        crate::mpp::SAVED_BUDGET if a.saved.len() < usize::from(crate::model::BASELINE_SLOTS) => a.saved.push(text.to_owned()),
         _ => {}
     }
+}
+
+/// A budget as a baseline saved it ([`crate::mpp::SAVED_BUDGET`]), when it is one a resource of
+/// `kind` can have.
+fn saved_budget(kind: ResourceType, digits: u32, text: &str) -> Option<(u8, crate::model::BudgetBaseline)> {
+    let amount = |text: &str| {
+        let n = match kind {
+            ResourceType::Work => duration_minutes(text)?,
+            ResourceType::Material => super::tracking::quantity(text)?,
+            ResourceType::Cost => number::cost_within(text, digits, MAX_MONEY).0,
+        };
+        (0..=crate::model::max_budget(kind)).contains(&n).then_some(n)
+    };
+    let mut parts = text.split_whitespace();
+    let slot = parts.next()?.parse().ok().filter(|n| *n < crate::model::BASELINE_SLOTS)?;
+    let amount_of_all = amount(parts.next()?).filter(|n| *n > 0)?;
+    let day = |p: &str| p.split_once('=').and_then(|(day, n)| Some((day.parse().ok()?, amount(n)?)));
+    let days: Option<std::collections::BTreeMap<crate::model::Date, i64>> = parts.map(day).collect();
+    // Days that aren't the whole of it say nothing.
+    let days = days.filter(|d| d.len() <= crate::model::MAX_COST_DAYS && d.values().try_fold(0i64, |a, n| a.checked_add(*n)) == Some(amount_of_all));
+    Some((slot, crate::model::BudgetBaseline { amount: amount_of_all, days: days.unwrap_or_default() }))
 }
 
 /// Something about a resource that the report mentions. The order is the report's.
@@ -732,8 +761,20 @@ pub(super) fn apply(
     listed: &mut crate::lookup::Listed,
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
-    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, alone, budgets, budgeted, splits, shapes, .. } =
-        reader;
+    let Reader {
+        resources: mut file,
+        resource_overflow,
+        blank,
+        assignments,
+        assignment_overflow,
+        alone,
+        budgets,
+        saved,
+        budgeted,
+        splits,
+        shapes,
+        ..
+    } = reader;
     let outline = Outline::of(p);
     for (row, (uid, _)) in task_uids.iter().enumerate().filter(|(row, _)| !outline.is_summary(*row)) {
         if let Some((t, s)) = p.tasks.get_mut(row).zip(uid.as_ref().and_then(|u| splits.get(u))) {
@@ -858,6 +899,12 @@ pub(super) fn apply(
         };
         let held = amount.filter(|n| res.details.budget && (0..=crate::model::max_budget(kind)).contains(n));
         res.details.budget_amount = held.unwrap_or(0);
+        for text in r.uid.and_then(|u| saved.get(&u)).into_iter().flatten().filter(|_| res.details.budget) {
+            match saved_budget(kind, digits, text) {
+                Some((slot, b)) => drop(res.details.budget_baselines.insert(slot, b)),
+                None => n |= ResNote::Budget.bit(),
+            }
+        }
         if (work.is_some() || spend.is_some()) && held.is_none() || r.uid.is_some_and(|u| budgeted.contains(&u)) {
             n |= ResNote::Budget.bit();
         }

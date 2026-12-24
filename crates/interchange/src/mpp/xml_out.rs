@@ -1306,6 +1306,9 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         if let Some(c) = amount(0x29E) {
             o.el("BudgetCost", money(c));
         }
+        if task == 0 && s.version == Version::Mpp14 {
+            saved_budgets(o, s, uid);
+        }
         // The assignment's day-by-day work: ProjectCraft works it out itself, so only that the
         // file has it is said (the import report lists it as dropped).
         // Of one not begun, whose work goes as its contour does without a break, that says it all.
@@ -1501,8 +1504,38 @@ pub(super) fn splits(s: &Storage, typed: &BTreeMap<(i64, i64), Vec<(i64, i64)>>)
     out
 }
 
-/// What an assignment cost by day, as typed: rows of when a stretch starts and the cost up to its end.
+/// The budget each baseline saved, of an assignment on the project itself.
+fn saved_budgets(o: &mut Out, s: &Storage, uid: u32) {
+    for slot in 0..11 {
+        let var = |part: u32| s.assignments.var(uid, ASSIGNMENT | (0x2A1 + 4 * slot + part));
+        let amount = |part: u32| var(part).and_then(|v| f64_at(v, 0)).filter(|v| *v > 0.0);
+        let Some(whole) = amount(0).map(pt_work).or_else(|| amount(1).map(money)) else { continue };
+        let mut text = format!("{slot} {whole}");
+        let days = curve(var(3).unwrap_or_default());
+        // One stretch of several days doesn't say what each has.
+        if days.iter().all(|(from, to, _)| from.day == to.day) {
+            days.iter().for_each(|(from, _, cost)| text.push_str(&format!(" {}={}", from.iso().get(..10).unwrap_or_default(), money(*cost))));
+        }
+        o.el(super::SAVED_BUDGET, text);
+    }
+}
+
+/// What an assignment cost by day, as typed.
 fn costs_by_day(o: &mut Out, b: &[u8]) {
+    for (from, to, cost) in curve(b) {
+        o.open("TimephasedData");
+        o.el("Type", 6);
+        o.stamp("Start", Some(from));
+        o.stamp("Finish", Some(to));
+        o.el("Value", money(cost));
+        o.close("TimephasedData");
+    }
+}
+
+/// The stretches of a cost by day and what each has, from rows of when one starts and the cost up to
+/// its end.
+fn curve(b: &[u8]) -> Vec<(Stamp, Stamp, f64)> {
+    let mut out = Vec::new();
     let rows = b.get(0x20..).unwrap_or_default().as_chunks::<20>().0;
     let count = usize::from(u16_at(b, 0).unwrap_or(0)).saturating_sub(1);
     let rows: Vec<(Option<Stamp>, f64)> =
@@ -1519,13 +1552,9 @@ fn costs_by_day(o: &mut Out, b: &[u8]) {
         if to.time == 0 && from.day.checked_add(1) == Some(to.day) {
             to = Stamp { day: from.day, time: 14_390 };
         }
-        o.open("TimephasedData");
-        o.el("Type", 6);
-        o.stamp("Start", Some(from));
-        o.stamp("Finish", Some(to));
-        o.el("Value", money(cost));
-        o.close("TimephasedData");
+        out.push((from, to, cost));
     }
+    out
 }
 
 /// The working minutes and the work in them of a blob's stretches, one after the other.

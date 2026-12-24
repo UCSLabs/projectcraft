@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M111: summary tasks can have marks of their own) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M112: budgets saved by baselines, in a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -232,6 +232,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Budget Work and Budget Cost beside the plan's own, on the project summary row and in the Resource Sheet
 - [x] A budget spread over time (M50)
 - [x] Budgets in a `.mpp` (M84)
+- [x] Budgets as baselines saved them, in a `.mpp` (M112)
+- [ ] The days of a baseline's budget of work or material in a `.mpp` (the export report names them)
 
 ## M30 — Work around the status date
 - [x] Entering progress can move the done part back, or the rest forward, to the status date, splitting the task between them
@@ -637,6 +639,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M109: graphical indicators of text, cost, duration, date and flag fields, and formulas that read the status date, the current date, the project's start or finish, or the minutes in a day or week, are written to and read from a `.mpp` |
 | 2026-12-24 | M110: filters and graphical indicators can test for a value within a range, or out of it (`10; 20`), on screen, in commands and both ways in a `.mpp` |
 | 2026-12-24 | M111: summary tasks can have graphical indicators of their own, or none, set in the dialog and kept both ways in a `.mpp` |
+| 2026-12-24 | M112: a budget as each baseline saved it is kept both ways in a `.mpp`, one of money with its days |
 
 ## Revision history
 | Date | Change | Summary |
@@ -841,3 +844,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M109: marks of every kind of field, and the project's own dates in formulas, in a `.mpp` |
 | 2026-12-24 | patch | M110: filters and marks for a range of values |
 | 2026-12-24 | patch | M111: summary tasks can have marks of their own |
+| 2026-12-24 | patch | M112: budgets saved by baselines, in a `.mpp` |

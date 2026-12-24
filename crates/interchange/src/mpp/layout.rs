@@ -612,6 +612,11 @@ fn variable(field: u32) -> [u32; 3] {
     const TEXT: u32 = 0x0200_0008;
     const BLOCK: u32 = 0x1D;
     let value = |attributes: u32, kind: Kind| [6, attributes, kind as u32];
+    let saved_budget = |part: u32, cost: u32| match part {
+        0 => value(0x90E8, Amount),
+        1 => value(cost, Amount),
+        _ => [4, 0x90CA, BLOCK],
+    };
     let n = field & 0xFFFF;
     match (field >> 16, n) {
         (0x0B40, 0x0E) => return [4, 0xC8, TEXT],
@@ -631,6 +636,10 @@ fn variable(field: u32) -> [u32; 3] {
         (0x0B40, 0xF4 | 0xFF) => return value(0x10EA, Long),
         (0x0B40, 0x493 | 0x494) | (0x0C40, 0x2F1) | (0x0F40, 0x29D | 0x29E) => return value(0x90A8, Amount),
         (0x0C40, 0x2F2) => return value(0x90B8, Amount),
+        // Budgets as baselines saved them: work, cost, and each by day.
+        (0x0B40, 0x498..=0x4E1) if (n - 0x498) % 7 < 4 => return saved_budget((n - 0x498) % 7, 0x90E8),
+        (0x0C40, 0x2F4..=0x31F) => return saved_budget((n - 0x2F4) % 4, 0x90F8),
+        (0x0F40, 0x2A1..=0x2CC) => return saved_budget((n - 0x2A1) % 4, 0x90F8),
         (0x0F40, _) => return value(0xE8, Amount),
         (0x0D40, 0x08) => return [0, 0x104A, BLOCK],
         (0x1640, 0x17) => return value(0x10A8, Number),

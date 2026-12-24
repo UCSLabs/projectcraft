@@ -90,7 +90,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-pub use actual_cost::ActualCosts;
+pub use actual_cost::{ActualCosts, MAX_COST_DAYS};
 pub use assignment::{
     Assignment, AssignmentWork, MAX_ASSIGNMENTS, MAX_NAMES_TEXT, MAX_QUANTITY, MAX_TASK_ASSIGNMENTS, Units, assignment_work, default_units,
     parse_assignment_units, quantity_text,

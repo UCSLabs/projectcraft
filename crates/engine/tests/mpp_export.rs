@@ -543,3 +543,39 @@ fn formulas_roll_ups_and_marks_are_kept() {
     let back = import(Format::Mpp, &e.bytes).unwrap().project;
     assert_eq!(back.field_text(&back.tasks[0].details.custom[&number1]), "480");
 }
+
+/// Each baseline keeps the budgets it saved, a budget of money with its days, whatever is budgeted now.
+#[test]
+fn budgets_saved_by_baselines_are_kept() {
+    let mut s = projectcraft_engine::sample();
+    let run = |s: &mut projectcraft_engine::Session, id: &str, v: serde_json::Value| s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+    let mut ids = Vec::new();
+    for (name, kind, amount) in [("Money", "Cost", "£9,000"), ("Fees", "Cost", "£1,234.56"), ("Hours", "Work", "100h"), ("Sand", "Material", "5.5")]
+    {
+        run(&mut s, "resource.add", serde_json::json!({"name": name, "type": kind}));
+        let id = s.project.resources.last().unwrap().id;
+        run(&mut s, "resource.set", serde_json::json!({"id": id.0, "budget": true, "budgetAmount": amount}));
+        ids.push(id);
+    }
+    run(&mut s, "baseline.set", serde_json::json!({"slot": 0}));
+    run(&mut s, "resource.setDayBudget", serde_json::json!({"resource": ids[0].0, "date": "2026-11-07", "amount": "£50"}));
+    run(&mut s, "baseline.set", serde_json::json!({"slot": 10}));
+    // Nothing is budgeted for the fees now, but it was.
+    run(&mut s, "resource.set", serde_json::json!({"id": ids[1].0, "budgetAmount": ""}));
+    let e = s.exported(Format::Mpp, None).unwrap();
+    assert!(
+        !e.report.lines.iter().any(|l| l.feature == "Baseline budgets") && e.report.text().contains("Baseline budgets by day"),
+        "{}",
+        e.report.text()
+    );
+    let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
+    let saved = |s: &projectcraft_engine::Session, i: usize| s.project.resource(ids[i]).unwrap().details.budget_baselines.clone();
+    for i in 0..4 {
+        let mut want = saved(&s, i);
+        assert_eq!(want.len(), 2, "{i}");
+        // Only a budget of money keeps its days.
+        want.values_mut().filter(|_| i > 1).for_each(|b| b.days.clear());
+        assert_eq!(saved(&back, i), want, "{i}");
+    }
+    assert_eq!(back.project.resource(ids[1]).unwrap().details.budget_amount, 0);
+}

@@ -25,7 +25,7 @@ mod xml_out;
 
 use std::io::{Cursor, Read};
 
-pub(crate) use write::{Linked, MAX_PLANS, OwnDates, Spread, Stops, THEIRS, TYPED, Uneven, write};
+pub(crate) use write::{Linked, MAX_PLANS, OwnDates, SavedBudget, SavedBudgets, Spread, Stops, THEIRS, TYPED, Uneven, write};
 pub(crate) use xml_out::{alike, varies};
 
 use crate::{Format, Import, ImportError, MAX_IMPORT_BYTES, mspdi};
@@ -141,6 +141,11 @@ pub(crate) fn date_of(n: u32) -> Option<String> {
 
 /// The Unique ID, in its own plan, of a task of another plan.
 pub(crate) const THEIR_UID: &str = "ExternalTaskUID";
+
+/// A budget as a baseline saved it, on the project's own assignment: the baseline's number, the
+/// whole of it, and `date=amount` for each day it says, a space between them. The published format
+/// has none.
+pub(crate) const SAVED_BUDGET: &str = "BaselineBudget";
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
     let storage = read(bytes)?;

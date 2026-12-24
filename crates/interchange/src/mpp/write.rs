@@ -331,21 +331,25 @@ pub(crate) fn write(
     stops: &Stops,
     own: &OwnDates,
     linked: &Linked,
-    fields: &Fields,
+    (fields, saved): (&Fields, &SavedBudgets),
 ) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
     let mut root = tree.0.pop().unwrap_or_default();
-    let budgets = take_budgets(&mut root);
+    let mut budgets = take_budgets(&mut root);
+    // One a baseline saved is on the project too, when nothing is budgeted now.
+    for r in saved.keys() {
+        budgets.entry(*r).or_default();
+    }
     let mut dates = Dates::default();
     let mut out = Vec::new();
     let calendars = calendar_uids(&root);
-    tasks(&root, length, (uneven, &budgets), (stops, linked), &mut dates, &mut out);
+    tasks(&root, length, (uneven, &budgets, saved), (stops, linked), &mut dates, &mut out);
     definitions_of(&root, TASK, "TBkndTask", &fields.ids, &mut out);
     links(&root).streams("TBkndCons", &mut out);
-    resources(&root, &calendars, &budgets, &mut dates).streams("TBkndRsc", &mut out);
+    resources(&root, &calendars, (&budgets, saved), &mut dates).streams("TBkndRsc", &mut out);
     definitions_of(&root, RESOURCE, "TBkndRsc", &fields.ids, &mut out);
-    assignments(&root, (uneven, &budgets), (stops, own), &mut dates).streams("TBkndAssn", &mut out);
+    assignments(&root, (uneven, &budgets, saved), (stops, own), &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
     if !linked.plans.is_empty() {
@@ -555,6 +559,31 @@ fn moniker(up: u16, path: &str, unicode: bool) -> Vec<u8> {
 /// By the resource's Unique ID, the budget work and cost on the project as a whole.
 type Budgets = BTreeMap<u32, (f64, f64)>;
 
+/// A budget as a baseline saved it, in the file's own units.
+pub(crate) struct SavedBudget {
+    pub slot: u8,
+    pub work: f64,
+    pub cost: f64,
+    /// The cost of each day, when it was kept by day.
+    pub days: BTreeMap<crate::model::Date, f64>,
+}
+
+/// By the resource's Unique ID, its budget as each baseline saved it.
+pub(crate) type SavedBudgets = BTreeMap<u32, Vec<SavedBudget>>;
+
+/// Writes saved budgets on `uid`: from the field `first`, `step` further on for each baseline, are its
+/// work, its cost, the work by day and the cost by day.
+fn put_saved<'a>(table: &mut Table, (uid, first, step): (u32, u32, u32), saved: impl IntoIterator<Item = &'a SavedBudget>) {
+    for b in saved {
+        let at = first + step * u32::from(b.slot);
+        table.var.push((uid, at, b.work.to_le_bytes().to_vec()));
+        table.var.push((uid, at + 1, b.cost.to_le_bytes().to_vec()));
+        let day = |d: &crate::model::Date| tenths_from(&format!("{d}T00:00:00"));
+        let days: Vec<_> = b.days.iter().map(|(d, cost)| (day(d), day(d).saturating_add(14_400), *cost)).collect();
+        table.var.extend(cost_curve(&days).map(|b| (uid, at + 3, b)));
+    }
+}
+
 /// Takes the project's own row, there for the budgets on it, out of the tasks, and those of the
 /// assignments: a `.mpp` has the row in any case.
 fn take_budgets(root: &mut Node) -> Budgets {
@@ -596,7 +625,7 @@ fn split_tasks(root: &Node, uneven: &Uneven) -> HashMap<u32, u32> {
 fn tasks(
     root: &Node,
     length: i64,
-    (uneven, budgets): (&Uneven, &Budgets),
+    (uneven, budgets, saved): (&Uneven, &Budgets, &SavedBudgets),
     (stops, linked): (&Stops, &Linked),
     dates: &mut Dates,
     out: &mut Vec<(String, Vec<u8>)>,
@@ -641,6 +670,15 @@ fn tasks(
             table.var.push((0, TASK | field, v.to_le_bytes().to_vec()));
         }
     }
+    let mut all: BTreeMap<u8, SavedBudget> = BTreeMap::new();
+    for b in saved.values().flatten() {
+        let sum = all.entry(b.slot).or_insert_with(|| SavedBudget { slot: b.slot, work: 0.0, cost: 0.0, days: BTreeMap::new() });
+        (sum.work, sum.cost) = (sum.work + b.work, sum.cost + b.cost);
+        b.days.iter().for_each(|(d, n)| *sum.days.entry(*d).or_default() += n);
+    }
+    // By day only when every cost in it is.
+    all.values_mut().filter(|s| (s.days.values().sum::<f64>() - s.cost).abs() > 0.5).for_each(|s| s.days.clear());
+    put_saved(&mut table, (0, TASK | 0x498, 7), all.values());
 
     let mut open: Vec<(u32, u32)> = Vec::new();
     for (t, w) in tasks.iter().zip(&work) {
@@ -1169,7 +1207,7 @@ fn calendar_uids(root: &Node) -> BTreeMap<u32, u32> {
         .collect()
 }
 
-fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, budgets: &Budgets, dates: &mut Dates) -> Table {
+fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, (budgets, saved): (&Budgets, &SavedBudgets), dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { second: 40, placeholders: 3, uid_at: 0 });
     let listed = listed_values(root);
     let material: HashSet<&str> = root
@@ -1225,6 +1263,7 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, budgets: &Budgets, dat
             let (field, v) = if cost_resource { (0x2F2, cost) } else { (0x2F1, work) };
             table.var.push((uid, RESOURCE | field, v.to_le_bytes().to_vec()));
         }
+        put_saved(&mut table, (uid, RESOURCE | 0x2F4, 4), saved.get(&uid).into_iter().flatten());
         r.meta2.bit((0x23, 7), n.yes("IsGeneric"));
         r.meta2.bit((0x31, 7), n.yes("IsInactive"));
         r.second.put(0, &guid(RESOURCE, uid));
@@ -1444,6 +1483,11 @@ fn costs_by_day(a: &Node) -> Option<Vec<u8>> {
     let moment = |t: &Node, name: &str| t.text(name).map(tenths_from).filter(|m| *m > 0);
     let typed = a.all("TimephasedData").filter(|t| t.text("Type") == Some("6"));
     let days: Vec<(u32, u32, f64)> = typed.filter_map(|t| Some((moment(t, "Start")?, moment(t, "Finish")?, t.float("Value")))).collect();
+    cost_curve(&days)
+}
+
+/// Costs from one moment to another, in tenths of a minute, as rows of the cost up to the end of each.
+fn cost_curve(days: &[(u32, u32, f64)]) -> Option<Vec<u8>> {
     let (mut rows, mut so_far) = (Vec::new(), 0.0);
     for (i, (from, to, cost)) in days.iter().enumerate() {
         so_far += cost;
@@ -1480,7 +1524,12 @@ fn worked_tasks(root: &Node) -> HashSet<u32> {
     assigned.filter_map(|a| a.num("TaskUID")).collect()
 }
 
-fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own): (&Stops, &OwnDates), dates: &mut Dates) -> Table {
+fn assignments(
+    root: &Node,
+    (uneven, budgets, saved): (&Uneven, &Budgets, &SavedBudgets),
+    (stops, own): (&Stops, &OwnDates),
+    dates: &mut Dates,
+) -> Table {
     let mut table = Table::new(Shape { second: 48, placeholders: 0, uid_at: 0 });
     let by_uid: HashMap<&str, &Node> = root.list("Tasks", "Task").filter_map(|t| Some((t.text("UID")?, t))).collect();
     let material: HashSet<&str> = root
@@ -1676,6 +1725,7 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
         table.var.push((uid, ASSIGNMENT | 0x299, vec![0; 16]));
         let (field, v) = if *cost > 0.0 { (0x29E, cost) } else { (0x29D, work) };
         table.var.push((uid, ASSIGNMENT | field, v.to_le_bytes().to_vec()));
+        put_saved(&mut table, (uid, ASSIGNMENT | 0x2A1, 4), saved.get(resource).into_iter().flatten());
     }
     table
 }
