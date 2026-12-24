@@ -1,6 +1,8 @@
-//! ProjectCraft interchange: other programs' files in, a new [`Project`] and an [`ImportReport`]
-//! out. Pure functions of bytes; no files, no clock, no UI.
+//! ProjectCraft interchange: other programs' files in, a new [`Project`] and a [`Report`] out;
+//! the project out as a file, with a [`Report`] of what the file can't hold. Pure functions of bytes; no files, no clock, no UI.
 //!
+//! Microsoft Project's own `.mpp` files are read from a clean-room layout description ([`mpp`]),
+//! decoded to the Microsoft Project XML Project would write and imported as that.
 //! Microsoft Project XML (MSPDI, Project's "Save as XML") is read from Microsoft's published
 //! schema documentation (<https://learn.microsoft.com/office-project/xml-data-interchange/>). A CSV
 //! (comma- or semicolon-separated values, UTF-8) is read as a heading row matched to the task
@@ -19,17 +21,36 @@
 //! assignments) and clamps (durations, lags, units, work, money) apply.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod breaks;
 mod csv;
 mod csv_export;
+mod csv_loss;
+mod custom;
+mod formula;
 mod links;
+mod lookup;
+mod mpp;
 mod mspdi;
+mod mspdi_check;
 mod mspdi_export;
 mod mspdi_links;
+pub mod page;
+pub mod pdf;
+pub mod print;
 mod progress;
+pub mod report;
+mod rows;
 mod table;
+mod usage_print;
+pub mod views;
+mod xlsx;
+mod xlsx_import;
 mod xml;
+mod zip;
 
 pub use projectcraft_model as model;
+pub use report::Printout;
+pub use rows::{rows_from_text, rows_text};
 pub use table::{SheetColumn, Table, TrackingColumn};
 
 use model::{Project, Schedule};
@@ -39,23 +60,39 @@ pub const MAX_IMPORT_BYTES: usize = 100 * 1024 * 1024;
 /// Deepest element nesting read. MSPDI itself goes about eight deep.
 pub const MAX_DEPTH: usize = 64;
 
-/// A format ProjectCraft imports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A format ProjectCraft imports. Serialized as its [`Format::code`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Format {
     /// Microsoft Project XML (MSPDI).
     Mspdi,
     /// Comma- or semicolon-separated values with a `Task Name` column.
     Csv,
+    /// Tab-separated text with a `Task Name` column.
+    Txt,
+    /// Microsoft Project's own file (`.mpp`), Project 2007 and later.
+    Mpp,
+    /// An Excel workbook: written, not read.
+    Xlsx,
+    /// The task sheet and its bars as pages to print: written, not read.
+    Pdf,
 }
 
 impl Format {
-    pub const ALL: [Format; 2] = [Format::Mspdi, Format::Csv];
+    pub const ALL: [Format; 6] = [Format::Mspdi, Format::Csv, Format::Txt, Format::Mpp, Format::Xlsx, Format::Pdf];
+
+    /// The formats ProjectCraft imports.
+    pub const IMPORTS: [Format; 5] = [Format::Mspdi, Format::Csv, Format::Txt, Format::Mpp, Format::Xlsx];
 
     /// Its short name, as the `file.import` command's `format` param takes it.
     pub fn code(self) -> &'static str {
         match self {
             Format::Mspdi => "mspdi",
             Format::Csv => "csv",
+            Format::Txt => "txt",
+            Format::Mpp => "mpp",
+            Format::Xlsx => "xlsx",
+            Format::Pdf => "pdf",
         }
     }
 
@@ -64,6 +101,10 @@ impl Format {
         match self {
             Format::Mspdi => "Microsoft Project XML",
             Format::Csv => "CSV",
+            Format::Txt => "Text",
+            Format::Mpp => "Microsoft Project",
+            Format::Xlsx => "Excel Workbook",
+            Format::Pdf => "PDF",
         }
     }
 
@@ -72,7 +113,7 @@ impl Format {
     }
 
     /// The formats ProjectCraft exports to so far.
-    pub const EXPORTS: [Format; 2] = [Format::Mspdi, Format::Csv];
+    pub const EXPORTS: [Format; 6] = [Format::Pdf, Format::Xlsx, Format::Csv, Format::Txt, Format::Mspdi, Format::Mpp];
 
     /// Whether the project can be exported in this format yet.
     pub fn exports(self) -> bool {
@@ -84,33 +125,147 @@ impl Format {
         match self {
             Format::Mspdi => "xml",
             Format::Csv => "csv",
+            Format::Txt => "txt",
+            Format::Mpp => "mpp",
+            Format::Xlsx => "xlsx",
+            Format::Pdf => "pdf",
         }
     }
 }
 
-/// Why a project couldn't be exported. Every format ProjectCraft has exports; a format added
-/// before its export is written is refused with this.
+/// Why a project couldn't be exported.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ExportError {
-    #[error("ProjectCraft doesn't export {} yet", .0.name())]
-    NotYet(Format),
+    #[error("a Microsoft Project file holds dates from 1984-01-01 to 2149-12-31 only, and this project has one outside them")]
+    DatesOutside,
+    #[error("the Microsoft Project file couldn't be written: {0}")]
+    Mpp(String),
+    #[error("the workbook would be larger than 4 GB")]
+    TooLarge,
+}
+
+/// A project as a file's text, and the report of what the file can't hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Export {
+    /// The file: UTF-8 text, or a Microsoft Project file's bytes.
+    pub bytes: Vec<u8>,
+    pub report: Report,
+}
+
+impl Export {
+    /// A text format's file as text.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+
+    fn new(format: Format, project: &Project, text: String, lines: Vec<ReportLine>) -> Export {
+        Export { bytes: text.into_bytes(), report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } }
+    }
 }
 
 /// The project as a file in `format`, with `schedule`'s computed dates (Start, Finish, slack)
-/// where there is one. Deterministic: the same project and schedule give the same bytes, with
+/// where there is one, and the breaks it gives tasks in progress as splits. Deterministic: the same project and schedule give the same bytes, with
 /// nothing taken from the clock. A CSV starts with a byte order mark.
-pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<String, ExportError> {
+pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<Export, ExportError> {
     match format {
-        Format::Mspdi => Ok(mspdi_export::export(project, schedule)),
-        Format::Csv => Ok(csv_export::export(project, schedule)),
+        Format::Mspdi => {
+            let mut held = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
+            let off = breaks::days_off(&mut held, true);
+            let (mut days, left) = breaks::within(std::borrow::Cow::Borrowed(&*held), schedule, true);
+            if !left.is_empty() {
+                // Spread evenly round the break, which the check says.
+                days.to_mut().assignments.iter_mut().filter(|a| left.contains(&a.task)).for_each(|a| a.shape = None);
+            }
+            let text = mspdi_export::export(&days, schedule);
+            let mut lines = mspdi_check::check(&held, &text);
+            lines.extend(off);
+            Ok(Export::new(format, project, text, lines))
+        }
+        Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
+        Format::Txt => Ok(export_txt(project, schedule, &Table::Entry.columns(project))),
+        Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.columns(project)),
+        Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project), &[], model::DateFormat::Iso, None)),
+        Format::Mpp => {
+            let waits = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
+            let (held, changed) = mspdi_check::for_mpp(&waits, schedule);
+            let whole = schedule.and_then(|s| s.project.as_ref());
+            let length = whole.map_or(0, |d| d.actual_duration.saturating_add(d.remaining_duration));
+            let bytes = mpp::write(
+                &mspdi_export::export(&held, schedule),
+                length,
+                &mspdi_check::uneven(&held, schedule),
+                &mspdi_check::stops(&held, schedule),
+                &mspdi_check::own_dates(&held, schedule),
+                &mspdi_check::another_plans(&held),
+                (&mpp::fields_of(&held), &mspdi_check::saved_budgets(&held), &mspdi_check::own_costs(&held)),
+            )?;
+            let mut held = held.into_owned();
+            let durations: Vec<i64> = held.tasks.iter().map(|t| t.duration).collect();
+            breaks::settle(&mut held, &durations, &Default::default());
+            let mut lines = mspdi_check::check_mpp(&held, &bytes);
+            lines.extend(changed);
+            Ok(Export { bytes, report: Report { direction: Direction::Export, format, tasks: project.tasks.len(), lines } })
+        }
     }
 }
 
 /// The task sheet as a CSV of `columns` after ID and Task Name (a table's: [`Table::columns`]),
 /// with `schedule`'s dates and tracking values where there is one. [`export`] as CSV writes the
 /// Entry table's.
-pub fn export_csv(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> String {
-    csv_export::export_columns(project, schedule, columns)
+pub fn export_csv(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
+    separated(Format::Csv, ',', project, schedule, columns)
+}
+
+/// [`export_csv`], with tabs between the cells.
+pub fn export_txt(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
+    separated(Format::Txt, '\t', project, schedule, columns)
+}
+
+fn separated(format: Format, sep: char, project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Export {
+    let text = csv_export::export_columns(project, schedule, columns, sep);
+    // The check imports the file back: a written column counts only where its value returns.
+    let back = import(format, text.as_bytes()).ok();
+    let losses = csv_loss::losses(project, columns, back.as_ref().map(|i| &i.project));
+    Export::new(format, project, text, losses)
+}
+
+/// The plan as an Excel workbook: the tasks with `columns` after ID and Task Name, the resources
+/// and the assignments.
+pub fn export_xlsx(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Result<Export, ExportError> {
+    let bytes = xlsx::export(project, schedule, columns).ok_or(ExportError::TooLarge)?;
+    let lines = vec![ReportLine {
+        outcome: Outcome::Dropped,
+        feature: "The rest of the plan".to_owned(),
+        place: "Project".to_owned(),
+        why: "a workbook holds what the sheets show; calendars, constraints, notes and baselines the columns don't show stay in the project, and ProjectCraft doesn't open workbooks".to_owned(),
+    }];
+    Ok(Export { bytes, report: Report { direction: Direction::Export, format: Format::Xlsx, tasks: project.tasks.len(), lines } })
+}
+
+/// `what` as a PDF, laid out as the project's Page Setup has it; the task sheet with `columns`
+/// after ID and Task Name as far as they fit, and dates written as `dates` shows them.
+pub fn export_pdf(
+    project: &Project,
+    schedule: Option<&Schedule>,
+    what: Printout,
+    columns: &[SheetColumn],
+    figures: &[model::DayFigure],
+    dates: model::DateFormat,
+    path: report::PathShown,
+) -> Export {
+    let printed = report::pages(project, schedule, what, columns, figures, dates, path);
+    let pdf = pdf::write(&printed.pages, &project.name);
+    let line = |outcome, feature: &str, why: String| ReportLine { outcome, feature: feature.to_owned(), place: "Project".to_owned(), why };
+    let mut lines = vec![line(Outcome::Converted, "The plan", "printed as pages to read; ProjectCraft doesn't open PDFs".to_owned())];
+    if !printed.left_off.is_empty() {
+        let why = format!("{} didn't fit across the page; print fewer columns, on larger paper or without the bars", printed.left_off.join(", "));
+        lines.push(line(Outcome::Converted, "Columns", why));
+    }
+    if pdf.replaced > 0 {
+        let why = format!("{} printed as `?`: the PDF's font has Western European characters only", pdf.replaced);
+        lines.push(line(Outcome::Dropped, "Characters", why));
+    }
+    Export { bytes: pdf.bytes, report: Report { direction: Direction::Export, format: Format::Pdf, tasks: project.tasks.len(), lines } }
 }
 
 /// Why a file couldn't be imported at all. Nothing is imported when one of these is returned.
@@ -136,10 +291,21 @@ pub enum ImportError {
     CsvNotUtf8,
     #[error("the file has no `Task Name` column; its first row must name the columns, one of them Task Name")]
     NoTaskName,
+    #[error("the file isn't an Excel workbook (.xlsx or .xlsm) ProjectCraft can read: it is damaged, or has a password")]
+    Workbook,
+    #[error("a PDF holds pages to read, not a plan ProjectCraft can open")]
+    Pages,
+    #[error("the file isn't a Microsoft Project file (.mpp)")]
+    NotMpp,
+    #[error("the Microsoft Project file is damaged: {0}")]
+    MppDamaged(String),
+    #[error("the file is from Microsoft Project 2003 or earlier; open it in Project and save it as XML, then import that")]
+    MppTooOld,
 }
 
-/// What happened to one thing in the file that ProjectCraft couldn't take over as it was.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// What happened to one thing that couldn't cross between ProjectCraft and the file as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     /// Imported, changed to something ProjectCraft holds (said how).
     Converted,
@@ -149,6 +315,8 @@ pub enum Outcome {
     NotYetImported,
     /// A task whose Start or Finish, as ProjectCraft schedules it, isn't the file's.
     DatesDiffer,
+    /// Exported, but the file imports with a different value no rule explains: a bug to fix.
+    ChangedOnExport,
 }
 
 impl Outcome {
@@ -159,12 +327,27 @@ impl Outcome {
             Outcome::Dropped => "Dropped",
             Outcome::NotYetImported => "Not yet imported",
             Outcome::DatesDiffer => "Dates differ",
+            Outcome::ChangedOnExport => "Changed on export",
         }
+    }
+
+    /// Whether the line is a loss (something the other side won't have, or won't have as it
+    /// was), not only a change.
+    pub fn is_loss(self) -> bool {
+        matches!(self, Outcome::Dropped | Outcome::NotYetImported | Outcome::ChangedOnExport)
     }
 }
 
-/// One line of the import report: what, where in the file, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Which way a [`Report`] went: a file into a new project, or the project out to a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Import,
+    Export,
+}
+
+/// One line of a report: what, where, and why.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReportLine {
     pub outcome: Outcome,
     /// The feature: "Links", "Calendar exceptions", "Resources".
@@ -175,22 +358,33 @@ pub struct ReportLine {
     pub why: String,
 }
 
-/// The list shown after an import of everything converted, dropped or not yet imported, and of
-/// every task whose dates differ from the file's.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImportReport {
+/// The import or export report: everything converted, dropped or not yet carried, and every task
+/// whose dates differ, between the project and the file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Report {
+    pub direction: Direction,
     pub format: Format,
-    /// Tasks imported.
+    /// Tasks imported or exported.
     pub tasks: usize,
     pub lines: Vec<ReportLine>,
 }
 
-impl ImportReport {
+impl Report {
+    /// Whether any line is a loss: an export with one asks before it writes.
+    pub fn has_loss(&self) -> bool {
+        self.lines.iter().any(|l| l.outcome.is_loss())
+    }
+
     /// The report as plain text, a line each (for the CLI and the clipboard).
     pub fn text(&self) -> String {
-        let mut out = format!("Imported {} tasks from {}.\n", self.tasks, self.format.name());
+        let (verb, prep, all) = match self.direction {
+            Direction::Import => ("Imported", "from", "Everything in the file was imported."),
+            Direction::Export => ("Exported", "to", "The file holds everything in the project."),
+        };
+        let mut out = format!("{verb} {} tasks {prep} {}.\n", self.tasks, self.format.name());
         if self.lines.is_empty() {
-            out.push_str("Everything in the file was imported.\n");
+            out.push_str(all);
+            out.push('\n');
         }
         for l in &self.lines {
             out.push_str(&format!("{}: {} ({}): {}\n", l.outcome.label(), l.feature, l.place, l.why));
@@ -203,7 +397,7 @@ impl ImportReport {
 #[derive(Debug, Clone)]
 pub struct Import {
     pub project: Project,
-    pub report: ImportReport,
+    pub report: Report,
 }
 
 /// Imports `bytes` as `format` into a new project.
@@ -211,11 +405,21 @@ pub fn import(format: Format, bytes: &[u8]) -> Result<Import, ImportError> {
     match format {
         Format::Mspdi => mspdi::import(bytes),
         Format::Csv => csv::import(bytes),
+        Format::Txt => csv::import_text(bytes),
+        Format::Mpp => mpp::import(bytes),
+        Format::Xlsx => xlsx_import::import(bytes),
+        Format::Pdf => Err(ImportError::Pages),
     }
 }
 
 /// The format `bytes` are in, judged by their content, if one ProjectCraft imports. A CSV has
 /// nothing to tell it by: it is known by its name (`.csv`).
 pub fn detect(bytes: &[u8]) -> Option<Format> {
+    if mpp::detect(bytes) {
+        return Some(Format::Mpp);
+    }
+    if bytes.starts_with(b"PK\x03\x04") {
+        return Some(Format::Xlsx);
+    }
     mspdi::detect(bytes).then_some(Format::Mspdi)
 }

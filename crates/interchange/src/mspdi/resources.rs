@@ -6,7 +6,8 @@
 //!
 //! - A resource's `Type` is 0 material, 1 work, 2 cost (newer files also mark a cost resource with
 //!   `IsCostResource`). `MaxUnits` is a share of full time (`1` is 100%). `StandardRate`,
-//!   `OvertimeRate` and `CostPerUse` are decimal amounts of the project currency; a work
+//!   and `OvertimeRate` are decimal amounts of the project currency, but `CostPerUse` and every
+//!   `Cost` are in hundredths of it (as files Project wrote have them: 25000 is £250.00); a work
 //!   resource's rates are per hour, as Microsoft's Project Server reference has the same fields
 //!   ("the rate of pay per hour", `RES_STD_RATE`), `StandardRateFormat` being only the unit they
 //!   are shown in. A material's rate is per unit of its `MaterialLabel`. `AccrueAt` is 1 start,
@@ -26,10 +27,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::custom::FileValue;
 use crate::model::{
-    AccrueAt, Assignment, FULL_TIME, MAX_ASSIGNMENTS, MAX_EXCEPTIONS, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_RESOURCE_TEXT, MAX_RESOURCES,
-    MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Outline, Project, Resource, ResourceCalendar, ResourceId, ResourceType, TaskId, Units, check_name,
-    default_units,
+    AccrueAt, Assignment, Available, CalendarId, FULL_TIME, MAX_ASSIGNMENTS, MAX_AVAILABILITY, MAX_EXCEPTIONS, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY,
+    MAX_RESOURCE_TEXT, MAX_RESOURCES, MAX_TABLE_RATES, MAX_TASK_ASSIGNMENTS, MAX_UNITS, MAX_WORK, Moment, Outline, Project, RATE_TABLES, RateRow,
+    Resource, ResourceCalendar, ResourceDetails, ResourceId, ResourceType, Split, TaskId, Units, check_name,
 };
 use crate::{Outcome, ReportLine};
 
@@ -38,20 +40,20 @@ use super::tracking::AssignmentActuals;
 use super::{child, duration_minutes, int, is, line, named_list, plural, truthy};
 
 const RESOURCE: &[&str] = &["Project", "Resources", "Resource"];
+const RESOURCE_CODE: &[&str] = &["Project", "Resources", "Resource", "OutlineCode"];
+const RESOURCE_CUSTOM: &[&str] = &["Project", "Resources", "Resource", "ExtendedAttribute"];
 const RATE: &[&str] = &["Project", "Resources", "Resource", "Rates", "Rate"];
 const AVAILABILITY: &[&str] = &["Project", "Resources", "Resource", "AvailabilityPeriods", "AvailabilityPeriod"];
 const ASSIGNMENT: &[&str] = &["Project", "Assignments", "Assignment"];
 const ASSIGNMENT_BASELINE: &[&str] = &["Project", "Assignments", "Assignment", "Baseline"];
 
-/// Rates kept of one resource; the schema allows 25 (five tables of five periods).
-const MAX_RATES: usize = 25;
+/// Rates kept of one resource: five full tables.
+const MAX_RATES: usize = MAX_TABLE_RATES * RATE_TABLES.len();
 /// Longest text kept of a number or code field.
 const MAX_FIELD: usize = 64;
 /// Exception days given to resources across the project; past it a resource's own exceptions are
 /// dropped (a file sharing one big calendar among many resources can't multiply it).
 const MAX_RESOURCE_EXCEPTION_DAYS: usize = 2 * MAX_EXCEPTIONS;
-/// Contour names by `WorkContour` code.
-const CONTOURS: [&str; 9] = ["Flat", "Back Loaded", "Front Loaded", "Double Peak", "Early Peak", "Late Peak", "Bell", "Turtle", "Contoured"];
 
 fn kept(text: &str) -> Option<String> {
     let t = text.trim();
@@ -74,6 +76,7 @@ fn text_kept(text: &str) -> String {
 #[derive(Debug, Default)]
 struct FileRate {
     table: Option<i64>,
+    from: Option<crate::model::Date>,
     standard: Option<String>,
     overtime: Option<String>,
     per_use: Option<String>,
@@ -99,9 +102,14 @@ struct FileResource {
     accrue_at: Option<String>,
     calendar: Option<i64>,
     rates: Vec<FileRate>,
-    availability: usize,
-    details: bool,
-    budget: bool,
+    /// Its availability periods, as far as [`MAX_AVAILABILITY`]: from, to and units.
+    availability: Vec<[Option<String>; 3]>,
+    /// Accounts and pronunciations, which ProjectCraft doesn't hold.
+    accounts: bool,
+    /// Its custom field values, the one open last, and whether there were more than a resource has.
+    custom: Vec<FileValue>,
+    custom_over: bool,
+    details: ResourceDetails,
 }
 
 /// An assignment as the file has it.
@@ -116,13 +124,51 @@ struct FileAssignment {
     contour: Option<i64>,
     table: Option<i64>,
     fixed_material: Option<bool>,
-    overtime: bool,
-    delay: bool,
+    /// Its overtime work, and whether some is unreadable or said to be done.
+    overtime: i64,
+    odd_overtime: bool,
+    hyperlink: crate::model::Hyperlink,
+    /// It has custom fields.
+    custom: bool,
+    /// Its `Delay`, and its `LevelingDelay` with the unit it shows in, in tenths of a minute.
+    delay: Option<String>,
+    start: Option<Moment>,
+    finish: Option<Moment>,
+    leveling_delay: Option<String>,
+    leveling_delay_format: Option<i64>,
+    notes: String,
+    /// `BudgetWork` and `BudgetCost`, when they aren't nothing.
+    budget: [Option<String>; 2],
+    /// The same as each baseline saved it, from a `.mpp` ([`crate::mpp::SAVED_BUDGET`]).
+    saved: Vec<String>,
     timephased: bool,
+    /// The periods with work in them, as far as [`MAX_PERIODS`]; and the one being read, with
+    /// whether it has any.
+    periods: Vec<(Moment, Moment)>,
+    /// The same, with their work.
+    worked: Vec<(Moment, Moment, i64)>,
+    /// How many of them, from the first, were done.
+    done: usize,
+    period: Period,
+    /// Actual cost by day, as far as [`MAX_PERIODS`]: the day, none for a period of several, and
+    /// the amount.
+    cost_days: Vec<(Option<crate::model::Date>, String)>,
     /// `ActualWork` and `ActualCost`, compared with ProjectCraft's ([`super::tracking`]).
     actual_work: Option<String>,
     actual_cost: Option<String>,
     baselines: super::tracking::Baselines,
+}
+
+/// A `TimephasedData` element as it is read.
+#[derive(Debug, Default)]
+struct Period {
+    kind: Option<i64>,
+    start: Option<Moment>,
+    finish: Option<Moment>,
+    /// Working minutes.
+    work: i64,
+    /// As the file has it.
+    value: String,
 }
 
 /// Reads the `Resources` and `Assignments` collections as the file is walked.
@@ -139,7 +185,30 @@ pub(super) struct Reader {
     assignment: Option<FileAssignment>,
     /// Assignments past [`MAX_ASSIGNMENTS`], only counted.
     assignment_overflow: usize,
+    /// By resource UID: its budget work and cost on the project as a whole.
+    budgets: HashMap<i64, [Option<String>; 2]>,
+    /// The same, for those of its baselines.
+    saved: HashMap<i64, Vec<String>>,
+    /// Those with budget work or cost on a task.
+    budgeted: HashSet<i64>,
+    /// The work periods of tasks with no resource, by the task's UID.
+    pub(super) alone: Vec<(i64, Vec<(Moment, Moment)>)>,
+    /// What those cost by day, by the task's UID.
+    own_costs: Vec<(i64, Vec<(Option<crate::model::Date>, String)>)>,
+    /// Splits read from elsewhere than the periods, by the task's UID.
+    pub(super) splits: BTreeMap<i64, Vec<Split>>,
+    /// Work typed by day read from elsewhere.
+    pub(super) shapes: Shapes,
 }
+
+/// By the task's and the resource's UID: working minutes and the work in them, one after the other.
+pub(crate) type Shapes = BTreeMap<(i64, i64), Vec<(i64, i64)>>;
+
+/// The most timephased periods kept for one assignment: over ten years of days.
+const MAX_PERIODS: usize = 4_000;
+/// The kind of a period of actual cost, and the most characters of its amount kept.
+const ACTUAL_COST: i64 = 6;
+const MAX_AMOUNT: usize = 64;
 
 /// Whether `path` is inside `Resources` or `Assignments`.
 fn ours(path: &[String]) -> bool {
@@ -154,18 +223,32 @@ impl Reader {
         }
         if is(path, RESOURCE) {
             self.resource = Some(FileResource::default());
+        } else if is(path, RESOURCE_CUSTOM) || is(path, RESOURCE_CODE) {
+            if let Some(r) = self.resource.as_mut() {
+                r.custom_over |= r.custom.len() >= super::MAX_CUSTOM;
+                if !r.custom_over {
+                    r.custom.push(FileValue::default());
+                }
+            }
+        } else if child(path, ASSIGNMENT) == Some("ExtendedAttribute") {
+            if let Some(a) = self.assignment.as_mut() {
+                a.custom = true;
+            }
         } else if is(path, RATE) {
             self.rate = Some(FileRate::default());
         } else if is(path, AVAILABILITY) {
             if let Some(r) = self.resource.as_mut() {
-                r.availability = r.availability.saturating_add(1);
+                // One past the most, to say some are left out.
+                if r.availability.len() <= MAX_AVAILABILITY {
+                    r.availability.push([None, None, None]);
+                }
             }
         } else if is(path, ASSIGNMENT) {
             self.assignment = Some(FileAssignment::default());
         } else if child(path, ASSIGNMENT) == Some("TimephasedData")
             && let Some(a) = self.assignment.as_mut()
         {
-            a.timephased = true;
+            a.period = Period::default();
         } else if let Some(a) = self.assignment.as_mut() {
             if is(path, ASSIGNMENT_BASELINE) {
                 a.baselines.open();
@@ -197,11 +280,22 @@ impl Reader {
             if let Some(rate) = self.rate.as_mut() {
                 match name {
                     "RateTable" => rate.table = int(text),
+                    "RatesFrom" => rate.from = super::tracking::moment(text).map(|m| m.date),
                     "StandardRate" => rate.standard = kept(text),
                     "OvertimeRate" => rate.overtime = kept(text),
                     "CostPerUse" => rate.per_use = kept(text),
                     _ => {}
                 }
+            }
+        } else if let Some(name) = child(path, AVAILABILITY) {
+            let at = ["AvailableFrom", "AvailableTo", "AvailableUnits"].iter().position(|n| *n == name);
+            let period = self.resource.as_mut().and_then(|r| r.availability.last_mut());
+            if let Some(slot) = period.zip(at).and_then(|(p, i)| p.get_mut(i)) {
+                *slot = kept(text);
+            }
+        } else if let Some(name) = child(path, RESOURCE_CUSTOM).or_else(|| child(path, RESOURCE_CODE)) {
+            if let Some(v) = self.resource.as_mut().filter(|r| !r.custom_over).and_then(|r| r.custom.last_mut()) {
+                v.read(name, text);
             }
         } else if let Some(name) = child(path, RESOURCE) {
             if let Some(r) = self.resource.as_mut() {
@@ -210,6 +304,44 @@ impl Reader {
         } else if is(path, ASSIGNMENT) {
             if let Some(a) = self.assignment.take() {
                 self.keep_assignment(a);
+            }
+        } else if let [.., parent, name] = path
+            && parent == "TimephasedData"
+            && path.len() == ASSIGNMENT.len() + 2
+        {
+            if let Some(a) = self.assignment.as_mut() {
+                match name.as_str() {
+                    "Type" => a.period.kind = int(text),
+                    "Start" => a.period.start = super::tracking::moment(text),
+                    "Finish" => a.period.finish = super::tracking::moment(text),
+                    "Value" => {
+                        a.period.work = super::duration_minutes(text).unwrap_or(0);
+                        a.period.value = text.trim().chars().take(MAX_AMOUNT).collect();
+                    }
+                    _ => {}
+                }
+            }
+        } else if child(path, ASSIGNMENT) == Some("TimephasedData") {
+            if let Some(a) = self.assignment.as_mut() {
+                if a.period.kind != Some(ACTUAL_COST) {
+                    a.timephased = true;
+                } else if a.cost_days.len() < MAX_PERIODS && !a.period.value.trim_matches(['0', '.']).is_empty() {
+                    let day = a.period.start.zip(a.period.finish).filter(|(s, f)| s.date == f.date).map(|(s, _)| s.date);
+                    a.cost_days.push((day, std::mem::take(&mut a.period.value)));
+                }
+            }
+            if let Some(a) = self.assignment.as_mut()
+                // Remaining and actual work; the rest are overtime, costs and baselines.
+                && let Period { kind: Some(1 | 2), start: Some(s), finish: Some(f), work, .. } = a.period
+                && work > 0
+                && s < f
+                && a.periods.len() < MAX_PERIODS
+            {
+                if a.period.kind == Some(2) {
+                    a.done = a.worked.len() + 1;
+                }
+                a.periods.push((s, f));
+                a.worked.push((s, f, work));
             }
         } else if is(path, ASSIGNMENT_BASELINE) {
             if let Some(a) = self.assignment.as_mut() {
@@ -241,12 +373,28 @@ impl Reader {
         }
     }
 
-    fn keep_assignment(&mut self, a: FileAssignment) {
+    fn keep_assignment(&mut self, mut a: FileAssignment) {
         // A task without resources has an assignment to resource -65535.
         if a.resource.is_some_and(|r| r < 0) {
+            if let Some(t) = a.task.filter(|_| !a.cost_days.is_empty() && self.own_costs.len() < MAX_ASSIGNMENTS) {
+                self.own_costs.push((t, std::mem::take(&mut a.cost_days)));
+            }
+            if let Some(t) = a.task.filter(|_| !a.periods.is_empty() && self.alone.len() < MAX_ASSIGNMENTS) {
+                self.alone.push((t, a.periods));
+            }
             return;
         }
         if self.assignments.len() < MAX_ASSIGNMENTS {
+            if let Some(r) = a.resource.filter(|_| a.budget.iter().any(Option::is_some)) {
+                if a.task == Some(0) {
+                    self.budgets.insert(r, a.budget.clone());
+                } else {
+                    self.budgeted.insert(r);
+                }
+            }
+            if let Some(r) = a.resource.filter(|_| a.task == Some(0) && !a.saved.is_empty()) {
+                self.saved.insert(r, std::mem::take(&mut a.saved));
+            }
             self.assignments.push(a);
         } else {
             self.assignment_overflow = self.assignment_overflow.saturating_add(1);
@@ -276,10 +424,18 @@ fn resource_field(r: &mut FileResource, name: &str, text: &str) {
         "CostPerUse" => r.cost_per_use = kept(text),
         "AccrueAt" => r.accrue_at = kept(text),
         "CalendarUID" => r.calendar = int(text),
-        "IsBudget" => r.budget |= truthy(text),
-        "EmailAddress" | "Notes" | "Hyperlink" | "HyperlinkAddress" | "HyperlinkSubAddress" | "Code" | "NTAccount" | "Phonetics" => {
-            r.details |= !text.trim().is_empty();
-        }
+        "EmailAddress" => text.clone_into(&mut r.details.email),
+        "Code" => text.clone_into(&mut r.details.code),
+        "Notes" => text.clone_into(&mut r.details.notes),
+        "Hyperlink" => text.clone_into(&mut r.details.hyperlink.text),
+        "HyperlinkAddress" => text.clone_into(&mut r.details.hyperlink.address),
+        "HyperlinkSubAddress" => text.clone_into(&mut r.details.hyperlink.sub_address),
+        "BookingType" => r.details.proposed = int(text) == Some(1),
+        "IsGeneric" => r.details.generic = truthy(text),
+        "IsInactive" => r.details.inactive = truthy(text),
+        "IsBudget" => r.details.budget = truthy(text),
+        "CanLevel" => r.details.no_leveling = !truthy(text),
+        "NTAccount" | "Phonetics" => r.accounts |= !text.trim().is_empty(),
         _ => {}
     }
 }
@@ -296,14 +452,57 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "WorkContour" => a.contour = int(text),
         "CostRateTable" => a.table = int(text),
         "FixedMaterial" => a.fixed_material = Some(truthy(text)),
-        "OvertimeWork" => a.overtime |= nonzero_work(),
-        "Delay" | "LevelingDelay" => a.delay |= nonzero(),
-        "ActualOvertimeWork" => a.overtime |= nonzero_work(),
-        "ActualOvertimeCost" => a.overtime |= nonzero(),
+        "OvertimeWork" => match duration_minutes(text) {
+            Some(m) => a.overtime = m,
+            None => a.odd_overtime |= kept(text).is_some(),
+        },
+        "Delay" => a.delay = kept(text),
+        "Start" => a.start = super::tracking::moment(text),
+        "Finish" => a.finish = super::tracking::moment(text),
+        "LevelingDelay" => a.leveling_delay = kept(text),
+        "LevelingDelayFormat" => a.leveling_delay_format = int(text),
+        "Notes" => text.clone_into(&mut a.notes),
+        "Hyperlink" => text.clone_into(&mut a.hyperlink.text),
+        "HyperlinkAddress" => text.clone_into(&mut a.hyperlink.address),
+        "HyperlinkSubAddress" => text.clone_into(&mut a.hyperlink.sub_address),
+        "ActualOvertimeWork" => a.odd_overtime |= nonzero_work(),
+        "ActualOvertimeCost" => a.odd_overtime |= nonzero(),
         "ActualWork" => a.actual_work = kept(text),
         "ActualCost" => a.actual_cost = kept(text),
+        "BudgetWork" if nonzero_work() => a.budget[0] = kept(text),
+        "BudgetCost" if nonzero() => a.budget[1] = kept(text),
+        crate::mpp::SAVED_BUDGET if a.saved.len() < usize::from(crate::model::BASELINE_SLOTS) => a.saved.push(text.to_owned()),
         _ => {}
     }
+}
+
+/// A budget as a baseline saved it ([`crate::mpp::SAVED_BUDGET`]), when it is one a resource of
+/// `kind` can have.
+fn saved_budget(p: &Project, kind: ResourceType, digits: u32, text: &str) -> Option<(u8, crate::model::BudgetBaseline)> {
+    let amount = |text: &str| {
+        let n = match kind {
+            ResourceType::Work => duration_minutes(text)?,
+            ResourceType::Material => super::tracking::quantity(text)?,
+            ResourceType::Cost => number::cost_within(text, digits, MAX_MONEY).0,
+        };
+        (0..=crate::model::max_budget(kind)).contains(&n).then_some(n)
+    };
+    let mut parts = text.split_whitespace();
+    let slot = parts.next()?.parse().ok().filter(|n| *n < crate::model::BASELINE_SLOTS)?;
+    let amount_of_all = amount(parts.next()?).filter(|n| *n > 0)?;
+    let mut days = std::collections::BTreeMap::new();
+    for part in parts.take(2 * crate::model::MAX_COST_DAYS) {
+        let (when, n) = part.split_once('=')?;
+        let (from, to) = when.split_once('/')?;
+        for (day, n) in p.spread_evenly(amount(n)?, super::tracking::moment(from)?, super::tracking::moment(to)?) {
+            let e = days.entry(day).or_insert(0i64);
+            *e = e.saturating_add(n);
+        }
+    }
+    let days = Some(days);
+    // Days that aren't the whole of it say nothing.
+    let days = days.filter(|d| d.len() <= crate::model::MAX_COST_DAYS && d.values().try_fold(0i64, |a, n| a.checked_add(*n)) == Some(amount_of_all));
+    Some((slot, crate::model::BudgetBaseline { amount: amount_of_all, days: days.unwrap_or_default() }))
 }
 
 /// Something about a resource that the report mentions. The order is the report's.
@@ -317,21 +516,17 @@ enum ResNote {
     Rounded,
     Accrue,
     Budget,
-    CalendarBase,
     CalendarMissing,
     NoWorkingWeekday,
     CalendarFull,
-    TableB,
-    TableC,
-    TableD,
-    TableE,
-    RatesOverTime,
+    Rates,
     Availability,
     Details,
+    CustomFields,
 }
 
 impl ResNote {
-    const ALL: [ResNote; 18] = [
+    const ALL: [ResNote; 14] = [
         ResNote::Name,
         ResNote::UnknownType,
         ResNote::MaxUnits,
@@ -339,17 +534,13 @@ impl ResNote {
         ResNote::Rounded,
         ResNote::Accrue,
         ResNote::Budget,
-        ResNote::CalendarBase,
         ResNote::CalendarMissing,
         ResNote::NoWorkingWeekday,
         ResNote::CalendarFull,
-        ResNote::TableB,
-        ResNote::TableC,
-        ResNote::TableD,
-        ResNote::TableE,
-        ResNote::RatesOverTime,
+        ResNote::Rates,
         ResNote::Availability,
         ResNote::Details,
+        ResNote::CustomFields,
     ];
 
     fn bit(self) -> u32 {
@@ -359,7 +550,6 @@ impl ResNote {
     /// Outcome, feature and why.
     fn line(self) -> (Outcome, &'static str, &'static str) {
         use Outcome::*;
-        const TABLE: &str = "ProjectCraft holds one set of rates per resource (table A); this table's rates are dropped";
         match self {
             ResNote::Name => (
                 Converted,
@@ -377,12 +567,9 @@ impl ResNote {
                 (Converted, "Amounts finer than the currency", "rounded half to even to the currency's smallest unit (the penny for pounds)")
             }
             ResNote::Accrue => (Converted, "Accrue At", "the code isn't one of Project's (1 start, 2 end, 3 prorated); Prorated used"),
-            ResNote::Budget => (Converted, "Budget resources", "ProjectCraft has no budget resources; imported as ordinary resources"),
-            ResNote::CalendarBase => (
-                Converted,
-                "Resource calendar base",
-                "the resource's calendar is based on another base calendar than the project's; that calendar's working week is copied (not its exceptions) and the rest follows the project calendar",
-            ),
+            ResNote::Budget => {
+                (Dropped, "Budget work and cost", "a budget is held only for a budget resource on the whole project, in ProjectCraft's range")
+            }
             ResNote::CalendarMissing => {
                 (Converted, "Resource calendar", "the calendar the resource names isn't in the file; the resource follows the project calendar")
             }
@@ -394,19 +581,10 @@ impl ResNote {
                 "Resource calendar exceptions",
                 "the file's resource calendars hold more exception days than ProjectCraft takes in one import; these resources' own exceptions are dropped",
             ),
-            ResNote::TableB => (Dropped, "Cost rate table B", TABLE),
-            ResNote::TableC => (Dropped, "Cost rate table C", TABLE),
-            ResNote::TableD => (Dropped, "Cost rate table D", TABLE),
-            ResNote::TableE => (Dropped, "Cost rate table E", TABLE),
-            ResNote::RatesOverTime => {
-                (Dropped, "Rates over time", "the resource's rates change on later dates; ProjectCraft holds one set, the resource's current rates")
-            }
-            ResNote::Availability => {
-                (Dropped, "Resource availability", "availability that changes over time; ProjectCraft holds one Max Units for all time")
-            }
-            ResNote::Details => {
-                (Dropped, "Resource details", "e-mail addresses, notes, hyperlinks, codes and accounts; ProjectCraft holds no contact details")
-            }
+            ResNote::Rates => (Dropped, "Cost rates", "rates from the same date as another in their table, or past the 25 a table holds"),
+            ResNote::Availability => (Dropped, "Resource availability", "periods that overlap, can't be read or are past the 100 a resource holds"),
+            ResNote::CustomFields => (Dropped, "Resource custom fields", crate::custom::DROPPED),
+            ResNote::Details => (Dropped, "Resource details", "accounts, pronunciations, or text longer than ProjectCraft holds"),
         }
     }
 }
@@ -415,7 +593,7 @@ impl ResNote {
 /// contours other than flat come first, by code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AsgNote {
-    Contour(usize),
+    Contour,
     Units,
     Work,
     Cost,
@@ -426,18 +604,13 @@ enum AsgNote {
     Delay,
     Baseline,
     Timephased,
+    CustomFields,
+    Hyperlink,
 }
 
 impl AsgNote {
-    const ALL: [AsgNote; 18] = [
-        AsgNote::Contour(1),
-        AsgNote::Contour(2),
-        AsgNote::Contour(3),
-        AsgNote::Contour(4),
-        AsgNote::Contour(5),
-        AsgNote::Contour(6),
-        AsgNote::Contour(7),
-        AsgNote::Contour(8),
+    const ALL: [AsgNote; 13] = [
+        AsgNote::Contour,
         AsgNote::Units,
         AsgNote::Work,
         AsgNote::Cost,
@@ -448,6 +621,8 @@ impl AsgNote {
         AsgNote::Delay,
         AsgNote::Baseline,
         AsgNote::Timephased,
+        AsgNote::CustomFields,
+        AsgNote::Hyperlink,
     ];
 
     fn bit(self) -> u32 {
@@ -459,13 +634,11 @@ impl AsgNote {
     fn line(self) -> (Outcome, String, &'static str) {
         use Outcome::*;
         let (outcome, feature, why) = match self {
-            AsgNote::Contour(c) => {
-                return (
-                    Converted,
-                    format!("Work contour: {}", CONTOURS.get(c).copied().unwrap_or("Unknown")),
-                    "ProjectCraft spreads an assignment's work evenly over its duration; made flat (Project stretches a contoured assignment, so it may now finish sooner)",
-                );
-            }
+            AsgNote::Contour => (
+                Converted,
+                "Work contour: Contoured",
+                "work edited by hand, day by day, is spread evenly over the time it takes at its units; its work and cost are kept",
+            ),
             AsgNote::Units => (
                 Converted,
                 "Assignment units",
@@ -476,33 +649,52 @@ impl AsgNote {
             AsgNote::Rounded => {
                 (Converted, "Amounts finer than the currency", "rounded half to even to the currency's smallest unit (the penny for pounds)")
             }
-            AsgNote::CostTable => {
-                (Converted, "Cost rate table on assignments", "costed at the resource's own rates (table A), the only ones ProjectCraft holds")
-            }
+            AsgNote::CostTable => (Converted, "Cost rate table on assignments", "the table isn't one of A to E; costed with table A"),
             AsgNote::VariableMaterial => (
                 Converted,
                 "Variable material consumption",
                 "a material used at a rate over the task's duration; read as a fixed quantity of the file's units",
             ),
-            AsgNote::Overtime => (Dropped, "Overtime work", "ProjectCraft doesn't schedule overtime yet; all the work is regular work"),
-            AsgNote::Delay => (Dropped, "Assignment delay", "each assignment starts with its task in ProjectCraft"),
+            AsgNote::Overtime => (
+                Converted,
+                "Overtime work",
+                "overtime that is unreadable or all of the work is brought within it; how much of it is done follows the task's % complete",
+            ),
+            AsgNote::Delay => (
+                Converted,
+                "Assignment delay",
+                "a delay in elapsed time is as many working units; one that is unreadable or out of range is brought within it",
+            ),
             AsgNote::Baseline => (
                 Dropped,
                 "Assignment baselines",
                 "a baseline numbered outside 0 to 10 or repeated, an interim plan, one without a start and finish that can be read in order (dropped), timephased values (dropped), or an amount out of range (brought within it)",
             ),
+            AsgNote::CustomFields => (Dropped, "Assignment custom fields", "ProjectCraft holds custom fields for tasks and resources only"),
+            AsgNote::Hyperlink => (Converted, "Assignment hyperlinks", "longer than ProjectCraft holds; cut to fit"),
             AsgNote::Timephased => (Dropped, "Assignment timephased data", "ProjectCraft works out each day's work, actual and remaining, itself"),
         };
         (outcome, feature.to_owned(), why)
     }
 }
 
-/// A resource calendar as it is imported: its own week and exceptions, the name of another base
-/// calendar it was based on, and lines about its exceptions.
+/// Joins the period the work done ends in with the rest of it, when they are two of one: parted where
+/// its rate has them.
+fn join_done(p: &Project, task: &crate::model::Task, res: &Resource, worked: &mut Vec<(Moment, Moment, i64)>, done: usize) {
+    let Some(&[(from, stop, before), (resume, to, after)]) = done.checked_sub(1).and_then(|i| worked.get(i..i.checked_add(2)?)) else { return };
+    let (length, work) = (p.minutes_for(task, res, from, to), before.saturating_add(after));
+    let parted = crate::model::div_half_even(i128::from(length) * i128::from(before), i128::from(work.max(1)));
+    if p.minutes_for(task, res, stop, resume) == 0 && i128::from(p.minutes_for(task, res, from, stop)) == parted {
+        worked.splice(done - 1..done + 1, [(from, to, work)]);
+    }
+}
+
+/// A resource calendar as it is imported: its own week, exceptions and work weeks, the base
+/// calendar it is based on when that isn't the project calendar, and lines about it.
 #[derive(Debug, Clone, Default)]
 pub(super) struct BuiltCalendar {
     pub(super) calendar: ResourceCalendar,
-    pub(super) other_base: bool,
+    pub(super) base: Option<CalendarId>,
     pub(super) lines: Vec<ReportLine>,
 }
 
@@ -516,10 +708,9 @@ const LEFT_OUT: [&str; 6] = [
     "a project holds at most 1,000,000 assignments",
 ];
 
-/// An amount of a resource in minor units of a currency with `digits` places (0 when absent), noting a rounding or a clamp.
-fn money(text: Option<&str>, digits: u32, notes: &mut u32) -> i64 {
-    let Some(text) = text else { return 0 };
-    let (v, read) = number::within(text, digits, MAX_MONEY, 0);
+/// A rate or a cost of a resource, `read` into minor units (0 when absent), noting a rounding or a clamp.
+fn money(read: Option<(i64, Read)>, notes: &mut u32) -> i64 {
+    let Some((v, read)) = read else { return 0 };
     match read {
         Read::Exact => {}
         Read::Rounded => *notes |= ResNote::Rounded.bit(),
@@ -573,16 +764,37 @@ fn names(file: &[FileResource], ids: &[ResourceId]) -> Vec<(String, bool)> {
 }
 
 /// Builds the project's resources and assignments from what was read, with their report lines.
-/// `task_uids` is each task's Unique ID in the file, by row; `calendars` the resource calendars
+/// `task_uids` is each task's Unique ID in the file and its start there, by row; `calendars` the resource calendars
 /// the resources name, built; amounts are in the project's currency.
 pub(super) fn apply(
     p: &mut Project,
     reader: Reader,
-    task_uids: &[Option<i64>],
+    task_uids: &[(Option<i64>, Option<Moment>)],
     calendars: &BTreeMap<i64, BuiltCalendar>,
+    listed: &mut crate::lookup::Listed,
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
-    let Reader { resources: mut file, resource_overflow, blank, assignments, assignment_overflow, .. } = reader;
+    let Reader {
+        resources: mut file,
+        resource_overflow,
+        blank,
+        assignments,
+        assignment_overflow,
+        alone,
+        own_costs,
+        budgets,
+        saved,
+        budgeted,
+        splits,
+        shapes,
+        ..
+    } = reader;
+    let outline = Outline::of(p);
+    for (row, (uid, _)) in task_uids.iter().enumerate().filter(|(row, _)| !outline.is_summary(*row)) {
+        if let Some((t, s)) = p.tasks.get_mut(row).zip(uid.as_ref().and_then(|u| splits.get(u))) {
+            t.splits.clone_from(s);
+        }
+    }
     let digits = p.currency.digits;
     if blank > 0 {
         lines.push(line(Outcome::Dropped, "Blank resource rows", &plural(blank, "row"), "ProjectCraft has no blank rows"));
@@ -665,9 +877,10 @@ pub(super) fn apply(
         let standard = r.standard_rate.as_deref().or_else(|| table_a.and_then(|a| a.standard.as_deref()));
         let overtime = r.overtime_rate.as_deref().or_else(|| table_a.and_then(|a| a.overtime.as_deref()));
         let per_use = r.cost_per_use.as_deref().or_else(|| table_a.and_then(|a| a.per_use.as_deref()));
-        res.standard_rate = money(standard, digits, &mut n);
-        res.overtime_rate = money(overtime, digits, &mut n);
-        res.cost_per_use = money(per_use, digits, &mut n);
+        let rate = |t: &str| number::within(t, digits, MAX_MONEY, 0);
+        res.standard_rate = money(standard.map(rate), &mut n);
+        res.overtime_rate = money(overtime.map(rate), &mut n);
+        res.cost_per_use = money(per_use.map(|t| number::cost_within(t, digits, MAX_MONEY)), &mut n);
         res.accrue_at = match r.accrue_at.as_deref().map(int) {
             None | Some(Some(3)) => AccrueAt::Prorated,
             Some(Some(1)) => AccrueAt::Start,
@@ -677,14 +890,36 @@ pub(super) fn apply(
                 AccrueAt::Prorated
             }
         };
-        n |= rate_notes(&r.rates, digits);
-        if r.availability > 0 {
+        rate_tables(&mut res, &r.rates, digits, &mut n);
+        if res.kind == ResourceType::Work && !available(&mut res, &r.availability) {
             n |= ResNote::Availability.bit();
         }
-        if r.details {
+        res.details = r.details.clone();
+        // Project writes 0 for a material or a cost, which leveling never moves.
+        res.details.no_leveling &= kind == ResourceType::Work;
+        if res.details.fit() || r.accounts {
             n |= ResNote::Details.bit();
         }
-        if r.budget {
+        let table = crate::model::FieldTable::Resource;
+        let kept = r.custom.iter().fold(!r.custom_over, |all, v| listed.keep(p, table, v, &mut res.details.custom) && all);
+        if !kept {
+            n |= ResNote::CustomFields.bit();
+        }
+        let [work, spend] = r.uid.and_then(|u| budgets.get(&u)).cloned().unwrap_or_default();
+        let amount = match kind {
+            ResourceType::Work => work.as_deref().and_then(duration_minutes),
+            ResourceType::Material => work.as_deref().and_then(super::tracking::quantity),
+            ResourceType::Cost => spend.as_deref().map(|t| number::cost_within(t, digits, MAX_MONEY).0),
+        };
+        let held = amount.filter(|n| res.details.budget && (0..=crate::model::max_budget(kind)).contains(n));
+        res.details.budget_amount = held.unwrap_or(0);
+        for text in r.uid.and_then(|u| saved.get(&u)).into_iter().flatten().filter(|_| res.details.budget) {
+            match saved_budget(p, kind, digits, text) {
+                Some((slot, b)) => drop(res.details.budget_baselines.insert(slot, b)),
+                None => n |= ResNote::Budget.bit(),
+            }
+        }
+        if (work.is_some() || spend.is_some()) && held.is_none() || r.uid.is_some_and(|u| budgeted.contains(&u)) {
             n |= ResNote::Budget.bit();
         }
         if kind == ResourceType::Work
@@ -695,14 +930,13 @@ pub(super) fn apply(
                 Some(built) => {
                     let mut cal = built.calendar.clone();
                     if exception_days.saturating_add(cal.exceptions.len()) > MAX_RESOURCE_EXCEPTION_DAYS {
-                        cal.exceptions.clear();
+                        cal = ResourceCalendar::new(cal.week, BTreeMap::new());
                         n |= ResNote::CalendarFull.bit();
                     }
                     exception_days = exception_days.saturating_add(cal.exceptions.len());
-                    if built.other_base {
-                        n |= ResNote::CalendarBase.bit();
-                    }
-                    if !cal.is_empty() && !cal.works_a_weekday(&p.calendar) {
+                    res.base = built.base;
+                    let base = built.base.and_then(|b| p.base_calendar(b).ok()).unwrap_or(&p.calendar);
+                    if !cal.works_a_weekday(base) {
                         n |= ResNote::NoWorkingWeekday.bit();
                     }
                     for l in &built.lines {
@@ -730,8 +964,17 @@ pub(super) fn apply(
     }
     p.next_resource_id = ids.iter().map(|r| r.0).max().unwrap_or(0).saturating_add(1);
     p.resources = out;
-    let (assign_lines, actuals) = assign(p, assignments, assignment_overflow, task_uids, &by_uid, &ids);
+    let (assign_lines, actuals) = assign(p, assignments, &shapes, alone, assignment_overflow, task_uids, &by_uid, &ids);
     lines.extend(assign_lines);
+    // Kept once the task's own cost is seen to be these ([`super::tracking::typed_costs`]).
+    let row_of: HashMap<i64, usize> = task_uids.iter().enumerate().filter_map(|(row, (uid, _))| Some(((*uid)?, row))).collect();
+    let crewed: HashSet<TaskId> = p.assignments.iter().map(|a| a.task).collect();
+    for (uid, days) in own_costs {
+        let task = row_of.get(&uid).and_then(|row| p.tasks.get_mut(*row));
+        if let Some(t) = task.filter(|t| !crewed.contains(&t.id)) {
+            t.details.actual_fixed_days = super::tracking::cost_days(&days, digits).unwrap_or_default();
+        }
+    }
     if let Err(e) = p.check_resources() {
         // Only a bug could get here: everything above is within the model's checks.
         p.resources.clear();
@@ -741,42 +984,95 @@ pub(super) fn apply(
     (lines, actuals)
 }
 
-/// Notes about a resource's rate tables: B to E with any amount, and table A changing over time.
-fn rate_notes(rates: &[FileRate], digits: u32) -> u32 {
-    let amount = |t: &Option<String>| t.as_deref().and_then(|t| number::scaled(t, digits)).map_or(0, |(v, _)| v);
-    let mut n = 0u32;
-    let mut a_sets: BTreeSet<(i128, i128, i128)> = BTreeSet::new();
-    for r in rates {
-        let set = (amount(&r.standard), amount(&r.overtime), amount(&r.per_use));
-        match r.table.unwrap_or(0) {
-            0 => {
-                a_sets.insert(set);
-            }
-            t @ 1..=4 if set != (0, 0, 0) => {
-                n |= [ResNote::TableB, ResNote::TableC, ResNote::TableD, ResNote::TableE].get((t - 1) as usize).map_or(0, |x| x.bit());
-            }
-            _ => {}
+/// Sets when `res` is available; whether every period was kept. A single one with no beginning and no
+/// end is its Max Units, which Project writes for every resource.
+fn available(res: &mut Resource, file: &[[Option<String>; 3]]) -> bool {
+    // The first and last dates Project has stand for none.
+    let first = crate::model::Date::from_ymd(1984, 1, 1);
+    let last = crate::model::Date::from_ymd(2049, 12, 31);
+    let mut ok = file.len() <= MAX_AVAILABILITY;
+    let mut out: Vec<Available> = Vec::new();
+    for [from, to, units] in file {
+        let day = |t: &Option<String>| t.as_deref().and_then(super::tracking::moment);
+        let from = day(from).map(|m| m.date).filter(|d| Some(*d) > first);
+        // Up to midnight at the start of a day is through the day before.
+        let to = day(to).and_then(|m| if m.minute == 0 { m.date.add_days(-1) } else { Some(m.date) }).filter(|d| Some(*d) < last);
+        let (units, read) = number::within(units.as_deref().unwrap_or("1"), 4, i64::from(MAX_UNITS), i64::from(FULL_TIME));
+        ok &= read != Read::OutOfRange;
+        out.push(Available { from, to, units: u32::try_from(units).unwrap_or(FULL_TIME) });
+    }
+    out.sort_by_key(|a| a.from);
+    let mut kept: Vec<Available> = Vec::new();
+    for a in out.into_iter().take(MAX_AVAILABILITY) {
+        let after = kept.last().is_none_or(|k| k.to.zip(a.from).is_some_and(|(t, f)| t < f));
+        if after && a.from.zip(a.to).is_none_or(|(f, t)| f <= t) {
+            kept.push(a);
+        } else {
+            ok = false;
         }
     }
-    if a_sets.len() > 1 {
-        n |= ResNote::RatesOverTime.bit();
+    if let [Available { from: None, to: None, units }] = kept.as_slice() {
+        res.max_units = *units;
+    } else if !kept.is_empty() {
+        res.availability = kept;
+        res.max_units = FULL_TIME;
     }
-    n
+    ok
+}
+
+/// Sets `res`'s cost rate tables from the file's rates. A table's earliest rate is in force from the
+/// beginning; table A's is the resource's own, which the file has as whichever is in force today.
+fn rate_tables(res: &mut Resource, file: &[FileRate], digits: u32, n: &mut u32) {
+    if res.kind == ResourceType::Cost {
+        return;
+    }
+    for table in 0u8..5 {
+        let mut rows: Vec<RateRow> = Vec::new();
+        for f in file.iter().filter(|f| f.table.unwrap_or(0) == i64::from(table)) {
+            let rate = |t: &str| number::within(t, digits, MAX_MONEY, 0);
+            let overtime = f.overtime.as_deref().filter(|_| res.kind == ResourceType::Work);
+            rows.push(RateRow {
+                table,
+                from: f.from,
+                standard_rate: money(f.standard.as_deref().map(rate), n),
+                overtime_rate: money(overtime.map(rate), n),
+                cost_per_use: money(f.per_use.as_deref().map(|t| number::cost_within(t, digits, MAX_MONEY)), n),
+            });
+        }
+        if rows.len() < 2 && table == 0 {
+            continue;
+        }
+        rows.sort_by_key(|r| r.from);
+        let had = rows.len();
+        rows.dedup_by_key(|r| r.from);
+        rows.truncate(MAX_TABLE_RATES);
+        if rows.len() < had {
+            *n |= ResNote::Rates.bit();
+        }
+        if let Some(first) = rows.first_mut() {
+            first.from = None;
+            if res.set_rate_table(table, &rows).is_err() {
+                *n |= ResNote::Rates.bit();
+            }
+        }
+    }
 }
 
 /// The file's assignments as the project's, with the lines about them.
 fn assign(
     p: &mut Project,
     file: Vec<FileAssignment>,
+    shapes: &Shapes,
+    alone: Vec<(i64, Vec<(Moment, Moment)>)>,
     overflow: usize,
-    task_uids: &[Option<i64>],
+    task_uids: &[(Option<i64>, Option<Moment>)],
     by_uid: &HashMap<i64, usize>,
     ids: &[ResourceId],
 ) -> (Vec<ReportLine>, Vec<AssignmentActuals>) {
     let mut lines = Vec::new();
     let mut actuals = Vec::new();
     let mut task_row: HashMap<i64, usize> = HashMap::new();
-    for (row, uid) in task_uids.iter().enumerate() {
+    for (row, (uid, _)) in task_uids.iter().enumerate() {
         if let Some(u) = uid {
             task_row.entry(*u).or_insert(row);
         }
@@ -789,10 +1085,23 @@ fn assign(
     let mut made: Vec<Assignment> = Vec::new();
     let mut notes: Vec<u32> = Vec::new();
     let mut labels: Vec<(usize, usize)> = Vec::new();
-    for a in file {
+    // By row: the longest assignment's splits.
+    let mut splits: HashMap<usize, (i64, Vec<Split>)> = HashMap::new();
+    for (uid, mut periods) in alone {
+        if let Some((row, t)) = task_row.get(&uid).and_then(|&row| Some((row, p.tasks.get(row)?))) {
+            let own = p.splits_between(t.id, None, 0, &mut periods);
+            if !own.is_empty() {
+                splits.entry(row).or_insert((0, own));
+            }
+        }
+    }
+    for mut a in file {
         let Some(row) = a.task.and_then(|t| task_row.get(&t).copied()) else {
             let i = if a.task == Some(0) { 0 } else { 1 };
-            left_out[i] += 1;
+            let res = a.resource.and_then(|r| by_uid.get(&r)).and_then(|i| p.resources.get(*i));
+            if i == 1 || !res.is_some_and(|r| r.details.budget) {
+                left_out[i] += 1;
+            }
             continue;
         };
         let Some(res_index) = a.resource.and_then(|r| by_uid.get(&r).copied()) else {
@@ -815,11 +1124,29 @@ fn assign(
         *count += 1;
         let mut n = 0u32;
         let mut note = |x: AsgNote| n |= x.bit();
-        let duration = task.duration.clamp(0, MAX_MINUTES);
+        // A cost has none, though Project writes a delay of 1 on it.
+        let waits = res.kind == ResourceType::Work;
+        let mut wait = |text: &Option<String>, format: Option<i64>| {
+            let Some(text) = text.as_deref().filter(|_| waits) else { return 0 };
+            let (delay, exact) = super::leveling_delay(text, format, &p.options);
+            let kept = delay.min(MAX_MINUTES / 4);
+            if !exact || kept != delay {
+                note(AsgNote::Delay);
+            }
+            kept
+        };
+        let (delay, leveling_delay) = (wait(&a.delay, None), wait(&a.leveling_delay, a.leveling_delay_format));
+        let offset = delay.saturating_add(leveling_delay);
+        // Its own length: what is left of the task's after its delay.
+        let whole = task.duration.clamp(0, MAX_MINUTES);
+        let duration = if offset < whole { whole - offset } else { whole };
+        let contour = crate::model::Contour::from_code(a.contour.unwrap_or(0)).filter(|_| res.kind == ResourceType::Work).unwrap_or_default();
+        let (full, average) = (i64::from(FULL_TIME) * 100, contour.average());
+        let mut overtime = 0i64;
         let (units, work, length) = match res.kind {
             ResourceType::Work => {
                 let units = match a.units.as_deref() {
-                    None => match default_units(ResourceType::Work, res.max_units) {
+                    None => match p.default_units_of(res) {
                         Units::Work(u) => u,
                         _ => FULL_TIME,
                     },
@@ -831,7 +1158,7 @@ fn assign(
                         u32::try_from(u).unwrap_or(FULL_TIME)
                     }
                 };
-                let from_duration = ratio(duration, i64::from(units), i64::from(FULL_TIME)).clamp(0, MAX_WORK);
+                let from_duration = ratio(duration, i64::from(units) * average, full).clamp(0, MAX_WORK);
                 let work = match a.work {
                     None => from_duration,
                     Some(None) => {
@@ -844,24 +1171,41 @@ fn assign(
                     }
                     Some(Some(m)) => m,
                 };
+                // The file's work has the overtime in it; what is left is what the units and time make.
+                overtime = a.overtime.min(work.saturating_sub(1)).max(0);
+                if overtime != a.overtime {
+                    note(AsgNote::Overtime);
+                }
+                let work = work.saturating_sub(overtime);
                 // Work is whole minutes, so work ÷ units can miss the duration it came from by a
                 // minute (53 minutes at 50% is 27 minutes' work, and 27 at 50% is 54; an
                 // effort-driven task's work is shared out rounded): work within a minute of what
-                // the task's duration gives at these units keeps that duration.
-                let near =
-                    (i128::from(work) * i128::from(FULL_TIME) - i128::from(duration) * i128::from(units)).abs() <= i128::from(units.max(FULL_TIME));
-                let length = if outline.is_summary(row) || units == 0 || near {
+                // the task's duration gives at these units keeps that duration. So does what the
+                // units' own rounding, to a hundredth of a percent, makes of a long task.
+                let near = (i128::from(work) * i128::from(full) - i128::from(duration) * i128::from(units) * i128::from(average)).abs()
+                    <= i128::from((i64::from(units) * average).max(full)) + i128::from(duration) * i128::from(average) / 2;
+                let length = if outline.is_summary(row) || units == 0 {
+                    whole.saturating_sub(offset).max(0)
+                } else if near {
                     duration
                 } else {
-                    let l = ratio(work, i64::from(FULL_TIME), i64::from(units));
+                    let l = ratio(work, full, i64::from(units) * average);
                     if l > MAX_MINUTES {
                         note(AsgNote::Work);
                     }
                     l.clamp(0, MAX_MINUTES)
                 };
+                // The minute the work's rounding leaves open is told by when it starts and finishes.
+                let open = u64::from(FULL_TIME / units.max(1)).max(1);
+                let length = match (a.start, a.finish) {
+                    (Some(from), Some(to)) if units > 0 && units != FULL_TIME && from < to && length > 0 => {
+                        Some(p.minutes_for(task, res, from, to)).filter(|m| *m > 0 && m.abs_diff(length) <= open).unwrap_or(length)
+                    }
+                    _ => length,
+                };
                 // The work that fits in that length at these units, when it was cut.
-                let work = if length == MAX_MINUTES && units > 0 { work.min(ratio(length, i64::from(units), i64::from(FULL_TIME))) } else { work };
-                (Units::Work(units), work, length)
+                let work = if length == MAX_MINUTES && units > 0 { work.min(ratio(length, i64::from(units) * average, full)) } else { work };
+                (Units::Work(units), work.saturating_add(overtime), length)
             }
             ResourceType::Material => {
                 let q = match a.units.as_deref() {
@@ -884,7 +1228,7 @@ fn assign(
                 let c = match a.cost.as_deref() {
                     None => 0,
                     Some(text) => {
-                        let (c, read) = number::within(text, p.currency.digits, MAX_MONEY, 0);
+                        let (c, read) = number::cost_within(text, p.currency.digits, MAX_MONEY);
                         match read {
                             Read::OutOfRange => note(AsgNote::Cost),
                             Read::Rounded => note(AsgNote::Rounded),
@@ -896,27 +1240,90 @@ fn assign(
                 (Units::Cost(c), 0, 0)
             }
         };
-        if res.kind == ResourceType::Work
-            && let Some(c) = a.contour.filter(|c| (1..=8).contains(c))
-        {
-            note(AsgNote::Contour(usize::try_from(c).unwrap_or(0)));
+        // Typed day by day: its gaps are its own, till all the task's are in.
+        let shape = match units {
+            Units::Work(u) if a.contour == Some(8) && u > 0 => {
+                let read = a.task.zip(a.resource).and_then(|key| shapes.get(&key));
+                join_done(p, task, res, &mut a.worked, a.done);
+                read.and_then(|parts| crate::model::Shape::new(parts.clone(), u)).or_else(|| p.shape_of(task.id, rid, u, &mut a.worked))
+            }
+            _ => None,
+        };
+        if res.kind == ResourceType::Work && a.contour == Some(8) && shape.is_none() {
+            note(AsgNote::Contour);
         }
-        if a.table.is_some_and(|t| t != 0) {
+        let length = shape.as_ref().map_or(length, crate::model::Shape::minutes);
+        if shape.is_some() {
+            a.periods.clear();
+            a.timephased = false;
+        }
+        let rate_table = a.table.unwrap_or(0);
+        if !(0..=4).contains(&rate_table) {
             note(AsgNote::CostTable);
         }
+        let rate_table = u8::try_from(rate_table).ok().filter(|t| *t < 5).unwrap_or(0);
+        // As it is scheduled: on the calendar of its longest working assignment, else its own.
+        let drives = matches!(units, Units::Work(_)) && work > 0 && length > 0;
+        let told = !a.periods.is_empty();
+        // Counted from when it starts, unless they are the task's own ([`crate::mspdi_export`]'s, for a
+        // break that has no place in them).
+        let theirs = task_uids.get(row).and_then(|x| x.1);
+        let late = a.start != theirs && a.start.zip(a.periods.iter().map(|x| x.0).min()).is_none_or(|(start, first)| first == start);
+        let own = p.splits_between(task.id, drives.then_some(rid), if late { offset } else { 0 }, &mut a.periods);
+        let rank = if drives { length.saturating_add(offset) } else { 0 };
+        // One worked without a break has a say too: a material's periods don't follow the calendar.
+        if ((drives && told) || !own.is_empty()) && splits.get(&row).is_none_or(|(l, _)| rank > *l) {
+            splits.insert(row, (rank, own));
+        }
         let (baselines, noted) = super::tracking::assignment_baselines(&a.baselines, res.kind, p.currency.digits);
-        for (flag, x) in [(a.overtime, AsgNote::Overtime), (a.delay, AsgNote::Delay), (noted, AsgNote::Baseline), (a.timephased, AsgNote::Timephased)]
-        {
+        for (flag, x) in [
+            (a.odd_overtime, AsgNote::Overtime),
+            (a.custom, AsgNote::CustomFields),
+            (noted, AsgNote::Baseline),
+            (a.timephased, AsgNote::Timephased),
+            (a.hyperlink.fit(), AsgNote::Hyperlink),
+        ] {
             if flag {
                 note(x);
             }
         }
         if a.actual_work.is_some() || a.actual_cost.is_some() {
-            actuals.push(AssignmentActuals { task: task.id, resource: rid, kind: res.kind, work: a.actual_work, cost: a.actual_cost });
+            actuals.push(AssignmentActuals {
+                task: task.id,
+                resource: rid,
+                kind: res.kind,
+                work: a.actual_work,
+                cost: a.actual_cost,
+                cost_days: a.cost_days,
+            });
         }
-        made.push(Assignment { task: task.id, resource: rid, units, work, duration: length, baselines });
+        made.push(Assignment {
+            task: task.id,
+            resource: rid,
+            units,
+            work,
+            duration: length,
+            baselines,
+            rate_table,
+            contour,
+            shape,
+            delay,
+            leveling_delay,
+            overtime,
+            hyperlink: a.hyperlink,
+            notes: crate::model::clean_notes(&a.notes).chars().take(crate::model::MAX_NOTES).collect(),
+            actual_cost: None,
+            actual_work: None,
+            actual_cost_days: Default::default(),
+        });
         notes.push(n);
         labels.push((res_index, row));
+    }
+    // The breaks are what ProjectCraft keeps of a split task's, so nothing is said to be dropped.
+    for (n, (_, row)) in notes.iter_mut().zip(&labels) {
+        if splits.get(row).is_some_and(|(_, s)| !s.is_empty()) || p.tasks.get(*row).is_some_and(|t| !t.splits.is_empty()) {
+            *n &= !AsgNote::Timephased.bit();
+        }
     }
     for (i, why) in LEFT_OUT.iter().enumerate() {
         let count = left_out.get(i).copied().unwrap_or(0);
@@ -941,7 +1348,27 @@ fn assign(
     // A task's duration is its longest work assignment's, as every edit keeps it.
     let before: Vec<i64> = p.tasks.iter().map(|t| t.duration).collect();
     p.assignments = made;
+    for (row, (_, s)) in splits {
+        if let Some(t) = p.tasks.get_mut(row).filter(|_| !outline.is_summary(row)) {
+            // Beside those read elsewhere: a break in the work done, and those in what is left.
+            t.splits.extend(s);
+            t.splits.sort_by_key(|s| s.after);
+            t.splits.dedup_by_key(|s| s.after);
+        }
+    }
+    // Of a `.mpp`, whose durations leave their days off out.
+    let begun = actuals
+        .iter()
+        .filter(|a| !shapes.is_empty() && a.work.as_deref().and_then(duration_minutes).is_some_and(|w| w > 0))
+        .map(|a| a.task)
+        .collect();
+    let evened = crate::breaks::settle(p, &before, &begun);
+    if evened > 0 {
+        let (_, feature, why) = AsgNote::Contour.line();
+        lines.push(line(Outcome::Converted, &feature, &plural(evened, "assignment"), why));
+    }
     p.fill_assignment_work();
+    p.normalize_splits();
     let changed: Vec<usize> = p.tasks.iter().zip(&before).enumerate().filter(|(_, (t, b))| t.duration != **b).map(|(i, _)| i).collect();
     if !changed.is_empty() {
         lines.push(line(
@@ -957,6 +1384,45 @@ fn assign(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Project's day-by-day work of a split task, invented: worked Monday and Thursday. The
+    /// baseline's work on the days between is not work now.
+    #[test]
+    fn a_gap_in_the_work_is_a_split() {
+        let period = |kind: u8, day: u8, value: &str| {
+            format!(
+                "<TimephasedData><Type>{kind}</Type><UID>1</UID><Start>2026-01-{day:02}T08:00:00</Start><Finish>2026-01-{:02}T08:00:00</Finish><Unit>2</Unit><Value>{value}</Value></TimephasedData>",
+                day + 1
+            )
+        };
+        let xml = |resource: &str, data: String| {
+            format!(
+                "<Project xmlns=\"http://schemas.microsoft.com/project\"><StartDate>2026-01-05T08:00:00</StartDate>\
+                 <Tasks><Task><UID>1</UID><ID>1</ID><Name>Wire</Name><Duration>PT16H0M0S</Duration></Task></Tasks>\
+                 <Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>{resource}</ResourceUID>{data}</Assignment></Assignments></Project>"
+            )
+        };
+        let worked = [period(2, 5, "PT8H0M0S"), period(1, 6, "PT0H0M0S"), period(1, 8, "PT8H0M0S"), period(4, 6, "PT8H0M0S")].concat();
+        let p = crate::import(crate::Format::Mspdi, xml("-65535", worked).as_bytes()).unwrap().project;
+        assert_eq!(p.tasks[0].splits, [Split::new(480, 960)]);
+        // Ann works all day and Tuesday; the glue's periods, of whole days, say nothing about it.
+        let glued = |glue: &str| {
+            format!(
+                "<Project xmlns=\"http://schemas.microsoft.com/project\"><StartDate>2026-01-05T08:00:00</StartDate>\
+                 <Tasks><Task><UID>1</UID><ID>1</ID><Name>Wire</Name><Duration>PT16H0M0S</Duration></Task></Tasks>\
+                 <Resources><Resource><UID>1</UID><ID>1</ID><Name>Ann</Name><Type>1</Type></Resource>\
+                 <Resource><UID>2</UID><ID>2</ID><Name>Glue</Name><Type>0</Type></Resource></Resources>\
+                 <Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>2</ResourceUID><Units>1</Units>{glue}</Assignment>\
+                 <Assignment><UID>2</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><Units>1</Units><Work>PT16H0M0S</Work>{}</Assignment></Assignments></Project>",
+                [period(1, 5, "PT8H0M0S"), period(1, 6, "PT8H0M0S")].concat()
+            )
+        };
+        let gap = [period(1, 5, "PT1H0M0S"), period(1, 8, "PT1H0M0S")].concat();
+        assert!(crate::import(crate::Format::Mspdi, glued(&gap).as_bytes()).unwrap().project.tasks[0].splits.is_empty());
+        // Junk periods are no splits.
+        let junk = "<TimephasedData><Type>1</Type><Start>x</Start><Finish/><Value>PT8H</Value></TimephasedData>".repeat(3);
+        assert!(crate::import(crate::Format::Mspdi, xml("-65535", junk).as_bytes()).unwrap().project.tasks[0].splits.is_empty());
+    }
 
     #[test]
     fn every_note_has_its_own_bit_and_line() {

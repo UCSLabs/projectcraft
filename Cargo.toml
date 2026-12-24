@@ -19,12 +19,16 @@ projectcraft-ui-egui = { path = "crates/ui-egui" }
 
 # foundation
 thiserror = "2"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 proptest = "1"
 # Microsoft Project XML (MSPDI) import; DTDs and entities are refused by the reader in
 # `crates/interchange`. Pure Rust, no default features, builds for wasm.
 quick-xml = { version = "0.41", default-features = false }
+# Microsoft Project .mpp files are Compound File Binary ([MS-CFB]) containers (approved 2026-12-20).
+cfb = "0.17"
+# The parts of an Excel workbook are deflated (approved 2026-12-23). Pure Rust, already in the tree.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 # ui
 egui = "0.37"

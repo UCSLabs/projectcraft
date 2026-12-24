@@ -45,7 +45,7 @@ pub struct AssignmentBaseline {
     pub cost: i64,
 }
 
-fn check_slot(slot: u8) -> Result<(), ModelError> {
+pub(crate) fn check_slot(slot: u8) -> Result<(), ModelError> {
     if slot < BASELINE_SLOTS { Ok(()) } else { Err(ModelError::Invalid(format!("baseline slot {slot} is not between 0 and 10"))) }
 }
 
@@ -90,6 +90,9 @@ pub fn check_baselines(p: &Project) -> Result<(), ModelError> {
         }
         check_order(t.baselines.iter().map(|b| b.slot)).map_err(|e| at(t.id, e))?;
         crate::check_minutes(t.actual_duration).map_err(|e| at(t.id, e))?;
+        for m in t.manual.iter().flat_map(|m| [m.start, m.finish]).flatten() {
+            check_moment(m)?;
+        }
         for m in t.actual_start.iter().chain(&t.actual_finish) {
             check_moment(*m).map_err(|e| at(t.id, e))?;
         }
@@ -121,7 +124,7 @@ fn put<B>(list: &mut Vec<B>, b: B, slot: impl Fn(&B) -> u8) {
 }
 
 /// Working minutes of `cal` from moment `a` to moment `b`; 0 when `b` is not after `a`.
-fn minutes_between(cal: &Calendar, a: Moment, b: Moment) -> i64 {
+pub(crate) fn minutes_between(cal: &Calendar, a: Moment, b: Moment) -> i64 {
     let before = |m: Moment| cal.times_on(m.date).iter().map(|t| i64::from(t.to.min(m.minute).saturating_sub(t.from))).sum::<i64>();
     cal.minutes_between(a.date, b.date).saturating_sub(before(a)).saturating_add(before(b)).max(0)
 }
@@ -166,12 +169,13 @@ impl Project {
     /// Saves baseline `slot` of `tasks` (every task when `None`) and their assignments from `s`,
     /// this project's schedule, replacing what the slot held for them; `saved` is when, if the
     /// caller knows. For selected tasks, the summaries above them that aren't selected are
-    /// recalculated from their subtasks.
+    /// recalculated from their subtasks. The budgets are the whole project's: they are saved with
+    /// every task.
     pub fn set_baseline(&mut self, s: &Schedule, slot: u8, tasks: Option<&[TaskId]>, saved: Option<crate::Date>) -> Result<(), ModelError> {
         check_slot(slot)?;
         let chosen = self.baseline_scope(tasks)?;
         let work = self.work_by_task();
-        let cost = self.cost_by_task();
+        let cost = self.cost_by_task(Some(s));
         let mut task_baselines = Vec::with_capacity(chosen.len());
         for t in self.tasks.iter().filter(|t| chosen.contains(&t.id)) {
             let d = s.tasks.get(&t.id).ok_or(ModelError::NoTask(t.id))?;
@@ -185,7 +189,20 @@ impl Project {
                 AssignmentWork::Minutes(n) | AssignmentWork::Quantity(n) => n,
                 AssignmentWork::None => 0,
             };
-            assignment_baselines.push((i, AssignmentBaseline { slot, start, finish, work, cost: self.assignment_cost(a) }));
+            assignment_baselines.push((i, AssignmentBaseline { slot, start, finish, work, cost: self.assignment_cost(a, Some(s)) }));
+        }
+        if tasks.is_none() {
+            let budgets = self.resources.iter().filter(|r| r.details.budget).map(|r| Ok((r.id, crate::by_day::budget_days(self, s, r)?)));
+            for (id, days) in budgets.collect::<Result<Vec<_>, ModelError>>()? {
+                let d = &mut self.resource_mut(id)?.details;
+                // lean: a budget over more days than are kept is saved as its amount.
+                let days = if crate::actual_cost::check_days(&days).is_ok() { days } else { BTreeMap::new() };
+                // None is what one of nothing says.
+                d.budget_baselines.remove(&slot);
+                if d.budget_amount > 0 {
+                    d.budget_baselines.insert(slot, crate::BudgetBaseline { amount: d.budget_amount, days });
+                }
+            }
         }
         for (id, b) in task_baselines {
             put(&mut self.task_mut(id)?.baselines, b, |b| b.slot);
@@ -215,6 +232,9 @@ impl Project {
         for a in self.assignments.iter_mut().filter(|a| chosen.contains(&a.task)) {
             a.baselines.retain(|b| b.slot != slot);
         }
+        if tasks.is_none() {
+            self.resources.iter_mut().for_each(|r| drop(r.details.budget_baselines.remove(&slot)));
+        }
         if !self.baseline_used(slot, None) {
             self.baselines_saved.remove(&slot);
         }
@@ -224,14 +244,20 @@ impl Project {
     /// When an assignment starts and finishes in `s`: on its resource's calendar where the
     /// schedule lists it, else from its task's start for its own duration on the project calendar
     /// (a work resource), or its task's start and finish (a material or cost).
-    fn assignment_span(&self, s: &Schedule, a: &Assignment) -> Result<(Moment, Moment), ModelError> {
+    pub fn assignment_span(&self, s: &Schedule, a: &Assignment) -> Result<(Moment, Moment), ModelError> {
         if let Some(span) = s.assignments.get(&(a.task, a.resource)) {
             return Ok(*span);
         }
         let d = s.tasks.get(&a.task).ok_or(ModelError::NoTask(a.task))?;
-        let short = matches!(a.units, Units::Work(_)) && a.duration < self.task(a.task)?.duration;
-        let finish = if short { finish_after(&self.calendar, d.start_at, a.duration, d.finish_at) } else { None };
-        Ok((d.start_at, finish.unwrap_or(d.finish_at)))
+        let short = matches!(a.units, Units::Work(_)) && a.span() < self.task(a.task)?.duration;
+        let finish = if short { finish_after(&self.calendar, d.start_at, a.span(), d.finish_at) } else { None };
+        // The start of its first working minute, once it has waited.
+        let wait = a.offset();
+        let first = if wait > 0 { finish_after(&self.calendar, d.start_at, wait.saturating_add(1), d.finish_at) } else { None };
+        let start = first.map_or(d.start_at, |m| Moment { minute: m.minute.saturating_sub(1), ..m });
+        let finish = finish.unwrap_or(d.finish_at);
+        // One that does no work doesn't hold the task, however long it would wait.
+        Ok((start.min(finish), finish))
     }
 
     /// Recalculates baseline `slot` of every summary above `chosen` that isn't chosen itself,

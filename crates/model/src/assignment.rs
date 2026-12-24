@@ -77,6 +77,10 @@ impl Units {
     }
 }
 
+fn is_table_a(table: &u8) -> bool {
+    *table == 0
+}
+
 /// One resource on one task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assignment {
@@ -96,6 +100,76 @@ pub struct Assignment {
     /// without them has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baselines: Vec<crate::AssignmentBaseline>,
+    /// The cost rate table it is costed with: 0 is A, 4 is E.
+    #[serde(default, skip_serializing_if = "is_table_a")]
+    pub rate_table: u8,
+    /// How its work is spread over its duration; a work resource's `units` are then the peak.
+    #[serde(default, skip_serializing_if = "crate::Contour::is_flat")]
+    pub contour: crate::Contour,
+    /// Its work typed day by day, in place of the contour ([`crate::Shape`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<crate::Shape>,
+    /// Working minutes a work resource waits after the task starts, and as many again as levelling
+    /// added: the task lasts until its last assignment is done.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub delay: i64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub leveling_delay: i64,
+    /// How much of its work is overtime, done outside the working time: it takes no time of the
+    /// task's, costs the overtime rate and doesn't overallocate. Always less than the work.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub overtime: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    #[serde(default, skip_serializing_if = "crate::Hyperlink::is_empty")]
+    pub hyperlink: crate::Hyperlink,
+    /// Its actual cost, typed in place of the one worked out ([`crate::ActualCosts`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_cost: Option<i64>,
+    /// The days that actual cost was typed on, when it was typed by day
+    /// ([`Project::set_day_actual_cost`]); they add up to it, or don't count.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub actual_cost_days: BTreeMap<crate::Date, i64>,
+    /// A work resource's work done, in minutes, where it isn't the task's share of its work
+    /// ([`Project::set_day_actual_work`]): only on a task in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_work: Option<i64>,
+}
+
+impl Assignment {
+    /// Its work in the working time: what its duration and units make.
+    pub fn regular_work(&self) -> i64 {
+        self.work.saturating_sub(self.overtime)
+    }
+
+    /// Changes its regular work; the overtime comes on top, and goes when there is none.
+    pub(crate) fn set_regular_work(&mut self, regular: i64) {
+        if regular <= 0 {
+            (self.work, self.overtime) = (0, 0);
+        } else {
+            self.work = regular.saturating_add(self.overtime).min(MAX_WORK);
+            self.limit_overtime();
+        }
+    }
+
+    /// Keeps the overtime less than the work, whatever that has become.
+    pub(crate) fn limit_overtime(&mut self) {
+        self.overtime = self.overtime.min(self.work.saturating_sub(1)).max(0);
+    }
+
+    /// Working minutes from the task's start to its own.
+    pub fn offset(&self) -> i64 {
+        self.delay.max(0).saturating_add(self.leveling_delay.max(0))
+    }
+
+    /// Working minutes from the task's start to its finish.
+    pub fn span(&self) -> i64 {
+        self.offset().saturating_add(self.duration)
+    }
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 /// Work or duration not in the file: filled on load.
@@ -305,7 +379,13 @@ impl Project {
     /// again (the resource is one of the first, assigned with others).
     fn assign_to(&self, crew: &mut Crew, resource: ResourceId, units: Option<Units>, share: bool) -> Result<(), ModelError> {
         let r = self.resource(resource)?;
-        let units = self.units_for(resource, units.unwrap_or_else(|| default_units(r.kind, r.max_units)))?;
+        let units = self.units_for(resource, units.unwrap_or_else(|| self.default_units_of(r)))?;
+        if r.details.inactive {
+            return Err(ModelError::Invalid(format!("{} is an inactive resource: it can't be given new work", r.name)));
+        }
+        if r.details.budget {
+            return Err(ModelError::Invalid(format!("{} is a budget resource: it is only on the whole project, not on a task", r.name)));
+        }
         if crew.list.iter().any(|a| a.resource == resource) {
             return Err(ModelError::Invalid(format!("{} is already assigned to this task", r.name)));
         }
@@ -317,11 +397,32 @@ impl Project {
         if crew.list.len() >= MAX_TASK_ASSIGNMENTS {
             return Err(ModelError::Invalid(format!("a task takes at most {MAX_TASK_ASSIGNMENTS} resources")));
         }
-        crew.add(Assignment { task: crew.task, resource, units, work: 0, duration: 0, baselines: Vec::new() }, share)
+        crew.add(
+            Assignment {
+                task: crew.task,
+                resource,
+                units,
+                work: 0,
+                duration: 0,
+                baselines: Vec::new(),
+                rate_table: 0,
+                contour: Default::default(),
+                shape: None,
+                delay: 0,
+                leveling_delay: 0,
+                overtime: 0,
+                notes: String::new(),
+                hyperlink: Default::default(),
+                actual_cost: None,
+                actual_work: None,
+                actual_cost_days: Default::default(),
+            },
+            share,
+        )
     }
 
     /// Where a resource's assignment is in a crew; refused when it isn't assigned there.
-    fn position_in(crew: &Crew, resource: ResourceId) -> Result<usize, ModelError> {
+    pub(crate) fn position_in(crew: &Crew, resource: ResourceId) -> Result<usize, ModelError> {
         crew.list
             .iter()
             .position(|a| a.resource == resource)
@@ -334,6 +435,16 @@ impl Project {
         let units = self.units_for(resource, units)?;
         let mut crew = self.crew(task)?;
         self.set_units_in(&mut crew, resource, units)?;
+        self.put_crew(crew);
+        Ok(())
+    }
+
+    /// Sets how much one work resource does on a task: Fixed Units and Fixed Work tasks keep its
+    /// units and change its duration, Fixed Duration ones the other way round. The task's other
+    /// assignments keep their work.
+    pub fn set_assignment_work(&mut self, task: TaskId, resource: ResourceId, work: i64) -> Result<(), ModelError> {
+        let mut crew = self.crew(task)?;
+        crew.set_one_work(Project::position_in(&crew, resource)?, work)?;
         self.put_crew(crew);
         Ok(())
     }
@@ -358,6 +469,27 @@ impl Project {
         let mut crew = self.crew(task)?;
         crew.remove(Project::position_in(&crew, resource)?)?;
         self.put_crew(crew);
+        Ok(())
+    }
+
+    /// Gives a task's work from one work resource to another: the units, work, contour and delays
+    /// stay as they are, so the task keeps its length on calendars alike.
+    pub fn reassign(&mut self, task: TaskId, from: ResourceId, to: ResourceId) -> Result<(), ModelError> {
+        let r = self.resource(to)?;
+        if r.kind != crate::ResourceType::Work || self.resource(from)?.kind != crate::ResourceType::Work {
+            return Err(ModelError::Invalid("work moves only from one work resource to another".into()));
+        }
+        if r.details.inactive {
+            return Err(ModelError::Invalid(format!("{} is an inactive resource: it can't be given new work", r.name)));
+        }
+        if self.assignments_of(task).any(|a| a.resource == to) {
+            return Err(ModelError::Invalid(format!("{} is already assigned to this task", r.name)));
+        }
+        let found = self.assignments.iter_mut().find(|a| a.task == task && a.resource == from);
+        let a = found.ok_or_else(|| ModelError::Invalid("that resource isn't assigned to this task".into()))?;
+        a.resource = to;
+        // What was planned for the other resource isn't this one's.
+        a.baselines.clear();
         Ok(())
     }
 
@@ -396,7 +528,7 @@ impl Project {
                 None => p
                     .assignments_of(task)
                     .find(|a| a.resource == id && p.units_text(a).is_empty())
-                    .map_or_else(|| default_units(r.kind, r.max_units), |a| a.units),
+                    .map_or_else(|| self.default_units_of(r), |a| a.units),
             };
             wanted.push((id, units.check()?));
         }
@@ -440,6 +572,8 @@ impl Project {
             return own;
         }
         let outline = Outline::of(self);
+        let inactive = self.inactive_rows();
+        let off = |row: usize| inactive.get(row).copied().unwrap_or(false);
         let mut total = BTreeMap::new();
         // The open summaries above the current row.
         let mut open: Vec<(usize, TaskId)> = Vec::new();
@@ -448,7 +582,9 @@ impl Project {
                 open.pop();
             }
             if let Some(w) = own.get(&t.id).copied() {
-                for id in std::iter::once(t.id).chain(open.iter().map(|(_, id)| *id)) {
+                // An inactive task counts only for itself, and for summaries that are inactive too.
+                let counts = |r: usize| !off(row) || off(r);
+                for id in std::iter::once(t.id).chain(open.iter().filter(|(r, _)| counts(*r)).map(|(_, id)| *id)) {
                     let sum = total.entry(id).or_insert(0i64);
                     *sum = sum.saturating_add(w);
                 }
@@ -475,13 +611,30 @@ impl Project {
                 return Err(ModelError::Invalid(format!("an assignment names missing task {}", a.task)));
             }
             let kind = kinds.get(&a.resource).ok_or_else(|| ModelError::Invalid(format!("an assignment names missing resource {}", a.resource)))?;
+            crate::check_money(a.actual_cost.unwrap_or(0))?;
+            crate::actual_cost::check_days(&a.actual_cost_days)?;
+            if a.hyperlink.cleaned()? != a.hyperlink {
+                return Err(ModelError::Invalid("an assignment's hyperlink has control characters or blanks at its ends".into()));
+            }
             if a.units.kind() != *kind {
                 return Err(ModelError::Invalid(format!("resource {}'s assignment has units of another resource type", a.resource)));
             }
             a.units.check()?;
             let (work, duration) = match a.units {
-                Units::Work(_) => ((0..=MAX_WORK).contains(&a.work), (0..=MAX_MINUTES).contains(&a.duration)),
-                _ => (a.work == 0, a.duration == 0),
+                Units::Work(_) => (
+                    (0..=MAX_WORK).contains(&a.work),
+                    (0..=MAX_MINUTES).contains(&a.duration)
+                        && a.delay >= 0
+                        && a.leveling_delay >= 0
+                        && (0..a.work.max(1)).contains(&a.overtime)
+                        && a.offset() <= MAX_MINUTES
+                        && a.shape.as_ref().is_none_or(crate::Shape::is_sound)
+                        && a.actual_work.is_none_or(|w| (0..=MAX_WORK).contains(&w)),
+                ),
+                _ => (
+                    a.work == 0,
+                    a.duration == 0 && a.delay == 0 && a.leveling_delay == 0 && a.overtime == 0 && a.shape.is_none() && a.actual_work.is_none(),
+                ),
             };
             if !(work && duration) {
                 return Err(ModelError::Invalid(format!(
@@ -489,6 +642,7 @@ impl Project {
                     a.resource, a.task
                 )));
             }
+            crate::details::within(&a.notes, crate::MAX_NOTES, "the note")?;
             if !pairs.insert((a.task, a.resource)) {
                 return Err(ModelError::Invalid(format!("resource {} is assigned to task {} twice", a.resource, a.task)));
             }
@@ -511,7 +665,7 @@ impl Project {
         for a in &mut self.assignments {
             let d = durations.get(&a.task).copied().unwrap_or(0);
             let (work, duration) = match a.units {
-                Units::Work(u) => (crate::task_type::work_of(d, u), d),
+                Units::Work(u) => (crate::task_type::work_of(d, u, a.average()), d),
                 _ => (0, 0),
             };
             if a.work == UNSET {
@@ -523,9 +677,9 @@ impl Project {
         }
         // Only durations in range: one that isn't is refused by the check that follows.
         let mut longest: BTreeMap<TaskId, i64> = BTreeMap::new();
-        for a in self.assignments.iter().filter(|a| matches!(a.units, Units::Work(_)) && a.work > 0 && (0..=MAX_MINUTES).contains(&a.duration)) {
+        for a in self.assignments.iter().filter(|a| matches!(a.units, Units::Work(_)) && a.work > 0 && (0..=MAX_MINUTES).contains(&a.span())) {
             let d = longest.entry(a.task).or_insert(0);
-            *d = (*d).max(a.duration);
+            *d = (*d).max(a.span());
         }
         if longest.is_empty() {
             return;
@@ -549,7 +703,25 @@ mod tests {
 
     /// An assignment of these units, for [`assignment_work`].
     fn of(units: Units) -> Assignment {
-        Assignment { task: TaskId(1), resource: ResourceId(1), units, work: 0, duration: 0, baselines: Vec::new() }
+        Assignment {
+            task: TaskId(1),
+            resource: ResourceId(1),
+            units,
+            work: 0,
+            duration: 0,
+            baselines: Vec::new(),
+            rate_table: 0,
+            contour: Default::default(),
+            shape: None,
+            delay: 0,
+            leveling_delay: 0,
+            overtime: 0,
+            notes: String::new(),
+            hyperlink: Default::default(),
+            actual_cost: None,
+            actual_work: None,
+            actual_cost_days: Default::default(),
+        }
     }
 
     fn project() -> (Project, TaskId) {
@@ -562,6 +734,51 @@ mod tests {
         p.set_resource(c, &[ResourceField::MaterialLabel("tons".into())]).unwrap();
         p.add_resource(Some("Travel"), ResourceType::Cost, None).unwrap();
         (p, t)
+    }
+
+    /// Ann and Bob, both full time for two days; Ann is then given four days' work.
+    #[test]
+    fn one_assignment_s_work_changes_as_the_task_type_says() {
+        use crate::TaskType::{FixedDuration, FixedUnits, FixedWork};
+        for (ty, units, duration) in [(FixedUnits, 10_000, 1_920), (FixedWork, 10_000, 1_920), (FixedDuration, 20_000, 960)] {
+            let mut p = Project::new("t", crate::Date::from_ymd(2026, 1, 5).unwrap());
+            let task = p.add_task("A", 960).unwrap();
+            let who = ["Ann", "Bob"].map(|n| p.add_resource(Some(n), ResourceType::Work, None).unwrap());
+            for r in who {
+                p.assign(task, r, None).unwrap();
+            }
+            p.set_task_type(task, Some(ty), None).unwrap();
+            let bob = p.assignments[1].clone();
+            p.set_assignment_work(task, who[0], bob.work * 2).unwrap();
+            let ann = &p.assignments[0];
+            assert_eq!((ann.work, ann.units, p.tasks[0].duration), (bob.work * 2, Units::Work(units), duration * bob.work / 960), "{ty:?}");
+            assert_eq!((p.assignments[1].work, p.assignments[1].units), (bob.work, bob.units), "{ty:?}");
+            assert!(p.check_assignments().is_ok());
+            let sand = p.add_resource(Some("Sand"), ResourceType::Material, None).unwrap();
+            p.assign(task, sand, None).unwrap();
+            let before = p.clone();
+            for (r, work) in [(sand, 60), (who[0], -1), (who[0], i64::MAX), (ResourceId(99), 60)] {
+                assert!(p.set_assignment_work(task, r, work).is_err());
+            }
+            assert_eq!(p, before);
+        }
+    }
+
+    #[test]
+    fn reassigning_keeps_the_work_and_refuses_what_can_t_take_it() {
+        let (mut p, t) = project();
+        p.set_resource_names(t, "Ann[50%], Concrete[2 tons]").unwrap();
+        let id = |p: &Project, n: &str| p.resources.iter().find(|r| r.name == n).unwrap().id;
+        let (ann, bob, concrete) = (id(&p, "Ann"), id(&p, "Bob"), id(&p, "Concrete"));
+        let was = p.assignments_of(t).next().unwrap().clone();
+        p.reassign(t, ann, bob).unwrap();
+        assert_eq!(p.assignments_of(t).next().unwrap(), &Assignment { resource: bob, ..was });
+        let before = p.clone();
+        for (from, to) in [(ann, bob), (bob, bob), (bob, concrete), (concrete, ann), (bob, ResourceId(99))] {
+            assert!(p.reassign(t, from, to).is_err(), "{from:?} to {to:?}");
+        }
+        assert_eq!(p, before);
+        p.check_assignments().unwrap();
     }
 
     #[test]
@@ -701,7 +918,7 @@ mod tests {
         p.indent(&[sub]).unwrap();
         p.set_resource_names(t, "Ann, Concrete[2 tons/d]").unwrap();
         p.set_resource_names(sub, "Ann[50%], Bob[25%]").unwrap();
-        assert_eq!(crate::task_type::work_of(5 * D, 5_000), 20 * 60);
+        assert_eq!(crate::task_type::work_of(5 * D, 5_000, 100), 20 * 60);
         let work = p.work_by_task();
         // The subtask: 2 days × 75% = 12 hours. The summary: 5 days of its own (the duration it
         // stores) at 100% plus its subtask's; the material adds no hours.
@@ -741,6 +958,17 @@ mod tests {
             work: 0,
             duration: 0,
             baselines: Vec::new(),
+            rate_table: 0,
+            contour: Default::default(),
+            shape: None,
+            delay: 0,
+            leveling_delay: 0,
+            overtime: 0,
+            notes: String::new(),
+            hyperlink: Default::default(),
+            actual_cost: None,
+            actual_work: None,
+            actual_cost_days: Default::default(),
         };
         for broken in [
             a(9, 1, Units::Work(1)),

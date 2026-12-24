@@ -47,11 +47,24 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
 /// The files a request lists: projects, and for Open also the files ProjectCraft imports.
 pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str] {
     match request {
-        FileRequest::Open => &[EXTENSION, "xml", "csv"],
+        FileRequest::Open
+        | FileRequest::Compare
+        | FileRequest::Pool
+        | FileRequest::OtherPlan
+        | FileRequest::LinkTo
+        | FileRequest::CheckLinks
+        | FileRequest::Insert
+        | FileRequest::Followers
+        | FileRequest::NewWindow
+        | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "xlsx", "xlsm", "csv", "txt"],
         FileRequest::SaveAs => &[EXTENSION],
         FileRequest::Export(f) => match f {
             Format::Mspdi => &["xml"],
             Format::Csv => &["csv"],
+            Format::Txt => &["txt"],
+            Format::Mpp => &["mpp"],
+            Format::Xlsx => &["xlsx"],
+            Format::Pdf => &["pdf"],
         },
     }
 }
@@ -193,7 +206,16 @@ impl FileBrowser {
             return Step::Stay;
         }
         match self.request {
-            FileRequest::Open => {
+            FileRequest::Open
+            | FileRequest::Compare
+            | FileRequest::Pool
+            | FileRequest::OtherPlan
+            | FileRequest::LinkTo
+            | FileRequest::CheckLinks
+            | FileRequest::Insert
+            | FileRequest::Followers
+            | FileRequest::NewWindow
+            | FileRequest::NewFrom => {
                 if path.is_file() {
                     return Step::Pick(path);
                 }
@@ -251,7 +273,16 @@ impl App {
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("/"));
         let name = match request {
-            FileRequest::Open => String::new(),
+            FileRequest::Open
+            | FileRequest::Compare
+            | FileRequest::Pool
+            | FileRequest::OtherPlan
+            | FileRequest::LinkTo
+            | FileRequest::CheckLinks
+            | FileRequest::Insert
+            | FileRequest::Followers
+            | FileRequest::NewWindow
+            | FileRequest::NewFrom => String::new(),
             FileRequest::SaveAs => self.save_as_name(),
             FileRequest::Export(f) => self.export_name(f),
         };
@@ -285,6 +316,15 @@ impl App {
 fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>> {
     ui.heading(match b.request {
         FileRequest::Open => tl!("Open").to_owned(),
+        FileRequest::Compare => tl!("Compare Projects").to_owned(),
+        FileRequest::Pool => tl!("Take Resources from a Pool").to_owned(),
+        FileRequest::OtherPlan => tl!("Count Another Plan's Work").to_owned(),
+        FileRequest::LinkTo => tl!("Link to Another Plan's Task").to_owned(),
+        FileRequest::CheckLinks => tl!("Links Between Projects").to_owned(),
+        FileRequest::Followers => tl!("Show What Follows").to_owned(),
+        FileRequest::Insert => tl!("Insert Project").to_owned(),
+        FileRequest::NewFrom => tl!("New from Existing").to_owned(),
+        FileRequest::NewWindow => tl!("Open in New Window").to_owned(),
         FileRequest::SaveAs => tl!("Save As").to_owned(),
         FileRequest::Export(f) => i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]),
     });
@@ -391,12 +431,29 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         }
     });
     let kinds = match b.request {
-        FileRequest::Open => {
-            tl!("ProjectCraft projects (*.projectcraft), and Microsoft Project XML (*.xml) and CSV (*.csv), imported as a new project")
+        FileRequest::Open | FileRequest::NewWindow => {
+            tl!(
+                "ProjectCraft projects (*.projectcraft), and Microsoft Project files (*.mpp), Microsoft Project XML (*.xml), Excel workbooks (*.xlsx), CSV (*.csv) and text (*.txt), imported as a new project"
+            )
         }
+        FileRequest::NewFrom => tl!("A plan or a template to start from, in any format ProjectCraft opens; it is only read"),
+        FileRequest::OtherPlan => {
+            tl!("A plan that shares resources with this one, by name, in any format ProjectCraft opens; it is only read")
+        }
+        FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers | FileRequest::Insert => {
+            tl!("The other plan, in any format ProjectCraft opens; it is only read")
+        }
+        FileRequest::Pool => {
+            tl!("A plan whose resources to take, in any format ProjectCraft opens; it is only read. Resources both have become the pool's")
+        }
+        FileRequest::Compare => tl!("An earlier version of the open plan, in any format ProjectCraft opens; it is only read"),
         FileRequest::SaveAs => tl!("ProjectCraft projects (*.projectcraft)"),
         FileRequest::Export(Format::Mspdi) => tl!("Microsoft Project XML (*.xml): a copy; the project stays as it is"),
         FileRequest::Export(Format::Csv) => tl!("CSV (*.csv): a copy; the project stays as it is"),
+        FileRequest::Export(Format::Txt) => tl!("Text (*.txt), tab-separated: a copy; the project stays as it is"),
+        FileRequest::Export(Format::Xlsx) => tl!("Excel Workbook (*.xlsx): a copy; the project stays as it is"),
+        FileRequest::Export(Format::Pdf) => tl!("PDF (*.pdf): the pages to read or print; the project stays as it is"),
+        FileRequest::Export(Format::Mpp) => tl!("Microsoft Project (*.mpp): a copy; the project stays as it is"),
     };
     ui.label(RichText::new(kinds).color(t.text_dim));
     ui.add_space(8.0);
@@ -405,7 +462,13 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         cancel |= ui.button(tl!("Cancel")).clicked();
         let ok = match b.request {
-            FileRequest::Open => tl!("Open"),
+            FileRequest::Open | FileRequest::NewWindow => tl!("Open"),
+            FileRequest::Compare => tl!("Compare"),
+            FileRequest::Pool => tl!("Take"),
+            FileRequest::OtherPlan => tl!("Count"),
+            FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers => tl!("Choose"),
+            FileRequest::Insert => tl!("Insert"),
+            FileRequest::NewFrom => tl!("New"),
             FileRequest::SaveAs => tl!("Save"),
             FileRequest::Export(_) => tl!("Export"),
         };

@@ -7,8 +7,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    CIRCULAR_OUTLINE, Constraint, DurationUnit, MAX_OUTLINE_LEVEL, MAX_TASKS, ModelError, Outline, Project, Task, TaskId, TaskType, check_minutes,
-    schedule,
+    CIRCULAR_OUTLINE, Constraint, DurationUnit, Link, LinkKind, MAX_OUTLINE_LEVEL, MAX_TASKS, ModelError, Outline, Project, Task, TaskId, TaskType,
+    check_minutes, schedule,
 };
 
 impl Project {
@@ -21,12 +21,82 @@ impl Project {
                 let row = self.row_index(b)?;
                 (row, outline.level(row))
             }
-            None => (self.tasks.len(), outline.levels.last().copied().unwrap_or(1)),
+            // Never in an inserted project: beside it.
+            None => {
+                let own = self.tasks.iter().rposition(|t| !t.is_inserted() || t.is_inserted_project());
+                (self.tasks.len(), own.map_or(1, |row| outline.level(row)))
+            }
         };
         let task = self.new_task(name.into(), duration, level)?;
         let id = task.id;
         self.tasks.insert(row, task);
+        if self.options.autolink {
+            self.join_chain(row, row);
+        }
         Ok(id)
+    }
+
+    /// The siblings above and below the rows `first` to `last`, themselves siblings, when the one
+    /// below follows the one above by a Finish-to-Start link.
+    fn chain_around(&self, outline: &Outline, first: usize, last: usize) -> Option<(TaskId, usize)> {
+        let level = outline.level(first);
+        let above = (0..first).rev().find(|r| outline.level(*r) <= level).filter(|r| outline.level(*r) == level)?;
+        let below = outline.subtree_end(last);
+        let next = self.tasks.get(below).filter(|_| outline.level(below) == level)?;
+        let above = self.tasks.get(above)?.id;
+        next.preds.iter().any(|l| l.pred == above && l.kind == LinkKind::FS).then_some((above, below))
+    }
+
+    /// Autolink: the sibling rows `first` to `last` go into the chain they were put in the middle of.
+    fn join_chain(&mut self, first: usize, last: usize) {
+        let Some((above, below)) = self.chain_around(&Outline::of(self), first, last) else { return };
+        let Some(end) = self.tasks.get(last).map(|t| t.id) else { return };
+        if let Some(t) = self.tasks.get_mut(below) {
+            t.preds.retain(|l| l.pred != end);
+            t.preds.iter_mut().filter(|l| l.pred == above).for_each(|l| l.pred = end);
+        }
+        if let Some(t) = self.tasks.get_mut(first).filter(|t| t.preds.iter().all(|l| l.pred != above)) {
+            t.preds.push(Link { pred: above, kind: LinkKind::FS, lag: 0, lag_unit: DurationUnit::Days });
+        }
+    }
+
+    /// Autolink: each run of `leaving` siblings comes out of its Finish-to-Start chain, and the
+    /// task above the run is linked to the one below it.
+    fn leave_chains(&mut self, outline: &Outline, leaving: &[bool]) {
+        let leaves = |r: usize| leaving.get(r).copied().unwrap_or(false);
+        let mut first = 0;
+        while first < self.tasks.len() {
+            if !leaves(first) {
+                first += 1;
+                continue;
+            }
+            let level = outline.level(first);
+            let (mut last, mut below) = (first, outline.subtree_end(first));
+            while leaves(below) && outline.level(below) == level {
+                (last, below) = (below, outline.subtree_end(below));
+            }
+            let above = (0..first).rev().find(|r| outline.level(*r) <= level).filter(|r| outline.level(*r) == level);
+            let id = |r: usize| self.tasks.get(r).map(|t| t.id);
+            let follows =
+                |r: usize, pred: TaskId| self.tasks.get(r).is_some_and(|t| t.preds.iter().any(|l| l.pred == pred && l.kind == LinkKind::FS));
+            if let (Some(above), Some(end)) = (above.and_then(id), id(last))
+                && outline.levels.get(below) == Some(&level)
+                && follows(first, above)
+                && follows(below, end)
+            {
+                if let Some(t) = self.tasks.get_mut(first) {
+                    t.preds.retain(|l| l.pred != above);
+                }
+                if let Some(t) = self.tasks.get_mut(below) {
+                    if t.preds.iter().any(|l| l.pred == above) {
+                        t.preds.retain(|l| l.pred != end);
+                    } else {
+                        t.preds.iter_mut().filter(|l| l.pred == end).for_each(|l| l.pred = above);
+                    }
+                }
+            }
+            first = below;
+        }
     }
 
     /// Moves the tasks, each with its subtasks, above `to` (to the end if `None`), keeping their
@@ -34,6 +104,31 @@ impl Project {
     /// the end) and its subtasks keep their depth under it, so no row that stays put becomes a
     /// summary. All or nothing.
     pub fn move_tasks(&mut self, ids: &[TaskId], to: Option<TaskId>) -> Result<(), ModelError> {
+        if self.options.autolink {
+            let old = self.tasks.clone();
+            let outline = Outline::of(self);
+            let moving = self.subtree_rows(&outline, ids)?;
+            let count = moving.iter().filter(|m| **m).count();
+            self.leave_chains(&outline, &moving);
+            let moved = self.shift_tasks(ids, to);
+            // The moved rows, together now: above `to`, or last.
+            let end = to.and_then(|t| self.row_index(t).ok()).unwrap_or(self.tasks.len());
+            if let (Ok(()), Some(first), Some(before)) = (&moved, end.checked_sub(count), end.checked_sub(1)) {
+                let outline = Outline::of(self);
+                let level = outline.level(first);
+                let last = (first..=before).rev().find(|r| outline.level(*r) == level).unwrap_or(first);
+                self.join_chain(first, last);
+            }
+            if moved.is_ok() && schedule::order(self).is_ok() {
+                return Ok(());
+            }
+            // Its other links would make a loop of the chain: moved with its links as they are.
+            self.tasks = old;
+        }
+        self.shift_tasks(ids, to)
+    }
+
+    fn shift_tasks(&mut self, ids: &[TaskId], to: Option<TaskId>) -> Result<(), ModelError> {
         let outline = Outline::of(self);
         let moving = self.subtree_rows(&outline, ids)?;
         if !moving.contains(&true) {
@@ -90,6 +185,9 @@ impl Project {
         if !doomed.contains(&true) {
             return Ok(());
         }
+        if self.options.autolink {
+            self.leave_chains(&outline, &doomed);
+        }
         let gone: BTreeSet<TaskId> = self.tasks.iter().zip(&doomed).filter(|(_, d)| **d).map(|(t, _)| t.id).collect();
         self.tasks.retain(|t| !gone.contains(&t.id));
         self.assignments.retain(|a| !gone.contains(&a.task));
@@ -112,9 +210,9 @@ impl Project {
             id,
             name,
             duration,
-            duration_unit: DurationUnit::Days,
+            duration_unit: self.options.duration_unit,
             preds: Vec::new(),
-            constraint: Constraint::Asap,
+            constraint: if self.finish.is_some() { Constraint::AsLateAsPossible } else { Constraint::Asap },
             outline_level,
             deadline: None,
             fixed_cost: 0,
@@ -127,16 +225,27 @@ impl Project {
             actual_finish: None,
             actual_duration: 0,
             baselines: Vec::new(),
+            calendar: None,
+            ignore_resource_calendar: false,
+            estimated: self.options.estimated,
+            inactive: false,
+            manual: self.options.manual.then(crate::Manual::default),
+            splits: Vec::new(),
+            details: crate::Details {
+                fixed_cost_accrual: self.options.fixed_cost_accrual,
+                earned_by: crate::EarnedBy { physical: self.options.earned_physical, percent: 0 },
+                ..crate::Details::default()
+            },
         })
     }
 
     /// The 0-based row of a task.
-    fn row_index(&self, id: TaskId) -> Result<usize, ModelError> {
+    pub(crate) fn row_index(&self, id: TaskId) -> Result<usize, ModelError> {
         self.tasks.iter().position(|t| t.id == id).ok_or(ModelError::NoTask(id))
     }
 
     /// Marks the rows of each named task and its subtasks. Any unknown task refuses the lot.
-    fn subtree_rows(&self, outline: &Outline, ids: &[TaskId]) -> Result<Vec<bool>, ModelError> {
+    pub(crate) fn subtree_rows(&self, outline: &Outline, ids: &[TaskId]) -> Result<Vec<bool>, ModelError> {
         let mut marked = vec![false; self.tasks.len()];
         for &id in ids.iter().take(MAX_TASKS) {
             let row = self.row_index(id)?;
@@ -169,6 +278,44 @@ mod tests {
 
     fn rows(p: &Project) -> Vec<(u32, u32)> {
         p.tasks.iter().map(|t| (t.id.0, t.outline_level)).collect()
+    }
+
+    #[test]
+    fn autolink_keeps_a_chain_joined_up() {
+        let (mut p, ids) = project(&[1, 1, 1, 1]);
+        for (row, w) in ids.windows(2).enumerate() {
+            let text = format!("{}{}", row + 1, if row == 1 { "FS+2d" } else { "" });
+            p.task_mut(w[1]).unwrap().preds = p.parse_preds_rows(&text).unwrap();
+        }
+        let preds = |p: &Project| p.tasks.iter().map(|t| p.preds_text_rows(&t.preds)).collect::<Vec<_>>();
+        let plain = p.clone();
+        p.insert_task(Some(ids[1]), "New", 1).unwrap();
+        assert_eq!(preds(&p), ["", "", "1", "3FS+2", "4"], "off: the chain is left as it was");
+        let mut p = plain.clone();
+        p.options.autolink = true;
+        let new = p.insert_task(Some(ids[2]), "New", 1).unwrap();
+        assert_eq!(preds(&p), ["", "1", "2", "3FS+2", "4"]);
+        // Out of the chain, two at once and one alone.
+        p.delete_tasks(&[ids[1], new]).unwrap();
+        assert_eq!(preds(&p), ["", "1FS+2", "2"]);
+        // Moved with its links: out of the one place, into the other.
+        let mut p = plain.clone();
+        p.options.autolink = true;
+        p.move_tasks(&[ids[1]], Some(ids[3])).unwrap();
+        assert_eq!(p.tasks.iter().map(|t| t.id).collect::<Vec<_>>(), [ids[0], ids[2], ids[1], ids[3]]);
+        assert_eq!(preds(&p), ["", "1FS+2", "2", "3"]);
+        // At an end there is no chain to join.
+        p.move_tasks(&[ids[2]], None).unwrap();
+        assert_eq!(preds(&p), ["", "1", "2", ""]);
+        p.insert_task(None, "Last", 1).unwrap();
+        assert_eq!(preds(&p).last().unwrap(), "");
+        // A link that would make a loop of the chain: moved, with its links as they were.
+        let mut p = plain;
+        p.options.autolink = true;
+        let late = p.add_task("Late", 1).unwrap();
+        p.task_mut(late).unwrap().preds = p.parse_preds_rows("4").unwrap();
+        p.move_tasks(&[late], Some(ids[1])).unwrap();
+        assert_eq!(preds(&p), ["", "5", "1", "3FS+2", "4"]);
     }
 
     #[test]

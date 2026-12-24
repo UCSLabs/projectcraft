@@ -8,12 +8,16 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
+mod calendars;
 mod export;
 mod file;
 mod import;
+mod inserted;
+mod templates;
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
 
 use serde_json::{Value, json};
 
@@ -23,8 +27,9 @@ pub use projectcraft_time as time;
 
 pub use export::check_export_path;
 pub use file::{FORMAT_VERSION, TempSweep, create_private_dir_all, sweep_stale_temps, write_private};
+pub use templates::{TEMPLATES, Template};
 
-use model::{Date, ModelError, Project, ResourceField, ResourceId, Schedule, TaskId, Usage};
+use model::{CalendarOf, Date, FieldTable, ModelError, Project, ResourceField, ResourceId, Schedule, TaskId, Usage};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CmdError {
@@ -82,12 +87,43 @@ pub struct Session {
     /// Each work resource's usage over the schedule, worked out when first asked for after a
     /// change ([`Session::usage`]).
     usage: OnceCell<Result<Usage, ModelError>>,
+    /// The costs and work done by day, worked out as `usage` is ([`Session::day_amounts`]).
+    day_amounts: OnceCell<Result<model::DayAmounts, ModelError>>,
+    /// The rows the task sheet shows, worked out as `usage` is ([`Session::rows`]).
+    rows: OnceCell<model::ShownRows>,
+    /// The path of the task last asked about ([`Session::task_path`]).
+    path: RefCell<Option<(TaskId, Rc<model::TaskPath>)>>,
     /// What the import that made this project converted or dropped ([`Session::import_report`]).
-    import_report: Option<interchange::ImportReport>,
+    import_report: Option<interchange::Report>,
     /// What the last Level All did ([`Session::level_report`]).
     level_report: Option<model::LevelReport>,
+    /// What the last export or export check found the file loses ([`Session::export_report`]).
+    export_report: Option<interchange::Report>,
+    /// What the last comparison found ([`Session::comparison`]).
+    comparison: Option<Vec<model::Difference>>,
+    /// The tasks last copied or cut, and the text they were given to the system's clipboard as.
+    clipboard: Option<(String, model::Clip)>,
     undo: Vec<Project>,
     redo: Vec<Project>,
+    today: Option<model::Date>,
+    /// This plan's folder, and where the other plans looked at are, by file name ([`Session::plan_path`]).
+    folder: Option<std::path::PathBuf>,
+    found: std::collections::BTreeMap<String, std::path::PathBuf>,
+}
+
+/// The plan and its undo history as they were when a group of commands started
+/// ([`Session::begin_group`]).
+#[must_use = "the undo history is kept here until the group ends"]
+pub struct Group {
+    before: Project,
+    undo: Vec<Project>,
+}
+
+/// The tasks a command's params name.
+fn named_tasks(params: &Value) -> Vec<TaskId> {
+    let given = ["id", "ids", "task", "tasks"].into_iter().filter_map(|k| params.get(k));
+    let each = given.flat_map(|v| v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice));
+    each.filter_map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok())).map(TaskId).collect()
 }
 
 /// ponytail: whole-project snapshots for undo; switch to edit records when projects get big.
@@ -96,8 +132,24 @@ const UNDO_DEPTH: usize = 200;
 impl Session {
     pub fn new(project: Project) -> Self {
         let schedule = model::schedule(&project);
-        let mut s =
-            Session { project, schedule, usage: OnceCell::new(), import_report: None, level_report: None, undo: Vec::new(), redo: Vec::new() };
+        let mut s = Session {
+            project,
+            schedule,
+            usage: OnceCell::new(),
+            day_amounts: OnceCell::new(),
+            rows: OnceCell::new(),
+            path: RefCell::new(None),
+            import_report: None,
+            level_report: None,
+            export_report: None,
+            comparison: None,
+            clipboard: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            today: None,
+            folder: None,
+            found: std::collections::BTreeMap::new(),
+        };
         s.reschedule();
         s
     }
@@ -109,9 +161,31 @@ impl Session {
     fn reschedule(&mut self) {
         self.project.normalize_outline();
         self.project.normalize_progress();
+        self.project.normalize_actual_costs();
+        self.project.normalize_splits();
         self.rescheduled();
         if let Ok(s) = &self.schedule {
             self.project.set_rolled_up(&s.rolled_up);
+        }
+        self.work_out_fields();
+    }
+
+    /// The day it is, as the program's clock has it: what formulas' `Now()` gives. No date of the
+    /// schedule depends on it.
+    pub fn set_today(&mut self, today: Option<model::Date>) {
+        if self.today != today {
+            self.today = today;
+            self.rows = OnceCell::new();
+            self.work_out_fields();
+        }
+    }
+
+    /// The custom fields' formulas and roll-ups, once per change rather than each time they show.
+    fn work_out_fields(&mut self) {
+        if let Ok(s) = &mut self.schedule {
+            (s.today, s.fields) = (self.today, None);
+            s.fields = Some(self.project.shown_fields(Some(s)));
+            s.resource_fields = Some(self.project.shown_resource_fields(Some(s)));
         }
     }
 
@@ -119,6 +193,10 @@ impl Session {
     fn rescheduled(&mut self) {
         self.schedule = model::schedule(&self.project);
         self.usage = OnceCell::new();
+        self.day_amounts = OnceCell::new();
+        self.rows = OnceCell::new();
+        self.path = RefCell::new(None);
+        self.work_out_fields();
     }
 
     /// Each work resource's work day by day and the days it is overallocated, over the current
@@ -126,6 +204,31 @@ impl Session {
     pub fn usage(&self) -> Result<&Usage, ModelError> {
         let schedule = self.schedule.as_ref().map_err(Clone::clone);
         self.usage.get_or_init(|| model::usage(&self.project, schedule?)).as_ref().map_err(Clone::clone)
+    }
+
+    /// The costs and work done of each assignment and fixed cost, day by day ([`model::day_amounts`]).
+    pub fn day_amounts(&self) -> Result<&model::DayAmounts, ModelError> {
+        let schedule = self.schedule.as_ref().map_err(Clone::clone);
+        self.day_amounts.get_or_init(|| model::day_amounts(&self.project, schedule?)).as_ref().map_err(Clone::clone)
+    }
+
+    /// The tasks before and after `id` through the links; worked out once for the task last asked
+    /// about. None when there is no schedule.
+    pub fn task_path(&self, id: TaskId) -> Option<Rc<model::TaskPath>> {
+        let schedule = self.schedule.as_ref().ok()?;
+        let mut last = self.path.borrow_mut();
+        if let Some((_, path)) = last.as_ref().filter(|(of, _)| *of == id) {
+            return Some(path.clone());
+        }
+        let path = Rc::new(self.project.task_path(schedule, id));
+        *last = Some((id, path.clone()));
+        Some(path)
+    }
+
+    /// The rows the task sheet shows: filtered, sorted, grouped and folded; worked out once per
+    /// change.
+    pub fn rows(&self) -> &model::ShownRows {
+        self.rows.get_or_init(|| model::SheetText::new(&self.project, self.schedule.as_ref().ok()).rows())
     }
 
     pub fn can_undo(&self) -> bool {
@@ -140,23 +243,45 @@ impl Session {
     pub fn run(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
         let spec = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| CmdError::Unknown(id.chars().take(60).collect()))?;
         check_params(&(spec.schema)(), params)?;
+        if let Some(done) = self.run_there(id, params) {
+            return done;
+        }
         match id {
+            "project.saveInserted" => return self.save_inserted_command(params),
             "edit.undo" => return self.step(true),
             "edit.redo" => return self.step(false),
             "file.import" => return self.import_command(params),
             "project.level" => {
                 let mut report = None;
                 self.apply(id, |p| {
-                    report = Some(p.level()?);
+                    report = Some(p.level_with(&level_options(params)?)?);
                     Ok(())
                 })?;
                 self.level_report = report;
                 return Ok(());
             }
-            "file.export" => return self.export_command(params),
+            "project.countPlan" => return self.count_plan_command(params),
+            "task.linkExternal" | "project.updateExternal" | "project.showFollowers" | "project.insertProject" => {
+                return self.external_command(id, params);
+            }
+            "file.compare" => return self.compare_command(params),
+            "project.takeResources" => return self.take_resources_command(params),
+            "file.export" => return self.export_command(params, true),
+            "file.exportCheck" => return self.export_command(params, false),
+            "edit.copy" | "edit.cut" => return self.copy_command(id, params),
+            "edit.paste" => return self.paste_command(params),
             _ => {}
         }
-        self.apply(id, |p| (spec.run)(p, params))
+        let today = self.today.filter(|_| matches!(id, "task.add" | "task.insert"));
+        self.apply_to(id, Some(&named_tasks(params)), |p| {
+            // Unique IDs only count up.
+            let first = p.next_id;
+            (spec.run)(p, params)?;
+            if let Some(day) = today.filter(|d| p.options.new_on_today && *d > p.start) {
+                p.tasks.iter_mut().filter(|t| t.id.0 >= first).for_each(|t| t.constraint = model::Constraint::StartNoEarlierThan(day));
+            }
+            Ok(())
+        })
     }
 
     /// What command `id` would do to this project with `params`: its registry effect, except
@@ -181,9 +306,28 @@ impl Session {
     /// Runs `edit` on the project as command `id`, then reschedules: one undo step when it
     /// changed anything. On error, or if it panics, the project is left exactly as it was.
     fn apply(&mut self, id: &str, edit: impl FnOnce(&mut Project) -> Result<(), CmdError>) -> Result<(), CmdError> {
+        self.apply_to(id, Some(&[]), edit)
+    }
+
+    /// [`Session::apply`], for an edit that names these tasks; none for one that may change those of
+    /// other plans.
+    fn apply_to(&mut self, id: &str, named: Option<&[TaskId]>, edit: impl FnOnce(&mut Project) -> Result<(), CmdError>) -> Result<(), CmdError> {
         let before = self.project.clone();
         let result = catch_unwind(AssertUnwindSafe(|| {
             edit(&mut self.project)?;
+            self.project.settle_manual(&before);
+            if let Some(named) = named {
+                self.project.keep_external(&before, named)?;
+            }
+            // One that can't be scheduled keeps its start; the schedule says why.
+            let _ = self.project.settle_start();
+            // Else the saved plan would be refused on opening.
+            if file::rule_days(&self.project) > file::MAX_RULE_DAYS {
+                return Err(CmdError::Params(format!(
+                    "the calendars' exceptions and work weeks cover more than {} days together",
+                    file::MAX_RULE_DAYS
+                )));
+            }
             self.reschedule();
             Ok(())
         }))
@@ -202,6 +346,77 @@ impl Session {
                 self.project = before;
                 self.rescheduled();
                 Err(e)
+            }
+        }
+    }
+
+    /// `edit.copy` and `edit.cut`: the tasks go to the session's clipboard, and their text with
+    /// them for the system's ([`Session::clipboard_text`]).
+    fn copy_command(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
+        let ids = ids_param(params)?;
+        let cut = id == "edit.cut";
+        let clip = self.project.copy_tasks(&ids, cut)?;
+        if clip.is_empty() {
+            return Err(CmdError::Params("no tasks to copy".into()));
+        }
+        let table = params.get("table").and_then(Value::as_str).and_then(|t| interchange::Table::named(t, &self.project)).unwrap_or_default();
+        let rows: Vec<usize> = clip.rows(&self.project);
+        let text = interchange::rows_text(&self.project, self.schedule.as_ref().ok(), &rows, &table.columns(&self.project));
+        if cut {
+            self.apply(id, |p| Ok(p.delete_tasks(&ids)?))?;
+        }
+        self.clipboard = Some((text, clip));
+        Ok(())
+    }
+
+    /// `edit.paste`: the session's own tasks, whole, when the text given is theirs or there is
+    /// none; else the tasks the text holds.
+    fn paste_command(&mut self, params: &Value) -> Result<(), CmdError> {
+        // A program may change the line ends of what it is given to keep.
+        let same = |a: &str, b: &str| a.lines().eq(b.lines());
+        let text = params.get("rows").and_then(Value::as_str);
+        let clip = match (&self.clipboard, text) {
+            (Some((_, clip)), None) => clip.clone(),
+            (Some((own, clip)), Some(t)) if same(own, t) => clip.clone(),
+            (_, Some(t)) => {
+                let p = interchange::rows_from_text(t).map_err(|e| CmdError::Params(e.to_string()))?;
+                p.copy_tasks(&p.tasks.iter().map(|t| t.id).collect::<Vec<_>>(), false)?
+            }
+            (None, None) => return Err(CmdError::Params("nothing has been copied".into())),
+        };
+        if clip.is_empty() {
+            return Err(CmdError::Params("the clipboard holds no tasks".into()));
+        }
+        let before = opt_id_param(params, "before")?;
+        self.apply("edit.paste", |p| {
+            p.paste_tasks(&clip, before)?;
+            // Text from anywhere is held to what a file is, or the plan saved with it wouldn't open.
+            file::validate(p)
+        })
+    }
+
+    /// What was last copied or cut, as text for the system's clipboard.
+    pub fn clipboard_text(&self) -> Option<&str> {
+        self.clipboard.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    /// Keeps what was copied in `other`, the session this one replaces.
+    pub fn take_clipboard(&mut self, other: &mut Session) {
+        self.clipboard = other.clipboard.take();
+    }
+
+    /// Starts several commands that undo as one step, until [`Session::end_group`] is given what
+    /// this gives.
+    pub fn begin_group(&mut self) -> Group {
+        Group { before: self.project.clone(), undo: std::mem::take(&mut self.undo) }
+    }
+
+    pub fn end_group(&mut self, group: Group) {
+        self.undo = group.undo;
+        if self.project != group.before {
+            self.undo.push(group.before);
+            if self.undo.len() > UNDO_DEPTH {
+                self.undo.remove(0);
             }
         }
     }
@@ -242,7 +457,7 @@ fn duration() -> Value {
         "type": ["integer", "string"],
         "minimum": 0,
         "maximum": model::MAX_DAYS,
-        "description": "working days as a whole number (3), or text with a unit: 30m, 4h, 1.5d, 2w, 1mo (d, w and mo at the project's hours per day, hours per week and days per month; rounded to the minute; elapsed units are refused). Shown in the unit given.",
+        "description": "working days as a whole number (3), or text with a unit: 30m, 4h, 1.5d, 2w, 1mo (d, w and mo at the project's hours per day, hours per week and days per month; rounded to the minute); em, eh, ed, ew and emo are elapsed: calendar time, nights and days off included. Shown in the unit given. A `?` after it (3d?) marks it as an estimate.",
     })
 }
 
@@ -258,10 +473,31 @@ fn duration_param(p: &Project, v: &Value, default_days: Option<i64>) -> Result<(
     }
 }
 
+/// Whether the `duration` param is marked as an estimate (`3d?`).
+fn estimate_param(v: &Value) -> bool {
+    v.get("duration").and_then(Value::as_str).is_some_and(|t| model::split_estimate(t).1)
+}
+
+/// A new task's duration as typed: its unit, and whether it is an estimate; with none typed, the
+/// project's option decides.
+fn new_duration(p: &mut Project, id: model::TaskId, unit: model::DurationUnit, v: &Value) -> Result<(), CmdError> {
+    let t = p.task_mut(id)?;
+    t.duration_unit = unit;
+    if v.get("duration").is_some() {
+        t.estimated = estimate_param(v);
+    }
+    Ok(())
+}
+
 /// Param `k`, a duration: a whole number of days or text such as `4h`, in working minutes.
 fn duration_at(p: &Project, v: &Value, k: &str) -> Result<(i64, model::DurationUnit), CmdError> {
     match v.get(k) {
-        Some(Value::String(text)) => Ok(model::parse_duration(text, &p.options)?),
+        Some(Value::String(text)) => {
+            let text = if k == "duration" { model::split_estimate(text).0 } else { text };
+            // Progress on a task with an elapsed duration is elapsed too; on others, working time.
+            let elapsed = k == "duration" || opt_id_param(v, "id")?.and_then(|id| p.task(id).ok()).is_some_and(|t| t.duration_unit.is_elapsed());
+            Ok(if elapsed { model::parse_duration(text, &p.options)? } else { model::parse_working_duration(text, &p.options)? })
+        }
         Some(n) => {
             let days = n.as_i64().ok_or_else(|| CmdError::Params(format!("`{k}` must be a whole number of days or text such as 4h")))?;
             Ok((p.days_to_minutes(days)?, model::DurationUnit::Days))
@@ -365,6 +601,10 @@ fn check_value(k: &str, p: &Value, v: &Value) -> Result<(), CmdError> {
 
 fn str_param<'a>(v: &'a Value, k: &str) -> Result<&'a str, CmdError> {
     v.get(k).and_then(Value::as_str).ok_or_else(|| CmdError::Params(format!("`{k}` (text) is required")))
+}
+
+fn opt_str_param<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
+    v.get(k).and_then(Value::as_str)
 }
 
 fn int_param(v: &Value, k: &str) -> Result<i64, CmdError> {
@@ -572,6 +812,139 @@ fn resource_ids_param(v: &Value) -> Result<Vec<ResourceId>, CmdError> {
         .collect()
 }
 
+fn colour_schema(what: &str) -> Value {
+    let names: Vec<&str> = std::iter::once("Automatic").chain(model::MarkColour::NAMES).collect();
+    json!({"type": "string", "enum": names, "description": format!("{what}; Automatic: the usual one; absent: as it is")})
+}
+
+/// The colour given as `key`, if one is: `Some(None)` for the usual one.
+fn colour_param(v: &Value, key: &str) -> Result<Option<Option<model::MarkColour>>, CmdError> {
+    if v.get(key).is_none() {
+        return Ok(None);
+    }
+    let name = str_param(v, key)?;
+    Ok(Some(if name.trim().eq_ignore_ascii_case("Automatic") { None } else { Some(model::MarkColour::from_name(name)?) }))
+}
+
+/// `work`: hours, or text with a unit; in minutes.
+fn work_param(p: &Project, v: &Value) -> Result<i64, CmdError> {
+    let text = match v.get("work") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => format!("{n}h"),
+        _ => return Err(CmdError::Params("`work` (hours, or text such as 20h) is required".into())),
+    };
+    Ok(model::parse_work(&text, &p.options)?)
+}
+
+/// Whose field a command is about: `table`, Task unless given.
+fn table_param(v: &Value) -> Result<FieldTable, CmdError> {
+    Ok(v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task))
+}
+
+fn field_name() -> Value {
+    json!({"type": "string", "description": "a custom field: Text1 to Text30, Number1 to Number20, Flag1 to Flag20, or Cost, Duration, Date, Start, Finish and Outline Code 1 to 10; or the name it was given"})
+}
+
+fn field_value() -> Value {
+    json!({"type": ["string", "number", "boolean"], "description": "of the field's type: a line of text, a number, true or false, an amount of money, a duration (3d) or a date (YYYY-MM-DD); absent or empty clears it"})
+}
+
+/// The value given for `field`, read as if typed.
+fn field_param(p: &Project, field: model::CustomField, v: &Value) -> Result<Option<model::FieldValue>, CmdError> {
+    let text = v.get("value").map_or_else(String::new, |x| x.as_str().map_or_else(|| x.to_string(), str::to_owned));
+    Ok(p.parse_field(field, &text)?)
+}
+
+/// Up to three fields to sort or group by, for a schema.
+fn row_keys(what: &str) -> Value {
+    let key = object(
+        json!({
+            "field": {"type": "string", "description": "as in view.setFilter"},
+            "descending": {"type": "boolean", "description": "default false"},
+        }),
+        &["field"],
+    );
+    json!({"type": "array", "items": key, "maxItems": model::MAX_KEYS, "description": what})
+}
+
+/// Param `by`: the fields to sort or group by.
+fn keys_param(p: &Project, v: &Value) -> Result<Vec<model::RowKey>, CmdError> {
+    let list = v.get("by").and_then(Value::as_array).into_iter().flatten().take(model::MAX_KEYS.saturating_add(1));
+    let key = |k: &Value| {
+        Ok(model::RowKey {
+            field: p.row_field_named(str_param(k, "field")?)?,
+            descending: k.get("descending").and_then(Value::as_bool).unwrap_or(false),
+        })
+    };
+    list.map(key).collect()
+}
+
+/// One level of a code mask, for a schema.
+fn mask_level() -> Value {
+    object(
+        json!({
+            "type": {"type": "string", "enum": model::CodeKind::NAMES},
+            "length": {"type": "integer", "minimum": 0, "maximum": 255, "description": "its characters; 0, or absent, for any number"},
+            "separator": {"type": "string", "description": "between it and the next level; a full stop unless given"},
+        }),
+        &["type"],
+    )
+}
+
+/// Param `mask`: a code mask's levels.
+fn mask_param(v: &Value) -> Result<Vec<model::MaskLevel>, CmdError> {
+    let list = v.get("mask").and_then(Value::as_array).into_iter().flatten();
+    let level = |x: &Value| {
+        let separator = x.get("separator").and_then(Value::as_str).unwrap_or(".").to_owned();
+        let length = x.get("length").map_or(0, |n| n.as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(u8::MAX));
+        Ok(model::MaskLevel { kind: model::CodeKind::from_name(str_param(x, "type")?)?, length, separator })
+    };
+    list.take(model::MAX_CODE_LEVELS.saturating_add(1)).map(level).collect()
+}
+
+/// A field's list as `project.setFieldList` has it.
+fn lookup_param(p: &Project, field: model::CustomField, v: &Value) -> Result<model::Lookup, CmdError> {
+    let list = |k: &str| v.get(k).and_then(Value::as_array).into_iter().flatten();
+    let on = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let number = |x: &Value, k: &str, none: u8| x.get(k).map_or(none, |n| n.as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(u8::MAX));
+    let mut lookup = model::Lookup { only_listed: on("onlyListed"), leaf_only: on("leafOnly"), ..Default::default() };
+    for x in list("values").take(model::MAX_LOOKUP.saturating_add(1)) {
+        let value = field_param(p, field, x)?.ok_or_else(|| CmdError::Params("a listed value is empty".into()))?;
+        let description = x.get("description").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        lookup.values.push(model::LookupValue { value, description, level: number(x, "level", 1) });
+    }
+    lookup.mask = mask_param(v)?;
+    Ok(lookup)
+}
+
+/// Leveling Options, those not given as Level All has them.
+fn level_options(v: &Value) -> Result<model::LevelOptions, CmdError> {
+    let day = |k: &str| if v.get(k).is_some() { date_param(v, k).map(Some) } else { Ok(None) };
+    let on = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let off = |k: &str| v.get(k).and_then(Value::as_bool) == Some(false);
+    let name = |k: &str| v.get(k).map(|_| str_param(v, k)).transpose();
+    let ids = v.get("resources").and_then(Value::as_array).into_iter().flatten();
+    Ok(model::LevelOptions {
+        basis: name("basis")?.map(model::LevelBasis::from_name).transpose()?.unwrap_or_default(),
+        order: name("order")?.map(model::LevelOrder::from_name).transpose()?.unwrap_or_default(),
+        from: day("start")?,
+        to: day("finish")?,
+        within_slack: on("withinSlack"),
+        resources: ids.filter_map(Value::as_u64).map(|n| model::ResourceId(u32::try_from(n).unwrap_or(u32::MAX))).collect(),
+        proposed: on("proposed"),
+        keep_delays: on("keepDelays"),
+        whole_tasks: off("individualAssignments"),
+        no_splits: off("split"),
+        manual: on("manualTasks"),
+    })
+}
+
+/// A percentage as units: the number exactly as written (`37.5`), never through a float.
+fn percent_param(v: &Value, k: &str) -> Result<u32, CmdError> {
+    let n = v.get(k).and_then(Value::as_number).ok_or_else(|| CmdError::Params(format!("`{k}` must be a number")))?;
+    Ok(model::parse_units(&n.to_string())?)
+}
+
 /// The fields `resource.set` was given, in the order it applies them: the type first, so the
 /// others are checked against the new type.
 fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
@@ -587,10 +960,8 @@ fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
     if let Some(s) = text("group") {
         out.push(ResourceField::Group(s.into()));
     }
-    if let Some(n) = v.get("maxUnits") {
-        // The number exactly as written (`37.5`), never through a float.
-        let units = n.as_number().map(ToString::to_string).ok_or_else(|| CmdError::Params("`maxUnits` must be a number".into()))?;
-        out.push(ResourceField::MaxUnits(model::parse_units(&units)?));
+    if v.get("maxUnits").is_some() {
+        out.push(ResourceField::MaxUnits(percent_param(v, "maxUnits")?));
     }
     if let Some(s) = text("materialLabel") {
         out.push(ResourceField::MaterialLabel(s.into()));
@@ -607,7 +978,40 @@ fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
     if let Some(a) = text("accrueAt") {
         out.push(ResourceField::AccrueAt(model::AccrueAt::from_name(a)?));
     }
+    if let Some(s) = text("email") {
+        out.push(ResourceField::Email(s.into()));
+    }
+    if let Some(s) = text("code") {
+        out.push(ResourceField::Code(s.into()));
+    }
+    if let Some(b) = text("booking") {
+        out.push(ResourceField::Proposed(b == "Proposed"));
+    }
+    type Mark = fn(bool) -> ResourceField;
+    for (k, f) in [
+        ("generic", ResourceField::Generic as Mark),
+        ("inactive", ResourceField::Inactive),
+        ("budget", ResourceField::Budget),
+        ("canLevel", ResourceField::CanLevel),
+    ] {
+        out.extend(v.get(k).and_then(Value::as_bool).map(f));
+    }
+    if let Some(s) = text("budgetAmount") {
+        out.push(ResourceField::BudgetAmount(s.into()));
+    }
+    if let Some(s) = text("notes") {
+        out.push(ResourceField::Notes(s.into()));
+    }
+    if let Some(h) = v.get("hyperlink") {
+        out.push(ResourceField::Hyperlink(link_param(h)));
+    }
     Ok(out)
+}
+
+/// A hyperlink given as an object.
+fn link_param(h: &Value) -> model::Hyperlink {
+    let part = |k: &str| h.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    model::Hyperlink { text: part("display"), address: part("address"), sub_address: part("subAddress") }
 }
 
 /// The tasks and resource of an `assignment.*` command: `task` (one Unique ID) or `tasks` (a
@@ -681,7 +1085,7 @@ fn units(what: &str) -> Value {
 }
 
 /// Most headings `view.setColumns` reads: every column and Task Name and ID, with room for repeats.
-const MAX_COLUMN_NAMES: usize = 64;
+const MAX_COLUMN_NAMES: usize = 200;
 
 const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
@@ -700,9 +1104,48 @@ const COMMANDS: &[CommandSpec] = &[
         effect: Effect::Edit,
         schema: || object(json!({"date": date()}), &["date"]),
         run: |p, v| {
-            p.start = date_param(v, "date")?;
+            let start = date_param(v, "date")?;
+            p.schedule_from_finish(None)?;
+            p.start = start;
             Ok(())
         },
+    },
+    CommandSpec {
+        id: "project.setFinish",
+        label: "Project Finish Date",
+        effect: Effect::Edit,
+        schema: || object(json!({"date": date()}), &["date"]),
+        run: |p, v| {
+            let finish = date_param(v, "date")?;
+            Ok(p.schedule_from_finish(Some(finish))?)
+        },
+    },
+    CommandSpec {
+        id: "project.move",
+        label: "Move Project",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "date": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the project's new start (its new finish, when it is scheduled from its finish). Constraint dates and manually scheduled dates move by as many days; actual dates and baselines stay"},
+                    "deadlines": {"type": "boolean", "description": "whether deadlines move too; default false"},
+                }),
+                &["date"],
+            )
+        },
+        run: |p, v| Ok(p.move_to(date_param(v, "date")?, v.get("deadlines").and_then(Value::as_bool).unwrap_or(false))?),
+    },
+    CommandSpec {
+        id: "project.startOver",
+        label: "Start Over",
+        effect: Effect::Destructive,
+        schema: || {
+            object(
+                json!({"date": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the project's new start (its new finish, when it is scheduled from its finish). Every task's progress and baselines go, and constraints, deadlines and manually scheduled dates move with it: a new plan from an old one"}}),
+                &["date"],
+            )
+        },
+        run: |p, v| Ok(p.start_over(date_param(v, "date")?)?),
     },
     CommandSpec {
         id: "project.setStatusDate",
@@ -728,15 +1171,21 @@ const COMMANDS: &[CommandSpec] = &[
         effect: Effect::Edit,
         schema: || {
             object(
-                json!({"tasks": ids_for("the selected tasks (a summary stands for its subtasks); absent, the whole project. Each gets the % complete scheduled through the end of the status date: complete if it finishes by then, the working time up to it done if it starts before; progress already entered is never lowered")}),
+                json!({
+                    "wholeOnly": {"type": "boolean", "description": "set only the tasks that finish by the status date, to 100%, and none part done; default false"},
+                    "rescheduleAfter": {"type": "string", "format": "date", "description": "YYYY-MM-DD: instead, starts the work not done yet after this day: a task in progress is split there, and one not started gets a Start No Earlier Than of the day after unless it has another kind of constraint. Needs no status date"},
+                    "tasks": ids_for("the selected tasks (a summary stands for its subtasks); absent, the whole project. Each gets the % complete scheduled through the end of the status date: complete if it finishes by then, the working time up to it done if it starts before; progress already entered is never lowered")}),
                 &[],
             )
         },
         run: |p, v| {
             let tasks = scope_param(v)?;
             let schedule = model::schedule(p)?;
-            p.update_progress(&schedule, tasks.as_deref())?;
-            Ok(())
+            if v.get("rescheduleAfter").is_some() {
+                return Ok(p.reschedule_after(&schedule, tasks.as_deref(), date_param(v, "rescheduleAfter")?)?);
+            }
+            let whole = v.get("wholeOnly").and_then(Value::as_bool).unwrap_or(false);
+            Ok(p.update_progress(&schedule, tasks.as_deref(), whole)?)
         },
     },
     CommandSpec {
@@ -752,8 +1201,35 @@ const COMMANDS: &[CommandSpec] = &[
                     "currency": {"type": "string", "description": "the project's one currency, as its ISO 4217 code (GBP, the default; EUR, USD, JPY, BHD…). No exchange rates: amounts keep their value, rounded half to even when the new currency has fewer decimal places. A known code brings its symbol and decimal places"},
                     "currencySymbol": {"type": "string", "description": "the symbol amounts show with (£, €, $, CHF); at most 8 characters, no digits, signs, commas or full stops. Absent: the currency's own"},
                     "currencyDigits": {"type": "integer", "minimum": 0, "maximum": model::MAX_CURRENCY_DIGITS, "description": "decimal places of the currency's minor unit (2 for pence, 0 for yen, 3 for fils). Absent: the currency's own"},
+                    "currencySymbolPosition": {"type": "string", "enum": model::SymbolPosition::NAMES, "description": "where the symbol goes: £5, 5£, £ 5 or 5 £; default Before"},
+                    "defaultStandardRate": {"type": "integer", "minimum": 0, "description": "what a new work resource costs an hour, in minor units of the currency the plan has before any change made here; default 0"},
+                    "defaultOvertimeRate": {"type": "integer", "minimum": 0, "description": "what a new work resource's hour of overtime costs, in the same units; default 0"},
+                    "defaultFixedCostAccrual": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when a new task's fixed cost is spent; default Prorated"},
+                    "moveCompletedBack": {"type": "boolean", "description": "entering progress on work planned after the status date moves the done part back to end there; default false"},
+                    "moveRemainingBack": {"type": "boolean", "description": "with moveCompletedBack: the rest then starts there too; default false"},
+                    "moveRemainingForward": {"type": "boolean", "description": "entering progress on work planned before the status date moves the rest forward to start there; default false"},
+                    "moveCompletedForward": {"type": "boolean", "description": "with moveRemainingForward: the done part then ends there too; default false"},
+                    "splitInProgress": {"type": "boolean", "description": "a task in progress may be split to move the rest of it; default true"},
+                    "calculateActualCosts": {"type": "boolean", "description": "actual costs are worked out from the work done, and typed only on complete tasks; false: they are always typed. True clears those typed. Default true"},
+                    "spreadActualCosts": {"type": "boolean", "description": "day by day, a typed actual cost is spread up to the status date, not just over the days work is done; default false"},
+                    "spreadPercentComplete": {"type": "boolean", "description": "day by day, the work done is spread up to the status date, not taken as the first planned; default false"},
                     "defaultTaskType": {"type": "string", "enum": model::TaskType::NAMES, "description": "the type new tasks get; default Fixed Units"},
                     "newTasksEffortDriven": {"type": "boolean", "description": "whether new tasks are effort-driven; default false (new Fixed Work tasks always are)"},
+                    "newTasksManual": {"type": "boolean", "description": "whether new tasks are manually scheduled; default false"},
+                    "newTasksEstimated": {"type": "boolean", "description": "whether a new task's duration is marked as an estimate (1d?) until one is typed; default false"},
+                    "earnedValueBaseline": {"type": "integer", "minimum": 0, "maximum": 10, "description": "the baseline earned value is measured against; default 0"},
+                    "criticalSlack": {"type": "integer", "minimum": 0, "maximum": model::MAX_CRITICAL_SLACK, "description": "tasks with this many days of total slack or fewer are critical; default 0"},
+                    "multipleCriticalPaths": {"type": "boolean", "description": "every chain of tasks has a critical path of its own; default false, only the one to the project's finish"},
+                    "honourConstraints": {"type": "boolean", "description": "a task's constraint date wins over its links; default true. False: links win, and a date missed shows as negative slack"},
+                    "autolink": {"type": "boolean", "description": "a task inserted or moved between two tasks linked Finish-to-Start joins the chain, and one moved or deleted leaves it joined up; default false"},
+                    "newTasksStartToday": {"type": "boolean", "description": "new tasks start no earlier than today, where the program knows the date, not at the project's start; default false"},
+                    "weekStartsOn": {"type": "string", "enum": WEEKDAYS, "description": "the first day of the week in the views; default Mon"},
+                    "fiscalYearStarts": {"type": "integer", "minimum": 1, "maximum": 12, "description": "the fiscal year's first month; default 1, January"},
+                    "fiscalYearByStart": {"type": "boolean", "description": "a fiscal year is named after the year it starts in, not the one it ends in; default false"},
+                    "newTasksPhysicalPercent": {"type": "boolean", "description": "whether a new task's earned value is by its physical % complete; default false (its % complete)"},
+                    "durationsIn": {"type": "string", "enum": model::DurationUnit::ENTRY.map(|(_, n)| n), "description": "the unit of durations and lags typed as text without one, and of new tasks' durations; default Days. A duration given as a number is days whatever this is"},
+                    "workIn": {"type": "string", "enum": model::DurationUnit::ENTRY.map(|(_, n)| n), "description": "the unit work shows in, and of work typed as text without one; default Hours. Work given as a number is hours whatever this is"},
+                    "unitLabels": unit_labels_schema(),
                     "assignmentUnitsAs": {"type": "string", "enum": model::UnitsFormat::NAMES, "description": "how work assignment units and Max Units show: Percentage (50%, the default) or Decimal (0.5); a bare number typed for units reads the same way, a number with % is always a percentage"},
                 }),
                 &[],
@@ -776,11 +1252,79 @@ const COMMANDS: &[CommandSpec] = &[
             if let Some(e) = v.get("newTasksEffortDriven").and_then(Value::as_bool) {
                 o.effort_driven = e;
             }
+            if let Some(m) = v.get("newTasksManual").and_then(Value::as_bool) {
+                o.manual = m;
+            }
+            if let Some(e) = v.get("newTasksEstimated").and_then(Value::as_bool) {
+                o.estimated = e;
+            }
             if let Some(f) = v.get("assignmentUnitsAs").and_then(Value::as_str) {
                 o.units_format = model::UnitsFormat::from_name(f)?;
             }
+            for (key, unit) in [("durationsIn", &mut o.duration_unit), ("workIn", &mut o.work_unit)] {
+                if v.get(key).is_some() {
+                    *unit = model::DurationUnit::from_entry_name(str_param(v, key)?)?;
+                }
+            }
+            if let Some(labels) = v.get("unitLabels") {
+                for (i, (unit, words)) in o.labels.each().into_iter().zip(model::UnitLabels::WORDS) {
+                    let Some(typed) = labels.get(unit.entry_name()) else { continue };
+                    let at = words.iter().position(|w| typed == w).and_then(|i| u8::try_from(i).ok());
+                    *i = at.ok_or_else(|| CmdError::Params(format!("the label for {} is {}", unit.entry_name(), words.join(", "))))?;
+                }
+                if let Some(space) = labels.get("Space").and_then(Value::as_bool) {
+                    o.labels.space = space;
+                }
+            }
+            if let Some(b) = v.get("earnedValueBaseline").and_then(Value::as_i64) {
+                o.earned_baseline = u8::try_from(b).map_err(|_| CmdError::Params("`earnedValueBaseline` must be between 0 and 10".into()))?;
+            }
+            if v.get("criticalSlack").is_some() {
+                o.critical_slack = u32::try_from(int_param(v, "criticalSlack")?).unwrap_or(u32::MAX);
+            }
+            if let Some(b) = v.get("multipleCriticalPaths").and_then(Value::as_bool) {
+                o.multiple_critical = b;
+            }
+            let on = |key: &str, was: bool| v.get(key).and_then(Value::as_bool).unwrap_or(was);
+            o.soft_constraints = !on("honourConstraints", !o.soft_constraints);
+            o.autolink = on("autolink", o.autolink);
+            o.new_on_today = on("newTasksStartToday", o.new_on_today);
+            let m = &mut o.status_moves;
+            m.completed_back = on("moveCompletedBack", m.completed_back);
+            m.remaining_back = on("moveRemainingBack", m.remaining_back);
+            m.remaining_forward = on("moveRemainingForward", m.remaining_forward);
+            m.completed_forward = on("moveCompletedForward", m.completed_forward);
+            o.whole_in_progress = !on("splitInProgress", !o.whole_in_progress);
+            o.actual_costs.spread_cost = on("spreadActualCosts", o.actual_costs.spread_cost);
+            o.actual_costs.spread_percent = on("spreadPercentComplete", o.actual_costs.spread_percent);
+            if v.get("defaultStandardRate").is_some() {
+                o.standard_rate = int_param(v, "defaultStandardRate")?;
+            }
+            if v.get("defaultOvertimeRate").is_some() {
+                o.overtime_rate = int_param(v, "defaultOvertimeRate")?;
+            }
+            if let Some(a) = v.get("defaultFixedCostAccrual").and_then(Value::as_str) {
+                o.fixed_cost_accrual = model::AccrueAt::from_name(a)?;
+            }
+            if v.get("weekStartsOn").is_some() {
+                let day = str_param(v, "weekStartsOn")?;
+                let at = WEEKDAYS.iter().position(|d| *d == day).and_then(|i| u8::try_from(i).ok());
+                o.periods.week_start = at.ok_or_else(|| CmdError::Params("`weekStartsOn` must be Mon to Sun".into()))?;
+            }
+            if v.get("fiscalYearStarts").is_some() {
+                o.periods.fiscal_month = u8::try_from(int_param(v, "fiscalYearStarts")?).unwrap_or(0);
+            }
+            if let Some(b) = v.get("fiscalYearByStart").and_then(Value::as_bool) {
+                o.periods.fiscal_by_start = b;
+            }
+            if let Some(b) = v.get("newTasksPhysicalPercent").and_then(Value::as_bool) {
+                o.earned_physical = b;
+            }
             o.check()?;
             p.options = o;
+            if let Some(on) = v.get("calculateActualCosts").and_then(Value::as_bool) {
+                p.set_actual_costs_by_hand(!on)?;
+            }
             let symbol = v.get("currencySymbol").and_then(Value::as_str);
             let digits = match v.get("currencyDigits").and_then(Value::as_i64) {
                 Some(d) => Some(
@@ -789,13 +1333,15 @@ const COMMANDS: &[CommandSpec] = &[
                 ),
                 None => None,
             };
-            if v.get("currency").is_some() || symbol.is_some() || digits.is_some() {
+            let position = v.get("currencySymbolPosition").and_then(Value::as_str).map(model::SymbolPosition::from_name).transpose()?;
+            if v.get("currency").is_some() || symbol.is_some() || digits.is_some() || position.is_some() {
                 // A symbol or places alone keep the code; a new code alone brings its own.
                 let code = v.get("currency").and_then(Value::as_str);
                 let same = code.is_none_or(|c| c.trim().eq_ignore_ascii_case(&p.currency.code));
                 let (symbol, digits) =
                     if same { (symbol.or(Some(p.currency.symbol.as_str())), digits.or(Some(p.currency.digits))) } else { (symbol, digits) };
-                let c = model::Currency::new(code.unwrap_or(&p.currency.code), symbol, digits)?;
+                let mut c = model::Currency::new(code.unwrap_or(&p.currency.code), symbol, digits)?;
+                c.position = position.unwrap_or(p.currency.position);
                 p.set_currency(c)?;
             }
             Ok(())
@@ -805,9 +1351,26 @@ const COMMANDS: &[CommandSpec] = &[
         id: "project.level",
         label: "Level All",
         effect: Effect::Edit,
-        schema: no_params,
-        run: |p, _| {
-            p.level()?;
+        schema: || {
+            object(
+                json!({
+                    "basis": {"type": "string", "enum": model::LevelBasis::NAMES, "description": "how much of a resource's time is looked at together; Day by Day unless given"},
+                    "order": {"type": "string", "enum": model::LevelOrder::NAMES, "description": "which of the tasks that clash is delayed; Standard unless given"},
+                    "start": {"type": "string", "format": "date", "description": "YYYY-MM-DD: only overallocations from this day"},
+                    "finish": {"type": "string", "format": "date", "description": "YYYY-MM-DD: only overallocations up to this day"},
+                    "withinSlack": {"type": "boolean", "description": "delay no task past its slack, so the project's finish stays"},
+                    "resources": {"type": "array", "items": resource_id(" to level; all of them unless given"), "maxItems": 1000},
+                    "proposed": {"type": "boolean", "description": "level resources with the Proposed booking type too"},
+                    "keepDelays": {"type": "boolean", "description": "add to the levelling delays there are instead of clearing them first"},
+                    "individualAssignments": {"type": "boolean", "description": "false to move tasks whole, not one resource's work on them"},
+                    "split": {"type": "boolean", "description": "false to delay tasks and never split them"},
+                    "manualTasks": {"type": "boolean", "description": "move manually scheduled tasks too: the dates typed on them, which Clear Leveling doesn't put back"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            p.level_with(&level_options(v)?)?;
             Ok(())
         },
     },
@@ -830,7 +1393,7 @@ const COMMANDS: &[CommandSpec] = &[
             let n = v.get("name").and_then(Value::as_str).map_or_else(|| "New task".to_owned(), name);
             let (duration, unit) = duration_param(p, v, Some(1))?;
             let id = p.add_task(n, duration)?;
-            p.task_mut(id)?.duration_unit = unit;
+            new_duration(p, id, unit, v)?;
             Ok(())
         },
     },
@@ -843,7 +1406,39 @@ const COMMANDS: &[CommandSpec] = &[
             let n = v.get("name").and_then(Value::as_str).map_or_else(|| "New task".to_owned(), name);
             let (duration, unit) = duration_param(p, v, Some(1))?;
             let id = p.insert_task(opt_id_param(v, "before")?, n, duration)?;
-            p.task_mut(id)?.duration_unit = unit;
+            new_duration(p, id, unit, v)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.insertRecurring",
+        label: "Recurring Task",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "the summary's; its tasks are numbered after it"},
+                    "duration": duration(),
+                    "date": {"type": "string", "format": "date", "description": "YYYY-MM-DD: the first day it can fall on"},
+                    "finish": {"type": "string", "format": "date", "description": "YYYY-MM-DD: the last day it can fall on; absent, as far as `occurrences` go, or the project's finish"},
+                    "occurrences": {"type": "integer", "minimum": 1, "maximum": model::MAX_TASKS, "description": "ends after this many"},
+                    "recurrence": calendars::recurrence(),
+                    "before": above("insert"),
+                }),
+                &["name", "date", "recurrence"],
+            )
+        },
+        run: |p, v| {
+            let mut rule = v.clone();
+            rule["name"] = json!(name(str_param(v, "name")?).trim());
+            if v.get("finish").is_none() && v.get("occurrences").is_none() {
+                rule["finish"] = json!(model::schedule(p)?.finish.to_string());
+            }
+            let rule = calendars::rule_param(&rule, Vec::new())?.ok_or_else(|| CmdError::Params("a recurring task needs a name".into()))?;
+            let (duration, unit) = duration_param(p, v, Some(1))?;
+            for id in p.insert_recurring(&rule, duration, opt_id_param(v, "before")?)? {
+                new_duration(p, id, unit, v)?;
+            }
             Ok(())
         },
     },
@@ -879,6 +1474,7 @@ const COMMANDS: &[CommandSpec] = &[
             }
             let (duration, unit) = duration_param(p, v, None)?;
             p.set_duration(id, duration, unit)?;
+            p.task_mut(id)?.estimated = estimate_param(v);
             Ok(())
         },
     },
@@ -977,12 +1573,7 @@ const COMMANDS: &[CommandSpec] = &[
             )
         },
         run: |p, v| {
-            let text = match v.get("work") {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Number(n)) => n.to_string(),
-                _ => return Err(CmdError::Params("`work` (hours, or text such as 20h) is required".into())),
-            };
-            let work = model::parse_work(&text, &p.options)?;
+            let work = work_param(p, v)?;
             p.set_task_work(id_param(v)?, work)?;
             Ok(())
         },
@@ -1017,7 +1608,7 @@ const COMMANDS: &[CommandSpec] = &[
         effect: Effect::Edit,
         schema: || {
             object(
-                json!({"id": task_id(), "text": {"type": "string", "description": "predecessors by Unique ID, e.g. 3, 5SS+2, 7FS+4h; a lag is a number with an optional sign and unit (m, h, d, w, mo; days when none; decimals allowed: 7FF-1.5d). Elapsed and percent lags are refused."}}),
+                json!({"id": task_id(), "text": {"type": "string", "description": "predecessors by Unique ID, e.g. 3, 5SS+2, 7FS+4h; a lag is a number with an optional sign and unit (m, h, d, w, mo; days when none; decimals allowed: 7FF-1.5d), an elapsed one for calendar time (2FS+2ed) or % of the predecessor's duration (2SS+50%)."}}),
                 &["id", "text"],
             )
         },
@@ -1075,6 +1666,488 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.setActive",
+        label: "Inactivate",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks, a summary with its subtasks"),
+                    "active": {"type": "boolean", "description": "false keeps the tasks in the plan but counts them for nothing: their links drive no other task, and they add no work, cost or time; true counts them again"},
+                }),
+                &["ids", "active"],
+            )
+        },
+        run: |p, v| {
+            let active = v.get("active").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("`active` is required".into()))?;
+            Ok(p.set_active(&ids_param(v)?, active)?)
+        },
+    },
+    CommandSpec {
+        id: "task.setMode",
+        label: "Task Mode",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to change"),
+                    "manual": {"type": "boolean", "description": "true: manually scheduled, held at the dates they have now whatever their links and calendars; false: automatically scheduled"},
+                }),
+                &["ids", "manual"],
+            )
+        },
+        run: |p, v| {
+            let manual = v.get("manual").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("`manual` is required".into()))?;
+            let schedule = model::schedule(p)?;
+            Ok(p.set_manual(&ids_param(v)?, manual, &schedule)?)
+        },
+    },
+    CommandSpec {
+        id: "task.setDates",
+        label: "Manual Dates",
+        effect: Effect::Edit,
+        schema: || {
+            let day = |what: &str| json!({"type": "string", "description": format!("YYYY-MM-DD HH:MM, or YYYY-MM-DD alone for the {what} of that day's working time")});
+            object(json!({"id": task_id(), "start": day("start"), "finish": day("end")}), &["id"])
+        },
+        run: |p, v| {
+            let (start, finish) = (moment_param(p, v, "start", false)?, moment_param(p, v, "finish", true)?);
+            if start.or(finish).is_none() {
+                return Err(CmdError::Params("give `start`, `finish` or both".into()));
+            }
+            Ok(p.set_manual_dates(id_param(v)?, start, finish)?)
+        },
+    },
+    CommandSpec {
+        id: "task.respectLinks",
+        label: "Respect Links",
+        effect: Effect::Edit,
+        schema: || object(json!({"ids": ids_for("manually scheduled tasks to move to where their links put them; others are left")}), &["ids"]),
+        run: |p, v| Ok(p.respect_links(&ids_param(v)?)?),
+    },
+    CommandSpec {
+        id: "task.split",
+        label: "Split Task",
+        effect: Effect::Edit,
+        schema: || {
+            let day = |what: &str| json!({"type": "string", "description": format!("when the work {what}: YYYY-MM-DD HH:MM, or YYYY-MM-DD alone for the start of that day's working time")});
+            object(json!({"id": task_id(), "stop": day("stops"), "resume": day("goes on, later than it stops")}), &["id", "stop", "resume"])
+        },
+        run: |p, v| {
+            let at = |k: &str| moment_param(p, v, k, false)?.ok_or_else(|| CmdError::Params(format!("`{k}` is required")));
+            let (stop, resume) = (at("stop")?, at("resume")?);
+            Ok(p.split_task(id_param(v)?, stop, resume)?)
+        },
+    },
+    CommandSpec {
+        id: "task.removeSplits",
+        label: "Remove Splits",
+        effect: Effect::Edit,
+        schema: || object(json!({"ids": ids_for("the tasks to work without a break again")}), &["ids"]),
+        run: |p, v| Ok(p.remove_splits(&ids_param(v)?)?),
+    },
+    CommandSpec {
+        id: "task.setNotes",
+        label: "Task Notes",
+        effect: Effect::Edit,
+        schema: || {
+            let text = json!({"type": "string", "description": format!("plain text, up to {} characters; empty clears it", model::MAX_NOTES)});
+            object(json!({"id": task_id(), "notes": text}), &["id", "notes"])
+        },
+        run: |p, v| Ok(p.set_notes(id_param(v)?, str_param(v, "notes")?)?),
+    },
+    CommandSpec {
+        id: "task.setHyperlink",
+        label: "Hyperlink",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "address": {"type": "string", "description": "such as https://example.org/plan; only web and e-mail addresses open when clicked. Absent, with no display text, clears the hyperlink"},
+                    "display": {"type": "string", "description": "shown in place of the address"},
+                    "subAddress": {"type": "string", "description": "a place inside the address"},
+                }),
+                &["id"],
+            )
+        },
+        run: |p, v| {
+            let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+            Ok(p.set_hyperlink(id_param(v)?, &model::Hyperlink { text: text("display"), address: text("address"), sub_address: text("subAddress") })?)
+        },
+    },
+    CommandSpec {
+        id: "task.setField",
+        label: "Custom Fields",
+        effect: Effect::Edit,
+        schema: || object(json!({"ids": ids_for("the tasks to set it on"), "field": field_name(), "value": field_value()}), &["ids", "field"]),
+        run: |p, v| {
+            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let value = field_param(p, field, v)?;
+            let ids = ids_param(v)?;
+            p.check_not_rolled_up(&ids, field)?;
+            for id in ids {
+                p.set_task_field(id, field, value.clone())?;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "resource.setField",
+        label: "Custom Fields",
+        effect: Effect::Edit,
+        schema: || object(json!({"id": resource_id(""), "field": field_name(), "value": field_value()}), &["id", "field"]),
+        run: |p, v| {
+            let field = p.field_named(FieldTable::Resource, str_param(v, "field")?)?;
+            let value = field_param(p, field, v)?;
+            Ok(p.set_resource_field(resource_param(v)?, field, value)?)
+        },
+    },
+    CommandSpec {
+        id: "project.setFieldName",
+        label: "Rename Field",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
+                    "field": field_name(),
+                    "name": {"type": "string", "description": format!("up to {} characters, not another field's; absent or empty takes its own name away", model::MAX_FIELD_NAME)},
+                }),
+                &["field"],
+            )
+        },
+        run: |p, v| {
+            let table = table_param(v)?;
+            let field = p.field_named(table, str_param(v, "field")?)?;
+            Ok(p.set_field_name(table, field, v.get("name").and_then(Value::as_str).unwrap_or(""))?)
+        },
+    },
+    CommandSpec {
+        id: "project.setFieldRollup",
+        label: "Summary Tasks",
+        effect: Effect::Edit,
+        schema: || {
+            let names: Vec<&str> = std::iter::once("None").chain(model::Rollup::NAMES).collect();
+            object(
+                json!({
+                    "field": field_name(),
+                    "rollup": {"type": "string", "enum": names, "description": "what summary tasks show: Maximum and Minimum for numbers, costs, durations, dates and flags (any, all); Sum and the averages for the first three; the counts for numbers. None: their own values"},
+                }),
+                &["field", "rollup"],
+            )
+        },
+        run: |p, v| {
+            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let name = str_param(v, "rollup")?;
+            let rollup = if name.trim().eq_ignore_ascii_case("None") { None } else { Some(model::Rollup::from_name(name)?) };
+            Ok(p.set_rollup(field, rollup)?)
+        },
+    },
+    CommandSpec {
+        id: "project.setFieldFormula",
+        label: "Formula",
+        effect: Effect::Destructive,
+        schema: || {
+            object(
+                json!({
+                    "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
+                    "field": field_name(),
+                    "formula": {"type": "string", "maxLength": model::MAX_FORMULA, "description": "works out every task's or resource's value, as in Microsoft Project: [Field] names, Visual Basic's operators and functions, ProjDateDiff and the like. Durations and work are minutes. Replaces what was typed in the field and its list; absent or empty takes the formula away"},
+                    "onSummaries": {"type": "boolean", "description": "summary tasks use it too, in place of a roll-up; default false"},
+                }),
+                &["field"],
+            )
+        },
+        run: |p, v| {
+            let table = table_param(v)?;
+            let field = p.field_named(table, str_param(v, "field")?)?;
+            let on = v.get("onSummaries").and_then(Value::as_bool).unwrap_or(false);
+            Ok(p.set_formula_in(table, field, v.get("formula").and_then(Value::as_str).unwrap_or(""), on)?)
+        },
+    },
+    CommandSpec {
+        id: "project.setFieldIndicators",
+        label: "Graphical Indicators",
+        effect: Effect::Edit,
+        schema: || {
+            let rule = object(
+                json!({
+                    "test": {"type": "string", "enum": model::Compare::NAMES},
+                    "value": {"type": "string", "description": "as typed in the field; empty for a task with no value; for a range, both ends: 10; 20"},
+                    "mark": {"type": "string", "enum": model::Mark::NAMES},
+                    "colour": {"type": "string", "enum": model::MarkColour::NAMES},
+                }),
+                &["test", "mark", "colour"],
+            );
+            object(
+                json!({
+                    "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
+                    "field": field_name(),
+                    "tests": {"type": "array", "items": rule, "maxItems": model::MAX_INDICATORS, "description": "a value gets the mark of the first test it passes; absent or empty for no marks"},
+                    "summaryTests": {"type": "array", "items": rule, "maxItems": model::MAX_INDICATORS, "description": "summary tasks' own, empty for no marks on them; absent for the same as other tasks. A task's field only"},
+                }),
+                &["field"],
+            )
+        },
+        run: |p, v| {
+            let table = table_param(v)?;
+            let field = p.field_named(table, str_param(v, "field")?)?;
+            let rule = |x: &Value| {
+                Ok::<_, CmdError>(model::Indicator {
+                    compare: model::Compare::from_name(str_param(x, "test")?)?,
+                    value: x.get("value").and_then(Value::as_str).unwrap_or("").trim().to_owned(),
+                    mark: model::Mark::from_name(str_param(x, "mark")?)?,
+                    colour: model::MarkColour::from_name(str_param(x, "colour")?)?,
+                })
+            };
+            let list = |name: &str| {
+                let all = v.get(name).and_then(Value::as_array);
+                all.map(|l| l.iter().take(model::MAX_INDICATORS.saturating_add(1)).map(rule).collect::<Result<Vec<_>, _>>()).transpose()
+            };
+            let (tests, summaries) = (list("tests")?.unwrap_or_default(), list("summaryTests")?);
+            if table == FieldTable::Task {
+                p.set_summary_indicators(field, summaries)?;
+            } else if summaries.is_some() {
+                return Err(CmdError::Params("resources have no summary tasks: leave out `summaryTests`".into()));
+            }
+            Ok(p.set_indicators_in(table, field, tests)?)
+        },
+    },
+    CommandSpec {
+        id: "project.setFieldList",
+        label: "Lookup Table",
+        effect: Effect::Edit,
+        schema: || {
+            let value = object(
+                json!({
+                    "value": field_value(),
+                    "description": {"type": "string", "maxLength": model::MAX_FIELD_TEXT},
+                    "level": {"type": "integer", "minimum": 1, "maximum": model::MAX_CODE_LEVELS, "description": "an outline code's: 1 unless given, at most one more than the value above"},
+                }),
+                &["value"],
+            );
+            object(
+                json!({
+                    "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
+                    "field": field_name(),
+                    "values": {"type": "array", "items": value, "maxItems": model::MAX_LOOKUP, "description": "every value the field can be given, in order; an outline code's as a tree, each value one level's part"},
+                    "onlyListed": {"type": "boolean", "description": "the field takes no other value"},
+                    "leafOnly": {"type": "boolean", "description": "an outline code must go down to a value with none under it"},
+                    "mask": {"type": "array", "items": mask_level(), "maxItems": model::MAX_CODE_LEVELS, "description": "an outline code's levels, from the top"},
+                }),
+                &["field", "values"],
+            )
+        },
+        run: |p, v| {
+            let table =
+                v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task);
+            let field = p.field_named(table, str_param(v, "field")?)?;
+            Ok(p.set_lookup(table, field, lookup_param(p, field, v)?)?)
+        },
+    },
+    CommandSpec {
+        id: "task.setEarnedValue",
+        label: "Earned Value",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to set"),
+                    "physicalPercent": {"type": "integer", "minimum": 0, "maximum": 100, "description": "physical % complete: how much of the work is really there, whatever time it took"},
+                    "byPhysicalPercent": {"type": "boolean", "description": "whether earned value is by the physical % complete, not the % complete"},
+                }),
+                &["ids"],
+            )
+        },
+        run: |p, v| {
+            for id in ids_param(v)? {
+                if let Some(n) = v.get("physicalPercent").and_then(Value::as_i64) {
+                    p.set_physical_percent(id, n)?;
+                }
+                if let Some(on) = v.get("byPhysicalPercent").and_then(Value::as_bool) {
+                    p.set_earned_by_physical(id, on)?;
+                }
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.moveToStatusDate",
+        label: "Move Parts to Status Date",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to move (a summary stands for its subtasks)"),
+                    "part": {"type": "string", "enum": ["Completed", "Incomplete"], "description": "Completed: the part done ends at the status date, and the rest never starts before it. Incomplete: the rest starts after it; a task not started gets a Start No Earlier Than of the next day, unless it has another kind of constraint"},
+                }),
+                &["ids", "part"],
+            )
+        },
+        run: |p, v| Ok(p.move_to_status(&ids_param(v)?, str_param(v, "part")? == "Completed")?),
+    },
+    CommandSpec {
+        id: "task.setDetails",
+        label: "Task Details",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to set"),
+                    "contact": {"type": "string", "maxLength": model::MAX_PROPERTY, "description": "who to ask about the task; empty clears it"},
+                    "hideBar": {"type": "boolean", "description": "leaves its bar out of the Gantt Chart and the Calendar"},
+                    "levelingCanSplit": {"type": "boolean", "description": "whether leveling may split the task. Default true"},
+                    "levelAssignments": {"type": "boolean", "description": "whether leveling may delay its assignments one by one; never for a Fixed Duration task. Default true"},
+                    "fixedCostAccrual": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when its fixed cost is spent: when it starts, when it ends, or with the share of it done (Prorated)"},
+                }),
+                &["ids"],
+            )
+        },
+        run: |p, v| {
+            let accrual = v.get("fixedCostAccrual").and_then(Value::as_str).map(model::AccrueAt::from_name).transpose()?;
+            for id in ids_param(v)? {
+                if let Some(text) = v.get("contact").and_then(Value::as_str) {
+                    p.set_contact(id, text)?;
+                }
+                let d = &mut p.task_mut(id)?.details;
+                d.hide_bar = v.get("hideBar").and_then(Value::as_bool).unwrap_or(d.hide_bar);
+                d.fixed_cost_accrual = accrual.unwrap_or(d.fixed_cost_accrual);
+                let off = |k: &str, was: bool| v.get(k).and_then(Value::as_bool).map_or(was, |on| !on);
+                d.no_level_split = off("levelingCanSplit", d.no_level_split);
+                d.no_level_assignments = off("levelAssignments", d.no_level_assignments);
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "project.setProperties",
+        label: "Project Properties",
+        effect: Effect::Edit,
+        schema: || {
+            let line = |what: &str| json!({"type": "string", "maxLength": model::MAX_PROPERTY, "description": format!("{what}; empty clears it, absent: as it is")});
+            object(
+                json!({
+                    "subject": line("what the plan is about"),
+                    "author": line("who made it"),
+                    "manager": line("who runs it"),
+                    "company": line("whose it is"),
+                    "category": line("any word to sort plans by"),
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut all = p.properties.clone();
+            for (name, text) in all.parts() {
+                if let Some(t) = v.get(name.to_lowercase()).and_then(Value::as_str) {
+                    *text = t.split_whitespace().collect::<Vec<_>>().join(" ");
+                }
+            }
+            all.check()?;
+            p.properties = all;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.setOnTimeline",
+        label: "Display on Timeline",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"ids": ids_for("the tasks"), "show": {"type": "boolean", "description": "show them on the Timeline, or take them off it"}}),
+                &["ids", "show"],
+            )
+        },
+        run: |p, v| {
+            let show = v.get("show").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("`show` (true or false) is required".into()))?;
+            for id in ids_param(v)? {
+                p.task_mut(id)?.details.on_timeline = show;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.setColours",
+        label: "Task Colours",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks"),
+                    "colour": colour_schema("the colour of their text in the sheet"),
+                    "bar": colour_schema("the colour of their bars, over the critical and late ones"),
+                    "highlight": colour_schema("the colour behind their text in the sheet"),
+                    "font": font_schema("how their text is written in the sheet, instead of their kind's way (view.setBarStyles); null: as their kind"),
+                }),
+                &["ids"],
+            )
+        },
+        run: |p, v| {
+            let (text, bar, highlight) = (colour_param(v, "colour")?, colour_param(v, "bar")?, colour_param(v, "highlight")?);
+            let font = v.get("font").filter(|f| f.is_object());
+            // What a font leaves out stays as it shows, which its kind may decide.
+            let schedule = font.filter(|_| !p.gantt.text_fonts.is_default()).and_then(|_| model::schedule(p).ok());
+            let outline = model::Outline::of(p);
+            for id in ids_param(v)? {
+                let row = p.row_of(id).and_then(|r| r.checked_sub(1)).unwrap_or(usize::MAX);
+                let mut shown = p.text_font(p.task(id)?, schedule.as_ref().and_then(|s| s.tasks.get(&id)), outline.is_summary(row));
+                let d = &mut p.task_mut(id)?.details;
+                d.text_colour = text.unwrap_or(d.text_colour);
+                d.bar_colour = bar.unwrap_or(d.bar_colour);
+                d.highlight = highlight.unwrap_or(d.highlight);
+                if let Some(font) = font {
+                    set_font(&mut shown, font);
+                    d.text_font = Some(shown);
+                } else if v.get("font").is_some_and(Value::is_null) {
+                    d.text_font = None;
+                }
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.setWbs",
+        label: "WBS",
+        effect: Effect::Edit,
+        schema: || {
+            object(json!({"id": task_id(), "code": {"type": "string", "description": "absent or empty: the outline number (1.2.3)"}}), &["id"])
+        },
+        run: |p, v| Ok(p.set_wbs(id_param(v)?, v.get("code").and_then(Value::as_str).unwrap_or(""))?),
+    },
+    CommandSpec {
+        id: "project.setWbsCodes",
+        label: "WBS Codes",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "prefix": {"type": "string", "maxLength": model::MAX_WBS_PREFIX, "description": "starts every code"},
+                    "mask": {"type": "array", "items": mask_level(), "maxItems": model::MAX_CODE_LEVELS, "description": "each outline level's part, from the top; numbers after them. Absent, with no prefix: the outline numbers"},
+                    "unique": {"type": "boolean", "description": "a code typed can't be another task's"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let prefix = v.get("prefix").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+            let unique = v.get("unique").and_then(Value::as_bool).unwrap_or(false);
+            Ok(p.set_wbs_codes(model::WbsCodes { prefix, mask: mask_param(v)?, unique })?)
+        },
+    },
+    CommandSpec {
+        id: "task.renumberWbs",
+        label: "Renumber WBS",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"tasks": ids_for("the tasks whose typed codes go back to the ones their places give them; absent, the whole project")}),
+                &[],
+            )
+        },
+        run: |p, v| Ok(p.renumber_wbs(scope_param(v)?.as_deref())?),
+    },
+    CommandSpec {
         id: "task.setPriority",
         label: "Priority",
         effect: Effect::Edit,
@@ -1112,7 +2185,7 @@ const COMMANDS: &[CommandSpec] = &[
                 return Err(CmdError::Params("a summary task is never delayed itself; delay its subtasks".into()));
             }
             let (delay, _) = match v.get("delay") {
-                Some(Value::String(text)) => model::parse_duration(text, &p.options)?,
+                Some(Value::String(text)) => model::parse_working_duration(text, &p.options)?,
                 Some(n) => {
                     let days = n.as_i64().ok_or_else(|| CmdError::Params("`delay` must be a whole number of days or text such as 4h".into()))?;
                     (p.days_to_minutes(days)?, model::DurationUnit::Days)
@@ -1135,6 +2208,21 @@ const COMMANDS: &[CommandSpec] = &[
         },
         run: |p, v| {
             p.set_fixed_cost(id_param(v)?, int_param(v, "amount")?)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.setActualCost",
+        label: "Actual Cost",
+        effect: Effect::Edit,
+        schema: || {
+            let mut amount = money("what was really spent on the task; null works it out again (or is nothing, where actual costs are always typed)");
+            amount["type"] = json!(["integer", "null"]);
+            object(json!({"id": task_id(), "amount": amount}), &["id", "amount"])
+        },
+        run: |p, v| {
+            let amount = if v.get("amount").is_some_and(Value::is_null) { None } else { Some(int_param(v, "amount")?) };
+            p.set_actual_cost(id_param(v)?, amount)?;
             Ok(())
         },
     },
@@ -1181,15 +2269,16 @@ const COMMANDS: &[CommandSpec] = &[
                         "description": "the weekdays worked, e.g. [\"Mon\", \"Tue\", \"Wed\", \"Thu\", \"Fri\"]; at least one (a week with none is refused)",
                     },
                     "resource": calendar_resource(),
+                    "calendar": calendars::calendar_id(" to change; absent, the project calendar"),
                 }),
                 &["weekdays"],
             )
         },
         run: |p, v| {
-            match opt_resource_param(v, "resource")? {
-                Some(r) => p.set_resource_working(r, weekdays_param(v)?)?,
-                None => {
-                    p.calendar.set_working(weekdays_param(v)?)?;
+            match calendars::target(p, v)? {
+                CalendarOf::Resource(r) => p.set_resource_working(r, weekdays_param(v)?)?,
+                CalendarOf::Base(c) => {
+                    p.base_calendar_mut(c)?.set_working(weekdays_param(v)?)?;
                     p.check_resource_weeks()?;
                 }
             }
@@ -1206,7 +2295,8 @@ const COMMANDS: &[CommandSpec] = &[
                     "weekday": {"type": "string", "enum": WEEKDAYS},
                     "times": times("the weekday's working times, e.g. [\"8:00-12:00\", \"13:00-17:00\"]; none makes it non-working (a week with no working day is refused). Required unless `fromProject`"),
                     "resource": calendar_resource(),
-                    "fromProject": {"type": "boolean", "description": "with `resource` and without `times`: the weekday follows the project calendar's working times again"},
+                    "calendar": calendars::calendar_id(" to change; absent, the project calendar"),
+                    "fromProject": {"type": "boolean", "description": "with `resource` and without `times`: the weekday follows its base calendar's working times again"},
                 }),
                 &["weekday"],
             )
@@ -1218,13 +2308,13 @@ const COMMANDS: &[CommandSpec] = &[
                 .position(|w| *w == day)
                 .ok_or_else(|| CmdError::Params(format!("`weekday` must be one of {}", WEEKDAYS.join(", "))))?;
             let from_project = v.get("fromProject").and_then(Value::as_bool).unwrap_or(false);
-            match (opt_resource_param(v, "resource")?, from_project, v.get("times").is_some()) {
+            match (calendars::target(p, v)?, from_project, v.get("times").is_some()) {
                 (_, true, true) => return Err(CmdError::Params("give `times` or `fromProject`, not both".into())),
-                (Some(r), true, false) => p.set_resource_weekday_times(r, i, None)?,
-                (None, true, false) => return Err(CmdError::Params("`fromProject` is for a resource's calendar".into())),
-                (Some(r), false, _) => p.set_resource_weekday_times(r, i, Some(times_param(v)?))?,
-                (None, false, _) => {
-                    p.calendar.set_weekday_times(i, times_param(v)?)?;
+                (CalendarOf::Resource(r), true, false) => p.set_resource_weekday_times(r, i, None)?,
+                (CalendarOf::Base(_), true, false) => return Err(CmdError::Params("`fromProject` is for a resource's calendar".into())),
+                (CalendarOf::Resource(r), false, _) => p.set_resource_weekday_times(r, i, Some(times_param(v)?))?,
+                (CalendarOf::Base(c), false, _) => {
+                    p.base_calendar_mut(c)?.set_weekday_times(i, times_param(v)?)?;
                     p.check_resource_weeks()?;
                 }
             }
@@ -1235,17 +2325,7 @@ const COMMANDS: &[CommandSpec] = &[
         id: "calendar.addException",
         label: "Add Exception",
         effect: Effect::Edit,
-        schema: || {
-            object(
-                json!({
-                    "date": date(),
-                    "working": {"type": "boolean", "description": "true makes the day worked (an overtime Saturday); false makes it non-working (a holiday); absent, the day is worked if it has times"},
-                    "times": times("a working day's times, e.g. [\"9:00-13:00\"]; absent, the default 8:00-12:00 and 13:00-17:00"),
-                    "resource": calendar_resource(),
-                }),
-                &["date"],
-            )
-        },
+        schema: || calendars::exception_schema(calendar_resource()),
         run: |p, v| {
             let date = date_param(v, "date")?;
             let times = if v.get("times").is_some() { Some(times_param(v)?) } else { None };
@@ -1257,9 +2337,11 @@ const COMMANDS: &[CommandSpec] = &[
                 (true, None) => model::DEFAULT_WORKING_TIMES.to_vec(),
                 (false, _) => Vec::new(),
             };
-            match opt_resource_param(v, "resource")? {
-                Some(r) => p.set_resource_exception(r, date, times)?,
-                None => p.calendar.set_exception(date, times)?,
+            let on = calendars::target(p, v)?;
+            match (calendars::rule_param(v, times.clone())?, on) {
+                (Some(e), _) => p.put_exception(on, calendars::index_param(v)?, e)?,
+                (None, CalendarOf::Resource(r)) => p.set_resource_exception(r, date, times)?,
+                (None, CalendarOf::Base(c)) => p.base_calendar_mut(c)?.set_exception(date, times)?,
             }
             Ok(())
         },
@@ -1268,14 +2350,124 @@ const COMMANDS: &[CommandSpec] = &[
         id: "calendar.removeException",
         label: "Remove Exception",
         effect: Effect::Edit,
-        schema: || object(json!({"date": date(), "resource": calendar_resource()}), &["date"]),
+        schema: || {
+            object(
+                json!({
+                    "date": {"type": "string", "format": "date", "description": "YYYY-MM-DD: a single day's exception; give this or `index`"},
+                    "index": {"type": "integer", "minimum": 1, "maximum": model::MAX_RULES, "description": "the position of a named exception, 1 first"},
+                    "resource": calendar_resource(),
+                    "calendar": calendars::calendar_id(" to change; absent, the project calendar"),
+                }),
+                &[],
+            )
+        },
         run: |p, v| {
-            match opt_resource_param(v, "resource")? {
-                Some(r) => p.remove_resource_exception(r, date_param(v, "date")?)?,
-                None => p.calendar.remove_exception(date_param(v, "date")?)?,
+            let on = calendars::target(p, v)?;
+            match (calendars::index_param(v)?, v.get("date"), on) {
+                (Some(_), Some(_), _) => return Err(CmdError::Params("give `date` or `index`, not both".into())),
+                (Some(i), None, _) => p.remove_named_exception(on, i)?,
+                (None, _, CalendarOf::Resource(r)) => p.remove_resource_exception(r, date_param(v, "date")?)?,
+                (None, _, CalendarOf::Base(c)) => p.base_calendar_mut(c)?.remove_exception(date_param(v, "date")?)?,
             }
             Ok(())
         },
+    },
+    CommandSpec {
+        id: "calendar.setWorkWeeks",
+        label: "Work Weeks",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "weeks": calendars::work_weeks(),
+                    "resource": calendar_resource(),
+                    "calendar": calendars::calendar_id(" to change; absent, the project calendar"),
+                }),
+                &["weeks"],
+            )
+        },
+        run: |p, v| Ok(p.set_work_weeks(calendars::target(p, v)?, calendars::work_weeks_param(v)?)?),
+    },
+    CommandSpec {
+        id: "calendar.add",
+        label: "New Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "unique (any case)"},
+                    "preset": {"type": "string", "enum": ["Standard", "24 Hours", "Night Shift"], "description": "what it starts as: Standard (the default) is Monday to Friday, 8:00-12:00 and 13:00-17:00"},
+                    "copyOf": calendars::calendar_id(" to copy instead: its working week and work weeks, not its exceptions"),
+                }),
+                &["name"],
+            )
+        },
+        run: |p, v| {
+            let new = match (opt_str_param(v, "preset"), calendars::opt_calendar_param(v, "copyOf")?) {
+                (Some(_), Some(_)) => return Err(CmdError::Params("give `preset` or `copyOf`, not both".into())),
+                (_, Some(id)) => model::NewCalendar::CopyOf(id),
+                (Some("24 Hours"), _) => model::NewCalendar::AllHours,
+                (Some("Night Shift"), _) => model::NewCalendar::NightShift,
+                _ => model::NewCalendar::Standard,
+            };
+            p.add_calendar(str_param(v, "name")?, new)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "calendar.rename",
+        label: "Rename Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            let name = json!({"type": "string", "description": "unique (any case)"});
+            object(json!({"calendar": calendars::calendar_id(""), "name": name}), &["calendar", "name"])
+        },
+        run: |p, v| Ok(p.rename_calendar(calendars::calendar_param(v, "calendar")?, str_param(v, "name")?)?),
+    },
+    CommandSpec {
+        id: "calendar.delete",
+        label: "Delete Calendar",
+        effect: Effect::Destructive,
+        schema: || object(json!({"calendar": calendars::calendar_id(": not the project calendar, nor one a task or resource uses")}), &["calendar"]),
+        run: |p, v| Ok(p.delete_calendar(calendars::calendar_param(v, "calendar")?)?),
+    },
+    CommandSpec {
+        id: "calendar.setProject",
+        label: "Project Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            let what = " to make the project calendar. Resources that followed the old one stay on it";
+            object(json!({"calendar": calendars::calendar_id(what)}), &["calendar"])
+        },
+        run: |p, v| Ok(p.set_project_calendar(calendars::calendar_param(v, "calendar")?)?),
+    },
+    CommandSpec {
+        id: "task.setCalendar",
+        label: "Task Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "calendar": calendars::calendar_id(" the task is worked on; absent, none: its resources' calendars, or the project calendar"),
+                    "ignoreResourceCalendars": {"type": "boolean", "description": "with a calendar: true schedules on it alone; false (the default) only in time the task's calendar and each resource's share"},
+                }),
+                &["id"],
+            )
+        },
+        run: |p, v| {
+            let ignore = v.get("ignoreResourceCalendars").and_then(Value::as_bool).unwrap_or(false);
+            Ok(p.set_task_calendar(id_param(v)?, calendars::opt_calendar_param(v, "calendar")?, ignore)?)
+        },
+    },
+    CommandSpec {
+        id: "resource.setBaseCalendar",
+        label: "Base Calendar",
+        effect: Effect::Edit,
+        schema: || {
+            object(json!({"id": resource_id(": a work resource"), "calendar": calendars::calendar_id(" its own is based on")}), &["id", "calendar"])
+        },
+        run: |p, v| Ok(p.set_resource_base(resource_param(v)?, calendars::calendar_param(v, "calendar")?)?),
     },
     CommandSpec {
         id: "resource.add",
@@ -1329,6 +2521,16 @@ const COMMANDS: &[CommandSpec] = &[
                     "overtimeRate": money("work resources: per hour of overtime"),
                     "costPerUse": money("work and material resources: charged once per assignment"),
                     "accrueAt": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when the cost is incurred; Prorated (the default) spreads it over the work"},
+                    "email": {"type": "string", "description": "work and cost resources"},
+                    "code": {"type": "string", "description": "any code you use: a cost centre, a payroll number"},
+                    "booking": {"type": "string", "enum": ["Committed", "Proposed"]},
+                    "generic": {"type": "boolean", "description": "a role, not a person"},
+                    "inactive": {"type": "boolean", "description": "keeps its assignments and can't be given new ones"},
+                    "budget": {"type": "boolean", "description": "a budget resource, for the whole project and never on a task"},
+                    "budgetAmount": {"type": "string", "description": "budget resources: the project's budget for it, as typed: work (100h), a quantity (5 tons) or money (£500), by its type; empty clears it"},
+                    "canLevel": {"type": "boolean", "description": "work resources: whether leveling may delay its work; true unless set"},
+                    "notes": {"type": "string", "maxLength": model::MAX_NOTES},
+                    "hyperlink": object(json!({"address": {"type": "string"}, "display": {"type": "string"}, "subAddress": {"type": "string"}}), &["address"]),
                 }),
                 &["id"],
             )
@@ -1336,6 +2538,75 @@ const COMMANDS: &[CommandSpec] = &[
         run: |p, v| {
             p.set_resource(resource_param(v)?, &resource_fields(v)?)?;
             Ok(())
+        },
+    },
+    CommandSpec {
+        id: "resource.setAvailability",
+        label: "Resource Availability",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": resource_id(": a work resource"),
+                    "periods": {
+                        "type": "array", "maxItems": model::MAX_AVAILABILITY,
+                        "description": "every period it is available in, none overlapping; outside them it isn't. Empty: its Max Units all the time",
+                        "items": object(json!({
+                            "from": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the first day; absent for no beginning"},
+                            "to": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the last day; absent for no end"},
+                            "units": {"type": "number", "minimum": 0, "maximum": model::MAX_UNITS / model::UNITS_PER_PERCENT, "description": "percent of full time, up to two decimal places"},
+                        }), &["units"]),
+                    },
+                }),
+                &["id", "periods"],
+            )
+        },
+        run: |p, v| {
+            let mut periods = Vec::new();
+            for a in v.get("periods").and_then(Value::as_array).into_iter().flatten().take(model::MAX_AVAILABILITY.saturating_add(1)) {
+                let day = |k: &str| if a.get(k).is_some() { date_param(a, k).map(Some) } else { Ok(None) };
+                periods.push(model::Available { from: day("from")?, to: day("to")?, units: percent_param(a, "units")? });
+            }
+            Ok(p.set_availability(resource_param(v)?, &periods)?)
+        },
+    },
+    CommandSpec {
+        id: "resource.setRates",
+        label: "Cost Rate Table",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": resource_id(": a work or material resource"),
+                    "table": {"type": "string", "enum": model::RATE_TABLES, "description": "the cost rate table replaced; A is the one assignments use unless changed"},
+                    "rates": {
+                        "type": "array", "minItems": 1, "maxItems": model::MAX_TABLE_RATES,
+                        "description": "every rate the table has; one without `from` is in force first",
+                        "items": object(json!({
+                            "from": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the first day these are in force; no two the same"},
+                            "standardRate": money("work resources: per hour; materials: per unit of the material label"),
+                            "overtimeRate": money("work resources: per hour of overtime"),
+                            "costPerUse": money("charged once per assignment starting while in force"),
+                        }), &[]),
+                    },
+                }),
+                &["id", "table", "rates"],
+            )
+        },
+        run: |p, v| {
+            let table = model::rate_table_from_name(str_param(v, "table")?)?;
+            let mut rows = Vec::new();
+            for r in v.get("rates").and_then(Value::as_array).into_iter().flatten().take(model::MAX_TABLE_RATES.saturating_add(1)) {
+                let amount = |k: &str| r.get(k).and_then(Value::as_i64).unwrap_or(0);
+                rows.push(model::RateRow {
+                    table,
+                    from: if r.get("from").is_some() { Some(date_param(r, "from")?) } else { None },
+                    standard_rate: amount("standardRate"),
+                    overtime_rate: amount("overtimeRate"),
+                    cost_per_use: amount("costPerUse"),
+                });
+            }
+            Ok(p.set_rate_table(resource_param(v)?, table, &rows)?)
         },
     },
     CommandSpec {
@@ -1381,6 +2652,132 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "assignment.set",
+        label: "Assignment Information",
+        effect: Effect::Edit,
+        schema: || {
+            assignment_schema(
+                "those it isn't assigned to are left alone",
+                json!({
+                    "delay": {"type": "string", "description": "how long a work resource waits after the task starts, as a working duration (`2d`, `4h`); its work stays, so the task can finish later"},
+                    "levelingDelay": {"type": "string", "description": "the same, added by levelling: Clear Leveling removes it"},
+                    "overtime": {"type": ["number", "string"], "minimum": 0, "description": "how much of its work is overtime, less than all of it: hours as a number, or text with a unit (`8h`). The work stays, and the task gets shorter or a Fixed Duration task's units come down"},
+                    "notes": {"type": "string", "maxLength": model::MAX_NOTES},
+                    "hyperlink": object(json!({"address": {"type": "string"}, "display": {"type": "string"}, "subAddress": {"type": "string"}}), &["address"]),
+                    "actualCost": {"type": ["integer", "null"], "minimum": 0, "maximum": model::MAX_MONEY, "description": "what was really spent on it, in whole minor units of the project currency; null takes it away. For a complete task, or where actual costs are always typed"},
+                }),
+                &["resource"],
+            )
+        },
+        run: |p, v| {
+            let (tasks, resource) = assignment_params(p, v)?;
+            let wait = |k: &str| match v.get(k) {
+                Some(_) => Ok::<_, CmdError>(Some(model::parse_working_duration(str_param(v, k)?, &p.options)?.0)),
+                None => Ok(None),
+            };
+            let (delay, leveling) = (wait("delay")?, wait("levelingDelay")?);
+            let notes = v.get("notes").map(|_| str_param(v, "notes")).transpose()?;
+            let overtime = v.get("overtime").map(|n| n.as_str().map_or_else(|| format!("{n}h"), str::to_owned));
+            let overtime = overtime.map(|t| model::parse_work(&t, &p.options)).transpose()?;
+            let spent = match v.get("actualCost") {
+                None => None,
+                Some(Value::Null) => Some(None),
+                Some(_) => Some(Some(int_param(v, "actualCost")?)),
+            };
+            let link = v.get("hyperlink").map(link_param);
+            if delay.is_none() && leveling.is_none() && overtime.is_none() && notes.is_none() && link.is_none() && spent.is_none() {
+                return Err(CmdError::Params("give `delay`, `levelingDelay`, `overtime`, `actualCost`, `notes` or `hyperlink`".into()));
+            }
+            // Refused (as not assigned) only when no task has it.
+            let todo = holding(p, &tasks, resource, true);
+            for task in if todo.is_empty() { tasks } else { todo } {
+                if delay.is_some() || leveling.is_some() {
+                    p.set_assignment_delay(task, resource, delay, leveling)?;
+                }
+                if let Some(o) = overtime {
+                    p.set_overtime(task, resource, o)?;
+                }
+                if let Some(n) = notes {
+                    p.set_assignment_notes(task, resource, n)?;
+                }
+                if let Some(link) = &link {
+                    p.set_assignment_hyperlink(task, resource, link)?;
+                }
+                if let Some(c) = spent {
+                    p.set_assignment_actual_cost(task, resource, c)?;
+                }
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "assignment.move",
+        label: "Reassign Work",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "task": task_id(),
+                    "resource": resource_id("who has the work now; "),
+                    "to": resource_id("the work resource that takes it over, with the same units and work; "),
+                }),
+                &["task", "resource", "to"],
+            )
+        },
+        run: |p, v| {
+            let (tasks, from) = assignment_params(p, v)?;
+            let to = opt_resource_param(v, "to")?.ok_or_else(|| CmdError::Params("`to` (a resource's Unique ID) is required".into()))?;
+            for task in tasks {
+                p.reassign(task, from, to)?;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "assignment.setContour",
+        label: "Work Contour",
+        effect: Effect::Edit,
+        schema: || {
+            assignment_schema(
+                "those it isn't assigned to are left alone",
+                json!({"contour": {"type": "string", "enum": model::Contour::NAMES, "description": "how a work resource's work is spread over the task: the work stays and the task's duration changes, or a Fixed Duration task's units"}}),
+                &["resource", "contour"],
+            )
+        },
+        run: |p, v| {
+            let (tasks, resource) = assignment_params(p, v)?;
+            let contour = model::Contour::from_name(str_param(v, "contour")?)?;
+            // Refused (as not assigned) only when no task has it.
+            let todo = holding(p, &tasks, resource, true);
+            for task in if todo.is_empty() { tasks } else { todo } {
+                p.set_contour(task, resource, contour)?;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "assignment.setRateTable",
+        label: "Cost Rate Table of an Assignment",
+        effect: Effect::Edit,
+        schema: || {
+            assignment_schema(
+                "those it isn't assigned to are left alone",
+                json!({"table": {"type": "string", "enum": model::RATE_TABLES, "description": "which of the resource's cost rate tables its cost comes from"}}),
+                &["resource", "table"],
+            )
+        },
+        run: |p, v| {
+            let (tasks, resource) = assignment_params(p, v)?;
+            let table = model::rate_table_from_name(str_param(v, "table")?)?;
+            // Refused (as not assigned) only when no task has it.
+            let todo = holding(p, &tasks, resource, true);
+            for task in if todo.is_empty() { tasks } else { todo } {
+                p.set_assignment_rate_table(task, resource, table)?;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "assignment.setUnits",
         label: "Assignment Units",
         effect: Effect::Edit,
@@ -1394,6 +2791,133 @@ const COMMANDS: &[CommandSpec] = &[
                 p.set_assignment_units(task, resource, units)?;
             }
             Ok(())
+        },
+    },
+    CommandSpec {
+        id: "assignment.setWork",
+        label: "Assignment Work",
+        effect: Effect::Edit,
+        schema: || {
+            let work = json!({"type": ["number", "string"], "minimum": 0, "description": "the work resource's work on each: hours as a number (20, 7.5), or text with a unit (30m, 20h, 2d, 1w). Fixed Units and Fixed Work tasks change duration, Fixed Duration tasks its units; the other resources' work stays."});
+            assignment_schema("those it isn't assigned to are left alone", json!({"work": work}), &["resource", "work"])
+        },
+        run: |p, v| {
+            let (tasks, resource) = assignment_params(p, v)?;
+            let work = work_param(p, v)?;
+            let todo = holding(p, &tasks, resource, true);
+            for task in if todo.is_empty() { tasks } else { todo } {
+                p.set_assignment_work(task, resource, work)?;
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "assignment.setDayActualWork",
+        label: "Actual Work on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "task": {"type": "integer", "description": "the task's Unique ID; the others' work done on it stays as it is"},
+                    "resource": {"type": "integer", "description": "the work resource's Unique ID"},
+                    "date": {"type": "string", "format": "date", "description": "a working day of the assignment, YYYY-MM-DD, with the days before it typed already"},
+                    "work": {"type": ["number", "string"], "minimum": 0, "description": "the work done that day: hours as a number, or text with a unit (`90m`). What it leaves of the day's work is still to do, after the rest"},
+                }),
+                &["task", "resource", "date", "work"],
+            )
+        },
+        run: |p, v| {
+            let s = model::schedule(p)?;
+            let (task, resource) = day_of(v)?;
+            Ok(p.set_day_actual_work(&s, task, resource, date_param(v, "date")?, work_param(p, v)?)?)
+        },
+    },
+    CommandSpec {
+        id: "resource.setDayBudget",
+        label: "Budget on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "resource": {"type": "integer", "description": "the budget resource's Unique ID"},
+                    "date": {"type": "string", "format": "date", "description": "any day, YYYY-MM-DD"},
+                    "amount": {"type": "string", "description": "the project's budget for it that day, as `budgetAmount` of `resource.set` is typed (100h, 5 tons, £500); empty is none. The other days keep theirs, and its budget is all of them"},
+                    "baseline": {"type": "integer", "minimum": 0, "maximum": 10, "description": "types over the budget as this baseline saved it (0 is Baseline, 1 to 10 are Baseline 1 to 10); absent, the budget as it is now"},
+                }),
+                &["resource", "date", "amount"],
+            )
+        },
+        run: |p, v| {
+            let s = model::schedule(p)?;
+            let resource =
+                opt_resource_param(v, "resource")?.ok_or_else(|| CmdError::Params("`resource` (a resource's Unique ID) is required".into()))?;
+            let (day, amount) = (date_param(v, "date")?, str_param(v, "amount")?);
+            if v.get("baseline").is_some() {
+                let slot = u8::try_from(int_param(v, "baseline")?).unwrap_or(u8::MAX);
+                return Ok(p.set_day_baseline_budget(resource, slot, day, amount)?);
+            }
+            Ok(p.set_day_budget(&s, resource, day, amount)?)
+        },
+    },
+    CommandSpec {
+        id: "task.setDayActualCost",
+        label: "Actual Cost on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "date": {"type": "string", "format": "date", "description": "any day, YYYY-MM-DD"},
+                    "cost": money("what the task cost that day, its resources and its fixed cost together, shared among them; the other days keep theirs. The task is complete, or in a plan whose actual costs are typed (`project.setOptions`)"),
+                }),
+                &["id", "date", "cost"],
+            )
+        },
+        run: |p, v| {
+            let s = model::schedule(p)?;
+            Ok(p.set_task_day_actual_cost(&s, id_param(v)?, date_param(v, "date")?, int_param(v, "cost")?)?)
+        },
+    },
+    CommandSpec {
+        id: "assignment.setDayActualCost",
+        label: "Actual Cost on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "task": {"type": "integer", "description": "the task's Unique ID: complete, or in a plan whose actual costs are typed (`project.setOptions`)"},
+                    "resource": {"type": "integer", "description": "the resource's Unique ID"},
+                    "date": {"type": "string", "format": "date", "description": "any day, YYYY-MM-DD"},
+                    "cost": money("what the resource's part in the task cost that day; the other days keep theirs, and the assignment's actual cost is all of them"),
+                }),
+                &["task", "resource", "date", "cost"],
+            )
+        },
+        run: |p, v| {
+            let s = model::schedule(p)?;
+            let (task, resource) = day_of(v)?;
+            Ok(p.set_day_actual_cost(&s, task, resource, date_param(v, "date")?, int_param(v, "cost")?)?)
+        },
+    },
+    CommandSpec {
+        id: "assignment.setDayWork",
+        label: "Work on a Day",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "task": {"type": "integer", "description": "the task's Unique ID"},
+                    "resource": {"type": "integer", "description": "the work resource's Unique ID"},
+                    "date": {"type": "string", "format": "date", "description": "a working day of the assignment, YYYY-MM-DD; one after its end makes it longer"},
+                    "work": {"type": ["number", "string"], "minimum": 0, "description": "that day's work: hours as a number, or text with a unit (`90m`); 0 splits this resource's work there. The other days keep theirs"},
+                }),
+                &["task", "resource", "date", "work"],
+            )
+        },
+        run: |p, v| {
+            let s = model::schedule(p)?;
+            let (task, resource) = day_of(v)?;
+            Ok(p.set_day_work(&s, task, resource, date_param(v, "date")?, work_param(p, v)?)?)
         },
     },
     CommandSpec {
@@ -1430,7 +2954,7 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Columns",
         effect: Effect::Edit,
         schema: || {
-            let names: Vec<&str> = model::Column::ALL.iter().map(|c| c.name()).collect();
+            let names: Vec<&str> = model::Column::ALL.iter().map(|c| c.name()).chain(model::CustomField::all().map(|f| f.name())).collect();
             object(
                 json!({"columns": {
                     "type": "array",
@@ -1456,13 +2980,430 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.setResourceColumns",
+        label: "Resource Sheet Columns",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"columns": {
+                    "type": "array",
+                    "items": field_name(),
+                    "maxItems": MAX_COLUMN_NAMES,
+                    "description": "the resources' custom fields the Resource Sheet shows after its own columns; the rest are hidden. Saved with the project",
+                }}),
+                &["columns"],
+            )
+        },
+        run: |p, v| {
+            let names = v.get("columns").and_then(Value::as_array).into_iter().flatten().take(MAX_COLUMN_NAMES);
+            let field = |c: &Value| -> Result<model::CustomField, CmdError> { Ok(p.field_named(FieldTable::Resource, c.as_str().unwrap_or(""))?) };
+            p.resource_columns = names.map(field).collect::<Result<_, _>>()?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "view.setGanttFormat",
+        label: "Gantt Bars",
+        effect: Effect::Edit,
+        schema: || {
+            let on = |what: &str| json!({"type": "boolean", "description": format!("{what}; absent: as it is")});
+            object(
+                json!({
+                    "critical": on("critical tasks in their own colour"),
+                    "slack": on("a line after each bar for its total slack"),
+                    "late": on("tasks behind at the status date in their own colour"),
+                    "baseline": on("Baseline under each bar"),
+                    "links": on("lines for the links"),
+                    "slippage": on("a line from where the baseline shown starts to where the task does"),
+                    "baselineShown": {"type": "integer", "minimum": 0, "maximum": model::BASELINE_SLOTS - 1, "description": "which baseline the bars and the Tracking Gantt show: 0 is Baseline; absent: as it is"},
+                    "barText": {"type": "string", "enum": model::BarText::NAMES, "description": "what to write beside each bar; absent: as it is"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut g = p.gantt;
+            for (key, part) in [
+                ("critical", &mut g.critical),
+                ("slack", &mut g.slack),
+                ("late", &mut g.late),
+                ("baseline", &mut g.baseline),
+                ("links", &mut g.links),
+                ("slippage", &mut g.slippage),
+            ] {
+                *part = v.get(key).and_then(Value::as_bool).unwrap_or(*part);
+            }
+            if v.get("barText").is_some() {
+                g.text = model::BarText::from_name(str_param(v, "barText")?)?;
+            }
+            if v.get("baselineShown").is_some() {
+                g.baseline_shown = u8::try_from(int_param(v, "baselineShown")?).unwrap_or(0);
+            }
+            p.gantt = g;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "view.setBarStyles",
+        label: "Bar and Text Styles",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ordinary": colour_schema("the colour of tasks' bars"),
+                    "critical": colour_schema("of critical tasks', where they have their own"),
+                    "late": colour_schema("of late tasks', where they have their own"),
+                    "milestone": colour_schema("of every milestone"),
+                    "summary": colour_schema("of summary tasks' bars"),
+                    "baseline": colour_schema("of the baseline and slippage"),
+                    "criticalText": colour_schema("the text of critical tasks"),
+                    "lateText": colour_schema("the text of tasks behind at the status date"),
+                    "milestoneText": colour_schema("the text of milestones"),
+                    "summaryText": colour_schema("the text of summary tasks"),
+                    "criticalHighlight": colour_schema("the colour behind the text of critical tasks"),
+                    "lateHighlight": colour_schema("of tasks behind at the status date"),
+                    "milestoneHighlight": colour_schema("of milestones"),
+                    "summaryHighlight": colour_schema("of summary tasks"),
+                    "criticalFont": font_schema("how the text of critical tasks is written"),
+                    "lateFont": font_schema("of tasks behind at the status date"),
+                    "milestoneFont": font_schema("of milestones"),
+                    "summaryFont": font_schema("of summary tasks"),
+                    "rowLines": {"type": "boolean", "description": "a line under each row of the chart; absent: as it is"},
+                    "shadeDaysOff": {"type": "boolean", "description": "days off shaded; absent: as it is"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut g = p.gantt;
+            let (c, text, behind) = (&mut g.colours, &mut g.text_colours, &mut g.highlights);
+            for (key, part) in [
+                ("ordinary", &mut c.task),
+                ("critical", &mut c.critical),
+                ("late", &mut c.late),
+                ("milestone", &mut c.milestone),
+                ("summary", &mut c.summary),
+                ("baseline", &mut c.baseline),
+                ("criticalText", &mut text.critical),
+                ("lateText", &mut text.late),
+                ("milestoneText", &mut text.milestone),
+                ("summaryText", &mut text.summary),
+                ("criticalHighlight", &mut behind.critical),
+                ("lateHighlight", &mut behind.late),
+                ("milestoneHighlight", &mut behind.milestone),
+                ("summaryHighlight", &mut behind.summary),
+            ] {
+                *part = colour_param(v, key)?.unwrap_or(*part);
+            }
+            let f = &mut g.text_fonts;
+            let fonts =
+                [("criticalFont", &mut f.critical), ("lateFont", &mut f.late), ("milestoneFont", &mut f.milestone), ("summaryFont", &mut f.summary)];
+            for (key, font) in fonts {
+                set_font(font, v.get(key).unwrap_or(&Value::Null));
+            }
+            g.row_lines = v.get("rowLines").and_then(Value::as_bool).unwrap_or(g.row_lines);
+            g.shade_days_off = v.get("shadeDaysOff").and_then(Value::as_bool).unwrap_or(g.shade_days_off);
+            p.gantt = g;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "file.setPage",
+        label: "Page Setup",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "paper": {"type": "string", "enum": model::Paper::NAMES, "description": "absent: as it is"},
+                    "landscape": {"type": "boolean", "description": "true: wider than tall; absent: as it is"},
+                    "margin": {"type": "integer", "minimum": 0, "maximum": model::PageSetup::MAX_MARGIN, "description": "every margin, in millimetres; absent: as it is"},
+                    "chart": {"type": "boolean", "description": "Gantt bars beside the sheet; absent: as it is"},
+                    "legend": {"type": "boolean", "description": "what the bars mean, at the foot of each page; absent: as it is"},
+                    "scale": {"type": "integer", "minimum": model::PageSetup::MIN_SCALE, "maximum": model::PageSetup::MAX_SCALE, "description": "how large everything is, in percent; absent: as it is"},
+                    "fitPages": {"type": "integer", "minimum": 0, "maximum": model::PageSetup::MAX_FIT, "description": "shrink to at most this many pages, whatever the scale; 0: don't; absent: as it is"},
+                    "firstDay": {"type": "string", "description": "the first day the bars show (YYYY-MM-DD), empty for the plan's; absent: as it is"},
+                    "lastDay": {"type": "string", "description": "the last day the bars show (YYYY-MM-DD), empty for the plan's; absent: as it is"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut page = p.page;
+            if v.get("paper").is_some() {
+                page.paper = model::Paper::from_name(str_param(v, "paper")?)?;
+            }
+            page.landscape = v.get("landscape").and_then(Value::as_bool).unwrap_or(page.landscape);
+            page.legend = v.get("legend").and_then(Value::as_bool).unwrap_or(page.legend);
+            page.chart = v.get("chart").and_then(Value::as_bool).unwrap_or(page.chart);
+            if v.get("margin").is_some() {
+                page.margin = u8::try_from(int_param(v, "margin")?).unwrap_or(u8::MAX);
+            }
+            if v.get("scale").is_some() {
+                page.scale = u8::try_from(int_param(v, "scale")?).unwrap_or(0);
+            }
+            if v.get("fitPages").is_some() {
+                page.fit = Some(u16::try_from(int_param(v, "fitPages")?).unwrap_or(u16::MAX)).filter(|n| *n > 0);
+            }
+            for (key, day) in [("firstDay", &mut page.from), ("lastDay", &mut page.to)] {
+                if v.get(key).is_some() {
+                    *day = if str_param(v, key)?.trim().is_empty() { None } else { Some(date_param(v, key)?) };
+                }
+            }
+            page.check()?;
+            p.page = page;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "file.setPageText",
+        label: "Headers and Footers",
+        effect: Effect::Edit,
+        schema: || {
+            let part = |where_: &str| json!({"type": "string", "maxLength": model::MAX_PAGE_TEXT, "description": format!("{where_}, with {} for what differs; absent: as it is", model::PageText::CODES.join(", "))});
+            object(
+                json!({
+                    "headerLeft": part("the head of each page, on the left"),
+                    "headerCentre": part("in the middle"),
+                    "headerRight": part("on the right"),
+                    "footerLeft": part("the foot of each page, on the left"),
+                    "footerCentre": part("in the middle"),
+                    "footerRight": part("on the right"),
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut text = p.page_text.clone();
+            let keys = ["headerLeft", "headerCentre", "headerRight", "footerLeft", "footerCentre", "footerRight"];
+            for (key, part) in keys.into_iter().zip(text.header.iter_mut().chain(&mut text.footer)) {
+                if v.get(key).is_some() {
+                    *part = str_param(v, key)?.trim().to_owned();
+                }
+            }
+            text.check()?;
+            p.page_text = text;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "view.setFilter",
+        label: "Filter",
+        effect: Effect::Edit,
+        schema: || {
+            let test = object(
+                json!({
+                    "field": {"type": "string", "description": "a task sheet heading, a custom field, ID, Task Name, % Complete, Total Slack, Actual Start, Actual Finish, Critical, Milestone, Summary, Active or Estimated"},
+                    "test": {"type": "string", "enum": model::Compare::NAMES},
+                    "value": {"type": "string", "maxLength": model::MAX_FIELD_TEXT, "description": "as typed in the sheet; empty, or absent, for a task with none; for a range, both ends: 10; 20"},
+                }),
+                &["field", "test"],
+            );
+            let names: Vec<String> = model::Filter::built_in().into_iter().map(|f| f.name).collect();
+            object(
+                json!({
+                    "name": {"type": "string", "maxLength": model::MAX_FIELD_NAME, "description": format!("without `any`, a ready-made filter: {}. With it, what to call this one", names.join(", "))},
+                    "any": {"type": "array", "maxItems": model::MAX_TESTS, "items": {"type": "array", "items": test, "maxItems": model::MAX_TESTS}, "description": "lists of tests: a task shows when it passes every test of any one list. Absent, with no name: every task"},
+                    "highlight": {"type": "boolean", "description": "colour the tasks that pass, and hide none; default false"},
+                    "summaries": {"type": "boolean", "description": "show the summaries above a task that passes; default true"},
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let name = v.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            let filter = match v.get("any").and_then(Value::as_array) {
+                Some(lists) => {
+                    let test = |t: &Value| -> Result<model::RowTest, CmdError> {
+                        let value = t.get("value").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+                        Ok(model::RowTest {
+                            field: p.row_field_named(str_param(t, "field")?)?,
+                            compare: model::Compare::from_name(str_param(t, "test")?)?,
+                            value,
+                        })
+                    };
+                    let most = model::MAX_TESTS.saturating_add(1);
+                    let list = |l: &Value| l.as_array().into_iter().flatten().take(most).map(test).collect::<Result<Vec<_>, _>>();
+                    Some(model::Filter { name: name.to_owned(), any: lists.iter().take(most).map(list).collect::<Result<_, _>>()? })
+                }
+                None if name.is_empty() => None,
+                None => {
+                    let found = model::Filter::built_in().into_iter().find(|f| f.name.eq_ignore_ascii_case(name));
+                    Some(found.ok_or_else(|| CmdError::Params(format!("no ready-made filter {:?}", name.chars().take(40).collect::<String>())))?)
+                }
+            };
+            let highlight = v.get("highlight").and_then(Value::as_bool).unwrap_or(false);
+            let without_summaries = !v.get("summaries").and_then(Value::as_bool).unwrap_or(true);
+            Ok(p.set_arrangement(model::Arrangement { filter, highlight, without_summaries, ..p.arrangement.clone() })?)
+        },
+    },
+    CommandSpec {
+        id: "view.setSort",
+        label: "Sort",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "by": row_keys("the fields to sort by, the first first; none for ID order"),
+                    "keepOutline": {"type": "boolean", "description": "sort each summary's subtasks among themselves; default true"},
+                }),
+                &["by"],
+            )
+        },
+        run: |p, v| {
+            let (sort, flat) = (keys_param(p, v)?, !v.get("keepOutline").and_then(Value::as_bool).unwrap_or(true));
+            Ok(p.set_arrangement(model::Arrangement { sort, flat, ..p.arrangement.clone() })?)
+        },
+    },
+    CommandSpec {
+        id: "view.setGroup",
+        label: "Group",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"by": row_keys("the fields to group by, the outermost first; none for no groups. Summaries don't show while grouped")}),
+                &["by"],
+            )
+        },
+        run: |p, v| Ok(p.set_arrangement(model::Arrangement { group: keys_param(p, v)?, ..p.arrangement.clone() })?),
+    },
+    CommandSpec {
+        id: "view.setOutline",
+        label: "Outline",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "level": {"type": "integer", "minimum": 1, "maximum": model::MAX_OUTLINE_LEVEL, "description": "show the outline down to this level and hide the rest"},
+                    "collapse": ids_for("summaries to hide the subtasks of"),
+                    "expand": ids_for("summaries to show the subtasks of"),
+                }),
+                &[],
+            )
+        },
+        run: |p, v| {
+            let mut collapsed = p.arrangement.collapsed.clone();
+            if let Some(level) = v.get("level").and_then(Value::as_u64) {
+                let outline = model::Outline::of(p);
+                let deep = |row: usize| outline.is_summary(row) && u64::from(outline.level(row)) >= level;
+                collapsed = p.tasks.iter().enumerate().filter(|(row, _)| deep(*row)).map(|(_, t)| t.id).collect();
+            }
+            if v.get("collapse").is_some() {
+                collapsed.extend(ids_at(v, "collapse")?);
+            }
+            if v.get("expand").is_some() {
+                ids_at(v, "expand")?.iter().for_each(|id| {
+                    collapsed.remove(id);
+                });
+            }
+            Ok(p.set_arrangement(model::Arrangement { collapsed, ..p.arrangement.clone() })?)
+        },
+    },
+    CommandSpec {
+        id: "view.saveTable",
+        label: "Save Table",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "the table's name; one of that name, in any case, is replaced"},
+                    "columns": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": model::MAX_TABLE_COLUMNS,
+                        "description": "its columns after ID and Task Name, left to right, by heading: any the built-in tables have (Duration, Baseline Cost, Total Slack, …) or a custom field such as Text1; a repeat counts once",
+                    },
+                }),
+                &["name", "columns"],
+            )
+        },
+        run: |p, v| {
+            let name = str_param(v, "name")?;
+            if interchange::Table::from_name(name).is_some() {
+                return Err(CmdError::Params(format!("{} is a built-in table: use another name", name.trim())));
+            }
+            let list =
+                v.get("columns").and_then(Value::as_array).ok_or_else(|| CmdError::Params("`columns` (a list of headings) is required".into()))?;
+            let mut columns: Vec<String> = Vec::new();
+            for c in list.iter().take(model::MAX_TABLE_COLUMNS.saturating_add(1)) {
+                let text = c.as_str().unwrap_or_default();
+                if ["id", "task name", "name"].contains(&text.trim().to_lowercase().as_str()) {
+                    continue;
+                }
+                let c = interchange::SheetColumn::from_name(text)
+                    .ok_or_else(|| CmdError::Params(format!("`{}` is not a column of any table", text.chars().take(30).collect::<String>())))?;
+                if !columns.iter().any(|x| x == c.name()) {
+                    columns.push(c.name().to_owned());
+                }
+            }
+            Ok(p.save_table(model::SavedTable { name: name.to_owned(), columns })?)
+        },
+    },
+    CommandSpec {
+        id: "view.deleteTable",
+        label: "Delete Table",
+        effect: Effect::Edit,
+        schema: || object(saved_name("the saved table's name"), &["name"]),
+        run: |p, v| Ok(p.delete_table(str_param(v, "name")?)?),
+    },
+    CommandSpec {
+        id: "view.saveView",
+        label: "Save View",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "the view's name; one of that name, in any case, is replaced. It keeps the project's filter, sort, group and bar styles as they are now"},
+                    "view": {"type": "string", "enum": model::SavedView::KINDS, "description": "which view it is; default Gantt Chart"},
+                    "table": table_schema("the table it shows; Entry if absent"),
+                }),
+                &["name"],
+            )
+        },
+        run: |p, v| {
+            let table = v.get("table").map_or(Ok("Entry"), |_| str_param(v, "table"))?;
+            let known = interchange::Table::named(table, p).ok_or_else(|| CmdError::Params("`table` isn't a table's name".into()))?;
+            let table = known.title(p).to_owned();
+            let view = v.get("view").map_or(Ok("Gantt Chart"), |_| str_param(v, "view"))?;
+            Ok(p.save_view(str_param(v, "name")?, view, &table)?)
+        },
+    },
+    CommandSpec {
+        id: "view.useView",
+        label: "Show Saved View",
+        effect: Effect::Edit,
+        schema: || object(saved_name("the saved view whose filter, sort, group and bar styles the project takes"), &["name"]),
+        run: |p, v| Ok(p.use_view(str_param(v, "name")?)?),
+    },
+    CommandSpec {
+        id: "view.deleteView",
+        label: "Delete View",
+        effect: Effect::Edit,
+        schema: || object(saved_name("the saved view's name"), &["name"]),
+        run: |p, v| Ok(p.delete_view(str_param(v, "name")?)?),
+    },
+    CommandSpec {
+        id: "view.setProjectSummary",
+        label: "Project Summary Task",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"show": {"type": "boolean", "description": "whether the task sheet shows the whole project as row 0. Saved with the project"}}),
+                &["show"],
+            )
+        },
+        run: |p, v| {
+            p.show_summary = v.get("show").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("`show` (true or false) is required".into()))?;
+            Ok(())
+        },
+    },
+    CommandSpec {
         id: "baseline.set",
         label: "Set Baseline",
         // Destructive over a slot in use: [`Session::effect`].
         effect: Effect::Destructive,
         schema: || {
             baseline_schema(
-                "Each task's and assignment's scheduled start, finish, duration, work and cost are copied into the slot, replacing what it held for them; the summaries above selected tasks are recalculated from their subtasks. Never recomputed later",
+                "Each task's and assignment's scheduled start, finish, duration, work and cost are copied into the slot, replacing what it held for them; the summaries above selected tasks are recalculated from their subtasks. With every task, the budgets are saved too. Never recomputed later",
                 json!({"saved": {"type": "string", "format": "date", "description": "YYYY-MM-DD, when the baseline was saved, shown beside the slot (the project never reads the clock); absent, none is recorded"}}),
             )
         },
@@ -1478,6 +3419,33 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "baseline.setInterim",
+        label: "Set Interim Plan",
+        effect: Effect::Destructive,
+        schema: || {
+            object(
+                json!({
+                    "plan": {"type": "integer", "minimum": 1, "maximum": 10, "description": "1 to 10: the dates go into the custom fields Start1 and Finish1 to Start10 and Finish10, replacing what they held"},
+                    "fromBaseline": {"type": "integer", "minimum": 0, "maximum": model::BASELINE_SLOTS - 1, "description": "copy a baseline's dates; absent, the scheduled ones"},
+                    "fromPlan": {"type": "integer", "minimum": 1, "maximum": 10, "description": "copy another interim plan's dates"},
+                    "tasks": ids_for("the selected tasks; absent, the whole project"),
+                }),
+                &["plan"],
+            )
+        },
+        run: |p, v| {
+            let small = |k: &str| v.get(k).map(|_| int_param(v, k).map(|n| u8::try_from(n).unwrap_or(u8::MAX))).transpose();
+            let from = match (small("fromBaseline")?, small("fromPlan")?) {
+                (Some(_), Some(_)) => return Err(CmdError::Params("give `fromBaseline` or `fromPlan`, not both".into())),
+                (Some(b), None) => model::InterimFrom::Baseline(b),
+                (None, Some(n)) => model::InterimFrom::Interim(n),
+                (None, None) => model::InterimFrom::Scheduled,
+            };
+            let schedule = model::schedule(p)?;
+            Ok(p.set_interim(&schedule, from, small("plan")?.unwrap_or(0), scope_param(v)?.as_deref())?)
+        },
+    },
+    CommandSpec {
         id: "baseline.clear",
         label: "Clear Baseline",
         effect: Effect::Destructive,
@@ -1488,6 +3456,84 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     // Undo, redo, import and export are handled by `Session::run`; they're here for their metadata.
+    CommandSpec { id: "edit.copy", label: "Copy", effect: Effect::Read, schema: || copy_schema("copy; each with its subtasks"), run: |_, _| Ok(()) },
+    CommandSpec {
+        id: "edit.cut",
+        label: "Cut",
+        effect: Effect::Destructive,
+        schema: || copy_schema("cut; each with its subtasks"),
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "edit.paste",
+        label: "Paste",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "rows": {"type": "string", "description": "tasks as lines: tab-separated under a row of headings with Task Name among them, or a name on each line; absent, or as edit.copy gave it: what was last copied, with its links, assignments and notes"},
+                    "before": above("paste"),
+                }),
+                &[],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "edit.replace",
+        label: "Replace",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("the tasks to replace in; every task if absent"),
+                    "field": {"type": "string", "description": "Task Name, Resource Names, Notes, or a custom text field by its name"},
+                    "find": {"type": "string", "description": "the words to find, as they are: no patterns"},
+                    "with": {"type": "string", "description": "what to put in their place"},
+                    "matchCase": {"type": "boolean", "description": "whether capitals must match; absent: no"},
+                }),
+                &["field", "find", "with"],
+            )
+        },
+        run: |p, v| {
+            let ids = if v.get("ids").is_some() { ids_param(v)? } else { p.tasks.iter().map(|t| t.id).collect() };
+            let (field, find, with) = (str_param(v, "field")?.trim(), str_param(v, "find")?, str_param(v, "with")?);
+            let case = v.get("matchCase").and_then(Value::as_bool).unwrap_or(false);
+            let new = |text: &str| model::replace_text(text, find, with, case);
+            let is = |n: &str| field.eq_ignore_ascii_case(n);
+            let custom = if is("Task Name") || is("Resource Names") || is("Notes") { None } else { Some(p.field_named(FieldTable::Task, field)?) };
+            if let Some(f) = custom {
+                if f.kind() != model::FieldKind::Text {
+                    return Err(CmdError::Params(format!("{} isn't text to replace in", f.name())));
+                }
+                p.check_not_rolled_up(&ids, f)?;
+            }
+            for id in ids {
+                let task = p.task_mut(id)?;
+                if let Some(f) = custom {
+                    let text = match task.details.custom.get(&f) {
+                        Some(model::FieldValue::Text(t)) => new(t),
+                        _ => None,
+                    };
+                    if let Some(t) = text {
+                        let value = field_param(p, f, &json!({"value": t}))?;
+                        p.set_task_field(id, f, value)?;
+                    }
+                } else if is("Task Name") {
+                    if let Some(t) = new(&task.name) {
+                        task.name = name(&t);
+                    }
+                } else if is("Notes") {
+                    if let Some(t) = new(&task.details.notes) {
+                        p.set_notes(id, &t)?;
+                    }
+                } else if let Some(t) = new(&p.resource_names(id)) {
+                    p.set_resource_names(id, &t)?;
+                }
+            }
+            Ok(())
+        },
+    },
     CommandSpec { id: "edit.undo", label: "Undo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
     CommandSpec { id: "edit.redo", label: "Redo", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
     CommandSpec {
@@ -1495,10 +3541,10 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Import",
         effect: Effect::File,
         schema: || {
-            let formats: Vec<&str> = interchange::Format::ALL.iter().map(|f| f.code()).collect();
+            let formats: Vec<&str> = interchange::Format::IMPORTS.iter().map(|f| f.code()).collect();
             object(
                 json!({
-                    "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML; csv: comma- or semicolon-separated values, UTF-8, whose first row names the columns (Task Name required; Duration, Predecessors by row, Resource Names, Outline Level, Constraint Type, Constraint Date and Deadline read)"},
+                    "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML; csv: comma- or semicolon-separated values, UTF-8, whose first row names the columns (Task Name required; Duration, Predecessors by row, Resource Names, Outline Level, Constraint Type, Constraint Date and Deadline read); txt: the same with tabs between the cells; mpp: a Microsoft Project file, Project 2007 and later"},
                     "path": {"type": "string", "description": "the file to import; it becomes a new, untitled project in place of the open one (never merged into it), with an import report"},
                 }),
                 &["format", "path"],
@@ -1507,23 +3553,201 @@ const COMMANDS: &[CommandSpec] = &[
         run: |_, _| Ok(()),
     },
     CommandSpec {
-        id: "file.export",
-        label: "Export",
-        effect: Effect::File,
+        id: "project.takeResources",
+        label: "Take Resources from a Pool",
+        effect: Effect::Edit,
         schema: || {
-            let formats: Vec<&str> = interchange::Format::EXPORTS.iter().map(|f| f.code()).collect();
             object(
                 json!({
-                    "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends"},
-                    "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml or .csv); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
-                    "table": {"type": "string", "enum": ["Entry", "Tracking", "Variance"], "description": "csv only: the task sheet table whose columns are written after ID and Task Name; Entry (the default) is the shown columns; Tracking: Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost, Actual Work; Variance: Start, Finish, Baseline Start, Baseline Finish, Start Variance, Finish Variance, Work Variance, Cost Variance"},
+                    "path": {"type": "string", "description": "the plan whose resources to take: a .projectcraft file, or one file.import takes; it is only read"},
+                    "planWins": {"type": "boolean", "description": "a resource both have stays this plan's; absent: it becomes the pool's"},
                 }),
-                &["format", "path"],
+                &["path"],
             )
         },
         run: |_, _| Ok(()),
     },
+    CommandSpec {
+        id: "task.linkExternal",
+        label: "Link to Another Plan's Task",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "id": task_id(),
+                    "path": {"type": "string", "description": "the other plan: a .projectcraft file, or one file.import takes; it is only read"},
+                    "predecessor": {"type": "integer", "description": "the Unique ID there of the task this one follows; it gets a row here, held at its dates there"},
+                    "type": {"type": "string", "enum": ["FS", "SS", "FF", "SF"], "description": "default FS"},
+                    "lag": {"type": "string", "description": "as in task.setPredecessors, such as 2d or -4h; default none"},
+                }),
+                &["id", "path", "predecessor"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.insertProject",
+        label: "Insert Project",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "the plan to insert: a .projectcraft file, or one file.import takes; it is only read. Its tasks go under a summary task of its name, as they are there now, until project.updateExternal. Commands that change its tasks change the project itself, held here until project.saveInserted"},
+                    "before": {"type": "integer", "description": "the Unique ID of the task to insert it above; at the end if absent"},
+                }),
+                &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.updateExternal",
+        label: "Update Links Between Projects",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "the plan, of the same file name as when linked, whose tasks here to bring up to date: name, duration and dates; it is only read"},
+                    "dropChanges": {"type": "boolean", "description": "drop what was changed here of an inserted project and not saved to its file; absent, it is refused then"},
+                }),
+                &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.saveInserted",
+        label: "Save Inserted Project",
+        effect: Effect::File,
+        schema: || {
+            object(
+                json!({
+                    "name": {"type": "string", "description": "the file name of an inserted project whose tasks were changed here: they are written to its own file, unless that has been changed since. Not undone by edit.undo"},
+                    "path": {"type": "string", "description": "where the file is; absent, where it was last looked at, or beside this plan"},
+                }),
+                &["name"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.showFollowers",
+        label: "Show What Follows in Another Plan",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "a plan with tasks that follow this one's: each gets a row here, held at its dates there; it is only read"},
+                    "name": {"type": "string", "description": "this plan's file name, as the other plan was linked to it"},
+                }),
+                &["path", "name"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.countPlan",
+        label: "Count Another Plan's Work",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"path": {"type": "string", "description": "a plan that shares resources with this one, by name: a .projectcraft file, or one file.import takes; it is only read, and its work as it is now is kept under its file name"}}),
+                &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.forgetPlan",
+        label: "Stop Counting a Plan's Work",
+        effect: Effect::Edit,
+        schema: || object(json!({"name": {"type": "string", "description": "the file name project.countPlan kept it under"}}), &["name"]),
+        run: |p, v| Ok(p.forget_plan(str_param(v, "name")?)?),
+    },
+    CommandSpec {
+        id: "file.compare",
+        label: "Compare Projects",
+        effect: Effect::Read,
+        schema: || {
+            object(
+                json!({"path": {"type": "string", "description": "an earlier version of the open plan: a .projectcraft file, or one file.import takes; it is only read"}}),
+                &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec { id: "file.export", label: "Export", effect: Effect::File, schema: export_schema, run: |_, _| Ok(()) },
+    CommandSpec { id: "file.exportCheck", label: "Export check", effect: Effect::Read, schema: export_schema, run: |_, _| Ok(()) },
 ];
+
+/// The assignment whose day is typed.
+fn day_of(v: &Value) -> Result<(TaskId, ResourceId), CmdError> {
+    let id = |k: &str| {
+        let id = v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+        id.ok_or_else(|| CmdError::Params(format!("`{k}` is a Unique ID")))
+    };
+    Ok((TaskId(id("task")?), ResourceId(id("resource")?)))
+}
+
+/// A task table by name.
+fn table_schema(what: &str) -> Value {
+    let names = interchange::Table::ALL.map(interchange::Table::name).join(", ");
+    json!({"type": "string", "description": format!("{what}. One of {names}, or a table saved with the project (view.saveTable)")})
+}
+
+fn saved_name(what: &str) -> Value {
+    json!({"name": {"type": "string", "description": what}})
+}
+
+/// Text's font: what is left out stays as it is.
+fn font_schema(what: &str) -> Value {
+    let on = json!({"type": "boolean"});
+    json!({"type": ["object", "null"], "properties": {"bold": on, "italic": on, "underline": on}, "description": format!("{what}; what is left out stays as it is")})
+}
+
+fn set_font(font: &mut model::Font, v: &Value) {
+    for (key, part) in font.parts() {
+        *part = v.get(key).and_then(Value::as_bool).unwrap_or(*part);
+    }
+}
+
+/// `project.setOptions`'s `unitLabels`: a label for each unit by its name, and `Space`.
+fn unit_labels_schema() -> Value {
+    let each = model::UnitLabels::WORDS.iter().map(|(u, words)| (u.entry_name().to_owned(), json!({"type": "string", "enum": words})));
+    let mut units: serde_json::Map<String, Value> = each.collect();
+    units.insert("Space".to_owned(), json!({"type": "boolean"}));
+    json!({"type": "object", "properties": units, "description": "how units are labelled where durations and work show, such as {\"Hours\": \"hr\", \"Space\": true} for 40 hrs: one of three for each unit, the short form by default, the longer ones with an s after any amount but 1; Space puts a space before it. All of them can be typed. Units left out keep theirs"})
+}
+
+/// `file.export`'s params, and `file.exportCheck`'s: the check works out the export's report
+/// (what the file loses or changes) and writes nothing.
+fn export_schema() -> Value {
+    let formats: Vec<&str> = interchange::Format::EXPORTS.iter().map(|f| f.code()).collect();
+    object(
+        json!({
+            "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends; txt: the same with tabs between the cells; xlsx: an Excel workbook of the tasks, resources and assignments, with dates, money, hours and percentages as numbers; pdf: the task sheet and its Gantt bars as pages, laid out as file.setPage has them"},
+            "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml, .csv, .txt, .xlsx or .pdf); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
+            "print": {"type": "string", "enum": interchange::Printout::NAMES, "description": "pdf only: what to print; absent: the Task Sheet with its bars"},
+            "figures": {"type": "string", "description": "Task Usage and Resource Usage only: what to print of each day, some of Work, Actual Work, Cost, Actual Cost, Cumulative Cost, with commas between; Work if absent"},
+            "dates": {"type": "string", "enum": model::DateFormat::ALL.map(|(_, k)| k), "description": "pdf only: how dates are written, such as iso (2026-11-04), day (04/11/2026), month (11/04/2026) or day-month (4 Nov 2026); iso if absent"},
+            "pathOf": {"type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "pdf of the Task Sheet only: a task's Unique ID (not its row ID), to colour the bars on its path; absent: the usual colours"},
+            "pathShows": {"type": "string", "description": "with pathOf: which tasks on its path, some of Predecessors, Driving Predecessors, Successors, Driven Successors, with commas between; Predecessors, Successors if absent"},
+            "table": table_schema("csv, txt, xlsx and pdf only: the task sheet table whose columns are written after ID and Task Name; Entry, the default, is the shown columns"),
+        }),
+        &["format", "path"],
+    )
+}
+
+/// `edit.copy`'s params, and `edit.cut`'s.
+fn copy_schema(what: &str) -> Value {
+    object(
+        json!({
+            "ids": ids_for(what),
+            "table": table_schema("the columns of the text for other programs; Entry if absent"),
+        }),
+        &["ids"],
+    )
+}
 
 /// A small invented project to try things on.
 pub fn sample() -> Session {
@@ -1586,6 +3810,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_tasks_start_today_when_asked_and_today_is_known() {
+        let mut s = Session::new(Project::new("t", "2026-01-05".parse().unwrap()));
+        s.run("project.setOptions", &json!({"newTasksStartToday": true})).unwrap();
+        s.run("task.add", &json!({"name": "No clock"})).unwrap();
+        s.set_today("2026-01-14".parse().ok());
+        s.run("task.add", &json!({"name": "Today"})).unwrap();
+        let starts: Vec<_> = s.project.tasks.iter().map(|t| s.schedule.as_ref().unwrap().tasks[&t.id].start.to_string()).collect();
+        assert_eq!(starts, ["2026-01-05", "2026-01-14"]);
+    }
+
+    #[test]
     fn commands_undo_and_failed_commands_change_nothing() {
         let mut s = sample();
         assert!(s.schedule.is_ok());
@@ -1628,6 +3863,23 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_table_s_columns_are_exported_by_its_name() {
+        let mut s = sample();
+        s.run("view.saveTable", &json!({"name": "Money", "columns": ["cost", "ID", "Total Slack", "Cost"]})).unwrap();
+        assert_eq!(s.project.saved_tables[0].columns, ["Cost", "Total Slack"]);
+        for (name, columns) in [("Entry", json!(["Cost"])), ("Mine", json!(["Colour"])), ("Mine", json!([7])), ("", json!(["Cost"]))] {
+            assert!(s.run("view.saveTable", &json!({"name": name, "columns": columns})).is_err(), "{name} {columns}");
+        }
+        let path = std::env::temp_dir().join(format!("projectcraft-own-table-{}.csv", std::process::id()));
+        let to = |table: &str| json!({"format": "csv", "path": path, "table": table});
+        s.run("file.export", &to("money")).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(text.lines().next().unwrap().ends_with("Name,Cost,Total Slack"), "{text}");
+        assert!(s.run("file.export", &to("Moneys")).is_err());
+    }
+
+    #[test]
     fn every_command_has_a_closed_schema_and_unknown_params_are_refused() {
         for c in commands() {
             let schema = (c.schema)();
@@ -1649,7 +3901,7 @@ mod tests {
         assert!(s.run("task.setDuration", &json!({"id": 1})).unwrap_err().to_string().contains("`duration` is required"));
         assert!(s.run("task.setDuration", &json!({"id": 1, "duration": "5x"})).is_err());
         assert!(s.run("task.setDuration", &json!({"id": 1, "duration": 1.5})).unwrap_err().to_string().contains("whole number or text"));
-        assert!(s.run("task.setDuration", &json!({"id": 1, "duration": "3ed"})).unwrap_err().to_string().contains("elapsed durations"));
+        assert!(s.run("task.setDuration", &json!({"id": 1, "duration": "50%"})).unwrap_err().to_string().contains("not a duration"));
         assert!(s.run("task.setDuration", &json!({"id": 1, "duration": model::MAX_DAYS + 1})).is_err());
         let e = s.run("task.setConstraint", &json!({"id": 1, "type": "SOON"})).unwrap_err().to_string();
         assert!(e.contains("must be one of ASAP, SNET"), "{e}");
@@ -1658,11 +3910,27 @@ mod tests {
         s.run("task.add", &json!({"name": "Snag list", "duration": 3})).unwrap();
     }
 
+    /// Shown, saved and exported under its own field name; text that a spreadsheet would run is
+    /// written as text.
+    #[test]
+    fn a_custom_field_can_be_a_column() {
+        let mut s = sample();
+        s.run("task.setField", &json!({"ids": [1], "field": "Text3", "value": "=1+1"})).unwrap();
+        s.run("task.setField", &json!({"ids": [2], "field": "Flag1", "value": true})).unwrap();
+        s.run("view.setColumns", &json!({"columns": ["Duration", "Text3", "Flag1"]})).unwrap();
+        let back = Session::load_json(&s.save_json().unwrap()).unwrap();
+        assert_eq!(back.project.columns, s.project.columns);
+        let csv = s.export(interchange::Format::Csv).unwrap();
+        let rows: Vec<&str> = csv.lines().map(|l| l.trim_start_matches('\u{feff}')).collect();
+        assert!(rows[0].starts_with("ID,Task Name,Duration,Text3,Flag1"), "{}", rows[0]);
+        assert!(rows[1].contains(",'=1+1,No") && rows[2].contains(",,Yes"), "{csv}");
+    }
+
     #[test]
     fn commands_take_unique_ids_that_survive_deletes_and_save() {
         for c in commands() {
             for (k, p) in (c.schema)()["properties"].as_object().unwrap() {
-                if ["id", "ids", "text", "before", "to", "task", "resource"].contains(&k.as_str()) {
+                if ["id", "ids", "text", "before", "to", "task", "resource", "calendar"].contains(&k.as_str()) {
                     assert!(p["description"].as_str().unwrap().contains("Unique ID"), "{}.{k}", c.id);
                 }
             }
@@ -1883,12 +4151,13 @@ mod tests {
     #[test]
     fn sample_costs_to_the_penny_and_cost_commands() {
         let mut s = sample();
-        let cost = |s: &Session, id: u32| s.project.cost_by_task()[&TaskId(id)];
+        let cost = |s: &Session, id: u32| s.project.cost_by_task(s.schedule.as_ref().ok())[&TaskId(id)];
         // 16h × £45 = £720; 12h × £45 + 12h × £52.50 = £1,170; 8h × £45 + £4,800 fixed.
         assert_eq!((cost(&s, 1), cost(&s, 2), cost(&s, 3)), (72_000, 117_000, 516_000));
-        // 20h × £52.50 + £1,250 fixed; 32h × £38 + £150 + 32 boxes × £2.50; 24h × £38 + £150 + 8h × £45 + £150.
-        assert_eq!((cost(&s, 5), cost(&s, 6), cost(&s, 7)), (230_000, 144_600, 157_200));
-        assert_eq!(s.project.total_cost(), 1_236_800);
+        // 20h × £52.50 + £1,250 fixed; 32h × £38 + 2 × £150 + 32 boxes × £2.50; 24h × £38 + 3 × £150 + 8h × £45 + £150.
+        // Microsoft Project makes the same of the crew: £1,516 and £1,362.
+        assert_eq!((cost(&s, 5), cost(&s, 6), cost(&s, 7)), (230_000, 159_600, 187_200));
+        assert_eq!(s.project.total_cost(None), 1_281_800);
         let before = s.project.clone();
         s.run("task.setFixedCost", &json!({"id": 4, "amount": 99})).unwrap();
         assert_eq!(cost(&s, 4), 99);
@@ -1902,14 +4171,14 @@ mod tests {
         }
         // Currency: a known code brings its symbol and places; amounts keep their value.
         s.run("project.setOptions", &json!({"currency": "eur"})).unwrap();
-        assert_eq!(s.project.currency.format(s.project.total_cost()), "€12,368.99");
+        assert_eq!(s.project.currency.format(s.project.total_cost(None)), "€12,818.99");
         assert_eq!(s.project.resource_names(TaskId(7)), "Removals crew[300%], Priya Shah, Travel[€150.00]");
         s.run("project.setOptions", &json!({"currencySymbol": "E"})).unwrap();
         assert_eq!((s.project.currency.code.as_str(), s.project.currency.symbol.as_str()), ("EUR", "E"));
         s.run("project.setOptions", &json!({"currency": "JPY"})).unwrap();
         // Rates round half to even to whole yen (£52.50 → ¥52, £2.50 → ¥2, £0.99 → ¥1), so the
-        // total is recosted from them: 720 + 1,164 + 5,160 + 1 + 2,290 + 1,430 + 1,572.
-        assert_eq!(s.project.currency.format(s.project.total_cost()), "¥12,337");
+        // total is recosted from them: 720 + 1,164 + 5,160 + 1 + 2,290 + 1,580 + 1,872.
+        assert_eq!(s.project.currency.format(s.project.total_cost(None)), "¥12,787");
         s.run("assignment.setUnits", &json!({"task": 7, "resource": 5, "units": "¥2,000"})).unwrap();
         assert!(s.run("assignment.setUnits", &json!({"task": 7, "resource": 5, "units": "¥1.50"})).is_err());
         s.run("project.setOptions", &json!({"currency": "BHD", "currencyDigits": 3})).unwrap();
@@ -2003,11 +4272,61 @@ mod tests {
         let picked = match c.id {
             "project.setOptions" => vec![
                 json!({"hoursPerDay": 7.5, "hoursPerWeek": 37.5, "daysPerMonth": 20, "currency": "USD", "currencySymbol": "US$", "currencyDigits": 2,
-                "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal"}),
+                "defaultTaskType": "Fixed Work", "newTasksEffortDriven": true, "assignmentUnitsAs": "Decimal", "durationsIn": "Hours", "workIn": "Days", "unitLabels": {"Days": "day", "Space": true}}),
+                json!({"currencySymbolPosition": "After with space", "defaultStandardRate": 1250, "defaultOvertimeRate": 1875, "defaultFixedCostAccrual": "End"}),
+                json!({"moveCompletedBack": true, "moveRemainingBack": true, "moveRemainingForward": true, "moveCompletedForward": true, "splitInProgress": false}),
+                json!({"calculateActualCosts": false, "spreadActualCosts": true, "spreadPercentComplete": true}),
             ],
             "project.setStart" => vec![json!({"date": "2026-11-09"})],
+            "project.setFinish" => vec![json!({"date": "2026-12-18"})],
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
-            "project.update" => vec![json!({}), json!({"tasks": [2, 4]})],
+            "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
+            "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
+            "view.setBarStyles" => vec![
+                json!({"ordinary": "Green", "summary": "Grey"}),
+                json!({"rowLines": true, "shadeDaysOff": false}),
+                json!({"criticalText": "Red"}),
+                json!({"summaryHighlight": "Amber"}),
+            ],
+            "project.startOver" => vec![json!({"date": "2027-01-04"})],
+            "view.setGanttFormat" => vec![
+                json!({"baselineShown": 3, "slippage": true}),
+                json!({"critical": false, "slack": true, "barText": "Task Name"}),
+                json!({"links": false}),
+            ],
+            "task.insertRecurring" => vec![
+                json!({"name": "Site meeting", "duration": "1h", "date": "2026-11-02", "occurrences": 4, "recurrence": {"type": "weekly", "days": ["Mon"]}}),
+                json!({"name": "Report", "date": "2026-11-02", "finish": "2027-02-28", "recurrence": {"type": "monthly", "nth": "last", "item": "Fri"}, "before": 2}),
+            ],
+            "baseline.setInterim" => vec![json!({"plan": 1}), json!({"plan": 2, "tasks": [2]})],
+            "edit.replace" => vec![
+                json!({"field": "Task Name", "find": "E", "with": "xy"}),
+                json!({"ids": [1], "field": "task name", "find": "e", "with": "", "matchCase": true}),
+            ],
+            "edit.copy" => vec![json!({"ids": [2]})],
+            "edit.cut" => vec![json!({"ids": [2]}), json!({"ids": [4], "table": "Cost"})],
+            "edit.paste" => vec![json!({"rows": "Task Name\tDuration\nPaint\t2d"}), json!({"rows": "Dig\nPour", "before": 2})],
+            "file.setPageText" => vec![json!({"headerCentre": "Draft", "footerRight": "[Page]"})],
+            "file.setPage" => {
+                vec![
+                    json!({"paper": "A3", "landscape": false, "margin": 20}),
+                    json!({"chart": false, "firstDay": "2026-11-02", "lastDay": "2026-11-30"}),
+                    json!({"scale": 80, "fitPages": 2}),
+                ]
+            }
+            "view.setFilter" => vec![
+                json!({"name": "Critical", "highlight": true}),
+                json!({"any": [[{"field": "Task Name", "test": "contains", "value": "move"}, {"field": "Duration", "test": "is less than", "value": "2d"}]], "summaries": false}),
+            ],
+            "view.saveTable" => vec![json!({"name": "Mine", "columns": ["Cost", "total slack", "Text1"]})],
+            "view.deleteTable" => vec![json!({"name": "costs"})],
+            "view.saveView" => vec![json!({"name": "Mine", "table": "costs"}), json!({"name": "Mine", "view": "Calendar"})],
+            "view.useView" | "view.deleteView" => vec![json!({"name": "weekly"})],
+            "view.setSort" => vec![json!({"by": [{"field": "Finish", "descending": true}], "keepOutline": false})],
+            "view.setGroup" => vec![json!({"by": [{"field": "Resource Names"}]})],
+            "view.setOutline" => vec![json!({"collapse": [2]}), json!({"level": 1})],
+            "view.setProjectSummary" => vec![json!({"show": true})],
+            "project.update" => vec![json!({}), json!({"tasks": [2, 4]}), json!({"wholeOnly": true}), json!({"rescheduleAfter": "2026-11-05"})],
             "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
             "baseline.clear" => vec![json!({"slot": 0}), json!({"slot": 0, "tasks": [2, 3]})],
             "task.setProgress" => vec![
@@ -2020,7 +4339,9 @@ mod tests {
             "task.indent" => vec![json!({"ids": [5]})],
             "task.outdent" => vec![json!({"ids": [3]})],
             "task.setFixedCost" => vec![json!({"id": 1, "amount": 2500})],
+            "task.setActualCost" => vec![json!({"id": 8, "amount": 2500})],
             "task.setConstraint" => vec![json!({"id": 4, "type": "ALAP"}), json!({"id": 5, "type": "SNET", "date": "2026-11-09"})],
+            "calendar.setWorking" => vec![json!({"weekdays": ["Mon"], "resource": 1}), json!({"weekdays": ["Mon", "Sat"], "calendar": 2})],
             "calendar.setWorkingTimes" => vec![
                 json!({"weekday": "Tue", "times": ["9:00-12:00", "13:00-16:00"]}),
                 json!({"weekday": "Fri", "times": [], "resource": 2}),
@@ -2030,24 +4351,162 @@ mod tests {
                 json!({"date": "2026-11-07", "working": true, "times": ["9:00-13:00"]}),
                 json!({"date": "2026-11-10", "resource": 2}),
                 json!({"date": "2026-11-14", "working": true, "times": ["9:00-13:00"], "resource": 1}),
+                json!({"date": "2026-12-24", "finish": "2027-01-01", "name": "Shutdown", "calendar": 2}),
+                json!({"date": "2026-11-02", "occurrences": 6, "recurrence": {"type": "weekly", "every": 2, "days": ["Tue", "Fri"]}, "resource": 2}),
+                json!({"date": "2026-11-02", "finish": "2028-12-31", "index": 1, "recurrence": {"type": "yearly", "month": 5, "nth": "first", "item": "Mon"}}),
             ],
-            "calendar.removeException" => vec![json!({"date": "2026-11-05"}), json!({"date": "2026-11-04", "resource": 1})],
+            "calendar.removeException" => vec![json!({"date": "2026-11-05"}), json!({"date": "2026-11-04", "resource": 1}), json!({"index": 1})],
+            "calendar.setWorkWeeks" => vec![
+                json!({"weeks": [{"name": "Summer", "start": "2026-07-01", "finish": "2026-08-31", "days": {"Mon": ["7:00-13:00"], "Fri": []}}]}),
+                json!({"weeks": [{"start": "2026-11-09", "finish": "2026-11-15", "days": {"Mon": []}}], "resource": 1}),
+            ],
+            "calendar.add" => vec![json!({"name": "Nights", "preset": "Night Shift"}), json!({"name": "Copy", "copyOf": 1})],
+            "calendar.rename" => vec![json!({"calendar": 1, "name": "Office"}), json!({"calendar": 3, "name": "Vans"})],
+            "calendar.delete" => vec![json!({"calendar": 3})],
+            "calendar.setProject" => vec![json!({"calendar": 2})],
+            "task.setActive" => vec![json!({"ids": [4, 5], "active": false})],
+            "task.setMode" => vec![json!({"ids": [4], "manual": true})],
+            "task.setDates" => vec![json!({"id": 6, "start": "2026-11-10"}), json!({"id": 6, "finish": "2026-11-12 12:00"})],
+            "task.respectLinks" => vec![json!({"ids": [6]})],
+            "task.split" => vec![json!({"id": 5, "stop": "2026-11-11", "resume": "2026-11-12 10:00"})],
+            "task.removeSplits" => vec![json!({"ids": [4]})],
+            "task.setNotes" => vec![json!({"id": 4, "notes": "Ring first\nAsk for Jo"})],
+            "task.setHyperlink" => vec![json!({"id": 4, "address": "https://example.org", "display": "Supplier", "subAddress": "top"})],
+            "project.setWbsCodes" => {
+                vec![json!({"prefix": "P-", "mask": [{"type": "Uppercase Letters", "length": 2, "separator": "-"}], "unique": true})]
+            }
+            "task.setEarnedValue" => vec![json!({"ids": [2, 4], "physicalPercent": 40, "byPhysicalPercent": true})],
+            "task.setColours" => {
+                vec![
+                    json!({"ids": [2, 4], "colour": "Blue"}),
+                    json!({"ids": [2], "bar": "Amber"}),
+                    json!({"ids": [2], "font": {"bold": true}}),
+                    json!({"ids": [2], "highlight": "Red"}),
+                ]
+            }
+            "task.moveToStatusDate" => vec![json!({"ids": [4], "part": "Incomplete"})],
+            "task.setDetails" => vec![json!({"ids": [2, 4], "contact": "Cy", "hideBar": true, "fixedCostAccrual": "End"})],
+            "project.setProperties" => vec![json!({"author": "Ann", "company": "Sheds Ltd"})],
+            "task.setOnTimeline" => vec![json!({"ids": [2, 4], "show": true})],
+            "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
+            "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],
+            "resource.setBaseCalendar" => vec![json!({"id": 2, "calendar": 2})],
             "resource.set" => vec![
                 json!({"id": 1, "type": "Work", "initials": "PS", "group": "Ops", "maxUnits": 50, "standardRate": 5000, "overtimeRate": 7000, "costPerUse": 100, "accrueAt": "Start"}),
                 json!({"id": 4, "type": "Material", "materialLabel": "crates", "standardRate": 300, "costPerUse": 0, "accrueAt": "End"}),
                 json!({"id": 1, "type": "Cost"}),
+                json!({"id": 1, "type": "Cost", "budget": true, "budgetAmount": "£500"}),
             ],
             "assignment.add" => vec![json!({"task": 4, "resource": 4, "units": "5 boxes"}), json!({"tasks": [4, 5], "resource": 1, "units": "50%"})],
+            "project.level" => vec![json!({}), json!({"order": "Priority, Standard", "start": "2026-11-02", "resources": [1]})],
+            "task.setField" => vec![
+                json!({"ids": [2, 5], "field": "Text1", "value": "North"}),
+                json!({"ids": [2], "field": "number20", "value": -1.25}),
+                json!({"ids": [2], "field": "Flag1", "value": true}),
+            ],
+            "resource.setField" => vec![json!({"id": 1, "field": "Cost1", "value": "12.50"})],
+            "project.setFieldIndicators" => {
+                vec![
+                    json!({"field": "Number7", "tests": [{"test": "is greater than", "value": "3", "mark": "Flag", "colour": "Red"}], "summaryTests": [{"test": "is within", "value": "1; 3", "mark": "Tick", "colour": "Green"}]}),
+                    json!({"table": "Resource", "field": "Number7", "tests": [{"test": "equals", "mark": "Circle", "colour": "Blue"}]}),
+                ]
+            }
+            "project.setFieldFormula" => vec![
+                json!({"field": "Number7", "formula": "[Duration] / [Minutes Per Day]", "onSummaries": true}),
+                json!({"field": "Text9", "formula": "IIf([Critical], \"!\", \"\")"}),
+                json!({"table": "Resource", "field": "Cost9", "formula": "[Standard Rate] * 2"}),
+            ],
+            "project.setFieldRollup" => vec![json!({"field": "Cost1", "rollup": "Sum"}), json!({"field": "Number3", "rollup": "Count All"})],
+            "project.setFieldList" => vec![
+                json!({"field": "Text1", "values": [{"value": "North", "description": "Yard"}, {"value": "South"}], "onlyListed": true}),
+                json!({"table": "Resource", "field": "Outline Code1", "values": [{"value": "CIV"}, {"value": "1", "level": 2}], "leafOnly": true,
+                    "mask": [{"type": "Uppercase Letters", "length": 3, "separator": "-"}, {"type": "Numbers"}]}),
+            ],
+            "project.setFieldName" => {
+                vec![json!({"table": "Resource", "field": "Text1", "name": "Team"}), json!({"field": "Date2", "name": "Signed off"})]
+            }
+            "resource.setAvailability" => vec![
+                json!({"id": 2, "periods": [{"to": "2026-11-06", "units": 50}, {"from": "2026-11-09", "units": 37.5}]}),
+                json!({"id": 2, "periods": [{"units": 50}]}),
+            ],
+            "resource.setRates" => vec![
+                json!({"id": 1, "table": "A", "rates": [{"standardRate": 4500}, {"from": "2026-11-05", "standardRate": 5000, "costPerUse": 100}]}),
+            ],
+            "assignment.set" => vec![
+                json!({"task": 1, "resource": 1, "delay": "1d", "notes": "After the fitters", "hyperlink": {"address": "https://example.org/fit"}}),
+                json!({"tasks": [2, 5], "resource": 2, "levelingDelay": "4h", "overtime": 1}),
+            ],
+            "assignment.setContour" => {
+                vec![json!({"task": 1, "resource": 1, "contour": "Back Loaded"}), json!({"tasks": [2, 5], "resource": 2, "contour": "Bell"})]
+            }
+            "assignment.setRateTable" => vec![json!({"task": 1, "resource": 1, "table": "B"}), json!({"tasks": [2, 5], "resource": 2, "table": "E"})],
             "assignment.setUnits" => vec![json!({"task": 1, "resource": 1, "units": "50%"}), json!({"tasks": [2, 5], "resource": 2, "units": "25%"})],
+            "assignment.setWork" => vec![json!({"task": 1, "resource": 1, "work": 20}), json!({"tasks": [2, 5], "resource": 2, "work": "3d"})],
+            "resource.setDayBudget" => vec![
+                json!({"resource": BUDGET, "date": "2026-11-09", "amount": "£50"}),
+                json!({"resource": BUDGET, "date": "2026-11-09", "amount": "£50", "baseline": 0}),
+            ],
+            "task.setDayActualCost" => vec![json!({"id": 8, "date": "2026-11-20", "cost": 2500})],
+            "assignment.setDayActualCost" => vec![json!({"task": 8, "resource": 1, "date": "2026-11-20", "cost": 2500})],
+            "assignment.setDayActualWork" => vec![json!({"task": 5, "resource": 2, "date": "2026-11-09", "work": 3})],
+            "assignment.setDayWork" => vec![
+                json!({"task": 5, "resource": 2, "date": "2026-11-12", "work": 0}),
+                json!({"task": 5, "resource": 2, "date": "2026-11-18", "work": "90m"}),
+            ],
+            "assignment.move" => vec![json!({"task": 1, "resource": 1, "to": 2})],
             "assignment.remove" => vec![json!({"task": 1, "resource": 1}), json!({"tasks": [1, 2, 3], "resource": 1})],
             "task.setResourceNames" => vec![json!({"id": 4, "text": "Priya Shah[50%], Packing boxes[2 boxes/d], Travel[£20], New person"})],
+            "project.takeResources" => {
+                let pool = concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml");
+                vec![json!({"path": pool}), json!({"path": pool, "planWins": true})]
+            }
+            "project.countPlan" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-other-{}.projectcraft", std::process::id()));
+                std::fs::write(&path, sample().save_json().unwrap()).unwrap();
+                vec![json!({"path": path.display().to_string()})]
+            }
+            "project.insertProject" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-inserted-{}.projectcraft", std::process::id()));
+                std::fs::write(&path, sample().save_json().unwrap()).unwrap();
+                vec![json!({"path": path.display().to_string()}), json!({"path": path.display().to_string(), "before": 1})]
+            }
+            "task.linkExternal" | "project.updateExternal" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-linked-{}.projectcraft", std::process::id()));
+                std::fs::write(&path, sample().save_json().unwrap()).unwrap();
+                let path = path.display().to_string();
+                if c.id == "project.updateExternal" {
+                    vec![json!({"path": path})]
+                } else {
+                    vec![
+                        json!({"id": 5, "path": path, "predecessor": 1}),
+                        json!({"id": 5, "path": path, "predecessor": 2, "type": "SS", "lag": "2d"}),
+                    ]
+                }
+            }
+            "project.showFollowers" => {
+                let dir = std::env::temp_dir();
+                let own = dir.join(format!("projectcraft-hostile-own-{}.projectcraft", std::process::id()));
+                std::fs::write(&own, hostile_base().save_json().unwrap()).unwrap();
+                let mut other = sample();
+                other.run("task.linkExternal", &json!({"id": 5, "path": own.display().to_string(), "predecessor": 1})).unwrap();
+                let path = dir.join(format!("projectcraft-hostile-follows-{}.projectcraft", std::process::id()));
+                std::fs::write(&path, other.save_json().unwrap()).unwrap();
+                vec![json!({"path": path.display().to_string(), "name": own.file_name().unwrap().to_string_lossy()})]
+            }
+            "project.saveInserted" => {
+                let path = hostile_held_path();
+                let name = path.file_name().unwrap().to_string_lossy();
+                vec![json!({"name": name}), json!({"name": name, "path": path.display().to_string()})]
+            }
+            "project.forgetPlan" => vec![json!({"name": "Other.projectcraft"})],
+            "file.compare" => vec![json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")})],
             "file.import" => {
                 vec![
                     json!({"format": "mspdi", "path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")}),
                     json!({"format": "csv", "path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/kitchen-refit.csv")}),
                 ]
             }
-            "file.export" => {
+            "file.export" | "file.exportCheck" => {
                 interchange::Format::EXPORTS.iter().map(|f| json!({"format": f.code(), "path": hostile_export_path(*f).to_string_lossy()})).collect()
             }
             _ => vec![],
@@ -2066,20 +4525,76 @@ mod tests {
     /// Wednesday 4 November (to remove), Priya working Monday mornings only (to follow the
     /// project calendar again), a levelling delay on task 4 (to clear), and a baseline in slot 0
     /// (to clear and overwrite), and a status date (to update the project through).
+    /// The budget resource of [`hostile_base`].
+    const BUDGET: u32 = 6;
+
     fn hostile_base() -> Session {
+        thread_local!(static BASE: OnceCell<(Project, String)> = const { OnceCell::new() });
+        BASE.with(|b| {
+            let (project, held) = b.get_or_init(hostile_plan);
+            // As it was, whatever a command wrote there.
+            std::fs::write(hostile_held_path(), held).unwrap();
+            let mut s = Session::new(project.clone());
+            s.found(&hostile_held_path());
+            s
+        })
+    }
+
+    /// The plan, and the text of the one inserted in it.
+    fn hostile_plan() -> (Project, String) {
         let mut s = sample();
         for (id, params) in [
             ("task.indent", json!({"ids": [3]})),
             ("calendar.addException", json!({"date": "2026-11-05"})),
             ("calendar.addException", json!({"date": "2026-11-04", "resource": 1})),
+            ("calendar.addException", json!({"date": "2026-12-25", "name": "Christmas"})),
+            ("calendar.add", json!({"name": "All hours", "preset": "24 Hours"})),
+            ("calendar.add", json!({"name": "Spare"})),
             ("calendar.setWorkingTimes", json!({"weekday": "Mon", "times": ["8:00-12:00"], "resource": 1})),
             ("task.setLevelingDelay", json!({"id": 4, "delay": "4h"})),
+            ("task.setMode", json!({"ids": [6], "manual": true})),
+            ("task.setDates", json!({"id": 6, "start": "2026-11-04"})),
+            ("task.split", json!({"id": 4, "stop": "2026-11-12", "resume": "2026-11-13"})),
             ("baseline.set", json!({"slot": 0})),
             ("project.setStatusDate", json!({"date": "2026-11-06"})),
+            ("assignment.add", json!({"task": 8, "resource": 1})),
+            ("task.setProgress", json!({"id": 8, "percent": 100})),
+            ("resource.add", json!({"name": "Hire budget", "type": "Cost"})),
+            ("resource.set", json!({"id": BUDGET, "budget": true, "budgetAmount": "£500"})),
         ] {
             assert!(s.run(id, &params).is_ok(), "{id} {params}");
         }
-        s
+        s.run("task.setWbs", &json!({"id": 2, "code": "B-2"})).unwrap();
+        let day = Date::from_ymd(2026, 11, 3).unwrap();
+        // A task of another plan, which has moved there since.
+        let mut other = sample();
+        other.run("task.setDuration", &json!({"id": 1, "duration": 9})).unwrap();
+        let name = format!("projectcraft-hostile-linked-{}.projectcraft", std::process::id());
+        let link = (model::LinkKind::FS, 0, model::DurationUnit::Days);
+        s.project.link_external(&name, (&other.project, other.schedule.as_ref().unwrap()), TaskId(1), TaskId(8), link).unwrap();
+        s.project.gantt.slack = true;
+        s.project.save_view("Weekly", "Gantt Chart", "Entry").unwrap();
+        s.project.gantt.slack = false;
+        s.project.save_table(model::SavedTable { name: "Costs".into(), columns: vec!["Cost".into()] }).unwrap();
+        s.project.other_plans =
+            vec![model::OtherPlan { name: "Other.projectcraft".into(), work: [(ResourceId(1), vec![(day, 60)])].into(), times: Default::default() }];
+        // Another plan inserted last, and changed here.
+        let path = hostile_held_path();
+        let mut held = Session::new(Project::new("Held", s.project.start));
+        for name in ["Dig", "Pour", "Cure"] {
+            held.run("task.add", &json!({"name": name})).unwrap();
+        }
+        let held = held.save_json().unwrap();
+        std::fs::write(&path, &held).unwrap();
+        s.run("project.insertProject", &json!({"path": path.display().to_string()})).unwrap();
+        let dig = s.project.tasks.iter().find(|t| t.name == "Dig").unwrap().id.0;
+        s.run("task.rename", &json!({"id": dig, "name": "Dig out"})).unwrap();
+        (s.project, held)
+    }
+
+    /// A file of its own for each test running at once.
+    fn hostile_held_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("projectcraft-hostile-held-{}-{:?}.projectcraft", std::process::id(), std::thread::current().id()))
     }
 
     /// Junk built from valid params and the schema: each property wrong-typed, out of range or
@@ -2145,6 +4660,8 @@ mod tests {
                 }
                 // Whatever the command left, the usage is worked out or refused, never a panic.
                 let _ = s.usage();
+                let _ = s.day_amounts();
+                let _ = s.rows();
             }
         }
         assert!(Session::load_json("{").is_err());
@@ -2167,9 +4684,21 @@ mod tests {
                     // An export changes no project: it writes its file instead.
                     Ok(()) if c.id == "file.export" => {
                         let format = valid["format"].as_str().and_then(interchange::Format::from_code).unwrap_or(interchange::Format::Mspdi);
-                        let written = std::fs::read_to_string(hostile_export_path(format)).unwrap_or_default();
-                        if s.project != before || written != s.export(format).unwrap_or_default() {
+                        let written = std::fs::read(hostile_export_path(format)).unwrap_or_default();
+                        if s.project != before || written != s.exported(format, None).unwrap().bytes {
                             shallow.push(format!("{} {valid} didn't write the export, or changed the project", c.id));
+                        }
+                    }
+                    // Nor does a comparison: it leaves what it found.
+                    Ok(()) if c.id == "file.compare" => {
+                        if s.project != before || s.comparison().is_none_or(<[_]>::is_empty) {
+                            shallow.push(format!("{} {valid} found nothing, or changed the project", c.id));
+                        }
+                    }
+                    // The check changes nothing either: it leaves its report.
+                    Ok(()) if c.id == "file.exportCheck" => {
+                        if s.project != before || s.export_report().is_none() {
+                            shallow.push(format!("{} {valid} left no report, or changed the project", c.id));
                         }
                     }
                     Ok(()) if s.project == before && !c.id.starts_with("edit.") => shallow.push(format!("{} {valid} changed nothing", c.id)),

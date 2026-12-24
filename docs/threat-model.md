@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-24 · **Change:** minor · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-24 · **Change:** minor (inserted projects) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -12,7 +12,7 @@ one.
 | Asset | Where it lives |
 |---|---|
 | The owner's plans: tasks, links, dates, calendars, resources and their rates, and in time costs and baselines | the `.projectcraft` file the owner chose, its `.bak` beside it, and memory while open |
-| Personal data: the names (and initials and groups) of the people in a plan's Resource Sheet | the same files; ProjectCraft holds no contact details (no email, phone or address fields) |
+| Personal data: the names, initials and groups of the people in a plan's Resource Sheet, and an email address and notes when typed or imported | the same files, and every Microsoft Project export of them; a CSV has names only |
 | The owner's work in progress | memory (the session and its undo stack) until it is saved |
 | Which plans the owner has opened | the recent-files list (`recent-files.txt` in the settings folder: `apps/projectcraft/src/settings.rs`) |
 | The owner's trust that the dates are right | the scheduler (`crates/model/src/schedule.rs`), deterministic: the same plan gives the same dates |
@@ -21,8 +21,9 @@ one.
 
 - **No network.** ProjectCraft makes no connections: no update check, no telemetry, no fonts or
   pictures from the web, no cloud storage. There is no HTTP or TLS library in the dependency tree.
-- **No code in a plan runs.** A project file is data (JSON); there are no macros, scripts,
-  formulas that call out, or embedded objects.
+- **No code in a plan runs.** A project file is data (JSON); there are no macros, scripts or
+  embedded objects. A custom field's formula only works out a value from the task's own fields: it
+  has no way to read a file, reach the network or start a program.
 - **No listening socket.** Nothing listens on a port today (see "The control channel and MCP").
 
 ## Adversaries and what ProjectCraft does about them
@@ -41,6 +42,31 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
 - **No runaway scheduling.** Durations and lags are clamped to `MAX_MINUTES` again in the scheduler, the calendar walk is bounded,
   arithmetic is checked or saturating, and a loop of links is found by the ordering pass
   (`order` in `crates/model/src/schedule.rs`) and reported as an error, never followed.
+- **No split or finish bombs.** A task holds at most `MAX_SPLITS` splits, in order inside its
+  duration; an import keeps a bounded number of timephased periods for each assignment. Working
+  out a start from the finish date tries a bounded number of schedules, and has a speed gate at the
+  most tasks a plan holds.
+- **No assignment surprises.** A resource holds at most `MAX_AVAILABILITY` periods and
+  `MAX_TABLE_RATES` rates a table, in date order; an assignment's delays stay within
+  `MAX_MINUTES`, its overtime below its work, and its notes within `MAX_NOTES`. A file that breaks
+  one of these is refused on load, and an import brings it within them and says so. Levelling has a
+  cap on its rounds whatever its options, and a speed gate at the most assignments a plan holds.
+- **No custom field surprises.** A field's name holds at most `MAX_FIELD_NAME` characters, a text
+  value `MAX_FIELD_TEXT`, a list `MAX_LOOKUP` values and an outline code `MAX_CODE_LEVELS` levels;
+  numbers and money keep to their caps, and a roll-up's sum is worked out in 128 bits and brought
+  within them. A WBS code is cut at `MAX_WBS`. An import reads at most 200,000 listed values a
+  file, meets a value that is its own ancestor at most once, and stops adding to a field's list
+  after 1,000 codes it can't take. Text, outline codes and WBS codes are written to a CSV so that
+  a spreadsheet doesn't take them for formulas.
+- **No formula bombs.** A formula holds at most `MAX_FORMULA` characters, goes 100 levels deep and
+  works with texts of up to 10,000 bytes, and all of a plan's formulas share one count of steps;
+  past any of these a cell shows `#ERROR`. Formulas that read each other in a loop are refused, and
+  in a damaged file show the same. What one gives is guarded in a CSV as typed text is.
+- **No calendar bombs.** A calendar holds at most `MAX_RULES` exceptions and as many work weeks,
+  working out their days is bounded (`MAX_RULE_STEPS`), a file whose rules cover more than
+  `MAX_RULE_DAYS` days in all is refused before any is worked out, and an edit past that is refused
+  too, so every plan saved opens again. The scheduler refuses a plan whose calendars, combined,
+  hold more than `MAX_WORKED_DAYS`.
 - **A bad file is an error, not a crash:** the app prints why and exits, or the Open dialog
   reports it and keeps the project that was open.
 
@@ -81,17 +107,29 @@ have produced.
   can't be read is a report line, never a failure. Links that would close a loop are dropped with
   a strongly-connected-parts pass and a bounded search, so a loop of any size can't stall the
   import or reach the scheduler.
+- **Microsoft Project files** (`crates/interchange/src/mpp.rs`; the container is read by the `cfb`
+  crate, pure Rust): a file over 100 MB is refused, and its streams are capped together at the
+  same size; every read is bounds-checked; records are capped in number and length, and variable
+  values can't add up to more than their stream, so overlapping offsets can't multiply a file's
+  size in memory. What is decoded goes through the Microsoft Project XML import and its limits.
+  Damaged containers, damaged tables and arbitrary calendars never panic
+  (`crates/interchange/tests/mpp.rs`).
 - **An import never touches the open project:** it makes a new, untitled one, and Save never
-  writes over the imported file (it asks for a `.projectcraft` name, and refuses an `.xml` or `.csv` one).
+  writes over the imported file (it asks for a `.projectcraft` name, and refuses an `.mpp`, `.xml` or `.csv` one).
 - Tests: billion laughs and depth bombs refused fast, arbitrary bytes and damaged files never
   panic (`crates/interchange/tests/mspdi.rs`, `crates/interchange/tests/mspdi_resources.rs`,
   `crates/interchange/tests/csv.rs`), and `file.import` is in
   `hostile_params_never_panic`.
+- **Another plan's file is written only when asked:** changing a task of an inserted project changes
+  a copy held in the open plan, checked as a file each time it is read. Only
+  `project.saveInserted` writes it, to a `.projectcraft` file whose plan is still the one the copy
+  was made from. The name kept in a plan is looked for in the plan's own folder, never by a path in it
+  (`crates/engine/src/inserted.rs`).
 - **An export never overwrites a project:** `file.export` only takes a name with the format's
-  extension (`.xml` or `.csv`), so never a `.projectcraft` or the project's own file; it is
+  extension (`.xml`, `.csv`, `.xlsx`, `.pdf` or `.mpp`), so never a `.projectcraft` or the project's own file; it is
   written atomically, all text is XML-escaped and characters XML can't hold are dropped
   (`crates/engine/src/export.rs`, `crates/interchange/src/mspdi_export.rs`), and `file.export` is
-  in `hostile_params_never_panic` with both formats.
+  in `hostile_params_never_panic` with every format.
 - **CSV formula injection** (CWE-1236): a CSV the owner exports may be opened by someone else in
   a spreadsheet, and a plan may hold text from elsewhere (an imported file, a script driving the
   commands). A spreadsheet runs a cell starting with `=`, `+`, `-` or `@` (or a tab or carriage
@@ -104,6 +142,22 @@ have produced.
   the next (`crates/interchange/src/csv_export.rs`). Limit: a spreadsheet that strips the
   apostrophe and saves again writes the bare text; and other programs that read the CSV must
   apply their own guard.
+- **Excel workbooks** are read as hostile (`crates/interchange/src/xlsx_import.rs`,
+  `crates/interchange/src/zip.rs`): all the parts read may unpack to 100 MB together, so a small file
+  can't fill the memory; each part's checksum is checked; the XML goes through the same guarded
+  reader as Microsoft Project's (no DTD, no entities, a depth limit); rows, columns and sheets are
+  capped at what a spreadsheet holds; the cells then pass the CSV importer's limits. No formula is
+  worked out, no macro is read and no link is followed. Arbitrary and damaged workbooks are tested
+  (`crates/interchange/tests/xlsx.rs`).
+- **Excel workbooks and PDFs, written.** Free text goes into a workbook only as
+  escaped string cells, which a spreadsheet never runs as a formula
+  (`crates/interchange/src/xlsx.rs`), and into a PDF only in hexadecimal, so it can't end its
+  string or add an operator; a PDF holds no script, link or date
+  (`crates/interchange/src/pdf.rs`). Both are tested with hostile names. Limit: a workbook or a
+  PDF of a plan holds the names of its people and its costs like any other copy of it.
+- **Pasted text** (`edit.paste`) comes from any program: it is read by the CSV importer with its
+  caps, and the plan it makes is held to what a file is before it is kept. Tasks copied out are
+  guarded against formula injection as a CSV is (`crates/interchange/src/rows.rs`).
 
 ### Hostile command parameters
 
@@ -136,10 +190,14 @@ saving.
   (`.<name>.<pid>-<n>.craft_tmp`, owner-only) beside the file; it is never read. A test injects a
   disk that fails at the flush and at the rename and checks the old file survives whole.
 - **Never crash** (above) is the main defence: an error is reported and the project stays open.
-- **No autosave or crash recovery yet.** Unsaved changes live only in memory. When autosave and
-  recovery arrive, their files go beside the project or in the settings folder, are written with
-  the same atomic replace, are read back through the same validation as any project file (a
-  recovery file is hostile input too), and are removed once the project is saved.
+- **Autosave and a recovery copy.** Unsaved changes are kept in a recovery copy beside the plan, or
+  in the settings folder for an untitled one, written with the same atomic replace and read back
+  through the same validation as any project file (a recovery file is hostile input too). It is
+  removed once the plan is saved.
+- **One window for a plan.** Each window is a program of its own. A plan open in one can't be opened
+  or saved over in another, and untitled plans keep separate recovery copies: operating system locks
+  on empty files in the settings folder (`crates/ui-egui/src/windows.rs`), let go when the program
+  ends however it ends. They don't reach other users or computers sharing a folder.
 
 ### The control channel and MCP
 
@@ -222,5 +280,17 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-10-17 | minor | CSV export: `.csv` names only, atomic write, RFC 4180 quoting, Task Name and Resource Names guarded against formula injection with an apostrophe the import takes off (#104) |
 | 2026-12-20 | minor | Atomic save and macOS quit brought into the repository from craft-libs; git sources no longer allowed |
 | 2026-12-20 | minor | Microsoft Project XML tracking import: baselines capped a task and assignment, actual dates within a century, one schedule for imported progress |
+| 2026-12-21 | minor | Microsoft Project files (`.mpp`): stream, record and value caps; damaged files tested |
+| 2026-12-22 | minor | Calendar exceptions and work weeks as rules: counts, days and combinations capped |
+| 2026-12-22 | minor | Split tasks and timephased periods capped; the search for a start from the finish date bounded |
+| 2026-12-22 | minor | Resources can hold an email address and notes (personal data), kept from imported files |
+| 2026-12-22 | minor | Availability, rates, delays, overtime and assignment notes capped; levelling options bounded |
+| 2026-12-23 | minor | Custom fields, lists, outline codes, roll-ups and WBS codes capped; outline and WBS codes guarded in a CSV |
+| 2026-12-23 | minor | Excel workbooks and PDFs: free text can't become a formula or a PDF operator |
+| 2026-12-23 | minor | Pasted text read and checked as a file is |
+| 2026-12-23 | minor | Formulas in custom fields: what they can't reach, and their caps |
+| 2026-12-23 | minor | Autosave, the recovery copy and one window for a plan |
+| 2026-12-23 | minor | Reading Excel workbooks |
 | 2026-12-23 | minor | Dependabot opens one grouped pull request for actions and none for crates: its alerts cover crates, not actions pinned by SHA |
+| 2026-12-24 | minor | Inserted projects changed from the plan they are in |
 | 2026-12-24 | minor | The release workflow: who can sign, and jobs that build kept apart from jobs that sign |

@@ -12,7 +12,7 @@
   </developer>
   <description>
     <p>
-      ProjectCraft is a fast, open-source project scheduling program: tasks, links, working calendars, the critical path, a Gantt Chart, resources, costs, baselines and tracking. It imports and exports Microsoft Project XML and CSV, and comes with a command-line program.
+      ProjectCraft is a fast, open-source project scheduling program: tasks, links, working calendars, the critical path, a Gantt Chart, resources, costs, baselines and tracking. It opens Microsoft Project files (.mpp), imports and exports Microsoft Project XML, Excel workbooks, CSV and text, and comes with a command-line program.
     </p>
   </description>
   <launchable type="desktop-id">io.github.ucslabs.projectcraft.desktop</launchable>

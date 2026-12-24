@@ -23,7 +23,8 @@ fn at(y: i32, m: u32, d: u32, h: u16) -> Moment {
 /// Every column: the Entry table's, then each tracking column once.
 fn all_columns(p: &model::Project) -> Vec<SheetColumn> {
     let mut c = Table::Entry.columns(p);
-    c.extend(TrackingColumn::ALL.map(SheetColumn::Tracking));
+    // Earned value is worked out again, never read.
+    c.extend(TrackingColumn::ALL.into_iter().filter(|c| !matches!(c, TrackingColumn::Earned(_))).map(SheetColumn::Tracking));
     c
 }
 
@@ -58,28 +59,28 @@ fn the_entry_table_is_the_plain_export() {
     let i = drainage();
     let s = model::schedule(&i.project).unwrap();
     let entry = Table::Entry.columns(&i.project);
-    assert_eq!(export_csv(&i.project, Some(&s), &entry), export(Format::Csv, &i.project, Some(&s)).unwrap());
+    assert_eq!(export_csv(&i.project, Some(&s), &entry).text(), export(Format::Csv, &i.project, Some(&s)).unwrap().text());
 }
 
 #[test]
 fn the_tracking_and_variance_tables_show_the_schedule() {
     let i = drainage();
     let s = model::schedule(&i.project).unwrap();
-    let text = export_csv(&i.project, Some(&s), &Table::Tracking.columns(&i.project));
+    let text = export_csv(&i.project, Some(&s), &Table::Tracking.columns(&i.project)).text();
     let rows: Vec<&str> = text.trim_start_matches('\u{feff}').lines().collect();
     assert_eq!(
         rows[0],
         "ID,Task Name,Actual Start,Actual Finish,% Complete,Actual Duration,Remaining Duration,Actual Cost,Actual Work,Outline Level"
     );
     assert_eq!(rows[3], "3,Dig the trenches,2026-03-06,,50%,2d,2d,£480.00,16h,2", "{text}");
-    let text = export_csv(&i.project, Some(&s), &Table::Variance.columns(&i.project));
+    let text = export_csv(&i.project, Some(&s), &Table::Variance.columns(&i.project)).text();
     let dig = text.lines().nth(3).unwrap();
     assert!(dig.starts_with("3,Dig the trenches,"), "{dig}");
     assert!(dig.contains(",2d,"), "finish variance two days: {dig}");
     let header: Vec<&str> = text.trim_start_matches('\u{feff}').lines().next().unwrap().split(',').collect();
     let at = header.iter().position(|h| *h == "Duration Variance").unwrap();
     assert_eq!(dig.split(',').nth(at), Some("0d"), "moved, not longer: {text}");
-    let milestone = export_csv(&i.project, Some(&s), &[SheetColumn::Tracking(TrackingColumn::Milestone)]);
+    let milestone = export_csv(&i.project, Some(&s), &[SheetColumn::Tracking(TrackingColumn::Milestone)]).text();
     let marks: Vec<&str> = milestone.lines().skip(1).map(|l| l.split(',').nth(2).unwrap()).collect();
     assert_eq!(marks, ["No", "No", "No", "No", "Yes", "No", "Yes"]);
 }
@@ -88,7 +89,7 @@ fn the_tracking_and_variance_tables_show_the_schedule() {
 fn every_column_comes_back_and_goes_out_the_same() {
     let i = drainage();
     let s = model::schedule(&i.project).unwrap();
-    let first = export_csv(&i.project, Some(&s), &all_columns(&i.project));
+    let first = export_csv(&i.project, Some(&s), &all_columns(&i.project)).text();
     let back = csv(&first);
     let p = &back.project;
     let lines: Vec<String> = back.report.lines.iter().map(|l| format!("{} | {} | {}", l.feature, l.place, l.why)).collect();
@@ -105,12 +106,12 @@ fn every_column_comes_back_and_goes_out_the_same() {
     assert_eq!(p.task(TaskId(7)).unwrap().milestone, Some(true));
     // A CSV holds no resource rates, so the costs differ from the first; from then on it's stable.
     let s2 = model::schedule(p).unwrap();
-    let second = export_csv(p, Some(&s2), &all_columns(p));
+    let second = export_csv(p, Some(&s2), &all_columns(p)).text();
     let without_costs = |text: &str| text.replace("£960.00", "£0.00").replace("£480.00", "£0.00");
     assert_eq!(second, without_costs(&first));
     let again = csv(&second).project;
     let s3 = model::schedule(&again).unwrap();
-    assert_eq!(export_csv(&again, Some(&s3), &all_columns(&again)), second);
+    assert_eq!(export_csv(&again, Some(&s3), &all_columns(&again)).text(), second);
 }
 
 #[test]

@@ -15,7 +15,10 @@
 //! names, same `mods`), `{"browse": "open" | "save" | "export", "dir": "/abs/dir"}` (with `"format": "csv"`
 //! for a CSV export; Microsoft Project XML otherwise) opens the built-in file
 //! browser as when no system dialog can be shown, `{"open": "/abs/file"}` opens a file as Open
-//! does (a `.xml` is imported, with its report), `{"recover": "/abs/dir"}` turns on the
+//! does (a `.xml` is imported, with its report), `{"pick": "/abs/file"}` answers the file dialog
+//! a click asked for, `{"export": "/abs/file.csv"}` exports as a
+//! picked File › Export name does (`.csv` as CSV, else Microsoft Project XML; a lossy one asks
+//! first), `{"recover": "/abs/dir"}` turns on the
 //! recovery copy with `dir` as the untitled folder (an `untitled.projectcraft.recovery` there is
 //! offered back), `{"today": "YYYY-MM-DD"}` sets the day the shell's clock would give (the
 //! Status Date picker's start, a baseline's saved date). The window is 1280×720 pt at 2× (override with
@@ -25,6 +28,7 @@
 use egui::ThemePreference;
 use egui_kittest::kittest::Queryable;
 use projectcraft_engine::Session;
+use projectcraft_engine::interchange::Format;
 use projectcraft_ui_egui::{App, FileRequest};
 use serde_json::{Value, json};
 
@@ -68,6 +72,12 @@ fn run() -> Result<(), String> {
                 println!("{id}: {e}");
             }
             harness.run_steps(2);
+        } else if let Some(path) = l.get("pick").and_then(Value::as_str) {
+            // Answers the file dialog a click asked for.
+            if let Some(request) = harness.state_mut().take_file_request() {
+                harness.state_mut().file_picked(request, Some(path.into()));
+            }
+            harness.run_steps(3);
         } else if let Some(label) = l.get("click").and_then(Value::as_str) {
             // The first widget with this label (a toolbar button, a menu, a menu item).
             let last = l.get("last").and_then(Value::as_bool).unwrap_or(false);
@@ -95,6 +105,13 @@ fn run() -> Result<(), String> {
             harness.run_steps(4);
         } else if let Some(path) = l.get("open").and_then(Value::as_str) {
             harness.state_mut().open_path(std::path::Path::new(path));
+            harness.run_steps(6);
+        } else if let Some(path) = l.get("export").and_then(Value::as_str) {
+            let format = if path.ends_with(".csv") { Format::Csv } else { Format::Mspdi };
+            harness.state_mut().file_picked(FileRequest::Export(format), Some(path.into()));
+            harness.run_steps(6);
+        } else if let Some(path) = l.get("compare").and_then(Value::as_str) {
+            harness.state_mut().file_picked(FileRequest::Compare, Some(path.into()));
             harness.run_steps(6);
         } else if let Some(dir) = l.get("recover").and_then(Value::as_str) {
             harness.state_mut().keep_recovery(Some(dir.into()), true);

@@ -147,7 +147,7 @@ fn bad_cells_are_report_lines_not_failures() {
     assert_eq!(p.tasks.len(), 5);
     let day = 480;
     assert_eq!(p.tasks[0].duration, day, "unreadable: 1 day");
-    assert_eq!(p.tasks[1].duration, day, "elapsed: 1 day");
+    assert_eq!(p.tasks[1].duration, 3 * 1_440, "elapsed");
     assert_eq!(p.tasks[3].duration, 960, "the estimate mark is dropped, the duration kept");
     assert!(p.tasks[1].preds.is_empty(), "row 9 isn't a task");
     assert_eq!(p.tasks[2].preds.iter().map(|l| l.pred.0).collect::<Vec<_>>(), [1, 2], "the repeat is dropped");
@@ -157,8 +157,8 @@ fn bad_cells_are_report_lines_not_failures() {
     assert!(p.tasks.iter().enumerate().all(|(k, t)| (k == 2 || t.constraint.is_asap()) && t.deadline.is_none()));
     let r = &i.report.lines;
     let place = |f: &str| find(r, f).place.clone();
-    assert_eq!(place("Duration"), "Row 1 A, Row 2 B");
-    assert_eq!(place("Estimated duration (?)"), "Row 4 D");
+    assert_eq!(place("Duration"), "Row 1 A");
+    assert!(p.tasks[3].estimated);
     assert_eq!(place("Predecessors"), "Row 4 D");
     assert!(lines_about(r, "Links (predecessors)").iter().any(|l| l.place == "Row 2 B" && l.why.contains("isn't a task")), "{r:#?}");
     assert!(lines_about(r, "Links (predecessors)").iter().any(|l| l.place == "Row 3 C" && l.why.contains("twice")), "{r:#?}");

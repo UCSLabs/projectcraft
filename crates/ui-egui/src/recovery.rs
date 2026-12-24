@@ -44,6 +44,8 @@ pub(crate) struct Keeper {
     autosave_changed: bool,
     /// Where an untitled project's recovery copy lives.
     untitled_dir: Option<PathBuf>,
+    /// This window's own copy there, once it has needed one, with the lock that keeps it.
+    untitled: Option<(PathBuf, Option<std::fs::File>)>,
     /// When the project was first seen with unsaved changes, or last autosaved (or tried to be).
     autosave_from: Option<Duration>,
     /// When the recovery copy was last written (or tried to be).
@@ -58,9 +60,20 @@ pub(crate) struct Keeper {
 
 impl App {
     /// Turns on autosave (if `autosave`) and the recovery copy; an untitled project's copy goes in
-    /// `untitled_dir`. Then offers back a recovery copy left by a crash, if there is one.
+    /// `untitled_dir`. Then offers back a recovery copy left by a crash, if there is one. A plan
+    /// another window has open is left to it, for a new one.
     pub fn keep_recovery(&mut self, untitled_dir: Option<PathBuf>, autosave: bool) {
         self.keeper = Some(Keeper { autosave, untitled_dir, ..Keeper::default() });
+        if let Some(path) = self.path.clone() {
+            match self.hold(&path) {
+                Ok(held) => self.held = Some(held),
+                Err(why) => {
+                    let start = self.today.unwrap_or(self.session.project.start);
+                    self.start_new(Session::new(Project::new(tl!("New project"), start)));
+                    self.status = why;
+                }
+            }
+        }
         self.check_recovery();
     }
 
@@ -76,12 +89,20 @@ impl App {
     }
 
     /// The recovery copy for the open project: beside its file, or in the untitled folder.
-    fn recovery_target(&self) -> Option<PathBuf> {
-        let k = self.keeper.as_ref()?;
+    fn recovery_target(&mut self, offered: bool) -> Option<PathBuf> {
+        let k = self.keeper.as_mut()?;
         match &self.path {
             Some(p) => Some(recovery_path(p)),
-            None => k.untitled_dir.as_ref().map(|d| d.join(UNTITLED_RECOVERY)),
+            None => {
+                let dir = k.untitled_dir.as_ref()?;
+                Some(k.untitled.get_or_insert_with(|| crate::windows::untitled_copy(dir, offered)).0.clone())
+            }
         }
+    }
+
+    /// Where the locks that keep windows apart are.
+    pub(crate) fn lock_dir(&self) -> Option<&Path> {
+        self.keeper.as_ref()?.untitled_dir.as_deref()
     }
 
     pub(crate) fn recovery_offered(&self) -> bool {
@@ -90,7 +111,7 @@ impl App {
 
     /// Offers the open project's recovery copy when it's newer than the file (or the file is gone).
     pub(crate) fn check_recovery(&mut self) {
-        let offer = self.recovery_target().filter(|copy| match &self.path {
+        let offer = self.recovery_target(true).filter(|copy| match &self.path {
             Some(file) => is_newer(copy, file),
             None => copy.is_file(),
         });
@@ -99,6 +120,7 @@ impl App {
                 autosave: k.autosave,
                 autosave_changed: k.autosave_changed,
                 untitled_dir: k.untitled_dir.take(),
+                untitled: k.untitled.take(),
                 offer,
                 ..Keeper::default()
             };
@@ -163,7 +185,7 @@ impl App {
     }
 
     fn write_recovery(&mut self, now: Duration) {
-        let Some(target) = self.recovery_target() else {
+        let Some(target) = self.recovery_target(false) else {
             return;
         };
         let result = target.parent().filter(|d| !d.as_os_str().is_empty()).map_or(Ok(()), projectcraft_engine::create_private_dir_all);

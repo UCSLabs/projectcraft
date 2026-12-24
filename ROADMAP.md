@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** minor (release workflow and packaging) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M121: quicker scheduling of plans with very many assignments) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -55,7 +55,7 @@ Imports open as a new project, dates recomputed by ProjectCraft's scheduler, wit
 - [x] Tracer (#97): Open of a Microsoft Project XML file (or `file.import`, or `projectcraft-cli … --import FILE`) makes a new, untitled project of the file's task names, outline levels and durations and the project calendar's working week, scheduled by ProjectCraft, with the import report; the rest of the file is reported as converted, dropped or not yet imported
 - [x] Calendars (#99): the project calendar comes in exactly, its weekday working times and its exceptions (non-working, or working with their own times; recurring ones worked out to their days); each other base calendar and each task calendar is a report line
 - [x] Task fields (#100): each task's constraint (all of Project's types and their dates; As Late As Possible exactly since #122), deadline, task type and effort-driven setting, and the project's default task type and new-tasks-effort-driven option, come in exactly; priority and leveling delay too since #102; baselines, actuals and % complete (imported since M3), notes, hyperlinks, custom fields, splits and recurring tasks are a Dropped line each
-- [x] Links (#98): Microsoft Project XML links of all four types come in with their lags and leads; elapsed lags and durations become the same number of working units (`2ed` is `2d`) and percent lags that share of the predecessor's duration, a report line per lag; links to tasks not in the file, in other projects, to the task itself, repeated, between a summary and its own subtask, or closing a loop are dropped with a line; each task whose Start or Finish as ProjectCraft schedules it differs from the file's is a "Dates differ" line (task, file dates, our dates)
+- [x] Links (#98): Microsoft Project XML links of all four types come in with their lags and leads; elapsed and percent lags as they are (since M8); links to tasks not in the file, in other projects, to the task itself, repeated, between a summary and its own subtask, or closing a loop are dropped with a line; each task whose Start or Finish as ProjectCraft schedules it differs from the file's is a "Dates differ" line (task, file dates, our dates)
 - [x] Resources, assignments and costs (#101): work, material and cost resources come in with their Max Units, standard and overtime rates, cost per use, Accrue At and own calendars (part-time weeks, leave); assignments with their units and work (a material's quantity, a cost resource's amount); task fixed costs; the currency's code, symbol and decimal places, amounts read exactly into its minor units; costs match the file's to the penny
 - [x] CSV import (#103): Open of a `.csv` (or `file.import` with format `csv`, or `--import`) makes a new, untitled project named after the file; UTF-8 with or without a BOM, comma or semicolon found from the heading row; `Task Name` required; `Duration`, `Predecessors` (by row), `Resource Names`, `Outline Level`, `Constraint Type` and `Constraint Date`, and `Deadline` read; every other column, and every cell that can't be read, is an import-report line
 - [x] Microsoft Project XML export (#102): File › Export › Microsoft Project XML… (or `file.export` with format `mspdi`, or `projectcraft-cli export SOURCE --format mspdi OUT.xml`) writes a copy of everything the project holds, with Unique IDs as UIDs, rows as IDs, and ProjectCraft's computed Start, Finish and slack; export → import → export is byte for byte the same and import → export → import the same project. Export gaps: a material used at a rate (`2 tons/d`) is written as the quantity it uses (the published schema has no rate field); a resource weekday set to the project's own times is written as following the project calendar; an assignment's duration is worked out again from its work and units (within a minute); the column chooser and the assignment-units option are not written
@@ -63,11 +63,11 @@ Imports open as a new project, dates recomputed by ProjectCraft's scheduler, wit
 - [x] Acceptance (#105): parity fixtures in `crates/interchange/tests/fixtures/parity/`, each with the Start and Finish dates Microsoft Project works out written in it and a `.expected` list of the "Dates differ" lines accepted as gaps below (any other difference fails the test, and so does a listed one that stops happening); a fixture made in Microsoft Project, ProjectLibre or GanttProject with invented tasks is added by dropping it and its `.expected` in the folder, with an `ATTRIBUTION.md` row. Three hand-written from Microsoft's published schema and scheduling rules: summaries, all four link types with lags and a lead, every constraint type, a deadline, holidays and a working Saturday morning (dates all match); resources on their own calendars, assignments, each task type and costs (dates all match); and each conversion below that moves dates (five accepted differences; As Late As Possible, the sixth, matches since #122). Every import fixture also round-trips through export. `cargo xtask perf` gates importing a 2,000-task Microsoft Project XML file under 1 s (about 20 ms)
 
 Import gaps, until later work closes them (each is a line in the import report):
-- Converted, and the task's dates can differ from the file's: elapsed durations, lags and leveling delays become the same number of working units (`3ed` is `3d`, an elapsed month `1emo` is 30 elapsed days and becomes `1mo`); a task calendar is dropped and the task scheduled on the project calendar; a constraint is held to the day, its time of day left (a start constraint starts at the day's first working minute, a finish constraint ends at its last; reported when that moves the task); a project scheduled from its finish date is scheduled from its start; contours other than flat become flat (a contoured assignment may finish sooner); manually scheduled tasks become auto-scheduled; a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's; a resource calendar based on another base calendar keeps that calendar's week but not its exceptions; work weeks (a different week for part of the year) are not yet imported, the default week is used all year
-- Converted, dates unaffected: percent lags become working time from the predecessor's duration; a variable-rate material becomes a fixed quantity; an assignment on rate table B–E is costed at table A; budget resources become ordinary resources; inserted projects come in as ordinary tasks; a deadline is held to the day
-- Dropped: base calendars other than the project's and resources', rate tables B–E, rates and availability that change over time, overtime work, assignment delays, fixed-cost accrual at the start or end, the estimated-duration mark (`?`), timephased data
+- Converted, and the task's dates can differ from the file's: elapsed leveling delays become the same number of working units (`3ed` is `3d`); a constraint is held to the day, its time of day left (a start constraint starts at the day's first working minute, a finish constraint ends at its last; reported when that moves the task); contours other than flat become flat (a contoured assignment may finish sooner); a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's
+- Converted, dates unaffected: a variable-rate material becomes a fixed quantity; an assignment on rate table B–E is costed at table A; budget resources become ordinary resources; inserted projects come in as ordinary tasks; a deadline is held to the day
+- Dropped: rate tables B–E, rates and availability that change over time, overtime work, assignment delays, fixed-cost accrual at the start or end, timephased data
 - Dropped since tracking (M3): interim plans, timephased actuals and baselines, Physical % Complete, actual overtime; actual work and cost are worked out by ProjectCraft and compared (a Converted line where the file's differ); a summary's progress comes from its subtasks; a baseline's saved date and a Milestone mark, which MSPDI has no field for, travel in a custom field of ProjectCraft's own (Text30, aliased ProjectCraft), so ProjectCraft round trips keep them
-- Dropped for now: notes, hyperlinks, custom fields, outline codes, resource contact details, task splits, recurring tasks (their occurrences come in as ordinary tasks)
+- Dropped for now: custom fields, outline codes, resource contact details, recurring tasks (their occurrences come in as ordinary tasks)
 - Read by the published schema, not yet checked against a file saved by Microsoft Project (a file the owner makes in Project with invented tasks settles each): a percent lag's `LinkLag` read as tenths of a percent; `LevelingDelay` read as tenths of a minute, like `LinkLag` (Microsoft's element page shows `3` with the days format for three days); rates read per hour of work (per unit for a material) and every amount as a plain decimal of the currency; an `xs:duration` day (`P1D`) read as 24 hours (Project writes hours, `PT24H0M0S`); the Duration Project writes for a task whose assignments are on different calendars
 - CSV: a file with no `Start`, `Actual Start` or constraint date starts on 1970-01-01, with a line saying so; since M3 the Tracking and Variance tables' columns and Milestone come in and go out (Actual Cost, Actual Work and Start, Finish and Duration Variance are worked out, so not read; only Baseline, slot 0, has columns); CSV export writes no constraints (the task sheet has no constraint column) and no calendar
 - Not yet: appending or merging into the open project; a CSV column-mapping wizard
@@ -85,19 +85,339 @@ Record what happened and compare it with what was agreed; actual dates are sched
 - Not yet checked against Microsoft Project itself: where a marked milestone with duration draws its diamond (its start), and whether 100% sets Actual Finish to the scheduled finish (Microsoft's documented default) or the status date
 - Not in M3: earned value, progress lines, timephased actuals, splits and rescheduling uncompleted work, entering progress on summaries, typed actual costs, overtime, interim plans
 
-## M4b — Know what an import or export keeps (planned)
+## M4b — Know what an import or export keeps
 Moving a plan between ProjectCraft and Microsoft Project never loses anything silently
-- [ ] Export report: before writing Microsoft Project XML or CSV, ProjectCraft says what the file won't keep and asks first (Save anyway or Cancel); an export that loses nothing just saves
-- [ ] Microsoft Project XML losses are measured by reading the export back, not guessed
-- [ ] CSV lists what the chosen table leaves out, only for what the plan holds
-- [ ] The report is a command result too: an export check that writes nothing, and a CLI option that refuses a lossy export
-- [ ] A map of every Microsoft Project field and what happens to it each way, with the gaps listed here until closed
+- [x] Export report: before writing Microsoft Project XML or CSV, ProjectCraft says what the file won't keep and asks first (Save anyway or Cancel); an export that loses nothing just saves
+- [x] Microsoft Project XML losses are measured by reading the export back, not guessed
+- [x] CSV lists what the chosen table leaves out, only for what the plan holds
+- [x] The report is a command result too: an export check that writes nothing, and a CLI option that refuses a lossy export
+- [x] A map of every Microsoft Project field and what happens to it each way (`crates/interchange/tests/field_map.rs`), with the gaps listed here until closed
 
-## M6 — Open Microsoft Project files (.mpp) (planned)
-Open a plan saved in Microsoft Project's own file format (Project 2010 and later) as a new project, with the same import report as Microsoft Project XML; plans go back to Project as Microsoft Project XML
+Gaps, each a line in the import report:
+- [x] A link on an assignment (M56)
+- [x] Tasks of other plans (M37)
+
+## M6 — Open Microsoft Project files (.mpp) (in progress)
+Open a plan saved in Microsoft Project's own file format (Project 2007 and later) as a new project, with the same import report as Microsoft Project XML; and write one, once Microsoft Project is known to open what ProjectCraft writes. Microsoft Project XML stays the safe way back to Project
+
+## M7 — Calendars (built 2026-12-22, awaiting the owner's review)
+Every calendar a Microsoft Project plan can have, kept as it was made
+- [x] Several base calendars (Standard, 24 Hours, Night Shift or a copy to start from): new, rename, delete, and any of them as the project calendar; each work resource's own calendar is based on one of them
+- [x] Task calendars: a task is worked in the time its calendar and its resources' share, or on its calendar alone
+- [x] Exceptions with a name that repeat daily, weekly, monthly or yearly, and work weeks for part of the year; they stay as made and can be changed
+- [x] Microsoft Project XML and `.mpp` files keep all of them both ways
+- [x] Change Working Time: a month view that says which rule makes each day, Exceptions and Work Weeks tabs; Task Information's Calendar; the Resource Sheet's Base Calendar
+- Not yet checked against Microsoft Project itself: which of two exceptions on one day wins (the later one here)
+
+## M8 — The full task model
+- [x] Task notes, hyperlinks, WBS codes and estimated durations
+- [x] Inactive tasks: kept in the plan, counted for nothing
+- [x] Manually scheduled tasks: typed dates that links and calendars don't move, Respect Links, and an option for new tasks
+- [x] Elapsed durations and lags (`3ed`: nights and days off included) and percent lags (`+50%` of the predecessor's duration)
+- [x] Schedule from the project finish date: tasks as late as possible, the start worked out; Project Information sets either date
+- [x] Split tasks: the work stops and resumes, bars in pieces, no work in the gaps; Microsoft Project XML keeps them both ways, an `.mpp` file doesn't yet
+- [x] Project summary task (View ▸ Project Summary Task: the whole project as row 0), Move Project, Mark on Track, and an option for new tasks to have estimated durations
+
+## M9 — Resources and costs (built 2026-12-22, awaiting the owner's review)
+- [x] Resource Information: email, code, booking type, generic, budget and inactive marks, notes and a hyperlink
+- [x] Cost rate tables A to E with effective dates: work costs the rate in force on its day, and each assignment picks a table
+- [x] Availability over time: periods with their own units, which overallocation and levelling follow
+- [x] Work contours: the seven named shapes
+- [x] Assignment delays, levelling delays and notes
+- [x] Overtime work: part of the work, outside the working time, at the overtime rate
+- [x] Levelling options: by the day, week or month, the order, a range of dates, only within slack, one resource, proposed resources, and keeping the delays there are
+
+## M10 — Custom fields and outline codes
+- [x] Custom fields on tasks and resources: Text, Number, Flag, Cost, Duration, Date, Start and Finish, each with a name of its own
+- [x] Kept in Microsoft Project XML and `.mpp` files
+- [x] Custom Fields tabs in Task and Resource Information, the Custom Fields dialog, and custom fields as task sheet columns
+- [x] Lookup tables
+- [x] Outline codes
+- [x] WBS code definition and renumbering
+- [x] Roll-ups on summary tasks
+
+## M11 — Views, tables, filters and earned value
+- [x] Earned value: planned and earned value, actual cost, variances, indices and the forecast at completion
+- [x] Sort, filter, group and highlight, and hiding a summary's subtasks
+- [x] Tables for tasks and resources, and custom fields on the Resource Sheet
+- [x] Task Usage and Resource Graph
+- [x] Calendar and Network Diagram
+- [x] Timeline and Team Planner
+- [x] Details split, Gantt formatting and project statistics
+
+## M12 — Output: Excel, PDF, print and reports (in progress)
+- [x] Excel workbook export: tasks, resources and assignments, with numbers a spreadsheet can add up
+- [x] PDF of the task sheet and its Gantt bars, page setup and preview
+- [x] Print the Resource Sheet and Calendar
+- [x] Reports: Project, Cost and Resource Overviews; Critical, Late and Upcoming Tasks; Milestones
+- [x] Excel workbook import (M70)
+
+## M13 — Everyday editing
+- [x] Cut, copy and paste tasks, also to and from spreadsheets; Fill Down
+- [x] Find and Replace, Go To
+- [x] Recurring tasks
+- [x] Interim plans and the critical slack limit
+
+## M14 — The smaller gaps
+- [x] Compare Projects, tab-separated text files, `.mpt` templates opened
+- [x] Formulas in custom fields
+- [x] Graphical indicators
+- [x] Week start and fiscal year
+
+## M15 — New plans, critical paths and Gantt bars
+- [x] New, and New from Existing for templates
+- [x] Next Overallocation
+- [x] A critical path for each chain of tasks
+- [x] Which baseline the bars show, and slippage
+- [x] A colour for a task's text and its bar
+
+## M16 — Scheduling options
+- [x] Constraint dates that give way to links
+- [x] Autolink
+- [x] New tasks that start today
+
+## M17 — Printing the other views
+- [x] A legend, and the project summary row
+- [x] The Network Diagram and the Team Planner
+
+## M18 — Resources: the form, formulas and marks
+- [x] A Resource Form to edit in, and assignments' units in both forms
+- [x] Formulas and graphical indicators in resource fields
+
+## M19 — Bar styles
+- [x] A colour for each kind of bar, lines between rows, and shading of days off
+
+## M20 — Resource pool
+- [x] A plan takes another's resources, with their rates, availability and calendars
+- [x] Overallocation and levelling that allow for the work of other plans
+
+## M21 — Assignment work
+- [x] One assignment's work, typed in the Task Form and the Resource Form
+
+## M22 — Usage views on paper
+- [x] Resource Usage, Task Usage and the Resource Graph, printed and as PDF
+- [x] An export to Microsoft Project XML says which dates Project can't hold
+
+## M23 — Page setup
+- [x] Your own headers and footers
+- [x] A scale, or fitting to a number of pages
+
+## M24 — Text styles
+- [x] A text colour for critical, late, milestone and summary rows
+
+## M25 — Several plans open
+- [x] New Window and Open in New Window, a plan open in one at a time
+
+## M26 — More from a `.mpp`
+- [x] Outline codes with their lists, assignment notes, options and earned value settings come in
+- [x] The break in a task that stopped and resumes later comes in
+- [x] Assignment notes, options and earned value settings go out
+- [x] A material's days no longer split a task when a Microsoft Project XML file is imported
+- [x] Splits still to come checked against a file from Microsoft Project
+- [x] Contours and splits of work not begun go out (M46)
+- [x] Outline codes go out with their values (M47)
+- [x] Contours and splits of work under way go out (M48)
+
+## M27 — A plan's and a task's details
+- [x] Project Properties: subject, author, manager, company and category, for headers and footers too
+- [x] A task's contact, Hide Bar, and when its fixed cost accrues
+- [x] A person whose work leveling leaves alone
+
+## M28 — Money defaults
+- [x] The currency symbol before or after an amount, with or without a space
+- [x] Standard and overtime rates new people start with, and when new fixed costs accrue
+
+## M29 — Budgets
+- [x] Budget resources, each with an amount of work, material or money for the whole project
+- [x] Budget Work and Budget Cost beside the plan's own, on the project summary row and in the Resource Sheet
+- [x] A budget spread over time (M50)
+- [x] Budgets in a `.mpp` (M84)
+- [x] Budgets as baselines saved them, in a `.mpp` (M112)
+- [x] What a task without resources cost by day, in a `.mpp` (M113)
+- [ ] The same beside resources or a fixed cost (the export report names them)
+- [x] The days of a baseline's budget of work or material in a `.mpp` (M115)
+- [ ] A plan linked to one of our `.mpp` files opens in Microsoft Project by itself; until then, open the plan it links to first
+
+## M30 — Work around the status date
+- [x] Entering progress can move the done part back, or the rest forward, to the status date, splitting the task between them
+- [x] Update Project: 0% or 100% only, and rescheduling unfinished work to start after the status date
+
+## M31 — Parts to the status date
+- [x] Move the selected tasks' completed or incomplete parts to the status date
+- [x] A task's own leveling options kept for Microsoft Project, in XML and `.mpp`
+
+## M32 — Late predecessors
+- [x] The rest of a task in progress waits for a finish-to-start or start-to-start predecessor that turns out late, unless tasks in progress aren't split
+- [x] A task's break is counted in the working time of whoever works on it
+- [x] The same for a task started with nothing done yet (M51)
+- [x] And for a late predecessor of its summary (M78)
+
+## M33 — Leveling that splits
+- [x] Leveling splits work under way, and what is left of a started task, instead of delaying it whole
+- [x] Only the overallocated resource waits when others work on the task too
+- [x] Both on by default, each with a box in Leveling Options and in Task Information
+- [x] Clear Leveling takes away only what leveling added
+- [x] A split of one assignment rather than the whole task (M40)
+
+## M34 — Typed actual costs
+- [x] Actual costs typed for a task or one resource on it: any time where Project Options don't have them calculated, else once the task is complete
+- [x] The remaining cost still comes from the remaining work, and the cost is the two together
+- [x] Kept in Microsoft Project XML, with the options to spread costs and % complete to the status date
+
+## M35 — Costs day by day
+- [x] Task Usage and Resource Usage show work, work done, cost, actual cost or cumulative cost in each day
+- [x] Typed actual costs and % complete spread to the status date, when asked
+- [x] Several figures at once (M39)
+- [x] Typing work into a day (M40)
+- [x] The other figures on paper (M41)
+
+## M36 — Leveling by the hour
+- [x] Leveling minute by minute or hour by hour: two tasks at the same time clash though the day has room for both
+- [x] Manually scheduled tasks leveled when asked
+- [x] Contours and work typed by day counted by the minute and hour (M45)
+- [x] Other plans' work counted by the minute and hour (M54)
+
+## M37 — Links between projects
+- [x] A task can follow one of another plan: it gets a row here, held at its dates there, and only the other plan can change it
+- [x] Links Between Projects: what has changed in the other plan, to accept
+- [x] Kept in Microsoft Project XML both ways
+- [x] The other plan shows what follows it too, once told where to look (M60)
+- [x] Links between projects read from a `.mpp` (M83)
+- [x] A link to one task of another plan written to a `.mpp` (M88)
+- [x] Links to any number of tasks of several plans in a `.mpp`, both ways (M100)
+- [x] Inserted projects read from a `.mpp` and Microsoft Project XML as links, filled when the links are updated (M100)
+- [x] Inserted projects written to a `.mpp`: one whose tasks aren't here as the link to its file, one with its tasks as this plan's own (M114)
+
+## M38 — A start screen
+- [x] The program opens on a start screen: a blank project, one from another plan, a template or a recent file; it can be turned off
+- [x] Five templates of our own, done by roles rather than people
+- [ ] Templates in other languages
+
+## M39 — Several figures in the usage views
+- [x] Work, work done and the costs together, a line of each under every task and resource
+
+## M40 — Work typed by day
+- [x] An assignment's work on a day typed in Task Usage or Resource Usage; none splits that resource's work alone
+- [x] Kept in Microsoft Project XML both ways, day by day
+- [x] Actual work typed by day (M42, M43)
+- [x] Actual costs typed by day (M49, M52)
+- [x] Typed days kept in `.mpp` until work starts, both ways (M79)
+- [x] Typed days in `.mpp` once work has started (M86)
+- [x] Typed days together with a split of the whole task, in both kinds of file, before work starts (M91)
+- [x] The same in Microsoft Project XML once work has started (M92)
+- [x] Delays, leveling delays and overtime of assignments whose work has started, and delays of contoured ones, in `.mpp` both ways (M96)
+- [x] Work done counted by the time the task has reached, for each resource, as Microsoft Project counts it (M96)
+- [x] The same in a `.mpp` with a delay (M101), and overtime beside a break or a contour (M102)
+- [ ] Typed days together with a split in a `.mpp` once work has started, and overtime beside typed days (the export report names them)
+
+## M41 — Usage figures on paper
+- [x] Task Usage and Resource Usage print, and save as PDF, the figures the view shows, with materials and costs listed when there is money to show
+
+## M42 — Actual work typed by day
+- [x] The work done on a day typed in the usage views; what is left of the day is still to do, after the rest
+- [x] The same where several resources work on a task (M43)
+
+## M43 — Progress of each resource on a task
+- [x] Each assignment can hold actual work of its own; the task is as far on as all of it together
+- [x] Kept in Microsoft Project XML and `.mpp`, both ways
+- [x] A started task waiting for a late one keeps its dates through Microsoft Project XML (M44)
+- [ ] A split where two resources on different calendars finish a minute apart keeps its length in Microsoft Project XML
+
+## M44 — Late predecessors held to the last moment
+- [x] An As Late As Possible predecessor that can't start at its latest start no longer moves the project later round after round when a started task waits for it: such tasks are scheduled as soon as possible instead
+
+## M45 — Leveling by the minute as work is spread
+- [x] A work contour, or work typed by day, counts at the units of each stretch, and not at all on a day typed as none
+- [x] The same on a task that is split (M58)
+
+## M46 — Contours and splits in a `.mpp`
+- [x] The work of an assignment not begun is written as it is spread: by its contour, with its task's breaks
+- [x] A split opened in Microsoft Project
+
+## M47 — Outline codes in a `.mpp`
+
+- [x] A task's and a resource's outline codes go out as the listed values they are
+- [x] Each code's list goes out: its values, their descriptions, and what parts the levels
+- [x] A code's list comes in even when nothing uses it
+- [x] The names of custom fields are written the way Microsoft Project keeps them
+- [x] Which codes a list allows, and each level's kind and length (M97)
+- [x] The lists of text, number and date fields (M98)
+- [x] The lists of cost, duration, start and finish fields (M108; a flag field has none)
+- [x] Formulas, what summary tasks show, and the marks of number fields, both ways (M98)
+- [x] The marks of other fields, and formulas that read the project's own dates and hours (M109)
+- [x] Filters and marks for values within a range, or out of it (M110)
+- [x] Other marks for summary tasks than for the rest (M111)
+
+## M48 — Work under way in a `.mpp`
+
+- [x] What is left of a contoured or split task goes out from where it resumes, with when it stopped
+- [x] A task waiting for a late predecessor keeps its wait
+- [x] The rest of a contour is recognised when a file comes in, so nothing is said to be dropped
+- [x] A break already past, both ways (M79)
+- [x] Work done typed by day, in `.mpp` (M86)
+- [x] Work done typed by day, in Microsoft Project XML (M90)
+- [x] Past breaks checked in Microsoft Project (M82)
+
+## M49 — Actual costs by day
+
+- [x] What a resource's part in a task cost is typed on its day in Task Usage and Resource Usage, where actual costs can be typed
+- [x] The days go to Microsoft Project XML and come back; a `.mpp` keeps their total, and the export report says so
+- [x] An amount too wide for its day shows as … instead of nothing
+- [x] A task's own line, and its fixed cost, by day (M52)
+
+## M50 — Budgets over time
+
+- [x] Budget Work and Budget Cost by day in Resource Usage and its printout: spread evenly over the project until a day is typed
+- [x] A day's budget is typed on the resource's own line; the budget is then all its days
+- [x] Files for Microsoft Project keep the whole budget in XML, and the export report says the days don't go
+- [x] A budget's baseline (M53)
+
+## M51 — Started tasks wait
+
+- [x] A task with an actual start and nothing done yet waits for a late finish-to-start or start-to-start predecessor, unless tasks in progress are kept whole
+- [x] The same for a late predecessor of its summary task (M78)
+
+## M52 — A task's actual costs by day
+
+- [x] A task's actual cost on a day is typed on its own line in Task Usage: shared as that day's costs are, else as the whole costs are
+- [x] The fixed cost's part keeps its days; files for Microsoft Project take its total, and the export report says so
+
+## M53 — Baselines of budgets
+
+- [x] Setting a baseline of the entire project saves each budget and its days; clearing it removes them
+- [x] Baseline Budget Work and Baseline Budget Cost on the project summary row, in the Resource Sheet and by day in Resource Usage
+- [x] Budgets typed by day move with the project; a plan started over has no money spent
+- [x] Typing over a budget's baseline (M57)
+
+## M54 — Leveling round other plans
+
+- [x] By the minute or the hour, a shared resource's work in other plans takes its share of each working day; tasks here go after it or beside it
+- [x] The time of day another plan's work is at (M59)
+
+## M61 — The task path
+
+- [x] The tasks before and after the selected one coloured on the Gantt Chart, and those that set its start or whose start it sets
+- [x] Details says what sets a task's start and goes to it, and warns of a constraint against its links, a missed deadline or a resource with too much to do
+- [x] The task path on paper (M77)
+
+## Still to come from comparing with Microsoft Project
+
+- [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
+- [x] Links between two inserted projects joined up (M81)
+- [x] Inserted projects changed from the master, and saved to their own files when asked (M93)
+- [x] Inserted projects' resources, work and costs, changed from the master too (M94)
+- [x] The resources of an inserted project themselves (rates, availability, days off, names) changed from the master (M95)
+- [x] When each assignment starts and finishes, in Microsoft Project XML both ways (M90)
+- [x] Views and tables of one's own, saved under a name (M68)
+- [x] Zoom to the whole project or the selected tasks (M62)
+- [x] The units durations and work are typed in (M63)
+- [x] How dates are shown and typed (M64)
+- [x] The labels of units (M65)
+- [x] Bold, italic and underlined text (M66)
+- [x] A colour behind a task's text (M67)
 
 ## Later
-- Milestone trend chart; driving-path view
+- Milestone trend chart
 - XER (Primavera) import — moved after M4
 - M5 — Control channel and MCP server; web build (`apps/projectcraft-web`)
 - Packaging and releases (as MailCraft: msi, AppImage, deb, rpm, flatpak, dmg): the workflow is in place ([`docs/releasing.md`](docs/releasing.md)); the first release is still to come
@@ -180,7 +500,155 @@ Open a plan saved in Microsoft Project's own file format (Project 2010 and later
 | 2026-12-20 | M3.5: Microsoft Project XML tracking in and out: each task's `ActualStart`, `ActualFinish`, `ActualDuration`, `RemainingDuration` and `PercentComplete` come in as progress, trusting the durations (a % complete or remaining duration that says otherwise is a Converted line; % alone does what typing it does: that share of the duration done from the scheduled start), so imported actuals pin the schedule as typed ones do; `Milestone` comes in as the mark (a summary's is dropped with a line); task and assignment `Baseline` elements numbered 0–10 come in with their start, finish, duration, work and cost (a material's work as its quantity), interim plans, repeated numbers, baselines without dates in order and timephased baselines each a line; the project's `StatusDate`; `ActualWork` and `ActualCost` of tasks and assignments compared with ProjectCraft's, a Converted line where they differ; Physical % Complete and actual overtime dropped with a line; hostile values (actual dates a century away, a finish before the start, a % outside 0–100, an actual duration past the duration) left out or brought in with a line. All of it is exported too, with % complete, actual and remaining duration and actual work and cost as worked out; export → import → export stays byte for byte the same over generated tracked plans. A fourth parity fixture, a plan in progress with hand-worked dates (`garden-drainage.xml`), matches Project's dates; property test on arbitrary tracking fields (#126, #127, #128, #130) |
 | 2026-12-20 | M3.6: CSV Tracking and Variance columns: a CSV export can write a table's columns after ID and Task Name (`file.export` with `table` Entry, Tracking or Variance; Entry, the default, is the shown columns, written as before, byte for byte): Tracking is Actual Start, Actual Finish, % Complete, Actual Duration, Remaining Duration, Actual Cost and Actual Work; Variance is Start, Finish, Baseline Start, Baseline Finish, Start Variance, Finish Variance, Work Variance and Cost Variance, from Baseline; a Milestone column (Yes or No) can go out too. The import reads them all: actual dates (the day's first and last working minute), % complete and the actual and remaining durations as progress, by the same rules as Microsoft Project XML; Baseline Start and Finish as Baseline, its work and cost the current ones less Work Variance and Cost Variance; Milestone as the mark; the earliest Actual Start can be the project's start. Worked-out columns (Actual Cost, Actual Work, Start, Finish and Duration Variance) are a Dropped line; hostile cells (unreadable, far dates, a finish before the start, a % outside 0–100, amounts past the caps) are left out or clamped with a line. Tests: a tracked plan's sheet round trips (generated plans; % and durations, shown rounded, settle after one import), hostile cells, a property test on arbitrary tracking cells (#125, #130) |
 | 2026-12-20 | M3, owner review changes: an actual finish sets the duration on the calendar the task is worked on (its resources', else the project's), so a resource's day off isn't counted; the schedule gives each started task its complete-through moment, and the Gantt Charts fill progress to it in working time; Status Date picks the date from a calendar; Task Information (Shift+F2) has a General tab (name, duration, % complete and priority, each run as its command on OK; start and finish shown) beside Advanced (the Milestone mark); Microsoft Project XML keeps a baseline's saved date and a Milestone mark in a task custom field of ProjectCraft's own (Text30, aliased ProjectCraft), defined only when used, so files from Project import as before; the Variance table and its CSV gain Duration Variance (#125, #127, #128, #129, #131) |
+| 2026-12-21 | M4b: export loss reports. Before writing Microsoft Project XML or CSV, File › Export says what the file won't keep and asks (Save Anyway or Cancel); an export that loses nothing just saves. Microsoft Project XML losses are found by reading the export back and comparing field by field; CSV losses by importing the CSV back, for the chosen table and only for what the plan holds. `file.export` returns the report, `file.exportCheck` reports without writing, and the CLI's `--no-loss` refuses a lossy export. Microsoft Project XML keeps the task sheet's columns and units format in our own field. The field map is still to come (#159) |
+| 2026-12-21 | M6: Microsoft Project files (`.mpp`) open as a new project, from File › Open, `file.import` (`mpp`) and the CLI's `--import`: tasks, outline, links, calendars, resources, assignments, progress and baselines, with the same import report as Microsoft Project XML. Seven Project 2010-format plans import as exactly the project Project's own XML of them gives (resource calendars Project had left empty follow the project calendar). Project 2007 files import with their core fields: the actual start of a task started at 0% and some actual costs aren't read. An assignment's delay isn't read or reported. Files from Project 2003 and earlier are refused, with what to do instead |
+| 2026-12-21 | Fix: costs in Microsoft Project XML are in hundredths of the currency, as files Project wrote show. ProjectCraft read fixed costs, costs per use, cost resources' amounts and baseline costs 100 times too high from Project's files, and wrote costs 100 times too low for Project. Rates were right. XML exported by an earlier build has the old amounts: export it again |
+| 2026-12-21 | M6: a project can be written as a Microsoft Project file (`file.export` with `mpp`, and the CLI): experimental, checked by reading it back with ProjectCraft's own reader and not yet opened in Microsoft Project, so File › Export doesn't offer it. Dates outside 1984 to 2149 are refused, as the format can't hold them; assignment baselines are left out, with a report line |
+| 2026-12-22 | M7: calendars: several base calendars (`calendar.add`, `calendar.rename`, `calendar.delete`, `calendar.setProject`), a base for each resource's own calendar (`resource.setBaseCalendar`), task calendars (`task.setCalendar`), named and recurring exceptions and work weeks (`calendar.addException`, `calendar.setWorkWeeks`), in the scheduler, file format 4, Microsoft Project XML and `.mpp` both ways, and the Change Working Time dialog, Task Information and the Resource Sheet. A 200-task plan staffed with 30 resources on ten calendars reschedules in about 6 ms (gate 20 ms) |
+| 2026-12-22 | M8: inactive tasks (`task.setActive`, Project ▸ Inactivate, Task Information): their links drive no active task, and they add no work, cost or time; Microsoft Project XML and `.mpp` keep them both ways, a CSV export says it can't |
+| 2026-12-22 | M8: manually scheduled tasks and summaries (`task.setMode`, `task.setDates`, `task.respectLinks`, the `newTasksManual` option): the dates typed hold and successors follow them; Microsoft Project XML and `.mpp` keep them both ways, a CSV export says it can't |
+| 2026-12-22 | M8: elapsed durations and lags (`em`, `eh`, `ed`, `ew`, `emo`) count calendar time and percent lags (`%`, `e%`) follow the predecessor's duration, in the sheet, the commands, Microsoft Project XML, `.mpp` and CSV; a task that can work through the night starts with the project's working day, not at midnight |
+| 2026-12-22 | M8: a project can be scheduled from its finish date (`project.setFinish`, Project ▸ Project Information…): the start is the latest that meets it, and tasks begin as late as possible; Microsoft Project XML keeps it both ways, an `.mpp` file keeps the dates |
+| 2026-12-22 | M8: split tasks (`task.split`, `task.removeSplits`, Project ▸ Split Task…): the rest of the work moves later with no work or cost added; kept in Microsoft Project XML as day-by-day work with a gap, left out of `.mpp` and CSV files with a line in the export report |
+| 2026-12-22 | M8: the project summary task (`view.setProjectSummary`), Move Project (`project.move`: constraint and manual dates go with the plan, deadlines if asked, actual dates and baselines stay), Mark on Track for the selected tasks, and the option New tasks have estimated durations |
+| 2026-12-22 | M9: resource details (Resource ▸ Resource Information…, `resource.set`): email, code, booking type, generic, budget and inactive marks, notes and a hyperlink, kept in Microsoft Project XML and read from `.mpp` files; an inactive resource can't be given new work |
+| 2026-12-22 | M9: cost rate tables A to E (`resource.setRates`, Resource Information's Costs tab) and the table each assignment is costed with (`assignment.setRateTable`, Assign Resources): rates change on a date, work costs its day's rate; kept in Microsoft Project XML and read from `.mpp` files |
+| 2026-12-22 | M6: `.mpp` export writes what Project looks for to open a file: each table's counts and field lists, empty view tables, the document type and summary information. Still experimental: trial files built this way open in Project; the export itself is being tested |
+| 2026-12-22 | M9: resource availability over time (`resource.setAvailability`, Resource Information): periods with their own units, and none outside them; overallocation and levelling follow them, and Max Units are the project start's; kept in Microsoft Project XML and `.mpp` files |
+| 2026-12-22 | M6: Microsoft Project opened exported `.mpp` files but showed no tasks: tasks, links, assignments and calendars now name each other by GUID as well as Unique ID, an unfinished task says it has no actual finish (a zero there is a date in 1983), and the project has its own duration; not yet checked in Microsoft Project |
+| 2026-12-22 | M9: work contours (`assignment.setContour`, Assign Resources): the seven shapes Microsoft Project names, each a tenth of the time at a share of the peak units; the work stays and the task takes longer, or a Fixed Duration task's units rise; day by day in overallocation, levelling and dated rates; kept in Microsoft Project XML and read from `.mpp` files; work edited by hand comes in flat with a report line |
+| 2026-12-22 | M9: assignment delay, levelling delay and notes (`assignment.set`, Assign Resources' Details): a resource can start after its task does, and the task lasts until its last assignment is done; Clear Leveling takes back only what levelling added; kept in Microsoft Project XML, spread evenly over the same dates in `.mpp` files |
+| 2026-12-22 | M9: overtime work (`assignment.set`, Assign Resources' Details): the part of an assignment's work done outside the working time; the task gets shorter (a Fixed Duration task's units come down), it costs the overtime rate and doesn't overallocate; kept in Microsoft Project XML, written as regular work in `.mpp` files with a report line |
+| 2026-12-22 | M9: Leveling Options (`project.level`, Resource ▸ Leveling Options): overallocations by the day, week or month; ID Only, Standard or Priority, Standard order; a range of dates; only within slack; one resource; proposed resources, now left out unless asked for; and adding to the delays there are |
+| 2026-12-22 | M10: custom fields on tasks and resources (`task.setField`, `resource.setField`, `project.setFieldName`), kept in Microsoft Project XML and `.mpp` files; a resource's flags aren't written in `.mpp`, and assignments' custom fields are now reported |
+| 2026-12-23 | M10: Custom Fields tabs in Task and Resource Information, Project ▸ Custom Fields… to name them, and any custom field as a column of the task sheet and its CSV |
+| 2026-12-23 | M10: lookup tables (`project.setFieldList`) and ten outline codes with code masks on tasks and resources, edited from Project ▸ Custom Fields… and kept in Microsoft Project XML; `.mpp` files don't carry them yet, which the report says |
+| 2026-12-23 | M10: WBS codes from a prefix and a code mask (`project.setWbsCodes`), Renumber (`task.renumberWbs`), Project ▸ WBS Codes… and a WBS column, kept in Microsoft Project XML. A code follows its task's place, where Microsoft Project keeps a masked code until it is renumbered |
+| 2026-12-23 | M10: roll-ups of custom fields on summary tasks (`project.setFieldRollup`): maximum, minimum, sum, averages and counts, set in Project ▸ Custom Fields… and kept in Microsoft Project XML; an `.mpp` keeps the values shown |
+| 2026-12-23 | M11: earned value to the status date, in an Earned Value table and its CSV, by % complete or physical % complete (`task.setEarnedValue`), against any baseline; the settings are kept in Microsoft Project XML |
+| 2026-12-23 | M11: filter or highlight, sort and group the task sheet's rows by up to three fields, from View, a column's heading or Arrange Rows, and hide subtasks (`view.setFilter`, `view.setSort`, `view.setGroup`, `view.setOutline`); saved with the project, not in Microsoft Project XML |
+| 2026-12-23 | M11: Cost, Schedule, Summary, Usage, Work and Baseline tables for tasks, with late dates and free slack, also in CSV export; Cost, Summary, Usage and Work for resources; custom fields as Resource Sheet columns (`view.setResourceColumns`) |
+| 2026-12-23 | M11: the Task Usage view, following the sheet's filter, sort and group, and the Resource Graph view of a resource's peak units against its Max Units |
+| 2026-12-23 | M11: the Calendar view, a month of weeks with tasks as bars, and the Network Diagram view, tasks as boxes placed by their links; tables move to View ▸ Table |
+| 2026-12-23 | M11: the Timeline, a band above any view with the tasks chosen for it (`task.setOnTimeline`), and the Team Planner view, where dragging a bar moves a task's start or gives its work to someone else (`assignment.move`) |
+| 2026-12-23 | M11: link lines on the Gantt Chart; slack, late tasks, Baseline and the text beside bars on or off (`view.setGanttFormat`); a details pane to edit the selected task under any view; Project Statistics. M11 complete |
+| 2026-12-23 | M12: Excel workbook export (File ▸ Export, `file.export`, the CLI), written by our own code from the published standard, with no new dependency |
+| 2026-12-23 | M12: File ▸ Print… (Ctrl+P) with a preview, page setup saved with the project (`file.setPage`), and PDF export of the table shown and its Gantt bars; no new dependency |
+| 2026-12-23 | M12: the Resource Sheet, the Calendar and seven reports (Project ▸ Reports), seen and saved as a PDF from the Print dialog (`file.export` with `print`) |
+| 2026-12-23 | M13: an Edit menu: cut, copy and paste tasks with their subtasks, links and assignments (`edit.cut`, `edit.copy`, `edit.paste`), as text for spreadsheets and from them; Fill Down |
+| 2026-12-23 | M13: Find and Replace (Ctrl+F, `edit.replace`) and Go To a task or a date (Ctrl+G); the sheet scrolls with the arrow keys |
+| 2026-12-23 | M13: recurring tasks (`task.insertRecurring`), interim plans in Start1–10 and Finish1–10 (`baseline.setInterim`), and how much slack still counts as critical, kept in Microsoft Project XML. M13 complete |
+| 2026-12-23 | M14: Compare Projects with an earlier version (`file.compare`, `projectcraft-cli compare`); tab-separated text files in and out; Microsoft Project templates (`.mpt`) open |
+| 2026-12-23 | M14: formulas in tasks' custom fields (`project.setFieldFormula`): Visual Basic's operators and 54 functions over the task's fields, on summaries by formula or roll-up; kept in Microsoft Project XML |
+| 2026-12-23 | M14: marks beside a custom field's values, chosen by tests on them (`project.setFieldIndicators`); the first day of the week and of the fiscal year (`project.setOptions`), on screen, in print and in Microsoft Project XML. M14 complete |
+| 2026-12-23 | M15: File ▸ New and New from Existing (`project.startOver`), Next Overallocation, multiple critical paths (kept in Microsoft Project XML), and the baseline and slippage the bars show |
+| 2026-12-23 | M15 complete: `task.setColours`, Edit ▸ Text Colour and Bar Colour, printed too |
+| 2026-12-23 | M16: honour constraints, autolink and new tasks starting today, in Project Options and Microsoft Project XML |
+| 2026-12-23 | M17: a legend and the project summary row in print, and the Network Diagram and Team Planner as pages |
+| 2026-12-23 | M18.1: the details pane edits the selected resource, and an assignment's units can be typed or the assignment removed in either form |
+| 2026-12-23 | M18 complete: formulas and marks in resource fields, over the resource's own fields and totals, kept in Microsoft Project XML (the formulas) |
+| 2026-12-23 | M19: Bar Styles (`view.setBarStyles`), on screen, in print and in the legend |
+| 2026-12-23 | M20.1: resources taken from a pool (`project.takeResources`) |
+| 2026-12-23 | M20 complete: another plan's work counted (`project.countPlan`), in overallocation, levelling, Resource Usage and Resource Graph |
+| 2026-12-23 | M21: one assignment's work (`assignment.setWork`), typed in both forms |
+| 2026-12-23 | M22: Resource Usage, Task Usage and Resource Graph on paper; dates outside 1984 to 2149 reported on export |
+| 2026-12-23 | M23: headers and footers (`file.setPageText`), scale and fit to pages (`file.setPage`) |
+| 2026-12-23 | M24: text colours by kind of task, in the sheet and in print (`view.setBarStyles`) |
+| 2026-12-23 | M25: a window for each plan; the same plan can't be open in two, and untitled plans keep separate recovery copies |
+| 2026-12-23 | M26: outline codes, assignment notes, breaks, options and earned value settings come in from a `.mpp`; all but the codes and breaks go out |
+| 2026-12-23 | M4b complete: the field map; settings ProjectCraft doesn't hold are said on import, and a break between Stop and Resume is kept |
+| 2026-12-23 | M27: Project Properties (`project.setProperties`), a task's contact, hidden bar and fixed cost accrual (`task.setDetails`), and Can be leveled |
+| 2026-12-23 | M28: where the currency symbol goes, default rates and the default fixed cost accrual (`project.setOptions`), in XML and `.mpp` too |
+| 2026-12-23 | M29: budget resources have an amount (`resource.set` with `budgetAmount`), shown on the project summary row and in the Resource Sheet, and kept in Microsoft Project XML; one can no longer be put on a task |
+| 2026-12-23 | M30: options for what entering progress moves to the status date (`project.setOptions`), and Update Project sets whole tasks only or reschedules unfinished work (`project.update` with `wholeOnly` or `rescheduleAfter`) |
+| 2026-12-23 | M31: Completed Parts and Incomplete Parts to Status Date (`task.moveToStatusDate`); a task's leveling options are kept in files |
+| 2026-12-23 | M32: the rest of a task in progress waits for a late predecessor, as in Microsoft Project; plans with one get later dates than before. Breaks are counted in the assigned person's working time |
+| 2026-12-23 | M33: Level All splits tasks and delays assignments one by one, as Microsoft Project does by default; turn either off in Leveling Options. A task given priority 1000 keeps the leveling it already has |
+| 2026-12-23 | M34: actual costs can be typed, in the Tracking table and in Assign Resources' Details; plans from Microsoft Project keep theirs |
+| 2026-12-23 | M35: Task Usage and Resource Usage can show costs and work done in each day, not only the work |
+| 2026-12-23 | M36: Leveling Options look minute by minute or hour by hour too, and can move manually scheduled tasks |
+| 2026-12-23 | M37: a task can follow one of another plan, brought up to date when asked |
+| 2026-12-23 | M38: a start screen with five templates and the recent files |
+| 2026-12-23 | M39: the usage views show several figures at once |
+| 2026-12-23 | M40: work typed day by day, which can split one resource's work on a task |
+| 2026-12-23 | M41: the usage views print whichever figures they show |
+| 2026-12-23 | M42: actual work typed day by day, on a task one resource works on |
+| 2026-12-23 | M43: each resource on a task can have work done of their own |
+| 2026-12-23 | M44: a started task waiting for an As Late As Possible one no longer pushes the project years later |
+| 2026-12-23 | M45: leveling by the minute and hour counts contours and work typed by day as they are spread |
+| 2026-12-23 | M46: contours and splits of work not begun go out in a `.mpp` |
+| 2026-12-23 | M47: outline codes go out in a `.mpp` with their values, descriptions and separators; a list no task uses comes in; custom field names are kept as Project keeps them |
+| 2026-12-23 | M48: contours, splits and waits of work under way go out in a `.mpp`, from where the work resumes |
+| 2026-12-23 | M49: actual costs typed day by day in the usage views (`assignment.setDayActualCost`), and kept in Microsoft Project XML; an amount too wide for its day shows as … |
+| 2026-12-23 | M50: a budget resource's budget by day in Resource Usage and on paper, and typed there (`resource.setDayBudget`); costs typed by day follow a change of the currency's decimal places |
+| 2026-12-23 | M51: a task that has started with nothing done waits for a late predecessor: its start stays, its work and finish follow the link, and the chart shows dots between |
+| 2026-12-23 | M52: what a task cost on a day is typed on its own line in Task Usage (`task.setDayActualCost`) and shared among its resources and its fixed cost |
+| 2026-12-23 | M53: a baseline of the whole project saves its budgets, by day too, shown beside the budgets as they are now; a new plan made from an old one no longer keeps typed actual costs |
+| 2026-12-23 | M54: leveling by the minute or the hour goes round the work other plans give a shared resource, as leveling by the day does |
+| 2026-12-23 | M55: work typed by day and since stretched is spread in whole minutes everywhere, so its cost over a change of pay rate is the same after Microsoft Project XML |
+| 2026-12-23 | M56: a hyperlink on an assignment, in Assign Resources beside its notes (`assignment.set`), and kept in Microsoft Project XML both ways |
+| 2026-12-23 | M57: a day of a budget as the baseline saved it can be typed over in Resource Usage (`resource.setDayBudget` with `baseline`) |
+| 2026-12-23 | M58: leveling by the minute or the hour counts a contour on a split task as it is spread, not at full units throughout |
+| 2026-12-23 | M59: counting another plan's work keeps the times it is at, and leveling by the minute or the hour goes round those; a plan counted before has its work spread over each day until it is counted again |
+| 2026-12-23 | M60: Links Between Projects shows the tasks of another plan that follow this one's, each after the task it follows (`project.showFollowers`); they move neither the finish nor the critical path |
+| 2026-12-23 | M61: View › Task Path colours what comes before and after the selected task; Details says what sets its start and what is wrong with where it is; gaps found by comparing with Microsoft Project again listed |
+| 2026-12-23 | M62: View › Timescale › Zoom to Entire Project and Zoom to Selected Tasks |
+| 2026-12-23 | M63: Project Options sets the unit durations and work are typed in, and work is shown in; kept in Microsoft Project XML and `.mpp` |
+| 2026-12-23 | M64: dates are shown, typed and printed in one of 13 formats, chosen in File ▸ Dates Shown As; files and commands keep `YYYY-MM-DD` |
+| 2026-12-23 | M65: Project Options labels each unit one of three ways (`5d`, `5 dys`, `5 days`), with or without a space |
+| 2026-12-23 | M66: text in bold, italics or underlined, for each kind of task and for tasks of one's choice (Ctrl+B, Ctrl+I, Ctrl+U), on screen and on paper |
+| 2026-12-23 | M67: a colour behind the text of each kind of task or of tasks of one's choice, on screen and on paper |
+| 2026-12-23 | M68: tables and views of one's own, saved with the project under a name; a saved table's columns can be exported and printed |
+| 2026-12-23 | M69: another plan inserted whole under a summary task, as it was when last looked at; links to its tasks last through an update |
+| 2026-12-23 | M70: an Excel workbook (`.xlsx`, `.xlsm`) opens as a new project: its first sheet with a Task Name column |
+| 2026-12-23 | M71: a `.mpp` export says what each of its rows holds, which Microsoft Project needs to find task names |
+| 2026-12-23 | M72: a `.mpp` export lists every field its rows have, which Microsoft Project works out the size of a row's index from; the command line no longer stops with an error when its output is cut short (`\| head`) |
+| 2026-12-23 | M73: fix: a work resource's cost per use is charged for each unit assigned (three people at 300%: three times), as Microsoft Project does; it was charged once. A material's is still charged once |
+| 2026-12-23 | M74: a `.mpp` export opens in Microsoft Project with its tasks' names, and says when each assignment's work is, how long tasks nobody works on last, where work under way stops, which resources are materials and costs, and the outline code values tasks have |
+| 2026-12-23 | M75: Microsoft Project files: outline code values picked from their list in Project come in (they were left blank), and a `.mpp` export has them, the gap of a split task and the cost of cost resources as Project reads them |
+| 2026-12-23 | M76: large plans are scheduled and leveled faster, with the same dates: the largest a plan can be, a million assignments, in about half the time |
+| 2026-12-23 | M77: the task path on paper: with View ▸ Task Path on, the print preview and the PDF colour the selected task's path as the screen does, and the legend names the parts shown (`file.export`: `pathOf`, `pathShows`) |
+| 2026-12-23 | M78: what is left of a started task waits for a late finish-to-start or start-to-start predecessor of any summary over it, as it does for its own. A date on the summary still holds the task as before |
+| 2026-12-23 | M79: a `.mpp` file keeps breaks already past, on tasks under way or done, and work typed by day until work starts; both come in again. A wait after a past break is no longer lost. Not yet checked in Microsoft Project |
+| 2026-12-23 | M80: checked in Microsoft Project: outline code values of a `.mpp` export are right. A split task is now marked as one, and a cost resource's cost takes no time, as in plans made there; still to be checked |
+| 2026-12-23 | M81: where two inserted plans are linked to each other, the link is drawn between their own tasks, and the row each had for the other's task goes. Updating either keeps it so. The Microsoft Project XML report says when a part-time assignment's length is rounded |
+| 2026-12-23 | M82: checked in Microsoft Project: a `.mpp` export's costs, split tasks, breaks already past and a wait for a summary's late predecessor are right there. Every gap is now marked, in contoured work and in days typed too; a day typed as none isn't in the task's duration there; a material's total quantity is written. Days typed in Microsoft Project come in from a `.mpp`, day for day |
+| 2026-12-23 | M83: from a `.mpp` file, a task of another plan comes in as one, with its file and Unique ID, where it was taken for this plan's own and its cost counted; overtime work and an assignment's delay come in too; and an inserted project's row is reported |
+| 2026-12-24 | M84: a `.mpp` file's budgets, and its assignments' Baseline and Baseline 1 with their dates, come in and are written; budgets by day, budgets in a baseline and assignments' Baseline 2 to 10 are named in the export report |
+| 2026-12-24 | M85: a `.mpp` export keeps overtime work and assignment delays on tasks not begun, without a contour or a split (the rest are still named in the report), and gives each assignment its own finish, not its task's |
+| 2026-12-24 | M86: work done typed by day comes in from a `.mpp` file on the days it was done and is written to one, and so are typed days once work has begun; each resource's work done is written at its own pace, not its task's |
+| 2026-12-24 | M87: what an assignment cost by day, as typed, comes in from a `.mpp` file and is written to one; a task's own costs by day are still written as a total, which the report says |
+| 2026-12-24 | M88: a `.mpp` export keeps a link to a task of another plan, by its Unique ID and as that plan's own `.mpp` file; with more than one, they are written as this plan's own tasks, which the report says |
+| 2026-12-24 | M89: a `.mpp` file's WBS code definition and the lists of its text fields come in, a value chosen from a list as its text; formulas and roll-ups, whose settings aren't read, are named in the import report; and the levels of a WBS code come in from Microsoft Project's own XML |
+| 2026-12-24 | M90: Microsoft Project XML has the work done of days typed as done, not as still to do, and when each work assignment starts and finishes; those dates tell a part-time assignment's length to the minute when they come in |
+| 2026-12-24 | M91: days typed on a split task keep their work and dates in `.mpp` and Microsoft Project XML, both ways, before work starts; a day typed as none on a task's only resource goes out as a break of the task, as Microsoft Project has it, and the export report says so |
+| 2026-12-24 | M92: days typed on a split task keep their work and dates in Microsoft Project XML once work has begun too |
+| 2026-12-24 | M93: the tasks of an inserted project are changed from the master, held there until saved to its own file; splits checked in Microsoft Project both ways |
+| 2026-12-24 | M94: an inserted project brings its resources, assignments and costs, at the figures of its own file |
+| 2026-12-24 | M95: the resources of an inserted project are changed from the master |
+| 2026-12-24 | M96: % complete is of time: a resource that starts late, finishes early or works unevenly has done what it does by then, and actual work typed by day takes the days it took, as in Microsoft Project. A `.mpp` export keeps assignment delays (Project ignored them before), leveling delays, overtime and contours of work under way, and assignment baselines 2 to 10 |
+| 2026-12-24 | M97: a `.mpp` keeps, both ways: how WBS codes are made, a list's rules, scheduling from the finish date, a fiscal year named by its start, resource flags, who can't be leveled, and assignment hyperlinks. A person who can't be leveled no longer comes in from Microsoft Project as a material |
+| 2026-12-24 | M98: a `.mpp` keeps, both ways, custom fields' formulas, what summary tasks show, graphical indicators of number fields, and lists of text, number and date fields. Formulas in Microsoft Project XML name fields as Microsoft Project does, and its own are understood. Fixed: Average couldn't be chosen for summary tasks |
+| 2026-12-24 | M99: Microsoft Project XML is written in its published order, with the work left on each task and assignment. Microsoft Project read our earlier files with no units on assignments and without some links |
+| 2026-12-24 | M100: a `.mpp` keeps links to any number of tasks of several other plans. An inserted project in a Microsoft Project file comes in as one: its name and dates, and its tasks once the links are updated |
+| 2026-12-24 | M101: a cost resource is written to Microsoft Project XML as one, not as a person, and every assignment with its dates. A break in the work of a resource who starts after the task is read where Microsoft Project has it, and written to a `.mpp` too, with days typed. Checked against files saved by Microsoft Project |
+| 2026-12-24 | M102: overtime of a resource on a split or contoured task is kept in a `.mpp`, with the break and the contour |
+| 2026-12-24 | M103: Microsoft Project XML says what is left of each cost, and that a cost resource has no work: Microsoft Project took it for a day's and priced that. With M99 and M101, our XML opens in Microsoft Project with the same tasks, dates, links, units and materials |
+| 2026-12-24 | M104: hyperlinks and the value lists of custom fields in our `.mpp` files, and listed dates in our XML, are written the way Microsoft Project reads them: it showed blank links, empty lists and dates of 1984 |
+| 2026-12-24 | M105: in Microsoft Project XML a cost falls at one moment, a manual task's cost isn't told twice, and every task says whether its duration is estimated: Microsoft Project showed no cost, a fixed cost beside it, and a question mark |
+| 2026-12-24 | M106: WBS codes made by a definition are read from Microsoft Project's `.mpp` files, and written so that it shows them; a typed code that doesn't fit is named in the export report |
+| 2026-12-24 | M107: a plan that links to one of our `.mpp` files stays open in Microsoft Project, which closed when it read ours: the file now names the yes-or-no fields it looks for there |
+| 2026-12-24 | M108: value lists of cost, duration, start and finish fields are written to and read from a `.mpp`, and told in Microsoft Project XML as it tells them |
+| 2026-12-24 | M109: graphical indicators of text, cost, duration, date and flag fields, and formulas that read the status date, the current date, the project's start or finish, or the minutes in a day or week, are written to and read from a `.mpp` |
+| 2026-12-24 | M110: filters and graphical indicators can test for a value within a range, or out of it (`10; 20`), on screen, in commands and both ways in a `.mpp` |
+| 2026-12-24 | M111: summary tasks can have graphical indicators of their own, or none, set in the dialog and kept both ways in a `.mpp` |
+| 2026-12-24 | M112: a budget as each baseline saved it is kept both ways in a `.mpp`, one of money with its days |
+| 2026-12-24 | M113: actual costs typed by day on a task without resources or a fixed cost are kept both ways in a `.mpp` |
+| 2026-12-24 | M114: a row that is a plan inserted from its own file, without its tasks here, is written to a `.mpp` as that link, beside links to tasks of other plans |
+| 2026-12-24 | M115: a baseline's budget of work or material keeps its days in a `.mpp` too, and one Microsoft Project spread evenly comes in with its days |
+| 2026-12-24 | M116: Level All takes about a tenth less processor time on large plans, with the same results. **Correction to M107:** a plan linked to one of our `.mpp` files still makes Microsoft Project close when it is opened by itself; with the plan it links to open first it works, and follows a change |
 | 2026-12-24 | Release workflow after MailCraft's: a `v*` tag builds, signs and drafts a release for Windows (msi, portable), macOS (dmg), Linux (AppImage, deb, rpm, tar.gz, flatpak) and FreeBSD; dry runs unsigned; an app icon, in the Windows program too; `--version` |
+| 2026-12-24 | M121: a plan with very many assignments is scheduled with about a fifth less processor time, the dates and amounts the same: people are found by a list, not a search, each assignment's dates and amounts are kept in one list in order, and work not begun is not divided up |
 
 ## Revision history
 | Date | Change | Summary |
@@ -243,4 +711,152 @@ Open a plan saved in Microsoft Project's own file format (Project 2010 and later
 | 2026-12-20 | minor | M3 section and checklist; milestone trend chart and driving-path view added to Later (#132) |
 | 2026-12-20 | minor | M3: owner review changes (actual finish calendar, progress fill, date picker, Task Information General tab, MSPDI custom field, Duration Variance) |
 | 2026-12-20 | minor | M4b (import and export loss reports) and M6 (.mpp import) planned |
+| 2026-12-21 | minor | M4b: export report, read-back check, CSV check and command and CLI checks built (#159) |
+| 2026-12-21 | minor | M6: `.mpp` files open; Project 2007 files included |
+| 2026-12-21 | minor | Microsoft Project XML costs read and written in hundredths |
+| 2026-12-21 | minor | M6: experimental `.mpp` export |
+| 2026-12-22 | minor | M7: calendars built |
+| 2026-12-22 | minor | M8: task details and inactive tasks |
+| 2026-12-22 | minor | M8: manually scheduled tasks |
+| 2026-12-22 | minor | M8: elapsed durations and lags, percent lags |
+| 2026-12-22 | minor | M8: scheduling from the finish date |
+| 2026-12-22 | minor | M8: split tasks |
+| 2026-12-22 | minor | M8: project summary task, Move Project, Mark on Track |
+| 2026-12-22 | minor | M9: resource details |
+| 2026-12-22 | minor | M9: cost rate tables |
+| 2026-12-22 | minor | M6: field lists and document streams in `.mpp` export |
+| 2026-12-22 | minor | M9: availability over time |
+| 2026-12-22 | patch | M6: references and actual finish in `.mpp` export |
+| 2026-12-22 | minor | M9: work contours |
+| 2026-12-22 | minor | M9: assignment delays and notes |
+| 2026-12-22 | minor | M9: overtime work |
+| 2026-12-22 | minor | M9: levelling options |
+| 2026-12-22 | minor | M10: custom fields in the model and files |
+| 2026-12-23 | minor | M10: custom fields on screen |
+| 2026-12-23 | minor | M10: lookup tables and outline codes |
+| 2026-12-23 | minor | M10: WBS code definition |
+| 2026-12-23 | minor | M10: roll-ups; M10 complete |
+| 2026-12-23 | minor | M11: earned value |
+| 2026-12-23 | minor | M11: sort, filter and group |
+| 2026-12-23 | minor | M11: tables |
+| 2026-12-23 | minor | M11: Task Usage and Resource Graph |
+| 2026-12-23 | minor | M11: Calendar and Network Diagram |
+| 2026-12-23 | minor | M11: Timeline and Team Planner |
+| 2026-12-23 | minor | M11 complete |
+| 2026-12-23 | minor | M12: Excel export |
+| 2026-12-23 | minor | M12: PDF and print preview |
+| 2026-12-23 | minor | M12: reports |
+| 2026-12-23 | minor | M13: copy and paste |
+| 2026-12-23 | minor | M13: Find and Replace, Go To |
+| 2026-12-23 | minor | M13 complete |
+| 2026-12-23 | minor | M14: Compare Projects and text files |
+| 2026-12-23 | minor | M14: formulas |
+| 2026-12-23 | minor | M14 complete |
+| 2026-12-23 | minor | M15: new plans, multiple critical paths, baseline shown |
+| 2026-12-23 | minor | M15 complete |
+| 2026-12-23 | minor | M16: scheduling options |
+| 2026-12-23 | minor | M17: printing the other views |
+| 2026-12-23 | minor | M18.1: the Resource Form |
+| 2026-12-23 | minor | M18 complete |
+| 2026-12-23 | minor | M19: bar styles |
+| 2026-12-23 | minor | M20.1: resources from a pool |
+| 2026-12-23 | minor | M20 complete |
+| 2026-12-23 | minor | M21: assignment work |
+| 2026-12-23 | minor | M22: usage views on paper |
+| 2026-12-23 | minor | M23: page setup |
+| 2026-12-23 | minor | M24: text styles |
+| 2026-12-23 | minor | M25: windows |
+| 2026-12-23 | minor | M26: more from a `.mpp` |
+| 2026-12-23 | minor | M4b complete: the field map |
+| 2026-12-23 | minor | M27: a plan's and a task's details |
+| 2026-12-23 | minor | M28: money defaults |
+| 2026-12-23 | minor | M29: budgets |
+| 2026-12-23 | minor | M30: work around the status date |
+| 2026-12-23 | minor | M31: parts to the status date |
+| 2026-12-23 | minor | M32: late predecessors |
+| 2026-12-23 | minor | M33: leveling that splits |
+| 2026-12-23 | minor | M34: typed actual costs |
+| 2026-12-23 | minor | M35: costs day by day |
+| 2026-12-23 | minor | M36: leveling by the hour |
+| 2026-12-23 | minor | M37: links between projects |
+| 2026-12-23 | minor | M38: a start screen |
+| 2026-12-23 | minor | M39: several figures in the usage views |
+| 2026-12-23 | minor | M40: work typed by day |
+| 2026-12-23 | minor | M41: usage figures on paper |
+| 2026-12-23 | minor | M42: actual work typed by day |
+| 2026-12-23 | minor | M43: progress of each resource on a task |
+| 2026-12-23 | minor | M44: late predecessors held to the last moment |
+| 2026-12-23 | minor | M45: leveling by the minute as work is spread |
+| 2026-12-23 | minor | M46: contours and splits in a `.mpp` |
+| 2026-12-23 | minor | M47: outline codes in a `.mpp` |
+| 2026-12-23 | minor | M48: contours and splits of work under way in a `.mpp` |
+| 2026-12-23 | minor | M49: actual costs typed by day |
+| 2026-12-23 | minor | M50: budgets over time |
+| 2026-12-23 | minor | M51: started tasks wait |
+| 2026-12-23 | minor | M52: a task's actual costs by day |
+| 2026-12-23 | minor | M53: baselines of budgets |
+| 2026-12-23 | minor | M54: leveling round other plans |
+| 2026-12-23 | patch | M55: typed days in whole minutes |
+| 2026-12-23 | minor | M56: links on assignments |
+| 2026-12-23 | minor | M57: baseline budgets typed |
+| 2026-12-23 | minor | M58: leveling uneven work on split tasks |
+| 2026-12-23 | minor | M59: when other plans' work is |
+| 2026-12-23 | minor | M60: links between projects seen from both |
+| 2026-12-23 | minor | M61: the task path |
+| 2026-12-23 | minor | M62: zoom to fit |
+| 2026-12-23 | minor | M63: units typed in |
+| 2026-12-23 | minor | M64: date formats |
+| 2026-12-23 | minor | M65: unit labels |
+| 2026-12-23 | minor | M66: text fonts |
+| 2026-12-23 | minor | M67: highlight |
+| 2026-12-23 | minor | M68: saved views and tables |
+| 2026-12-23 | minor | M69: master projects |
+| 2026-12-23 | minor | M70: Excel import |
+| 2026-12-23 | patch | M71: `.mpp` export |
+| 2026-12-23 | patch | M72: `.mpp` export, command line output |
+| 2026-12-23 | patch | M73: cost per use |
+| 2026-12-23 | patch | M74: `.mpp` export |
+| 2026-12-23 | patch | M75: `.mpp` import and export |
+| 2026-12-23 | patch | M76: speed |
+| 2026-12-23 | patch | M77: the task path on paper |
+| 2026-12-23 | patch | M78: late predecessors of summaries |
+| 2026-12-23 | patch | M79: past breaks and typed days in `.mpp` |
+| 2026-12-23 | patch | M80: gaps and costs in `.mpp` |
+| 2026-12-23 | patch | M81: links between inserted projects |
+| 2026-12-23 | patch | M82: gaps in `.mpp` bars |
+| 2026-12-23 | patch | M83: linked plans, overtime and delays from `.mpp` |
+| 2026-12-24 | patch | M84: budgets and assignment baselines in `.mpp` |
+| 2026-12-24 | patch | M85: overtime and assignment delays in a `.mpp` export |
+| 2026-12-24 | patch | M86: work done by day in `.mpp` |
+| 2026-12-24 | patch | M87: actual costs by day in `.mpp` |
+| 2026-12-24 | patch | M88: a link to another plan in a `.mpp` export |
+| 2026-12-24 | patch | M89: WBS definitions and text fields' lists from `.mpp` |
+| 2026-12-24 | patch | M90: work done by day and assignments' dates in Microsoft Project XML |
+| 2026-12-24 | patch | M91: days typed on a split task in both kinds of file |
+| 2026-12-24 | patch | M92: days typed on a split task under way in Microsoft Project XML |
+| 2026-12-24 | patch | M93: inserted projects changed from the master |
+| 2026-12-24 | patch | M94: inserted projects' resources, work and costs |
+| 2026-12-24 | patch | M95: inserted projects' resources changed from the master |
+| 2026-12-24 | patch | M96: work done counted by time; delays and overtime under way in `.mpp` |
+| 2026-12-24 | patch | M97: a project's own settings in a `.mpp` |
+| 2026-12-24 | patch | M98: formulas, roll-ups, marks and lists in a `.mpp` |
+| 2026-12-24 | patch | M99: Microsoft Project XML in its published order |
+| 2026-12-24 | patch | M100: links to several plans, and inserted projects read as links |
+| 2026-12-24 | patch | M101: cost resources in Microsoft Project XML, and breaks of a resource who starts late |
+| 2026-12-24 | patch | M102: overtime beside a break or a contour in a `.mpp` |
+| 2026-12-24 | patch | M103: costs of cost resources in Microsoft Project XML |
+| 2026-12-24 | patch | M104: hyperlinks and value lists Microsoft Project shows |
+| 2026-12-24 | patch | M105: costs of cost resources and manual tasks in Microsoft Project XML |
+| 2026-12-24 | patch | M106: WBS codes by a definition, in a `.mpp` and in XML |
+| 2026-12-24 | patch | M107: linked plans stay open in Microsoft Project |
+| 2026-12-24 | patch | M108: value lists of every kind in a `.mpp` |
+| 2026-12-24 | patch | M109: marks of every kind of field, and the project's own dates in formulas, in a `.mpp` |
+| 2026-12-24 | patch | M110: filters and marks for a range of values |
+| 2026-12-24 | patch | M111: summary tasks can have marks of their own |
+| 2026-12-24 | patch | M112: budgets saved by baselines, in a `.mpp` |
+| 2026-12-24 | patch | M113: what a task without resources cost by day, in a `.mpp` |
+| 2026-12-24 | patch | M114: inserted projects, in a `.mpp` |
+| 2026-12-24 | patch | M115: the days of every budget a baseline saved, in a `.mpp` |
+| 2026-12-24 | patch | M116: Level All is quicker; M107 corrected: linked plans still close Microsoft Project |
 | 2026-12-24 | minor | Release workflow and packaging; nothing released yet |
+| 2026-12-24 | patch | M121: scheduling a plan with very many assignments is quicker |

@@ -27,7 +27,7 @@ use crate::model::{
     self, Constraint, Date, DurationUnit, Link, MAX_ASSIGNMENTS, MAX_MINUTES, MAX_OUTLINE_LEVEL, MAX_RESOURCES, MAX_TASKS, Outline, Project, Task,
     TaskId,
 };
-use crate::{Format, Import, ImportError, ImportReport, MAX_IMPORT_BYTES, Outcome, ReportLine};
+use crate::{Direction, Format, Import, ImportError, MAX_IMPORT_BYTES, Outcome, Report, ReportLine};
 
 mod tracking;
 
@@ -39,12 +39,34 @@ const NAMED_IN_LINE: usize = 3;
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
+    import_separated(bytes, None)
+}
+
+/// A tab-separated text file, in UTF-8 or a spreadsheet's "Unicode Text" (UTF-16 with its mark).
+pub(crate) fn import_text(bytes: &[u8]) -> Result<Import, ImportError> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(ImportError::TooLarge);
+    }
+    let units = |b: &[u8], f: fn([u8; 2]) -> u16| b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect::<Vec<u16>>();
+    let wide = match bytes {
+        [0xFF, 0xFE, rest @ ..] => Some(units(rest, u16::from_le_bytes)),
+        [0xFE, 0xFF, rest @ ..] => Some(units(rest, u16::from_be_bytes)),
+        _ => None,
+    };
+    let text = wide.map(|w| String::from_utf16(&w).map_err(|_| ImportError::CsvNotUtf8)).transpose()?;
+    let mut i = import_separated(text.as_deref().map_or(bytes, str::as_bytes), Some(b'\t'))?;
+    i.report.format = Format::Txt;
+    Ok(i)
+}
+
+/// [`import`], with the separator known.
+pub(crate) fn import_separated(bytes: &[u8], sep: Option<u8>) -> Result<Import, ImportError> {
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err(ImportError::TooLarge);
     }
     let bytes = bytes.strip_prefix(BOM).unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| ImportError::CsvNotUtf8)?;
-    let mut reader = Reader::new(text, separator(text));
+    let mut reader = Reader::new(text, sep.unwrap_or_else(|| separator(text)));
     let (headings, past) = reader.record(MAX_COLUMNS).ok_or(ImportError::NoTaskName)?;
     let mut sheet = Sheet::of(&headings, past);
     if sheet.at(Field::Name).is_none() {
@@ -98,7 +120,16 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
     lines.extend(tracking::apply(&mut p, &rows));
     lines.sort_by_key(|l| l.outcome);
     let count = p.tasks.len();
-    Ok(Import { project: p, report: ImportReport { format: Format::Csv, tasks: count, lines } })
+    Ok(Import { project: p, report: Report { direction: Direction::Import, format: Format::Csv, tasks: count, lines } })
+}
+
+/// Whether a row of headings has Task Name among them; and Outline Level.
+pub(crate) fn names_tasks(headings: &[String]) -> bool {
+    headings.iter().any(|h| Field::of(h) == Some(Field::Name))
+}
+
+pub(crate) fn has_levels(headings: &[String]) -> bool {
+    headings.iter().any(|h| Field::of(h) == Some(Field::OutlineLevel))
 }
 
 /// The separator: a semicolon when the heading row has more of them than commas.
@@ -117,7 +148,7 @@ fn separator(text: &str) -> u8 {
 }
 
 /// Reads records one at a time, so a file of a million blank lines holds no more than one.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     text: &'a str,
     pos: usize,
     sep: u8,
@@ -137,12 +168,12 @@ enum End {
 }
 
 impl<'a> Reader<'a> {
-    fn new(text: &'a str, sep: u8) -> Self {
+    pub(crate) fn new(text: &'a str, sep: u8) -> Self {
         Reader { text, pos: 0, sep, unclosed: false, quoted: Vec::new() }
     }
 
     /// The next record's first `max` cells and how many more it had; `None` at the end.
-    fn record(&mut self, max: usize) -> Option<(Vec<String>, usize)> {
+    pub(crate) fn record(&mut self, max: usize) -> Option<(Vec<String>, usize)> {
         if self.pos >= self.text.len() {
             return None;
         }
@@ -339,7 +370,7 @@ struct Sheet {
     past: usize,
 }
 
-const NOT_READ: &str = "ProjectCraft doesn't read this column from CSV yet";
+const NOT_READ: &str = "ProjectCraft doesn't read this column yet";
 const DATES: &str = "ProjectCraft works out every task's dates; the file's are not used";
 const REPEATED: &str = "the same column again; the first is read";
 
@@ -487,7 +518,6 @@ enum Note {
     NoDuration,
     BadDuration,
     LongDuration,
-    Estimated,
     BadLevel,
     Outline,
     BadPreds,
@@ -513,13 +543,12 @@ enum Note {
 }
 
 impl Note {
-    const ALL: [Note; 28] = [
+    const ALL: [Note; 27] = [
         Note::NoName,
         Note::NameLines,
         Note::NoDuration,
         Note::BadDuration,
         Note::LongDuration,
-        Note::Estimated,
         Note::BadLevel,
         Note::Outline,
         Note::BadPreds,
@@ -560,7 +589,6 @@ impl Note {
                 (Converted, "Duration", "unreadable (a number with m, h, d, w or mo; elapsed durations aren't supported yet); 1 day used")
             }
             Note::LongDuration => (Converted, "Duration", "longer than ProjectCraft holds; cut to 100,000 days"),
-            Note::Estimated => (Dropped, "Estimated duration (?)", "ProjectCraft has no estimate mark; the duration is kept"),
             Note::BadLevel => (Converted, "Outline Level", "unreadable or out of range (1 to 100); level 1 used"),
             Note::Outline => (Converted, "Outline level", "deeper than the row above allows; moved up to fit the outline"),
             Note::BadPreds => {
@@ -641,18 +669,31 @@ fn yes_no(text: &str) -> Option<bool> {
 /// line; `None` (the project's default) when the symbol is the default's, unknown or missing.
 fn currency(rows: &[Row], lines: &mut Vec<ReportLine>) -> Option<model::Currency> {
     let amount = rows.iter().find_map(|r| r.get(Field::FixedCost).or_else(|| r.get(Field::Cost)))?;
-    let symbol: String = amount.chars().take_while(|c| !c.is_ascii_digit() && !matches!(c, '.' | ',' | '-' | '+' | ' ')).collect();
+    let of_amount = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | ' ');
+    let bare = amount.trim_start_matches(['-', '+', ' ']);
+    let (before, after) = (bare.trim_start_matches(|c| !of_amount(c)), amount.trim_end_matches(|c| !of_amount(c)));
+    // The symbol, and what is between it and the digits.
+    let (symbol, spaced, first) = match bare.strip_suffix(before).filter(|s| !s.is_empty()) {
+        Some(s) => (s, before.starts_with(' '), true),
+        None => (amount.strip_prefix(after)?, after.ends_with(' '), false),
+    };
+    let position = match (first, spaced) {
+        (true, false) => model::SymbolPosition::Before,
+        (true, true) => model::SymbolPosition::BeforeWithSpace,
+        (false, false) => model::SymbolPosition::After,
+        (false, true) => model::SymbolPosition::AfterWithSpace,
+    };
     let default = model::Currency::default();
-    if symbol.is_empty() || symbol == default.symbol {
-        return None;
+    if symbol == default.symbol {
+        return (position != default.position).then_some(model::Currency { position, ..default });
     }
     let (code, _, _) = model::KNOWN_CURRENCIES.iter().find(|(_, s, _)| *s == symbol)?;
-    let c = model::Currency::new(code, None, None).ok()?;
+    let c = model::Currency { position, ..model::Currency::new(code, None, None).ok()? };
     lines.push(line(
         Outcome::Converted,
         "Currency",
         "Project",
-        &format!("a CSV has no currency; the amounts' symbol, {}, is read as {}", c.symbol, c.code),
+        &format!("the file names no currency; the amounts' symbol, {}, is read as {}", c.symbol, c.code),
     ));
     Some(c)
 }
@@ -670,7 +711,7 @@ fn summaries(p: &mut Project, rows: &[Row], notes: &mut [u32]) {
         let differs = rows.get(i).is_some_and(|r| {
             r.get(Field::Type).is_some_and(|x| model::TaskType::from_name(x).ok() != Some(model::TaskType::FixedDuration))
                 || r.get(Field::EffortDriven).is_some_and(|x| yes_no(x) != Some(false))
-                || r.get(Field::LevelingDelay).is_some_and(|x| !matches!(model::parse_duration(&decimal_point(x), &options), Ok((0, _))))
+                || r.get(Field::LevelingDelay).is_some_and(|x| !matches!(model::parse_working_duration(&decimal_point(x), &options), Ok((0, _))))
         });
         if let Some(n) = notes.get_mut(i) {
             // Said once, as this line, rather than as the cells' own.
@@ -706,13 +747,7 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
         let (duration, unit) = match r.get(Field::Duration) {
             None => (options.day(), DurationUnit::Days),
             Some(text) => {
-                let text = match text.strip_suffix('?') {
-                    Some(t) => {
-                        note(Note::Estimated);
-                        t
-                    }
-                    None => text,
-                };
+                let (text, _) = model::split_estimate(text);
                 match model::parse_duration(&decimal_point(text), options) {
                     Ok((m, unit)) if m >= MAX_MINUTES => {
                         note(Note::LongDuration);
@@ -775,7 +810,7 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
                 model::DEFAULT_PRIORITY
             }
         };
-        let leveling_delay = match r.get(Field::LevelingDelay).map(|t| model::parse_duration(&decimal_point(t), options)) {
+        let leveling_delay = match r.get(Field::LevelingDelay).map(|t| model::parse_working_duration(&decimal_point(t), options)) {
             None => 0,
             Some(Ok((m, _))) => m.clamp(0, MAX_MINUTES),
             Some(Err(_)) => {
@@ -806,6 +841,13 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
             actual_finish: None,
             actual_duration: 0,
             baselines: Vec::new(),
+            calendar: None,
+            ignore_resource_calendar: false,
+            estimated: r.get(Field::Duration).is_some_and(|t| model::split_estimate(t).1),
+            inactive: false,
+            manual: None,
+            splits: Vec::new(),
+            details: model::Details::default(),
         });
         notes.push(n);
     }
@@ -1062,7 +1104,9 @@ fn kind_of(units: Option<&str>, currency: &model::Currency) -> (model::ResourceT
     if u.ends_with('%') {
         return (Work, String::new());
     }
-    if !currency.symbol.is_empty() && u.starts_with(currency.symbol.as_str()) && currency.parse(u).is_ok() {
+    let after = matches!(currency.position, model::SymbolPosition::After | model::SymbolPosition::AfterWithSpace);
+    let marked = if after { u.ends_with(currency.symbol.as_str()) } else { u.starts_with(currency.symbol.as_str()) };
+    if !currency.symbol.is_empty() && marked && currency.parse(u).is_ok() {
         return (Cost, String::new());
     }
     if model::parse_assignment_units(Material, u, currency, model::UnitsFormat::Percentage).is_ok() {
@@ -1128,6 +1172,26 @@ mod tests {
             out.push(cells);
         }
         out
+    }
+
+    #[test]
+    fn a_currency_s_symbol_is_found_on_either_side() {
+        use model::SymbolPosition::{After, AfterWithSpace, Before, BeforeWithSpace};
+        for (text, want) in [
+            ("€1,234.50", Some(("EUR", Before))),
+            ("-1,234.50€", Some(("EUR", After))),
+            ("€ 5.00", Some(("EUR", BeforeWithSpace))),
+            ("-5.00 €", Some(("EUR", AfterWithSpace))),
+            ("5.00£", Some(("GBP", After))),
+            ("£5.00", None),
+            ("5.00", None),
+            ("", None),
+            ("nonsense", None),
+        ] {
+            let rows = [Row { row: 1, cells: HashMap::from([(Field::Cost, text.to_owned())]), extra: false }];
+            let got = currency(&rows, &mut Vec::new());
+            assert_eq!(got.as_ref().map(|c| (c.code.as_str(), c.position)), want, "{text}");
+        }
     }
 
     #[test]

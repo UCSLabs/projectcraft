@@ -38,3 +38,34 @@ fn export_refuses_a_wrong_name_or_format() {
         assert!(!dir.join(name).exists(), "{name} was written");
     }
 }
+
+#[test]
+fn export_prints_its_report_and_no_loss_refuses_a_lossy_one() {
+    let dir = tmp_dir("export-loss");
+    // The sample's CSV leaves out its resources' rates: a loss.
+    let csv = dir.join("plan.csv");
+    let run = cli().args(["export", "--sample", "--format", "csv"]).arg(&csv).arg("--no-loss").output().unwrap();
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(!run.status.success(), "{err}");
+    assert!(!csv.exists(), "--no-loss wrote nothing");
+    assert!(err.contains("Exported 8 tasks to CSV.") && err.contains("Dropped: "), "{err}");
+    let run = cli().args(["export", "--sample", "--format", "csv"]).arg(&csv).output().unwrap();
+    assert!(run.status.success() && csv.exists(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("Dropped: "));
+    // Its Microsoft Project XML only converts: --no-loss writes it.
+    let xml = dir.join("plan.xml");
+    let run = cli().args(["export", "--sample", "--format", "mspdi", "--no-loss"]).arg(&xml).output().unwrap();
+    assert!(run.status.success() && xml.exists(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(String::from_utf8_lossy(&run.stderr).contains("Converted: Material rates"));
+}
+
+/// `schedule --sample | head`: the reader goes away before the output does.
+#[test]
+fn an_output_closed_early_is_no_crash() {
+    for args in [&["schedule", "--sample"][..], &["commands"][..]] {
+        let mut run = cli().args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        drop(run.stdout.take());
+        let out = run.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}

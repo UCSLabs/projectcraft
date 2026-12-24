@@ -179,7 +179,7 @@ fn task_and_assignment_baselines_are_imported() {
     let task = [
         baseline(
             "0",
-            "<Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Duration>PT24H0M0S</Duration><Work>PT24H0M0S</Work><Cost>720.5</Cost>",
+            "<Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Duration>PT24H0M0S</Duration><Work>PT24H0M0S</Work><Cost>72050</Cost>",
         ),
         baseline("10", "<Start>2026-03-09T08:00:00</Start><Finish>2026-03-09T24:00:00</Finish>"),
         baseline("3", "<Start>2026-03-09T08:00:00</Start><Finish>2026-03-09T17:00:00</Finish><Work>-PT8H0M0S</Work>"),
@@ -197,7 +197,7 @@ fn task_and_assignment_baselines_are_imported() {
     let after = "<Resources><Resource><UID>1</UID><ID>1</ID><Name>Ada Quill</Name><Type>1</Type><StandardRate>30</StandardRate></Resource>\
 <Resource><UID>2</UID><ID>2</ID><Name>Gravel</Name><Type>0</Type><MaterialLabel>t</MaterialLabel></Resource></Resources>\
 <Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><Units>1</Units><Work>PT24H0M0S</Work>\
-<Baseline><Number>0</Number><Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Work>PT24H0M0S</Work><Cost>720</Cost></Baseline>\
+<Baseline><Number>0</Number><Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Work>PT24H0M0S</Work><Cost>72000</Cost></Baseline>\
 <Baseline><Number>99</Number></Baseline></Assignment>\
 <Assignment><UID>2</UID><TaskUID>1</TaskUID><ResourceUID>2</ResourceUID><Units>2.5</Units>\
 <Baseline><Number>1</Number><Start>2026-03-02T08:00:00</Start><Finish>2026-03-04T17:00:00</Finish><Work>PT2H30M0S</Work><Cost>0</Cost></Baseline>\
@@ -234,19 +234,20 @@ fn task_and_assignment_baselines_are_imported() {
 
 #[test]
 fn actual_work_and_cost_are_compared_with_ours() {
-    // Half of 4 days at £30/h: 16h and £480 done; the file says otherwise for the task's cost and
-    // the assignment's work.
+    // Half of 4 days at £30/h, by the task; its one assignment has 20h done, which is kept, and is
+    // £600. The task's 16h and £500 and the assignment's £480 aren't that.
     let after = "<Resources><Resource><UID>1</UID><ID>1</ID><Name>Ada Quill</Name><Type>1</Type><StandardRate>30</StandardRate></Resource></Resources>\
-<Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><ActualCost>480</ActualCost><ActualWork>PT20H0M0S</ActualWork>\
+<Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><ActualCost>48000</ActualCost><ActualWork>PT20H0M0S</ActualWork>\
 <Units>1</Units><Work>PT32H0M0S</Work></Assignment></Assignments>";
     let inside = "<PercentComplete>50</PercentComplete><ActualStart>2026-03-02T08:00:00</ActualStart><ActualDuration>PT16H0M0S</ActualDuration>\
-<ActualWork>PT16H0M0S</ActualWork><ActualCost>500.00</ActualCost>";
+<ActualWork>PT16H0M0S</ActualWork><ActualCost>50000</ActualCost>";
     let i = mspdi(&plan_with("", &[(1, "Dig", 32, inside)], after));
     let l = find(&i, "Actual cost");
     assert_eq!((l.outcome, l.place.as_str()), (Outcome::Converted, "ID 1 Dig"));
-    assert!(!i.report.lines.iter().any(|l| l.feature == "Actual work"), "the task's 16h is ours");
-    assert_eq!(find(&i, "Assignment actual work").place, "1 assignment");
-    assert!(!i.report.lines.iter().any(|l| l.feature == "Assignment actual cost"));
+    assert_eq!(i.project.assignments[0].actual_work, Some(1_200));
+    assert_eq!(find(&i, "Actual work").place, "ID 1 Dig");
+    assert!(!i.report.lines.iter().any(|l| l.feature == "Assignment actual work"));
+    assert_eq!(find(&i, "Assignment actual cost").place, "1 assignment");
 }
 
 #[test]
@@ -310,10 +311,10 @@ fn the_tracked_parity_fixture_imports_without_a_line() {
     assert_eq!(s.tasks[&TaskId(1)].percent_complete, 56);
 }
 
-/// What MSPDI has no field for round-trips through ProjectCraft's own custom field (Text30,
-/// aliased `ProjectCraft`): Milestone marks the flag can't tell from the duration, and when each
-/// baseline was saved. Another custom field is still reported dropped; a file without the
-/// definition (as one from Microsoft Project) reads the field as any other custom field.
+/// What MSPDI has no field for round-trips through ProjectCraft's own custom field (the last
+/// text field not in use, aliased `ProjectCraft`): Milestone marks the flag can't tell from the duration, and when each
+/// baseline was saved. Other custom fields stay; a file without the definition (as one from Microsoft
+/// Project) reads the field as any other.
 #[test]
 fn milestone_marks_and_baseline_saved_dates_round_trip_through_our_own_field() {
     let mut p = mspdi(&plan(&[(1, "Review", 8, ""), (2, "Handover", 0, ""), (3, "Build", 16, "")])).project;
@@ -322,7 +323,7 @@ fn milestone_marks_and_baseline_saved_dates_round_trip_through_our_own_field() {
     let s = model::schedule(&p).unwrap();
     p.set_baseline(&s, 0, None, Some(d(2026, 2, 27))).unwrap();
     p.set_baseline(&s, 3, None, Some(d(2026, 3, 1))).unwrap();
-    let xml = projectcraft_interchange::export(Format::Mspdi, &p, Some(&s)).unwrap();
+    let xml = projectcraft_interchange::export(Format::Mspdi, &p, Some(&s)).unwrap().text();
     assert!(xml.contains("<Alias>ProjectCraft</Alias>"));
     assert!(xml.contains("<Value>milestone=no; baseline=2026-02-27; baseline3=2026-03-01</Value>"));
     let back = mspdi(&xml);
@@ -330,22 +331,32 @@ fn milestone_marks_and_baseline_saved_dates_round_trip_through_our_own_field() {
     assert_eq!(marks, [Some(false), Some(true), None]);
     assert_eq!(back.project.baselines_saved, p.baselines_saved);
     assert!(back.report.lines.iter().all(|l| !l.feature.starts_with("Custom field")), "{:#?}", back.report.lines);
-    assert_eq!(projectcraft_interchange::export(Format::Mspdi, &back.project, Some(&s)).unwrap(), xml, "byte for byte");
+    assert_eq!(projectcraft_interchange::export(Format::Mspdi, &back.project, Some(&s)).unwrap().text(), xml, "byte for byte");
 
     // Nothing to carry: no definition, no values.
     let plain = mspdi(&plan(&[(1, "Build", 16, "")])).project;
-    let xml = projectcraft_interchange::export(Format::Mspdi, &plain, None).unwrap();
+    let xml = projectcraft_interchange::export(Format::Mspdi, &plain, None).unwrap().text();
     assert!(!xml.contains("ExtendedAttribute"));
 
-    // Another field beside ours is still dropped; ours without its definition is just a field.
+    // Another field beside ours is kept; ours without its definition is just a field.
     let own = "<ExtendedAttribute><FieldID>188744016</FieldID><Value>milestone=yes</Value></ExtendedAttribute>";
     let other = "<ExtendedAttribute><FieldID>188743731</FieldID><Value>Garden</Value></ExtendedAttribute>";
     let def = "<ExtendedAttributes><ExtendedAttribute><FieldID>188744016</FieldID><FieldName>Text30</FieldName>\
 <Alias>ProjectCraft</Alias></ExtendedAttribute></ExtendedAttributes>";
     let i = mspdi(&plan_with(def, &[(1, "Review", 8, &format!("{own}{other}"))], ""));
     assert_eq!(i.project.tasks[0].milestone, Some(true));
-    assert_eq!(find(&i, "Custom fields").place, "ID 1 Review");
+    let shown = |i: &projectcraft_interchange::Import| i.project.tasks[0].details.custom.keys().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(shown(&i), ["Text1"]);
     let i = mspdi(&plan(&[(1, "Review", 8, own)]));
     assert_eq!(i.project.tasks[0].milestone, None);
-    assert_eq!(find(&i, "Custom fields").outcome, Outcome::Dropped);
+    assert_eq!(shown(&i), ["Text30"]);
+
+    // With Text30 in use, ours moves down to the next one free, and both come back.
+    let mut p = i.project;
+    p.tasks[0].milestone = Some(true);
+    p.set_field_name(model::FieldTable::Task, model::CustomField::from_name("Text29").unwrap(), "Site").unwrap();
+    let xml = projectcraft_interchange::export(Format::Mspdi, &p, None).unwrap().text();
+    assert!(xml.contains("<FieldName>Text28</FieldName>"));
+    let back = mspdi(&xml).project;
+    assert_eq!((back.tasks[0].milestone, &back.tasks[0].details, &back.task_fields), (Some(true), &p.tasks[0].details, &p.task_fields));
 }

@@ -10,11 +10,12 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use projectcraft_engine::interchange::{SheetColumn, TrackingColumn};
 use projectcraft_engine::model::{
-    Column, Columns, MAX_WORKING_TIMES, Moment, Outline, Project, ResourceId, ResourceType, Schedule, SheetText, TaskId, TaskType, WorkingTime,
-    check_working_times, clock, parse_clock,
+    BarText, Column, Columns, EarnedColumn, GanttFormat, LinkKind, Moment, Outline, Project, Schedule, SheetText, ShownRow, TaskId, TaskType,
 };
-use projectcraft_engine::{Session, WEEKDAYS, time::Date};
+use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, Figure};
+use projectcraft_engine::{Session, time::Date};
 use serde_json::{Value, json};
 
 /// An English UI string in the current interface language ([`i18n::t`]).
@@ -30,17 +31,43 @@ pub mod theme;
 pub mod timescale;
 
 use theme::Tokens;
+mod arrange;
 mod assign;
+mod bar_styles;
 mod browser;
+mod calendar_view;
+mod compare;
+mod custom_fields;
+mod dates;
+mod details;
+mod edit;
+mod external;
+mod field_list;
 mod files;
+mod find;
+mod formula;
 mod import_report;
+mod indicator;
+mod network;
 mod options;
+mod print;
+mod recurring;
+mod start;
+mod team_planner;
+mod timeline;
+mod wbs_codes;
+mod windows;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
+mod level_options;
 mod recovery;
+mod resource_graph;
+mod resource_info;
 mod resource_sheet;
 mod resource_usage;
+mod saved;
 mod selection;
 mod tracking;
+mod working_time;
 pub use recovery::{AUTOSAVE_EVERY, RECOVERY_EVERY, UNTITLED_RECOVERY, recovery_path};
 use selection::Selection;
 
@@ -66,6 +93,7 @@ enum Field {
     Priority,
     /// Working time its start is put off by; Level All sets it.
     LevelingDelay,
+    Wbs,
     // The Tracking table's ([`tracking::Table`]): typed, each is one `task.setProgress`; a
     // summary's are rolled up, and Actual Cost and Actual Work are always worked out.
     ActualStart,
@@ -85,10 +113,13 @@ enum Field {
     DurationVariance,
     WorkVariance,
     CostVariance,
+    Earned(EarnedColumn),
+    Figure(Figure),
+    Custom(CustomField),
 }
 
 /// The columns, left to right: each field, its heading and its width.
-const COLUMNS: [(Field, &str, f32); 29] = [
+const COLUMNS: [(Field, &str, f32); 30] = [
     (Field::Name, "Task Name", NAME_W),
     (Field::Duration, "Duration", 60.0),
     (Field::Work, "Work", 60.0),
@@ -103,6 +134,7 @@ const COLUMNS: [(Field, &str, f32); 29] = [
     (Field::EffortDriven, "Effort Driven", 90.0),
     (Field::Priority, "Priority", 60.0),
     (Field::LevelingDelay, "Leveling Delay", 100.0),
+    (Field::Wbs, "WBS", 90.0),
     (Field::ActualStart, "Actual Start", 90.0),
     (Field::ActualFinish, "Actual Finish", 90.0),
     (Field::PercentComplete, "% Complete", 84.0),
@@ -137,43 +169,106 @@ impl Field {
             Column::EffortDriven => Field::EffortDriven,
             Column::Priority => Field::Priority,
             Column::LevelingDelay => Field::LevelingDelay,
+            Column::Wbs => Field::Wbs,
+            Column::Custom(f) => Field::Custom(f),
+        }
+    }
+
+    /// The cell field a table's column shows.
+    fn shows(c: SheetColumn) -> Field {
+        match c {
+            SheetColumn::Entry(c) => Field::of(c),
+            SheetColumn::Tracking(c) => match c {
+                TrackingColumn::ActualStart => Field::ActualStart,
+                TrackingColumn::ActualFinish => Field::ActualFinish,
+                TrackingColumn::PercentComplete => Field::PercentComplete,
+                TrackingColumn::ActualDuration => Field::ActualDuration,
+                TrackingColumn::RemainingDuration => Field::RemainingDuration,
+                TrackingColumn::ActualCost => Field::ActualCost,
+                TrackingColumn::ActualWork => Field::ActualWork,
+                TrackingColumn::BaselineStart => Field::BaselineStart,
+                TrackingColumn::BaselineFinish => Field::BaselineFinish,
+                TrackingColumn::StartVariance => Field::StartVariance,
+                TrackingColumn::FinishVariance => Field::FinishVariance,
+                TrackingColumn::DurationVariance => Field::DurationVariance,
+                TrackingColumn::WorkVariance => Field::WorkVariance,
+                TrackingColumn::CostVariance => Field::CostVariance,
+                TrackingColumn::Milestone => Field::Milestone,
+                TrackingColumn::Earned(c) => Field::Earned(c),
+                TrackingColumn::Figure(f) => Field::Figure(f),
+            },
         }
     }
 
     /// The hideable column it shows; `None` for Task Name.
     fn hideable(self) -> Option<Column> {
-        Column::ALL.into_iter().find(|c| Field::of(*c) == self)
+        match self {
+            Field::Custom(f) => Some(Column::Custom(f)),
+            _ => Column::ALL.into_iter().find(|c| Field::of(*c) == self),
+        }
+    }
+
+    /// Whether its cells are dates.
+    fn is_date(self) -> bool {
+        match self {
+            Field::Custom(f) => f.kind().is_date(),
+            Field::Figure(f) => matches!(f, Figure::LateStart | Figure::LateFinish),
+            Field::Start | Field::Finish | Field::Deadline => true,
+            _ => matches!(self, Field::ActualStart | Field::ActualFinish | Field::BaselineStart | Field::BaselineFinish),
+        }
     }
 
     /// Its heading and width.
     fn column(self) -> (&'static str, f32) {
+        let (name, width) = self.usual_column();
+        let width = match self {
+            _ if self.is_date() => dates::column_width(width),
+            Field::Duration | Field::Work => width + dates::label_room(),
+            _ => width,
+        };
+        (name, width)
+    }
+
+    fn usual_column(self) -> (&'static str, f32) {
+        if let Field::Custom(f) = self {
+            return (f.name(), 100.0);
+        }
+        if let Field::Earned(c) = self {
+            let wide = matches!(c, EarnedColumn::Planned | EarnedColumn::Earned);
+            return (c.name(), if wide { 100.0 } else { 84.0 });
+        }
+        if let Field::Figure(f) = self {
+            return (f.name(), 116.0);
+        }
         COLUMNS.iter().find(|c| c.0 == self).map_or(("", 80.0), |c| (c.1, c.2))
     }
 
     /// An amount of money: shown on the right, so the digits line up.
     fn amount(self) -> bool {
-        matches!(self, Field::Cost | Field::FixedCost | Field::ActualCost | Field::CostVariance)
+        let custom = matches!(self, Field::Custom(f) if matches!(f.kind(), FieldKind::Cost | FieldKind::Number));
+        let figure = matches!(self, Field::Figure(f) if f.is_money());
+        custom || figure || matches!(self, Field::Cost | Field::FixedCost | Field::ActualCost | Field::CostVariance | Field::Earned(_))
     }
-}
-
-/// The Entry table's columns, left to right: Task Name, then the project's columns.
-fn shown_fields(columns: &Columns) -> Vec<Field> {
-    std::iter::once(Field::Name).chain(columns.shown().iter().map(|c| Field::of(*c))).collect()
 }
 
 /// A cell of a row (0-based) as the sheet shows it, from the project's own sheet text
 /// ([`SheetText`], which a CSV export writes too) in the interface language, and whether it can be
 /// typed in. The tracking columns come from the project and `schedule` ([`tracking::cell`]).
 pub(crate) fn shown_cell(sheet: &SheetText, project: &Project, schedule: Option<&Schedule>, row: usize, field: Field) -> (String, bool) {
-    match field.hideable() {
+    let (text, editable) = match field.hideable() {
         None if field == Field::Name => (sheet.name(row).to_owned(), true),
         None => tracking::cell(sheet, project, schedule, row, field),
         Some(c) => {
             let text = sheet.cell(row, c);
-            let text = if matches!(c, Column::Type | Column::EffortDriven) { tl!(text.as_str()).to_owned() } else { text };
+            let text = if matches!(c, Column::Type | Column::EffortDriven) || matches!(c, Column::Custom(f) if f.kind() == FieldKind::Flag) {
+                tl!(text.as_str()).to_owned()
+            } else {
+                text
+            };
             (text, sheet.editable(row, c))
         }
-    }
+    };
+    (if field.is_date() { dates::restyle(text) } else { text }, editable)
 }
 
 /// Typed Effort Driven text: yes or no (or the start of either, or true, false, 1, 0), any case.
@@ -240,6 +335,16 @@ pub enum View {
     ResourceSheet,
     /// Resources with their assignments and their work on the timescale.
     ResourceUsage,
+    /// Tasks with their assignments and their work on the timescale.
+    TaskUsage,
+    /// One resource's units on the timescale.
+    ResourceGraph,
+    /// Tasks on a month of weeks.
+    Calendar,
+    /// Tasks as boxes joined by their links.
+    Network,
+    /// Each work resource's assignments as bars, to drag.
+    TeamPlanner,
 }
 
 impl View {
@@ -247,60 +352,51 @@ impl View {
     pub fn is_gantt(self) -> bool {
         matches!(self, View::GanttChart | View::TrackingGantt)
     }
-}
 
-/// The Change Working Time dialog's own state: the calendar picked, the weekday's working times
-/// and the exception being typed. Everything else it shows is that calendar, and every change it
-/// makes is a `calendar.*` command.
-#[derive(Default)]
-struct WorkingTimeForm {
-    /// The work resource whose calendar is shown; `None` for the project calendar.
-    resource: Option<ResourceId>,
-    date: String,
-    working: bool,
-    /// The exception's own hours; blank for the default.
-    from: String,
-    to: String,
-    /// The weekday whose working times are shown (0 is Monday), and its from/to rows as typed.
-    day: usize,
-    rows: Vec<(String, String)>,
-    /// The weekday (and calendar) `rows` were read from; `None` reads them again.
-    loaded: Option<(usize, Option<ResourceId>)>,
-}
-
-/// Weekday names for the working-times picker, Monday first.
-const DAY_NAMES: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-
-/// From/to rows as typed, blank rows skipped, as working times for a command (`8:00-12:00`); or
-/// why they can't be.
-fn typed_times(rows: &[(String, String)]) -> Result<Vec<String>, &'static str> {
-    let mut times = Vec::new();
-    for (from, to) in rows.iter().filter(|(f, t)| !(f.trim().is_empty() && t.trim().is_empty())) {
-        let (Ok(f), Ok(t)) = (parse_clock(from), parse_clock(to)) else {
-            return Err(tl!("Enter times as H:MM, such as 8:00 or 17:30."));
-        };
-        times.push(WorkingTime::new(f, t).map_err(|_| tl!("Each working time must end after it starts."))?);
+    /// Whether it shows tasks as the task sheet arranges them.
+    pub(crate) fn shows_tasks(self) -> bool {
+        self.is_gantt() || matches!(self, View::TaskUsage | View::Calendar | View::Network)
     }
-    check_working_times(&times).map_err(|_| tl!("Working times must be in order and must not overlap."))?;
-    Ok(times.iter().map(ToString::to_string).collect())
-}
 
-/// Working times as the dialog lists them: `9:00–13:00, 14:00–16:00`.
-fn times_text(times: &[WorkingTime]) -> String {
-    times.iter().map(|w| format!("{}–{}", clock(w.from), clock(w.to))).collect::<Vec<_>>().join(", ")
+    /// Whether it has a timescale to zoom.
+    fn is_timed(self) -> bool {
+        self.is_gantt() || self.is_usage()
+    }
+
+    /// Work over time: it has a timescale of its own, and no cells.
+    fn is_usage(self) -> bool {
+        matches!(self, View::ResourceUsage | View::TaskUsage | View::ResourceGraph | View::TeamPlanner)
+    }
 }
 
 /// What to tell the owner about a project just opened: work resources whose calendar leaves them
 /// no working weekday (a file can hold that, the commands can't make it), which are scheduled on
-/// the project calendar instead.
+/// the project calendar instead, and tasks whose calendar shares no time with their resources'.
 fn calendar_notice(project: &projectcraft_engine::model::Project) -> Option<String> {
-    match project.resources_on_the_project_calendar().as_slice() {
+    let resources = match project.resources_on_the_project_calendar().as_slice() {
         [] => None,
         names => Some(i18n::fmt(
             tl!("{names}: no working weekday on their own calendar, so scheduled on the project calendar"),
             &[("names", &names.join(", "))],
         )),
+    };
+    let all: Vec<String> = resources.into_iter().chain(common_time_notice(project)).collect();
+    (!all.is_empty()).then(|| all.join(". "))
+}
+
+/// The tasks whose calendar and resources share no working weekday, at most three by name.
+fn common_time_notice(project: &projectcraft_engine::model::Project) -> Option<String> {
+    let tasks = project.tasks_without_common_time();
+    let mut names = tasks.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    if tasks.len() > 3 {
+        names.push('…');
     }
+    (!tasks.is_empty()).then(|| {
+        i18n::fmt(
+            tl!("{names}: the task calendar and its resources share no working time, so scheduled on the task calendar alone"),
+            &[("names", &names)],
+        )
+    })
 }
 
 pub struct App {
@@ -321,6 +417,8 @@ pub struct App {
     status: String,
     /// Light, dark or the system's; put into egui on the next frame.
     pub appearance: egui::ThemePreference,
+    /// How dates are shown, and whether that changed since the shell last asked.
+    dates: (projectcraft_engine::model::DateFormat, bool),
     themed: Option<egui::ThemePreference>,
     /// The project as last opened or saved; differing from it means unsaved changes.
     saved: projectcraft_engine::model::Project,
@@ -338,8 +436,12 @@ pub struct App {
     title: String,
     /// Autosave and the recovery copy; `None` keeps nothing (the sample, screenshots).
     keeper: Option<recovery::Keeper>,
+    held: Option<windows::Held>,
+    /// Whether the shell can start another window.
+    pub windows: bool,
+    window_request: Option<Option<std::path::PathBuf>>,
     /// The Change Working Time dialog, while it is open.
-    working_time: Option<WorkingTimeForm>,
+    working_time: Option<working_time::WorkingTimeForm>,
     /// The Project Options dialog, while it is open.
     options: Option<options::OptionsForm>,
     /// The built-in file browser, while it is open (when the system dialog can't be shown).
@@ -350,6 +452,9 @@ pub struct App {
     day_w: f32,
     /// The Resource Usage view's day width in points, likewise.
     usage_day_w: f32,
+    /// What the usage views show in each day.
+    usage_figures: Vec<projectcraft_engine::model::DayFigure>,
+    day_edit: Option<resource_usage::DayEdit>,
     /// The view showing: view state, not saved and not undone.
     pub view: View,
     /// The Resource Sheet's selection and editing.
@@ -361,7 +466,9 @@ pub struct App {
     /// The project was imported and hasn't been saved as a `.projectcraft` yet.
     unsaved_import: bool,
     /// The import report, while it shows: the imported file's name and the report.
-    import_report: Option<(String, projectcraft_engine::interchange::ImportReport)>,
+    report_dialog: Option<import_report::ReportDialog>,
+    /// The last export's report, with the status line that tells of it: opened from that line.
+    last_export: Option<(String, import_report::ReportDialog)>,
     /// The task sheet's table: view state, not saved and not undone.
     table: tracking::Table,
     /// Task Information, while it is open.
@@ -370,6 +477,57 @@ pub struct App {
     baseline: Option<tracking::BaselineForm>,
     update: Option<tracking::UpdateForm>,
     status_date: Option<tracking::StatusForm>,
+    /// Resource Information, while open.
+    level_form: level_options::LevelForm,
+    resource_info: Option<resource_info::ResourceInfo>,
+    field_names: Option<custom_fields::FieldNames>,
+    wbs_codes: Option<wbs_codes::WbsForm>,
+    /// The table or view of one's own being saved.
+    saved_form: Option<saved::SavedForm>,
+    arrange: Option<arrange::ArrangeForm>,
+    /// The resource the Resource Graph shows; none for the first.
+    graph_of: Option<projectcraft_engine::model::ResourceId>,
+    /// The month the Calendar shows, by its first day; none for the project's first.
+    calendar_month: Option<Date>,
+    /// Whether the Timeline shows above the view.
+    timeline_open: bool,
+    /// Whether the details pane shows under the view, and the box of it being typed in.
+    details_open: bool,
+    /// Which of the selected task's path is coloured: before it, driving it, after it, driven by it.
+    /// lean: not kept in the file; it follows the selection, which isn't either.
+    task_path: projectcraft_engine::model::PathParts,
+    detail: Option<(TaskId, Field, String)>,
+    typing: Option<details::Typing>,
+    bar_styles: Option<GanttFormat>,
+    statistics_open: bool,
+    print_dialog: Option<print::PrintDialog>,
+    find: Option<find::FindForm>,
+    comparison: Option<compare::Comparison>,
+    external: Option<external::ExternalForm>,
+    start: start::StartScreen,
+    recurring: Option<recurring::RecurringForm>,
+    interim: Option<recurring::InterimForm>,
+    go_to: Option<find::GoTo>,
+    /// A task, or a day of the chart, to scroll to when the sheet is next drawn.
+    reveal: Option<TaskId>,
+    reveal_date: Option<Date>,
+    /// Days for the Gantt Chart to be zoomed to when next drawn, then to be scrolled to.
+    zoom_to: Option<(Date, Date)>,
+    reveal_days: Option<(Date, Date)>,
+    /// Where Next Overallocation got to.
+    overbooked: Option<(Date, TaskId, projectcraft_engine::model::ResourceId)>,
+    /// What a PDF holds: chosen in the Print dialog, or the view showing.
+    printout: projectcraft_engine::interchange::Printout,
+    /// How far the Team Planner's bar being dragged has come.
+    team_pull: Vec2,
+    /// Move Project, while open.
+    move_project: Option<tracking::MoveForm>,
+    /// Split Task, while open.
+    split: Option<tracking::SplitForm>,
+    /// Project Information, while open.
+    project_dates: Option<tracking::ProjectDatesForm>,
+    /// Project Properties, while open.
+    properties: Option<projectcraft_engine::model::Properties>,
     /// Today, from the shell's clock: where the Status Date picker starts and when a baseline is
     /// saved. The project itself never reads the clock; `None` (tests, screenshots) leaves both out.
     pub today: Option<Date>,
@@ -399,6 +557,7 @@ impl App {
             clicked: None,
             status,
             appearance: egui::ThemePreference::System,
+            dates: Default::default(),
             themed: None,
             saved,
             recent: Vec::new(),
@@ -409,23 +568,63 @@ impl App {
             closing: false,
             title: String::new(),
             keeper: None,
+            held: None,
+            windows: false,
+            window_request: None,
             working_time: None,
             options: None,
             browser: None,
             browser_dir: None,
             day_w: timescale::Preset::Days.day_w(),
             usage_day_w: resource_usage::day_w(timescale::Preset::Days),
+            usage_figures: vec![Default::default()],
+            day_edit: None,
             view: View::default(),
             resources: resource_sheet::ResourceSheet::default(),
             assign: None,
             columns_open: false,
             unsaved_import: false,
-            import_report: None,
+            report_dialog: None,
+            last_export: None,
             table: tracking::Table::default(),
             info: None,
             baseline: None,
             update: None,
             status_date: None,
+            project_dates: None,
+            properties: None,
+            split: None,
+            move_project: None,
+            level_form: Default::default(),
+            resource_info: None,
+            field_names: None,
+            wbs_codes: None,
+            saved_form: None,
+            arrange: None,
+            graph_of: None,
+            calendar_month: None,
+            timeline_open: false,
+            details_open: false,
+            task_path: [false; 4],
+            detail: None,
+            typing: None,
+            bar_styles: None,
+            statistics_open: false,
+            print_dialog: None,
+            find: None,
+            comparison: None,
+            external: None,
+            start: Default::default(),
+            recurring: None,
+            interim: None,
+            go_to: None,
+            reveal: None,
+            reveal_date: None,
+            zoom_to: None,
+            reveal_days: None,
+            overbooked: None,
+            printout: Default::default(),
+            team_pull: Vec2::ZERO,
             today: None,
         }
     }
@@ -437,6 +636,7 @@ impl App {
 
     /// Runs a command; an error goes to the status bar. True when it ran.
     fn run(&mut self, id: &str, params: Value) -> bool {
+        self.session.set_folder(self.path.as_deref().and_then(std::path::Path::parent));
         self.status = match self.session.run(id, &params) {
             Ok(()) => String::new(),
             Err(e) => e.to_string(),
@@ -446,13 +646,13 @@ impl App {
 
     /// Every row's Unique ID, top to bottom.
     fn order(&self) -> Vec<TaskId> {
-        self.session.project.tasks.iter().map(|t| t.id).collect()
+        self.shown_tasks()
     }
 
     /// The timescale preset (from the View menu) of the view showing: the Gantt Chart's or
     /// Resource Usage's.
     pub fn set_timescale(&mut self, preset: timescale::Preset) {
-        if self.view == View::ResourceUsage {
+        if self.view.is_usage() {
             self.usage_day_w = resource_usage::day_w(preset);
         } else {
             self.day_w = preset.day_w();
@@ -463,22 +663,24 @@ impl App {
     pub fn zoom(&mut self, zoom_in: bool) {
         let w = self.timescale_w();
         let w = if zoom_in { timescale::zoom_in(w) } else { timescale::zoom_out(w) };
-        if self.view == View::ResourceUsage {
+        if self.view.is_usage() {
             self.usage_day_w = w;
         } else {
             self.day_w = w;
         }
     }
 
-    /// The day width of the view showing.
-    fn timescale_w(&self) -> f32 {
-        if self.view == View::ResourceUsage { self.usage_day_w } else { self.day_w }
+    /// The first and last day of the tasks `ids`, or of the project: what View ▸ Zoom to … shows.
+    fn days_of(&self, ids: Option<&[TaskId]>) -> Option<(Date, Date)> {
+        let s = self.session.schedule.as_ref().ok()?;
+        let Some(ids) = ids else { return s.project.map(|d| (d.start, d.finish)) };
+        let days = || ids.iter().filter_map(|id| s.tasks.get(id));
+        days().map(|d| d.start).min().zip(days().map(|d| d.finish).max())
     }
 
-    /// Opens the Change Working Time dialog on the project calendar.
-    pub fn open_change_working_time(&mut self) {
-        self.working_time = Some(WorkingTimeForm::default());
-        self.status.clear();
+    /// The day width of the view showing.
+    fn timescale_w(&self) -> f32 {
+        if self.view.is_usage() { self.usage_day_w } else { self.day_w }
     }
 
     /// Each frame before [`App::ui`], and also while the window is minimized or hidden, when `ui`
@@ -493,6 +695,9 @@ impl App {
             theme::apply(&ctx, self.appearance);
             self.themed = Some(self.appearance);
         }
+        self.use_date_format();
+        // Formulas may ask what day it is; a project just opened hasn't been told.
+        self.session.set_today(self.today);
         self.file_keys(&ctx);
         let (undo, redo) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::COMMAND, Key::Z), i.consume_key(egui::Modifiers::COMMAND, Key::Y)));
         let (zoom_in, zoom_out) = ctx.input_mut(|i| {
@@ -514,6 +719,9 @@ impl App {
         // Shift+F2: Task Information, as in Microsoft Project.
         if self.view.is_gantt() && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)) {
             self.open_task_information();
+        }
+        if self.view == View::ResourceSheet && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)) {
+            self.open_resource_information();
         }
         // Alt+F10: Assign Resources, as in Microsoft Project.
         if self.view.is_gantt() && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::F10)) {
@@ -543,7 +751,42 @@ impl App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 self.file_menu(ui);
+                self.edit_menu(ui);
                 ui.menu_button(tl!("Project"), |ui| {
+                    if ui.button(tl!("Project Information…")).on_hover_text(tl!("The date the project is scheduled from")).clicked() {
+                        self.open_project_dates();
+                        ui.close();
+                    }
+                    if ui.button(tl!("Project Properties…")).on_hover_text(tl!("Its subject, author, manager, company and category")).clicked() {
+                        self.commit_editing();
+                        self.status.clear();
+                        self.properties = Some(self.session.project.properties.clone());
+                        ui.close();
+                    }
+                    if ui
+                        .button(tl!("Project Statistics…"))
+                        .on_hover_text(tl!("Dates, duration, work and cost in all, against the baseline"))
+                        .clicked()
+                    {
+                        self.statistics_open = true;
+                        ui.close();
+                    }
+                    ui.menu_button(tl!("Reports"), |ui| {
+                        for report in projectcraft_engine::interchange::Printout::ALL.into_iter().filter(|p| p.is_report()) {
+                            if ui.button(tl!(report.name())).clicked() {
+                                self.open_print(report);
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ui.button(tl!("Compare Projects…")).on_hover_text(tl!("How this plan differs from an earlier version of it")).clicked() {
+                        self.file_request = Some(files::FileRequest::Compare);
+                        ui.close();
+                    }
+                    if ui.button(tl!("Move Project…")).on_hover_text(tl!("Move the plan and the dates typed on its tasks")).clicked() {
+                        self.open_move_project();
+                        ui.close();
+                    }
                     if ui.button(tl!("Change Working Time…")).clicked() {
                         self.open_change_working_time();
                     }
@@ -560,8 +803,35 @@ impl App {
                         self.open_update_project();
                         ui.close();
                     }
+                    let ready = self.session.project.status_date.is_some() && self.view.is_gantt() && self.sel.cursor.is_some();
+                    if ui
+                        .add_enabled(ready, egui::Button::new(tl!("Mark on Track")))
+                        .on_hover_text(tl!("Mark the selected tasks' work scheduled up to the status date as done"))
+                        .on_disabled_hover_text(tl!("Set a status date and select tasks first"))
+                        .clicked()
+                    {
+                        let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
+                        self.run("project.update", json!({"tasks": ids}));
+                        ui.close();
+                    }
+                    for (label, part, tip) in [
+                        ("Incomplete Parts to Status Date", "Incomplete", "Start the selected tasks' remaining work after the status date"),
+                        ("Completed Parts to Status Date", "Completed", "End the selected tasks' completed work at the status date"),
+                    ] {
+                        let item = ui.add_enabled(ready, egui::Button::new(tl!(label)));
+                        if item.on_hover_text(tl!(tip)).on_disabled_hover_text(tl!("Set a status date and select tasks first")).clicked() {
+                            let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
+                            self.run("task.moveToStatusDate", json!({"ids": ids, "part": part}));
+                            ui.close();
+                        }
+                    }
                     if ui.button(tl!("Set Baseline…")).on_hover_text(tl!("Save the current schedule to compare against")).clicked() {
                         self.open_baseline(false);
+                        ui.close();
+                    }
+                    if ui.button(tl!("Set Interim Plan…")).on_hover_text(tl!("Keep dates in Start1 and Finish1 to Start10 and Finish10")).clicked()
+                    {
+                        self.open_interim();
                         ui.close();
                     }
                     let any = self.session.project.tasks.iter().any(|t| !t.baselines.is_empty());
@@ -573,6 +843,68 @@ impl App {
                     let can = self.view.is_gantt() && self.sel.cursor.is_some();
                     if ui.add_enabled(can, egui::Button::new(tl!("Task Information…")).shortcut_text("Shift+F2")).clicked() {
                         self.open_task_information();
+                        ui.close();
+                    }
+                    if ui.button(tl!("Custom Fields…")).clicked() {
+                        self.open_custom_fields();
+                        ui.close();
+                    }
+                    if ui.button(tl!("WBS Codes…")).on_hover_text(tl!("How tasks are numbered, and numbering them again")).clicked() {
+                        self.open_wbs_codes();
+                        ui.close();
+                    }
+                    let ids: Vec<u32> = self.sel.ids(&self.order()).iter().map(|id| id.0).collect();
+                    let manual = self.sel.cursor.is_some_and(|id| self.is_manual(id));
+                    let (label, tip) = if manual {
+                        (tl!("Auto Schedule"), tl!("Links, calendars and constraints set the task's dates"))
+                    } else {
+                        (
+                            tl!("Manually Schedule"),
+                            tl!("Holds the task at its dates, whatever its links and calendars; type new ones in Start and Finish"),
+                        )
+                    };
+                    if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                        self.run("task.setMode", json!({"ids": ids, "manual": !manual}));
+                        ui.close();
+                    }
+                    let tip = tl!("Moves manually scheduled tasks to where their links put them");
+                    if ui.add_enabled(can && manual, egui::Button::new(tl!("Respect Links"))).on_hover_text(tip).clicked() {
+                        self.run("task.respectLinks", json!({"ids": ids}));
+                        ui.close();
+                    }
+                    let tip = tl!("Make the selected task follow one of another plan");
+                    if ui.add_enabled(can, egui::Button::new(tl!("Link to Another Plan's Task…"))).on_hover_text(tip).clicked() {
+                        self.file_request = Some(files::FileRequest::LinkTo);
+                        ui.close();
+                    }
+                    let tip = tl!("Show another plan's tasks in this one, above the selected task: a master project");
+                    if ui.button(tl!("Insert Project…")).on_hover_text(tip).clicked() {
+                        self.file_request = Some(files::FileRequest::Insert);
+                        ui.close();
+                    }
+                    let tip = tl!("See how the tasks of other plans are there now, and what follows this one there");
+                    if ui.button(tl!("Links Between Projects…")).on_hover_text(tip).clicked() {
+                        self.external = Some(external::ExternalForm::List(None));
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(can, egui::Button::new(tl!("Split Task…")))
+                        .on_hover_text(tl!("Stop the work part way and resume it later"))
+                        .clicked()
+                    {
+                        self.open_split();
+                        ui.close();
+                    }
+                    let split = self.sel.cursor.and_then(|id| self.session.project.task(id).ok()).is_some_and(|t| !t.splits.is_empty());
+                    if ui.add_enabled(can && split, egui::Button::new(tl!("Remove Splits"))).clicked() {
+                        self.run("task.removeSplits", json!({"ids": ids}));
+                        ui.close();
+                    }
+                    let off = self.sel.cursor.is_some_and(|id| self.is_inactive(id));
+                    let label = if off { tl!("Activate") } else { tl!("Inactivate") };
+                    let tip = tl!("An inactive task stays in the plan but isn't counted: it drives no other task and adds no work or cost");
+                    if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                        self.run("task.setActive", json!({"ids": ids, "active": off}));
                         ui.close();
                     }
                 });
@@ -611,7 +943,7 @@ impl App {
                     self.save();
                 }
                 // Zoom belongs to a view with a timescale.
-                if self.view != View::ResourceSheet {
+                if self.view.is_timed() {
                     ui.separator();
                     self.zoom_control(ui);
                 }
@@ -624,18 +956,40 @@ impl App {
                     let p = &self.session.project;
                     i18n::fmt(
                         tl!("Start {start} · Finish {finish} · Cost {cost}"),
-                        &[("start", &p.start.to_string()), ("finish", &s.finish.to_string()), ("cost", &p.currency.format(p.total_cost()))],
+                        &[("start", &dates::show(p.start)), ("finish", &dates::show(s.finish)), ("cost", &p.currency.format(p.total_cost(Some(s))))],
                     )
                 }
                 Ok(_) => self.status.clone(),
             };
-            ui.label(text);
+            ui.horizontal(|ui| {
+                ui.label(text);
+                if let Some(note) = self.filter_note() {
+                    ui.separator();
+                    ui.label(note);
+                }
+                if self.last_export.as_ref().is_some_and(|(status, _)| *status == self.status)
+                    && ui.small_button(tl!("Export Report…")).on_hover_text(tl!("What the exported file holds differently")).clicked()
+                {
+                    self.open_export_report();
+                }
+            });
         });
+        if self.details_open {
+            egui::Panel::bottom("details").resizable(true).default_size(190.0).min_size(80.0).show(ui, |ui| self.details_pane(ui));
+        }
+        if self.timeline_open {
+            egui::Panel::top("timeline").show(ui, |ui| self.timeline(ui));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::both().show(ui, |ui| match self.view {
                 View::GanttChart | View::TrackingGantt => self.sheet(ui),
                 View::ResourceSheet => self.resource_sheet(ui),
-                View::ResourceUsage => self.resource_usage(ui),
+                View::ResourceUsage => self.usage_view(ui, false),
+                View::TaskUsage => self.usage_view(ui, true),
+                View::ResourceGraph => self.resource_graph(ui),
+                View::Calendar => self.calendar_view(ui),
+                View::Network => self.network_diagram(ui),
+                View::TeamPlanner => self.team_planner(ui),
             });
         });
         self.change_working_time(&ctx);
@@ -650,6 +1004,26 @@ impl App {
         self.baseline_dialog(&ctx);
         self.update_project_dialog(&ctx);
         self.status_date_dialog(&ctx);
+        self.project_dates_dialog(&ctx);
+        self.properties_dialog(&ctx);
+        self.split_dialog(&ctx);
+        self.move_project_dialog(&ctx);
+        self.resource_information(&ctx);
+        self.custom_fields_dialog(&ctx);
+        self.wbs_codes_dialog(&ctx);
+        self.saved_dialog(&ctx);
+        self.arrange_dialog(&ctx);
+        self.statistics_dialog(&ctx);
+        self.bar_styles_dialog(&ctx);
+        self.print_dialog(&ctx);
+        self.find_window(&ctx);
+        self.go_to_dialog(&ctx);
+        self.comparison_dialog(&ctx);
+        self.external_dialog(&ctx);
+        self.start_screen(&ctx);
+        self.recurring_dialog(&ctx);
+        self.interim_dialog(&ctx);
+        self.leveling_options(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
         self.update_title(&ctx);
@@ -667,11 +1041,30 @@ impl App {
             || self.resources.retype.is_some()
             || self.resources.delete.is_some()
             || self.browser.is_some()
-            || self.import_report.is_some()
+            || self.report_dialog.is_some()
             || self.info.is_some()
             || self.baseline.is_some()
             || self.update.is_some()
             || self.status_date.is_some()
+            || self.project_dates.is_some()
+            || self.properties.is_some()
+            || self.split.is_some()
+            || self.move_project.is_some()
+            || self.level_form.open
+            || self.bar_styles.is_some()
+            || self.resource_info.is_some()
+            || self.field_names.is_some()
+            || self.wbs_codes.is_some()
+            || self.saved_form.is_some()
+            || self.arrange.is_some()
+            || self.statistics_open
+            || self.print_dialog.is_some()
+            || self.go_to.is_some()
+            || self.comparison.is_some()
+            || self.external.is_some()
+            || self.start.open
+            || self.recurring.is_some()
+            || self.interim.is_some()
             || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
@@ -681,7 +1074,8 @@ impl App {
             self.resource_keys(k);
             return;
         }
-        if self.view == View::ResourceUsage {
+        // Only the task sheet has cells to move in and type into.
+        if !self.view.is_gantt() {
             return;
         }
         let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
@@ -696,9 +1090,11 @@ impl App {
         if self.editing.is_some() || ctx.text_edit_focused() || modal {
             return;
         }
+        self.clipboard_keys(ctx);
         let k = read_sheet_keys(ctx, self.sel.cursor.is_some());
         if k.rows != 0 {
             self.sel.step(&order, k.rows, k.extend);
+            self.reveal = self.sel.cursor;
         }
         if k.cols != 0 {
             let fields = self.fields();
@@ -819,6 +1215,7 @@ impl App {
         if self.cell_text(id, field).as_deref() == Some(text.as_str()) {
             return;
         }
+        let text = if field.is_date() { dates::typed(&text) } else { text };
         match field {
             Field::Name => {
                 self.run("task.rename", json!({"id": id.0, "name": text}));
@@ -826,6 +1223,10 @@ impl App {
             Field::Duration => {
                 // The text as typed: the command reads its unit, and keeps it for display.
                 self.run("task.setDuration", json!({"id": id.0, "duration": text.trim()}));
+            }
+            Field::Start | Field::Finish if self.is_manual(id) => {
+                let edge = if field == Field::Start { "start" } else { "finish" };
+                self.run("task.setDates", json!({"id": id.0, edge: text.trim()}));
             }
             Field::Start | Field::Finish | Field::Deadline => {
                 if let Some((cmd, params)) = typed_date(field, id, &text) {
@@ -853,7 +1254,20 @@ impl App {
                 }
                 Err(e) => self.status = e.to_string(),
             },
+            // Blank: worked out again, or nothing spent.
+            Field::ActualCost => {
+                let amount = if text.trim().is_empty() { Ok(None) } else { self.session.project.currency.parse(&text).map(Some) };
+                match amount {
+                    Ok(amount) => {
+                        self.run("task.setActualCost", json!({"id": id.0, "amount": amount}));
+                    }
+                    Err(e) => self.status = e.to_string(),
+                }
+            }
             Field::Cost => {}
+            Field::Custom(f) => {
+                self.run("task.setField", json!({"ids": [id.0], "field": f.name(), "value": text}));
+            }
             // Hours when no unit is typed; shared among the work resources as the type says.
             Field::Work => {
                 self.run("task.setWork", json!({"id": id.0, "work": text.trim()}));
@@ -876,6 +1290,9 @@ impl App {
                 }
                 Err(_) => self.status = tl!("Type a priority from 0 to 1000.").to_owned(),
             },
+            Field::Wbs => {
+                self.run("task.setWbs", json!({"id": id.0, "code": text}));
+            }
             // As typed, in days when no unit is given; empty clears it.
             Field::LevelingDelay => {
                 let text = if text.trim().is_empty() { "0" } else { text.trim() };
@@ -895,12 +1312,44 @@ impl App {
                 self.open_assign_resources();
                 ui.close();
             }
+            let on = self.view == View::ResourceSheet && self.resources.sel.cursor.is_some();
+            if ui.add_enabled(on, egui::Button::new(tl!("Resource Information…")).shortcut_text("Shift+F2")).clicked() {
+                self.open_resource_information();
+                ui.close();
+            }
+            let hint = tl!("Add another plan's resources, and make those both have the same as there");
+            if ui.button(tl!("Take from a Pool…")).on_hover_text(hint).clicked() {
+                self.file_request = Some(files::FileRequest::Pool);
+                ui.close();
+            }
+            let hint = tl!("Overallocation and levelling allow for what another plan gives the same people; count it again when that plan changes");
+            if ui.button(tl!("Count Another Plan's Work…")).on_hover_text(hint).clicked() {
+                self.file_request = Some(files::FileRequest::OtherPlan);
+                ui.close();
+            }
+            let counted: Vec<String> = self.session.project.other_plans.iter().map(|o| o.name.clone()).collect();
+            for name in counted {
+                if ui.button(i18n::fmt(tl!("Stop counting {file}"), &[("file", &name)])).clicked() {
+                    self.run("project.forgetPlan", json!({"name": name}));
+                    ui.close();
+                }
+            }
             ui.separator();
             if ui.button(tl!("Level All")).on_hover_text(tl!("Delay tasks until no resource is overallocated, day by day")).clicked() {
                 self.level_all();
                 ui.close();
             }
-            let levelled = self.session.project.tasks.iter().any(|t| t.leveling_delay > 0);
+            if ui.button(tl!("Next Overallocation")).on_hover_text(tl!("Go to the next task whose resource has too much to do")).clicked() {
+                self.next_overallocation();
+                ui.close();
+            }
+            if ui.button(tl!("Leveling Options…")).clicked() {
+                self.level_form.open = true;
+                self.status.clear();
+                ui.close();
+            }
+            let p = &self.session.project;
+            let levelled = p.tasks.iter().any(|t| t.leveling_delay > 0) || p.assignments.iter().any(|a| a.leveling_delay > 0);
             let clear = egui::Button::new(tl!("Clear Leveling"));
             if ui.add_enabled(levelled, clear).on_hover_text(tl!("Take away every levelling delay")).clicked() {
                 self.run("project.clearLeveling", json!({}));
@@ -909,21 +1358,19 @@ impl App {
         });
     }
 
-    /// Level All, with what it did in the status bar.
-    pub fn level_all(&mut self) {
-        if self.run("project.level", json!({})) {
-            self.status = self.session.level_report().map(|r| r.text(&self.session.project)).unwrap_or_default();
-        }
-    }
-
     /// View: the timescale presets and zoom.
     fn view_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(tl!("View"), |ui| {
             for (view, label) in [
                 (View::GanttChart, "Gantt Chart"),
                 (View::TrackingGantt, "Tracking Gantt"),
+                (View::Calendar, "Calendar"),
+                (View::Network, "Network Diagram"),
+                (View::TaskUsage, "Task Usage"),
                 (View::ResourceSheet, "Resource Sheet"),
                 (View::ResourceUsage, "Resource Usage"),
+                (View::ResourceGraph, "Resource Graph"),
+                (View::TeamPlanner, "Team Planner"),
             ] {
                 if ui.radio(self.view == view, tl!(label)).clicked() {
                     self.set_view(view);
@@ -931,35 +1378,60 @@ impl App {
                 }
             }
             ui.separator();
-            ui.label(RichText::new(tl!("Table")).color(Tokens::get(ui.ctx()).text_dim));
-            for table in tracking::Table::ALL {
-                if ui.add_enabled(self.view.is_gantt(), egui::RadioButton::new(self.table == table, tl!(table.label()))).clicked() {
-                    self.set_table(table);
-                    ui.close();
-                }
+            ui.add_enabled_ui(self.view.is_gantt() || self.view == View::ResourceSheet, |ui| {
+                ui.menu_button(tl!("Table"), |ui| self.table_menu(ui));
+            });
+            ui.menu_button(tl!("Saved Views"), |ui| self.saved_views_menu(ui));
+            ui.menu_button(tl!("Timeline"), |ui| self.timeline_menu(ui));
+            if ui.checkbox(&mut self.details_open, tl!("Details")).on_hover_text(tl!("The selected task or resource, under the view")).changed() {
+                ui.close();
             }
+            ui.add_enabled_ui(self.view.is_gantt(), |ui| {
+                ui.menu_button(tl!("Gantt Bars"), |ui| self.gantt_menu(ui));
+                ui.menu_button(tl!("Task Path"), |ui| self.path_menu(ui)).response.on_hover_text(tl!("Colour the tasks linked to the selected one"));
+            });
             let columns = egui::Button::new(tl!("Columns…"));
             let entry = self.view.is_gantt() && self.table == tracking::Table::Entry;
             if ui.add_enabled(entry, columns).on_hover_text(tl!("Show or hide the Entry table's columns")).clicked() {
                 self.open_columns();
                 ui.close();
             }
-            ui.separator();
-            ui.label(RichText::new(tl!("Timescale")).color(Tokens::get(ui.ctx()).text_dim));
-            let current = timescale::Preset::of(self.timescale_w());
-            for preset in timescale::Preset::ALL {
-                if ui.radio(current == preset, tl!(preset.label())).clicked() {
-                    self.set_timescale(preset);
-                    ui.close();
-                }
+            let mut show = self.session.project.show_summary;
+            let summary = egui::Checkbox::new(&mut show, tl!("Project Summary Task"));
+            if ui.add_enabled(self.view.is_gantt(), summary).on_hover_text(tl!("Show the whole project as row 0")).changed() {
+                self.run("view.setProjectSummary", json!({"show": show}));
+                ui.close();
+            }
+            if self.view.shows_tasks() {
+                ui.separator();
+                self.arrange_menus(ui);
             }
             ui.separator();
+            ui.add_enabled_ui(self.view.is_timed(), |ui| {
+                ui.menu_button(tl!("Timescale"), |ui| {
+                    let current = timescale::Preset::of(self.timescale_w());
+                    for preset in timescale::Preset::ALL {
+                        if ui.radio(current == preset, tl!(preset.label())).clicked() {
+                            self.set_timescale(preset);
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    let ids = self.sel.ids(&self.order());
+                    for (label, days) in [("Zoom to Entire Project", self.days_of(None)), ("Zoom to Selected Tasks", self.days_of(Some(&ids)))] {
+                        if ui.add_enabled(self.view.is_gantt() && days.is_some(), egui::Button::new(tl!(label))).clicked() {
+                            self.zoom_to = days;
+                            ui.close();
+                        }
+                    }
+                });
+            });
             // "Ctrl+=" rather than egui's "Ctrl+Equals".
             let shortcut = |key: Key, sign: &str| {
                 ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key)).replace(key.name(), sign)
             };
             let (in_keys, out_keys) = (shortcut(Key::Equals, "="), shortcut(Key::Minus, "-"));
-            let (w, timed) = (self.timescale_w(), self.view != View::ResourceSheet);
+            let (w, timed) = (self.timescale_w(), self.view.is_timed());
             if ui.add_enabled(timed && w < timescale::MAX_DAY_W, egui::Button::new(tl!("Zoom In")).shortcut_text(in_keys)).clicked() {
                 self.zoom(true);
             }
@@ -967,6 +1439,82 @@ impl App {
                 self.zoom(false);
             }
         });
+    }
+
+    /// View ▸ Task Path: which of the tasks linked to the selected one are coloured.
+    fn path_menu(&mut self, ui: &mut egui::Ui) {
+        let t = Tokens::get(ui.ctx());
+        let [before, driving, after, driven] = &mut self.task_path;
+        for (on, label, tip, colour) in [
+            (before, "Predecessors", "Every task the selected one comes after", t.path_before),
+            (driving, "Driving Predecessors", "Those that set when it starts", t.path_driving),
+            (after, "Successors", "Every task that comes after the selected one", t.path_after),
+            (driven, "Driven Successors", "Those whose start it sets", t.path_driven),
+        ] {
+            ui.horizontal(|ui| {
+                let (swatch, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                ui.painter().rect_filled(swatch, 2.0, colour);
+                ui.checkbox(on, tl!(label)).on_hover_text(tl!(tip));
+            });
+        }
+        if ui.button(tl!("Clear Task Path")).clicked() {
+            self.task_path = [false; 4];
+            ui.close();
+        }
+    }
+
+    /// The colour of a bar on the selected task's path, when that is shown: what decides over the rest.
+    fn path_colour(&self, t: &Tokens, path: Option<&projectcraft_engine::model::TaskPath>, id: TaskId) -> Option<theme::Colour> {
+        [t.path_before, t.path_driving, t.path_after, t.path_driven].get(path?.part(self.task_path, id)?).copied()
+    }
+
+    /// The task whose path is shown, when any of it is.
+    pub(crate) fn path_of(&self) -> Option<TaskId> {
+        self.sel.cursor.filter(|_| self.task_path.contains(&true))
+    }
+
+    /// View ▸ Gantt Bars: what the bars show.
+    fn gantt_menu(&mut self, ui: &mut egui::Ui) {
+        let g = self.session.project.gantt;
+        let mut run = None;
+        for (key, label, mut on) in [
+            ("critical", "Critical Tasks", g.critical),
+            ("slack", "Slack", g.slack),
+            ("late", "Late Tasks", g.late),
+            ("baseline", "Baseline", g.baseline),
+            ("slippage", "Slippage", g.slippage),
+            ("links", "Links", g.links),
+        ] {
+            if ui.checkbox(&mut on, tl!(label)).changed() {
+                run = Some(json!({key: on}));
+            }
+        }
+        ui.menu_button(tl!("Baseline Shown"), |ui| {
+            for slot in 0..projectcraft_engine::model::BASELINE_SLOTS {
+                let used = self.session.project.baseline_used(slot, None);
+                if ui
+                    .add_enabled(used || g.baseline_shown == slot, egui::RadioButton::new(g.baseline_shown == slot, tracking::slot_name(slot)))
+                    .clicked()
+                {
+                    run = Some(json!({"baselineShown": slot}));
+                }
+            }
+        });
+        ui.separator();
+        ui.label(RichText::new(tl!("Text beside bars")).color(Tokens::get(ui.ctx()).text_dim));
+        for text in projectcraft_engine::model::BarText::ALL {
+            if ui.radio(g.text == text, tl!(text.name())).clicked() {
+                run = Some(json!({"barText": text.name()}));
+            }
+        }
+        ui.separator();
+        if ui.button(tl!("Bar and Text Styles…")).clicked() {
+            self.bar_styles = Some(g);
+            ui.close();
+        }
+        if let Some(v) = run {
+            self.run("view.setGanttFormat", v);
+        }
     }
 
     /// Opens the Columns dialog. An edit in progress is committed first, as its column may go.
@@ -1001,10 +1549,27 @@ impl App {
                     chosen = Some(current.with(c, on));
                 }
             }
+            // The custom fields in use: named, shown, or with a value.
+            let p = &self.session.project;
+            let valued: std::collections::BTreeSet<CustomField> = p.tasks.iter().flat_map(|t| t.details.custom.keys().copied()).collect();
+            let used = |f: &CustomField| valued.contains(f) || p.task_fields.contains_key(f) || current.contains(Column::Custom(*f));
+            egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                for f in CustomField::all().filter(used) {
+                    let mut on = current.contains(Column::Custom(f));
+                    if ui.checkbox(&mut on, p.field_name(FieldTable::Task, f)).on_hover_text(f.name()).changed() {
+                        chosen = Some(current.with(Column::Custom(f), on));
+                    }
+                }
+            });
+            if let Some(f) = custom_fields::pick(ui, "add_column", tl!("Add Custom Field…"), |f| (!used(&f)).then(|| f.name().to_owned())) {
+                chosen = Some(current.with(Column::Custom(f), true));
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(current != Columns::all(), egui::Button::new(tl!("Show All"))).clicked() {
-                    chosen = Some(Columns::all());
+                let custom = current.shown().iter().copied().filter(|c| matches!(c, Column::Custom(_)));
+                let all = Columns::new(Column::ALL.into_iter().chain(custom));
+                if ui.add_enabled(current != all, egui::Button::new(tl!("Show All"))).clicked() {
+                    chosen = Some(all);
                 }
                 if ui.button(tl!("Close")).clicked() {
                     close = true;
@@ -1044,245 +1609,13 @@ impl App {
         }
     }
 
-    /// Change Working Time: tick the working weekdays, set each weekday's working times, add and
-    /// remove exceptions (a working one with its own times). Every change is a command, so each is
-    /// one undo step and a refused one (no working weekday, overlapping times) changes nothing.
-    fn change_working_time(&mut self, ctx: &egui::Context) {
-        let Some(mut form) = self.working_time.take() else { return };
-        let project = &self.session.project;
-        // A resource deleted or made a material since (by undo, say): back to the project calendar.
-        if form.resource.is_some_and(|r| project.resource(r).map_or(true, |r| r.kind != ResourceType::Work)) {
-            form.resource = None;
-        }
-        // Borrowed, never copied: the project calendar, and the resource's own days if one is shown.
-        let base = &project.calendar;
-        let picked = form.resource.and_then(|r| project.resource(r).ok());
-        let own = picked.map(|r| &r.calendar);
-        // Each weekday's times as set: a resource's own, or the project calendar's.
-        let set_times = |i: usize| match own {
-            Some(c) => c.weekday_times(base, i),
-            None => base.weekday_times(i),
-        };
-        let set_working: [bool; 7] = std::array::from_fn(|i| !set_times(i).is_empty());
-        if form.loaded != Some((form.day, form.resource)) {
-            form.rows = set_times(form.day).iter().map(|w| (clock(w.from), clock(w.to))).collect();
-            form.loaded = Some((form.day, form.resource));
-        }
-        // Each command names the calendar it changes: the one shown as this frame began.
-        let shown_resource = form.resource;
-        let on = |mut params: Value| {
-            if let (Some(r), Some(m)) = (shown_resource, params.as_object_mut()) {
-                m.insert("resource".into(), json!(r.0));
-            }
-            params
-        };
-        let error = self.status.clone();
-        let t = Tokens::get(ctx);
-        let mut commands: Vec<(&'static str, Value)> = Vec::new();
-        let mut invalid: Option<&'static str> = None;
-        let (mut add, mut close) = (false, false);
-        let modal = egui::Modal::new(egui::Id::unique("change_working_time")).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.heading(tl!("Change Working Time"));
-            ui.horizontal(|ui| {
-                let label = ui.label(tl!("For calendar"));
-                let shown = picked.map_or_else(|| tl!("Project calendar").to_owned(), |r| r.name.clone());
-                egui::ComboBox::from_id_salt("working_time_calendar")
-                    .selected_text(shown)
-                    .width(220.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut form.resource, None, tl!("Project calendar"));
-                        // Listed only while open, and only the rows in view drawn: a plan may
-                        // have thousands of people.
-                        let people: Vec<(ResourceId, &str)> =
-                            project.resources.iter().filter(|r| r.kind == ResourceType::Work).map(|r| (r.id, r.name.as_str())).collect();
-                        let row_h = ui.spacing().interact_size.y;
-                        egui::ScrollArea::vertical().max_height(row_h * 12.0).show_rows(ui, row_h, people.len(), |ui, range| {
-                            for (id, name) in people.get(range).into_iter().flatten() {
-                                ui.selectable_value(&mut form.resource, Some(*id), *name);
-                            }
-                        });
-                    })
-                    .response
-                    .labelled_by(label.id);
-            });
-            if form.resource.is_some() {
-                ui.label(RichText::new(tl!("Based on the project calendar: only what differs is its own.")).color(t.text_dim));
-            }
-            ui.add_space(10.0);
-
-            ui.label(RichText::new(tl!("Working days")).strong());
-            let mut working = set_working;
-            ui.horizontal(|ui| {
-                for (w, name) in working.iter_mut().zip(WEEKDAYS) {
-                    ui.checkbox(w, tl!(name));
-                }
-            });
-            if working != set_working {
-                let weekdays: Vec<&str> = WEEKDAYS.iter().zip(working).filter(|(_, w)| *w).map(|(n, _)| *n).collect();
-                commands.push(("calendar.setWorking", on(json!({ "weekdays": weekdays }))));
-            }
-            ui.add_space(10.0);
-
-            ui.horizontal(|ui| {
-                let label = ui.label(RichText::new(tl!("Working times for")).strong());
-                let shown = DAY_NAMES.get(form.day).copied().unwrap_or("");
-                egui::ComboBox::from_id_salt("working_times_day")
-                    .selected_text(tl!(shown))
-                    .show_ui(ui, |ui| {
-                        for (i, name) in DAY_NAMES.iter().enumerate() {
-                            ui.selectable_value(&mut form.day, i, tl!(name));
-                        }
-                    })
-                    .response
-                    .labelled_by(label.id);
-                if let Some(c) = &own {
-                    let mine = c.week.get(form.day).is_some_and(Option::is_some);
-                    ui.label(RichText::new(if mine { tl!("its own") } else { tl!("as the project calendar") }).color(t.text_dim));
-                }
-            });
-            if form.rows.is_empty() {
-                ui.label(RichText::new(tl!("Non-working: add working times to work this day.")).color(t.text_dim));
-            }
-            let mut remove = None;
-            for (i, (from, to)) in form.rows.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(tl!("From"));
-                    ui.add(egui::TextEdit::singleline(from).hint_text("8:00").desired_width(56.0));
-                    ui.label(tl!("To"));
-                    ui.add(egui::TextEdit::singleline(to).hint_text("12:00").desired_width(56.0));
-                    if ui.small_button(tl!("Delete")).on_hover_text(tl!("Delete these working times")).clicked() {
-                        remove = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = remove {
-                form.rows.remove(i);
-            }
-            ui.horizontal(|ui| {
-                if ui.add_enabled(form.rows.len() < MAX_WORKING_TIMES, egui::Button::new(tl!("Add Times"))).clicked() {
-                    form.rows.push((String::new(), String::new()));
-                }
-                if ui.button(tl!("Apply")).clicked() {
-                    match typed_times(&form.rows) {
-                        Ok(times) => {
-                            let weekday = WEEKDAYS.get(form.day).copied().unwrap_or("Mon");
-                            commands.push(("calendar.setWorkingTimes", on(json!({"weekday": weekday, "times": times}))));
-                        }
-                        Err(why) => invalid = Some(why),
-                    }
-                }
-                let mine = own.as_ref().is_some_and(|c| c.week.get(form.day).is_some_and(Option::is_some));
-                if mine && ui.button(tl!("Use Project Times")).on_hover_text(tl!("This weekday follows the project calendar again")).clicked() {
-                    let weekday = WEEKDAYS.get(form.day).copied().unwrap_or("Mon");
-                    commands.push(("calendar.setWorkingTimes", on(json!({"weekday": weekday, "fromProject": true}))));
-                }
-            });
-            ui.add_space(10.0);
-
-            ui.label(RichText::new(tl!("Exceptions")).strong());
-            // A resource lists its own; the project calendar's apply to it too. Only the rows in
-            // view are drawn.
-            if own.is_some() {
-                ui.label(RichText::new(tl!("The project calendar's exceptions apply too, except on a day with one of its own.")).color(t.text_dim));
-            }
-            let count = own.map_or(base.exceptions.len(), |c| c.exceptions.len());
-            if count == 0 {
-                ui.label(RichText::new(tl!("None: every day follows its weekday.")).color(t.text_dim));
-            } else {
-                let row_h = ui.spacing().interact_size.y;
-                egui::ScrollArea::vertical().max_height(180.0).show_rows(ui, row_h, count, |ui, range| {
-                    // Each row: its date and its working times.
-                    let rows: Vec<(Date, Vec<WorkingTime>)> = match own {
-                        Some(c) => c.exceptions.iter().skip(range.start).take(range.len()).map(|(d, set)| (*d, set.clone())).collect(),
-                        None => base.exceptions.keys().skip(range.start).take(range.len()).map(|d| (*d, base.times_on(*d).to_vec())).collect(),
-                    };
-                    egui::Grid::new("exceptions").striped(true).num_columns(5).spacing([16.0, 4.0]).show(ui, |ui| {
-                        for (date, set) in &rows {
-                            ui.label(date.to_string());
-                            let weekday = WEEKDAYS.get(usize::from(date.weekday())).copied().unwrap_or("");
-                            ui.label(RichText::new(tl!(weekday)).color(t.text_dim));
-                            ui.label(if set.is_empty() { tl!("Non-working") } else { tl!("Working") });
-                            ui.label(RichText::new(times_text(set)).color(t.text_dim));
-                            if ui.small_button(tl!("Remove")).clicked() {
-                                commands.push(("calendar.removeException", on(json!({"date": date.to_string()}))));
-                            }
-                            ui.end_row();
-                        }
-                    });
-                });
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let label = ui.label(tl!("Date"));
-                let r = ui.add(egui::TextEdit::singleline(&mut form.date).hint_text(tl!("YYYY-MM-DD")).desired_width(96.0)).labelled_by(label.id);
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                ui.radio_value(&mut form.working, false, tl!("Non-working"));
-                ui.radio_value(&mut form.working, true, tl!("Working"));
-                let typed = !form.date.trim().is_empty();
-                if (ui.add_enabled(typed, egui::Button::new(tl!("Add Exception"))).clicked() || enter) && typed {
-                    let mut params = json!({"date": form.date.trim(), "working": form.working});
-                    let row = [(form.from.clone(), form.to.clone())];
-                    match typed_times(if form.working { &row[..] } else { &[] }) {
-                        Ok(times) if !times.is_empty() => params["times"] = json!(times),
-                        Ok(_) => {}
-                        Err(why) => invalid = Some(why),
-                    }
-                    if invalid.is_none() {
-                        commands.push(("calendar.addException", on(params)));
-                        add = true;
-                    }
-                }
-            });
-            if form.working {
-                ui.horizontal(|ui| {
-                    ui.label(tl!("Exception hours"));
-                    ui.label(tl!("From"));
-                    ui.add(egui::TextEdit::singleline(&mut form.from).hint_text("9:00").desired_width(56.0));
-                    ui.label(tl!("To"));
-                    ui.add(egui::TextEdit::singleline(&mut form.to).hint_text("13:00").desired_width(56.0));
-                    ui.label(RichText::new(tl!("Blank: the default hours")).color(t.text_dim));
-                });
-            }
-
-            if !error.is_empty() {
-                ui.add_space(6.0);
-                ui.label(error.as_str());
-            }
-            ui.add_space(10.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(tl!("Close")).clicked() {
-                    close = true;
-                }
-            });
-        });
-        let mut ran = true;
-        let changed = !commands.is_empty();
-        for (id, params) in commands {
-            ran &= self.run(id, params);
-        }
-        if let Some(why) = invalid {
-            self.status = why.to_owned();
-        } else if changed && ran {
-            // Show the calendar as it now is.
-            form.loaded = None;
-            if add {
-                form.date.clear();
-                form.from.clear();
-                form.to.clear();
-            }
-        }
-        if !(close || modal.should_close()) {
-            self.working_time = Some(form);
-        }
-    }
-
     fn sheet(&mut self, ui: &mut egui::Ui) {
-        let scale = timescale::Scale::for_project(self.session.project.start, self.day_w);
+        let scale = timescale::Scale::for_project(self.session.project.start, self.day_w, self.session.project.options.periods);
         let finish = self.session.schedule.as_ref().map_or(self.session.project.start, |s| s.finish);
         // The chart reaches past the last deadline it can draw, too.
         // And past the status date and every Baseline finish.
         let p = &self.session.project;
+        let parts = self.session.schedule.as_ref().map(|s| s.segments.clone()).unwrap_or_default();
         let baselines = p.tasks.iter().flat_map(|t| t.baselines.iter().map(|b| b.finish.date));
         let reach = p.tasks.iter().filter_map(|t| t.deadline).chain(p.status_date).chain(baselines);
         let finish = reach.filter(|d| timescale::in_range(scale, *d)).fold(finish, Date::max);
@@ -1296,16 +1629,37 @@ impl App {
             calendar: &calendar,
             status_x: status.and_then(|d| timescale::end_of_day_x(scale, d, chart_w)),
             tracking: self.view == View::TrackingGantt,
+            format: self.session.project.gantt,
+            status,
         };
-        let baselines: Vec<Option<(Moment, Moment)>> =
-            self.session.project.tasks.iter().map(|t| t.baselines.iter().find(|b| b.slot == 0).map(|b| (b.start, b.finish))).collect();
-        let order = self.order();
+        let baselines: Vec<Option<(Moment, Moment)>> = self
+            .session
+            .project
+            .tasks
+            .iter()
+            .map(|t| t.baselines.iter().find(|b| b.slot == chart.format.baseline_shown).map(|b| (b.start, b.finish)))
+            .collect();
+        let shown = self.session.rows().clone();
+        let ids: Vec<TaskId> = self.session.project.tasks.iter().map(|t| t.id).collect();
+        // Each line's task; none for a group's heading.
+        let line_ids: Vec<Option<TaskId>> =
+            shown.rows.iter().map(|r| if let ShownRow::Task(row) = r { ids.get(*row).copied() } else { None }).collect();
+        let mut arrange: Option<(&'static str, Value)> = None;
         let mut edits: Vec<(TaskId, Field, String)> = Vec::new();
         let t = Tokens::get(ui.ctx());
+        // The whole project as a row of its own, ID 0, above the tasks.
+        let project_row = self.session.schedule.as_ref().ok().and_then(|s| s.project).filter(|_| self.session.project.show_summary);
         // Grid row 0 is the header.
-        let picked: Vec<bool> = order.iter().map(|id| self.sel.is_selected(*id)).collect();
-        let row_colour = move |row: usize, _: &egui::Style| match row.checked_sub(1).and_then(|r| picked.get(r)) {
-            Some(true) => Some(t.row_selected),
+        let above = 1 + usize::from(project_row.is_some());
+        let colour = |(r, id): (&ShownRow, &Option<TaskId>)| match r {
+            _ if id.is_some_and(|id| self.sel.is_selected(id)) => Some(t.row_selected),
+            ShownRow::Task(row) if shown.highlighted.contains(row) => Some(t.highlight),
+            ShownRow::Group { .. } => Some(t.hover),
+            ShownRow::Task(_) => None,
+        };
+        let colours: Vec<_> = shown.rows.iter().zip(&line_ids).map(colour).collect();
+        let row_colour = move |row: usize, _: &egui::Style| match row.checked_sub(above).and_then(|r| colours.get(r).copied().flatten()) {
+            Some(c) => Some(c),
             _ if row % 2 == 1 => Some(t.stripe),
             _ => None,
         };
@@ -1317,31 +1671,88 @@ impl App {
             let fields = self.fields();
             for &field in &fields {
                 let (h, width) = field.column();
+                // A custom field's own name, if it has one.
+                let named = match field {
+                    Field::Custom(f) => Some(self.session.project.field_name(FieldTable::Task, f)),
+                    _ => None,
+                };
+                let text = named.as_deref().unwrap_or(tl!(h));
                 if field.amount() {
                     // Over the amounts, on the right as they are.
-                    let text = tl!(h);
-                    let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+                    let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+                    arrange = arrange.take().or(self.heading_menu(&r, field));
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let colour = ui.visuals().strong_text_color();
                     ui.painter().with_clip_rect(rect).text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, text, font, colour);
                 } else {
-                    ui.label(RichText::new(tl!(h)).strong());
+                    let r = ui.add(egui::Label::new(RichText::new(text).strong()).truncate().sense(Sense::click()));
+                    arrange = arrange.take().or(self.heading_menu(&r, field));
+                    if named.is_some() {
+                        r.on_hover_text(h);
+                    }
                 }
             }
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
             timescale::header(ui, header, scale);
+            if let Some((from, to)) = self.reveal_days.take() {
+                let x = header.left() + scale.x(from).clamp(0.0, chart_w)..=header.left() + (scale.x(to) + 2.0 * scale.day_w).clamp(0.0, chart_w);
+                ui.scroll_to_rect(egui::Rect::from_x_y_ranges(x, ui.clip_rect().y_range()), None);
+            }
+            if let Some((from, to)) = self.zoom_to.take() {
+                // Beside the table when there is room to and they are near the chart's start, else over the
+                // whole view.
+                let view = ui.clip_rect().width();
+                let beside = view - (header.left() - ui.min_rect().left());
+                let near = beside >= view / 3.0 && from.days_since(scale.origin) <= 14;
+                self.day_w = if near { timescale::fit(scale.origin, to, beside) } else { timescale::fit(from, to, view) };
+                self.reveal_days = Some((from, to));
+                ui.ctx().request_repaint();
+            }
+            if let Some(d) = self.reveal_date.take() {
+                // The nearest day on the chart, in the middle of the view.
+                let x = header.left() + scale.x(d).clamp(0.0, chart_w);
+                let y = ui.clip_rect().y_range();
+                ui.scroll_to_rect(egui::Rect::from_x_y_ranges(x..=x, y), Some(egui::Align::Center));
+            }
             ui.end_row();
-            let outline = Outline::of(&self.session.project);
             // Every row's cells, read in one pass over the project: what a CSV export writes too.
-            let cells: Vec<Vec<(String, bool)>> = {
+            let (cells, earned): (Vec<Vec<(String, bool)>>, Vec<String>) = {
                 let (p, s) = (&self.session.project, self.session.schedule.as_ref().ok());
-                let sheet = SheetText::new(p, s);
-                (0..order.len()).map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect()
+                let sheet = SheetText::new(p, s).as_of(self.today);
+                let whole = fields
+                    .iter()
+                    .map(|f| match f {
+                        Field::Earned(c) => sheet.earned_cell(None, *c),
+                        Field::Figure(f) => sheet.figure(None, *f),
+                        _ => String::new(),
+                    })
+                    .collect();
+                (shown.tasks().map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect(), whole)
             };
+            if let Some(d) = project_row {
+                project_summary(ui, &self.session.project, &d, &fields, &earned, &chart);
+                ui.end_row();
+            }
+            let outline = Outline::of(&self.session.project);
+            let path = self.path_of().and_then(|id| self.session.task_path(id));
             let overallocated = self.session.usage().map(|u| u.overallocated_tasks()).unwrap_or_default();
             // The ID column is the row number; commands get Unique IDs.
-            for (i, id) in order.iter().copied().enumerate() {
+            let gutter = if (0..ids.len()).any(|i| outline.is_summary(i)) { FOLD_W } else { 0.0 };
+            let collapsed = self.session.project.arrangement.collapsed.clone();
+            let grouped = !self.session.project.arrangement.group.is_empty();
+            let mut cells = cells.into_iter();
+            let mut ends: std::collections::HashMap<TaskId, Ends> = std::collections::HashMap::new();
+            for r in &shown.rows {
+                let i = match r {
+                    ShownRow::Task(i) => *i,
+                    ShownRow::Group { level, title, .. } => {
+                        group_heading(ui, &dates::heading(title), *level, fields.len());
+                        continue;
+                    }
+                };
+                let row_cells = cells.next().unwrap_or_default();
+                let Some(id) = ids.get(i).copied() else { continue };
                 let dates = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id).copied());
                 let summary = outline.is_summary(i);
                 let deadline = self.session.project.task(id).ok().and_then(|t| t.deadline);
@@ -1356,15 +1767,44 @@ impl App {
                     .inner;
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row_id));
                 self.take_click(ui, &r, id, None);
+                if self.reveal == Some(id) {
+                    self.reveal = None;
+                    // Down or up only, as far as it takes.
+                    let across = ui.clip_rect().x_range();
+                    ui.scroll_to_rect(egui::Rect::from_x_y_ranges(across, r.rect.y_range()).expand2(Vec2::new(0.0, ROW_H)), None);
+                }
                 indicator(ui, dates, overallocated.contains(&id));
-                let indent = (outline.level(i).saturating_sub(1).min(20) as f32) * INDENT_W;
+                let p = &self.session.project;
+                if let Some(c) = p.task(id).ok().and_then(|task| p.highlight(task, dates.as_ref(), summary)) {
+                    // All along the table: an indented name leaves no gap.
+                    let gap = ui.spacing().item_spacing;
+                    let wide: f32 = fields.iter().map(|f| f.column().1 + gap.x).sum();
+                    let from = ui.cursor().left() - gap.x / 2.0;
+                    let rect = egui::Rect::from_x_y_ranges(from..=from + wide, r.rect.y_range().expand(gap.y / 2.0));
+                    ui.painter().rect_filled(rect, 0.0, indicator::fill(&t, c).gamma_multiply(0.25));
+                }
+                let indent = if grouped { 0.0 } else { (outline.level(i).saturating_sub(1).min(20) as f32) * INDENT_W };
                 for (k, &field) in fields.iter().enumerate() {
                     let width = field.column().1;
-                    let lead = if field == Field::Name { indent } else { 0.0 };
-                    let (shown, editable) = cells.get(i).and_then(|r| r.get(k)).cloned().unwrap_or_default();
+                    let name = field == Field::Name;
+                    let mark = match field {
+                        Field::Custom(f) => self.session.schedule.as_ref().ok().and_then(|s| s.fields.as_ref()?.marks.get(&(i, f)).copied()),
+                        _ => None,
+                    };
+                    let lead = if name { indent + gutter } else { mark.map_or(0.0, |_| indicator::MARK_W) };
+                    let (shown, editable) = row_cells.get(k).cloned().unwrap_or_default();
                     let inner = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(lead);
+                        if let Some((m, colour)) = mark {
+                            indicator::mark(ui, m, colour);
+                        }
+                        if name && gutter > 0.0 {
+                            ui.add_space(indent);
+                            if fold_button(ui, summary && !grouped, collapsed.contains(&id), &shown) {
+                                let key = if collapsed.contains(&id) { "expand" } else { "collapse" };
+                                arrange = Some(("view.setOutline", json!({key: [id.0]})));
+                            }
+                        }
                         self.cell(ui, id, field, &shown, width - lead, editable)
                     });
                     if let Some(text) = inner.inner {
@@ -1377,12 +1817,48 @@ impl App {
                     _ => Bar::Task,
                 };
                 let names = self.session.project.resource_names(id);
-                gantt_bar(ui, &chart, &RowBar { dates, shape, deadline, names: &names, baseline: baselines.get(i).copied().flatten() });
+                let drawn = gantt_bar(
+                    ui,
+                    &chart,
+                    &RowBar {
+                        dates,
+                        shape,
+                        deadline,
+                        name: self.session.project.task(id).map_or("", |t| t.name.as_str()),
+                        names: &names,
+                        colour: self.session.project.task(id).ok().and_then(|t| {
+                            t.details.bar_colour.or((t.is_external() && !t.is_inserted()).then_some(projectcraft_engine::model::MarkColour::Grey))
+                        }),
+                        path: self.path_colour(&Tokens::get(ui.ctx()), path.as_deref(), id),
+                        hidden: self.session.project.task(id).is_ok_and(|t| t.details.hide_bar),
+                        baseline: baselines.get(i).copied().flatten(),
+                        parts: parts.get(&id).map_or(&[], Vec::as_slice),
+                    },
+                );
+                if let Some(e) = drawn {
+                    ends.insert(id, e);
+                }
                 ui.end_row();
+            }
+            // The links last, when every bar has its place.
+            if chart.format.links {
+                let (clip, line) = (ui.clip_rect().y_range(), Tokens::get(ui.ctx()).text_dim);
+                for (task, to) in self.session.project.tasks.iter().filter_map(|t| Some((t, *ends.get(&t.id)?))) {
+                    for l in &task.preds {
+                        let Some(from) = ends.get(&l.pred).copied() else { continue };
+                        // Both ends above the view, or both below it: nothing to see.
+                        if from.y.max(to.y) >= clip.min && from.y.min(to.y) <= clip.max {
+                            link_line(ui.painter(), from, to, l.kind, line);
+                        }
+                    }
+                }
             }
         });
         for (id, field, text) in edits {
             self.commit(id, field, text);
+        }
+        if let Some((cmd, v)) = arrange {
+            self.run(cmd, v);
         }
         if std::mem::take(&mut self.down_after_edit) {
             self.sel.step(&self.order(), 1, false);
@@ -1413,6 +1889,16 @@ impl App {
         }
     }
 
+    /// Whether the task is manually scheduled.
+    fn is_manual(&self, id: TaskId) -> bool {
+        self.session.project.task(id).is_ok_and(|t| t.manual.is_some())
+    }
+
+    /// Whether the task is inactive: kept, but not counted.
+    fn is_inactive(&self, id: TaskId) -> bool {
+        self.session.schedule.as_ref().is_ok_and(|s| s.tasks.get(&id).is_some_and(|d| d.inactive))
+    }
+
     /// A cell: its text, outlined when it has the focus; an editor while it's being edited, which
     /// returns the new text once when editing ends (Escape cancels).
     fn cell(&mut self, ui: &mut egui::Ui, id: TaskId, field: Field, value: &str, width: f32, editable: bool) -> Option<String> {
@@ -1436,21 +1922,40 @@ impl App {
         let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, value));
         let t = Tokens::get(ui.ctx());
-        let colour = if editable { t.text } else { t.text_dim };
+        let inactive = self.is_inactive(id);
+        let p = &self.session.project;
+        // Looked up only when a kind has a colour: this is done for every cell.
+        let summary = (p.gantt.text_colours != Default::default() || !p.gantt.text_fonts.is_default()) && p.is_summary(id);
+        let dates = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id));
+        let own = p.task(id).ok().and_then(|task| p.text_colour(task, dates, summary));
+        let style = p.task(id).map(|task| p.text_font(task, dates, summary)).unwrap_or_default();
+        let other = p.task(id).ok().and_then(|task| task.details.external.as_ref()).map(|x| x.plan.clone());
+        let colour = match own {
+            _ if inactive || other.is_some() => t.text_dim,
+            // The baseline's grey is too faint to read as text.
+            Some(projectcraft_engine::model::MarkColour::Grey) => t.text_dim,
+            Some(c) => indicator::fill(&t, c),
+            None if editable => t.text,
+            None => t.text_dim,
+        };
         let font = egui::TextStyle::Body.resolve(ui.style());
         // Amounts sit on the right, so their digits line up.
         let painter = ui.painter().with_clip_rect(rect);
-        if field.amount() {
-            painter.text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, value, font, colour);
+        let drawn = if field.amount() {
+            bar_styles::write(&painter, rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, value, font, colour, style)
         } else {
-            painter.text(rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, value, font, colour);
+            bar_styles::write(&painter, rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, value, font, colour, style)
+        };
+        if inactive && !value.is_empty() {
+            painter.hline(drawn.x_range(), drawn.center().y, Stroke::new(1.0, colour));
         }
         if self.sel.cursor == Some(id) && self.field == field {
             ui.painter().rect_stroke(rect.shrink(1.0), 2.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
         }
         let r = match field {
+            _ if other.is_some() => r.on_hover_text(i18n::fmt(tl!("A task of {file}: change it there"), &[("file", &other.unwrap_or_default())])),
             Field::Work => r.on_hover_text(assign::work_lines(&self.session.project, id)),
-            Field::Cost => r.on_hover_text(assign::cost_lines(&self.session.project, id)),
+            Field::Cost => r.on_hover_text(assign::cost_lines(&self.session.project, self.session.schedule.as_ref().ok(), id)),
             Field::Type | Field::EffortDriven if !editable => {
                 r.on_hover_text(tl!("A summary task is scheduled as Fixed Duration and is never effort-driven"))
             }
@@ -1463,6 +1968,80 @@ impl App {
         self.take_click(ui, &r, id, Some(field));
         None
     }
+}
+
+/// The width of a summary's fold button, before every task's name when the plan has summaries.
+const FOLD_W: f32 = 14.0;
+
+/// A summary's button to hide or show its subtasks, or its room beside another task; whether it
+/// was clicked.
+fn fold_button(ui: &mut egui::Ui, summary: bool, folded: bool, name: &str) -> bool {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(FOLD_W, ROW_H), if summary { Sense::click() } else { Sense::hover() });
+    if !summary {
+        return false;
+    }
+    let label = format!("{} {name}", if folded { tl!("Show subtasks of") } else { tl!("Hide subtasks of") });
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let t = Tokens::get(ui.ctx());
+    let c = rect.center();
+    let at = |x: f32, y: f32| c + Vec2::new(x, y);
+    let shape = if folded { vec![at(-2.5, -4.0), at(3.0, 0.0), at(-2.5, 4.0)] } else { vec![at(-4.0, -2.5), at(4.0, -2.5), at(0.0, 3.0)] };
+    ui.painter().add(egui::Shape::convex_polygon(shape, if r.hovered() { t.accent } else { t.text_dim }, Stroke::NONE));
+    r.clicked()
+}
+
+/// A group's heading: its title over the name column, the rest of the line empty.
+fn group_heading(ui: &mut egui::Ui, title: &str, level: usize, columns: usize) {
+    ui.label("");
+    ui.label("");
+    // Painted, so it runs on over the empty cells beside it.
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(0.0, ROW_H), Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+    let at = rect.left_center() + Vec2::new((level as f32) * INDENT_W, 0.0);
+    ui.painter().text(at, egui::Align2::LEFT_CENTER, title, egui::TextStyle::Body.resolve(ui.style()), ui.visuals().strong_text_color());
+    // The rest of the columns, and the chart.
+    (0..columns).for_each(|_| {
+        ui.label("");
+    });
+    ui.end_row();
+}
+
+/// The project summary task's row: the project's name, dates and totals, none of them typed here.
+fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::model::TaskDates, fields: &[Field], earned: &[String], chart: &Chart) {
+    let t = Tokens::get(ui.ctx());
+    let mut label = |width: f32, text: &str, align: egui::Align2| {
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+        let at = match align {
+            egui::Align2::CENTER_CENTER => rect.center(),
+            egui::Align2::RIGHT_CENTER => rect.right_center() - Vec2::new(4.0, 0.0),
+            _ => rect.left_center() + Vec2::new(4.0, 0.0),
+        };
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        ui.painter().with_clip_rect(rect).text(at, align, text, font, t.text);
+        r.on_hover_text(tl!("The whole project, worked out from its tasks"));
+    };
+    label(ID_W, "0", egui::Align2::CENTER_CENTER);
+    label(IND_W, "", egui::Align2::CENTER_CENTER);
+    for (&f, earned) in fields.iter().zip(earned) {
+        let align = if f.amount() { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER };
+        let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
+        let text = if f.is_date() { dates::restyle(text) } else { text };
+        label(f.column().1, &text, align);
+    }
+    let bar = RowBar {
+        path: None,
+        dates: Some(*d),
+        shape: Bar::Summary,
+        deadline: None,
+        name: &p.name,
+        names: "",
+        colour: None,
+        hidden: false,
+        baseline: None,
+        parts: &[],
+    };
+    gantt_bar(ui, chart, &bar);
 }
 
 /// The indicator cell, drawn in code, left to right: a warning triangle when a constraint
@@ -1489,7 +2068,7 @@ fn indicator(ui: &mut egui::Ui, dates: Option<projectcraft_engine::model::TaskDa
             Stroke::NONE,
         ));
         p.text(c + Vec2::new(0.0, r * 0.2), egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(ROW_H * 0.42), t.surface);
-        tips.push(tl!("Constraint conflict: a link can't be honoured, so this task keeps its constraint date and has negative slack."));
+        tips.push(tl!("Constraint conflict: a link can't be honoured, so this task keeps its constraint date (or the dates typed on it)."));
         c.x += slot;
     } else if missed {
         p.circle_filled(c, r * 0.85, t.deadline_missed);
@@ -1540,6 +2119,16 @@ struct Chart<'a> {
     status_x: Option<f32>,
     /// The Tracking Gantt: each bar over its Baseline, progress filled, % complete beside it.
     tracking: bool,
+    format: GanttFormat,
+    status: Option<Date>,
+}
+
+/// Where a row's bar is drawn, for the links to and from it.
+#[derive(Clone, Copy)]
+struct Ends {
+    x0: f32,
+    x1: f32,
+    y: f32,
 }
 
 /// One row's bar: its dates, shape, deadline, resource names and Baseline (start, finish).
@@ -1547,8 +2136,17 @@ struct RowBar<'a> {
     dates: Option<projectcraft_engine::model::TaskDates>,
     shape: Bar,
     deadline: Option<Date>,
+    name: &'a str,
     names: &'a str,
     baseline: Option<(Moment, Moment)>,
+    /// Its own colour, over any other.
+    colour: Option<projectcraft_engine::model::MarkColour>,
+    /// Its colour on the selected task's path, over that.
+    path: Option<theme::Colour>,
+    /// Left out, with its links.
+    hidden: bool,
+    /// A split task's stretches; empty for a task worked straight through.
+    parts: &'a [(Moment, Moment)],
 }
 
 /// A diamond centred on `c`, `r` from centre to each point.
@@ -1575,18 +2173,26 @@ fn summary_bar(p: &egui::Painter, left: f32, right: f32, top: f32, h: f32, colou
 /// The Gantt Chart draws a thin progress fill through a task bar. The Tracking Gantt draws the
 /// bar in the top half of the row, done part filled and the rest outlined, over its Baseline
 /// (bar, summary bar or diamond) in the bottom half; a task without a Baseline shows only its bar.
-fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
+fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(chart.w, ROW_H), Sense::hover());
     // Through the gaps between rows too, so the shading and the status line run top to bottom unbroken.
     let full = rect.expand2(Vec2::new(0.0, ui.spacing().item_spacing.y / 2.0));
-    timescale::shade(ui, full, chart.scale, chart.calendar);
+    if chart.format.shade_days_off {
+        timescale::shade(ui, full, chart.scale, chart.calendar);
+    }
     let t = Tokens::get(ui.ctx());
+    if chart.format.row_lines {
+        ui.painter().hline(full.x_range(), full.bottom(), Stroke::new(1.0, t.border));
+    }
+    let kinds = chart.format.colours;
+    let styled = |c: Option<projectcraft_engine::model::MarkColour>, usual| c.map_or(usual, |c| indicator::fill(&t, c));
+    let baseline = styled(kinds.baseline, t.bar_baseline);
     let p = ui.painter();
     // Behind the bars and their text, so both stay readable where it crosses them.
     if let Some(x) = chart.status_x {
         p.vline(rect.left() + x, full.y_range(), Stroke::new(1.5, t.status_date));
     }
-    let Some(d) = row.dates else { return };
+    let d = row.dates.filter(|_| !row.hidden)?;
     // Calendar days, so weekends show as gaps; within a day, at the moment's share of its working
     // time (see `timescale::moment_x`). Kept within the chart, whatever a file's dates.
     let x = |m: Moment| rect.left() + timescale::moment_x(chart.scale, chart.calendar, m).clamp(0.0, chart.w);
@@ -1596,44 +2202,101 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
     // Progress fills to the complete-through moment, so a done part crossing a weekend ends
     // where the work really got to.
     let done = d.complete_through.map_or(x0, |m| x(m).clamp(x0, x1));
-    let colour = if d.critical { t.bar_critical } else { t.bar };
+    let late = chart.format.late && row.shape == Bar::Task && chart.status.is_some_and(|s| d.is_late(s));
+    let own = row.path.or(row.colour.map(|c| indicator::fill(&t, c)));
+    let summary = own.unwrap_or(styled(kinds.summary, t.bar_summary));
+    let colour = match own {
+        Some(c) => c,
+        None if row.shape == Bar::Milestone && kinds.milestone.is_some() => styled(kinds.milestone, t.bar),
+        None if late => styled(kinds.late, t.warning),
+        None if d.critical && chart.format.critical => styled(kinds.critical, t.bar_critical),
+        None => styled(kinds.task, t.bar),
+    };
+    // A split task's bar in pieces; any other's whole.
+    let parts: Vec<(f32, f32)> =
+        if row.parts.is_empty() { vec![(x0, x1)] } else { row.parts.iter().map(|(a, b)| (x(*a), x(*b).max(x(*a) + 1.0))).collect() };
     let base = row.baseline.map(|(s, f)| (x(s), x(f).max(x(s) + 2.0)));
     let top = rect.top();
+    if chart.format.slack && !d.inactive && d.slack > 0 && row.shape != Bar::Summary {
+        let end = (rect.left() + timescale::end_of_day_x(chart.scale, d.late_finish, chart.w).unwrap_or(chart.w)).max(x1);
+        let y = if chart.tracking { top + 7.0 } else { rect.center().y };
+        p.hline(x1..=end, y, Stroke::new(1.5, t.text_dim));
+        p.vline(end, egui::Rangef::new(y - 3.0, y + 3.0), Stroke::new(1.5, t.text_dim));
+    }
+    if let Some((b0, _)) = base.filter(|(b0, _)| chart.format.slippage && !chart.tracking && *b0 != x0) {
+        p.hline(b0.min(x0)..=b0.max(x0), rect.center().y, Stroke::new(1.5, baseline));
+    }
+    if let Some((b0, b1)) = base.filter(|_| chart.format.baseline && !chart.tracking) {
+        p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, rect.bottom() - 4.0..=rect.bottom() - 1.0), 0.0, baseline);
+    }
     match (row.shape, chart.tracking) {
-        (Bar::Summary, false) => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, t.bar_summary),
+        // An inactive task: an outline, no progress.
+        (Bar::Summary, _) if d.inactive => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, t.text_dim),
+        (Bar::Milestone, _) if d.inactive => diamond(p, egui::pos2(x0, rect.center().y), ROW_H * 0.3, t.surface, Stroke::new(1.0, t.text_dim)),
+        (Bar::Task, _) if d.inactive => {
+            let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 5.0..=rect.bottom() - 5.0);
+            p.rect_stroke(bar, 2.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
+        }
+        (Bar::Summary, false) => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, summary),
         (Bar::Milestone, false) => diamond(p, egui::pos2(x0, rect.center().y), ROW_H * 0.3, colour, Stroke::NONE),
         (Bar::Task, false) => {
-            let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 5.0..=rect.bottom() - 5.0);
-            p.rect_filled(bar, 2.0, colour);
-            if done > x0 {
-                p.rect_filled(egui::Rect::from_x_y_ranges(x0..=done, bar.center().y - 1.5..=bar.center().y + 1.5), 0.0, t.bar_progress);
+            let y = egui::Rangef::new(top + 5.0, rect.bottom() - 5.0);
+            for &(a, b) in &parts {
+                p.rect_filled(egui::Rect::from_x_y_ranges(a..=b, y), 2.0, colour);
+                if done > a {
+                    let c = y.center();
+                    p.rect_filled(egui::Rect::from_x_y_ranges(a..=done.min(b), c - 1.5..=c + 1.5), 0.0, t.bar_progress);
+                }
             }
+            gaps(p, &parts, y.center(), colour);
         }
         (Bar::Summary, true) => {
             if let Some((b0, b1)) = base {
-                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 14.0..=top + 18.0), 0.0, t.bar_baseline);
+                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 14.0..=top + 18.0), 0.0, baseline);
             }
-            summary_bar(p, x0, x1.max(x0 + 1.0), top + 3.0, 5.0, t.bar_summary);
+            summary_bar(p, x0, x1.max(x0 + 1.0), top + 3.0, 5.0, summary);
         }
         (Bar::Milestone, true) => {
             if let Some((b0, _)) = base {
-                diamond(p, egui::pos2(b0, top + 15.0), 5.0, t.bar_baseline, Stroke::new(1.0, t.surface));
+                diamond(p, egui::pos2(b0, top + 15.0), 5.0, baseline, Stroke::new(1.0, t.surface));
             }
             diamond(p, egui::pos2(x0, top + 8.0), 6.0, colour, Stroke::new(1.0, t.surface));
         }
         (Bar::Task, true) => {
             if let Some((b0, b1)) = base {
-                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 12.0..=top + 18.0), 1.0, t.bar_baseline);
+                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 12.0..=top + 18.0), 1.0, baseline);
             }
             let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 3.0..=top + 11.0);
-            p.rect_filled(bar, 1.0, colour.linear_multiply(0.35));
-            if done > x0 {
-                p.rect_filled(egui::Rect::from_x_y_ranges(x0..=done, bar.y_range()), 1.0, colour);
+            for &(a, b) in &parts {
+                let bar = egui::Rect::from_x_y_ranges(a..=b, bar.y_range());
+                p.rect_filled(bar, 1.0, colour.linear_multiply(0.35));
+                if done > a {
+                    p.rect_filled(egui::Rect::from_x_y_ranges(a..=done.min(b), bar.y_range()), 1.0, colour);
+                }
+                p.rect_stroke(bar, 1.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
             }
-            p.rect_stroke(bar, 1.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
+            gaps(p, &parts, bar.center().y, colour);
         }
     }
-    let label = if chart.tracking { format!("{}%", d.percent_complete) } else { row.names.to_owned() };
+    // A manually scheduled task: a square bracket at each end of its bar.
+    if d.driver == projectcraft_engine::model::Driver::Manual && !d.inactive && row.shape == Bar::Task {
+        let y = if chart.tracking { top + 3.0..=top + 11.0 } else { top + 5.0..=rect.bottom() - 5.0 };
+        for (at, inward) in [(x0, 3.0), (x1, -3.0)] {
+            let y = egui::Rangef::new(y.start() - 2.0, y.end() + 2.0);
+            p.vline(at, y, Stroke::new(1.5, t.text));
+            for edge in [y.min, y.max] {
+                p.hline(egui::Rangef::new(at.min(at + inward), at.max(at + inward)), edge, Stroke::new(1.5, t.text));
+            }
+        }
+    }
+    let label = match chart.format.text {
+        BarText::ResourceNames | BarText::PercentComplete if chart.tracking => format!("{}%", d.percent_complete),
+        BarText::ResourceNames => row.names.to_owned(),
+        BarText::PercentComplete => format!("{}%", d.percent_complete),
+        BarText::Name => row.name.to_owned(),
+        BarText::Dates => dates::span(d.start, d.finish),
+        BarText::None => String::new(),
+    };
     if !label.is_empty() {
         let right = base.filter(|_| chart.tracking).map_or(x1, |(_, b1)| x1.max(b1));
         let gap = if row.shape == Bar::Milestone { ROW_H * 0.3 + 4.0 } else { 6.0 };
@@ -1644,6 +2307,27 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) {
         // The deadline marker sits at the end of its day, as a finish does; a date off the chart
         // (a hostile one in year 9999) isn't drawn.
         deadline_marker(p, egui::pos2(rect.left() + dx, rect.top()), &t, d.deadline_missed);
+    }
+    Some(Ends { x0, x1, y: if chart.tracking { top + 7.0 } else { rect.center().y } })
+}
+
+/// A link's line between two bars, from the end of the first its kind leaves by to the end of the
+/// second it arrives at, with an arrow head there: straight down on to the bar when there is
+/// room, else round by the gap between the rows.
+fn link_line(p: &egui::Painter, from: Ends, to: Ends, kind: LinkKind, colour: theme::Colour) {
+    let of = |e: Ends| (e.x0, e.x1, e.y);
+    let (path, head) = projectcraft_engine::interchange::page::link_path(of(from), of(to), kind, ROW_H);
+    let points = |list: &[(f32, f32)]| list.iter().map(|(x, y)| egui::pos2(*x, *y)).collect::<Vec<_>>();
+    p.add(egui::Shape::line(points(&path), Stroke::new(1.0, colour)));
+    p.add(egui::Shape::convex_polygon(points(&head), colour, Stroke::NONE));
+}
+
+/// A dotted line across each gap between a split task's pieces.
+fn gaps(p: &egui::Painter, parts: &[(f32, f32)], y: f32, colour: theme::Colour) {
+    for w in parts.windows(2) {
+        if let [(_, a), (b, _)] = w {
+            p.extend(egui::Shape::dashed_line(&[egui::pos2(*a, y), egui::pos2(*b, y)], Stroke::new(1.5, colour), 2.0, 3.0));
+        }
     }
 }
 
@@ -1669,20 +2353,14 @@ mod tests {
     /// Colours live in `theme.rs` only: every other source file takes them from `Tokens`.
     #[test]
     fn no_colours_outside_the_token_set() {
-        for (file, src) in [
-            ("lib.rs", include_str!("lib.rs")),
-            ("i18n.rs", include_str!("i18n.rs")),
-            ("files.rs", include_str!("files.rs")),
-            ("recovery.rs", include_str!("recovery.rs")),
-            ("timescale.rs", include_str!("timescale.rs")),
-            ("selection.rs", include_str!("selection.rs")),
-            ("resource_sheet.rs", include_str!("resource_sheet.rs")),
-            ("resource_usage.rs", include_str!("resource_usage.rs")),
-            ("options.rs", include_str!("options.rs")),
-            ("assign.rs", include_str!("assign.rs")),
-            ("tracking.rs", include_str!("tracking.rs")),
-        ] {
-            let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = file.unwrap().path();
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.extension().is_none_or(|e| e != "rs") || file == "theme.rs" {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            let code = src.split("#[cfg(test)]").next().unwrap_or(&src);
             for needle in ["Color32", "from_rgb", "from_gray", "from_black_alpha", "from_white_alpha"] {
                 assert!(!code.contains(needle), "{file} names a colour ({needle}); add a token in theme.rs");
             }
@@ -1699,10 +2377,12 @@ mod tests {
         app.open_change_working_time();
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
         h.run_steps(3);
-        h.get_by_label("Sat").click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Sat").click();
         h.run_steps(3);
         assert_eq!(h.state().session.project.calendar.working, [true, true, true, true, true, true, false]);
 
+        h.get_by_label("Exceptions").click();
+        h.run_steps(2);
         h.get_by_label("Date").focus();
         h.run_steps(1);
         h.get_by_label("Date").type_text("2026-11-04");
@@ -1718,7 +2398,9 @@ mod tests {
         h.state_mut().session.run("calendar.setWorking", &json!({"weekdays": ["Mon"]})).unwrap();
         h.run_steps(2);
         let before = h.state().session.project.clone();
-        h.get_by_label("Mon").click();
+        h.get_by_label("Working Week").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Mon").click();
         h.run_steps(3);
         assert_eq!(h.state().session.project, before);
         assert!(h.state().status.contains("at least one working weekday"), "{}", h.state().status);
@@ -1733,7 +2415,7 @@ mod tests {
     #[test]
     fn change_working_time_picks_a_resource_calendar() {
         use egui_kittest::kittest::Queryable;
-        use projectcraft_engine::model::ResourceId;
+        use projectcraft_engine::model::{CalendarOf, ResourceId};
         let priya = ResourceId(1);
         let mut app = App::new(projectcraft_engine::sample(), None);
         app.open_change_working_time();
@@ -1746,23 +2428,25 @@ mod tests {
         // The sheet behind shows her name too; the list is drawn last, on top.
         h.query_all_by_label("Priya Shah").last().unwrap().click();
         h.run_steps(3);
-        assert_eq!(h.state().working_time.as_ref().unwrap().resource, Some(priya));
-        assert!(h.query_by_label("Based on the project calendar: only what differs is its own.").is_some());
+        assert_eq!(h.state().working_time.as_ref().unwrap().shown, Some(CalendarOf::Resource(priya)));
+        assert!(h.query_by_label("Only what differs from it is the resource's own.").is_some());
         // Fridays off for Priya alone.
-        h.get_by_label("Fri").click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Fri").click();
         h.run_steps(3);
         assert_eq!(h.state().session.project.resource_calendar(priya).unwrap().working, [true, true, true, true, false, false, false]);
         assert_eq!(h.state().session.project.calendar, project_calendar);
         // Saturdays too, though the project doesn't work them: worked, with no note saying otherwise.
-        h.get_by_label("Sat").click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Sat").click();
         h.run_steps(3);
         assert_eq!(h.state().session.project.resource_calendar(priya).unwrap().working, [true, true, true, true, false, true, false]);
         assert!(h.query_by_label("Not worked: the project calendar doesn't work then").is_none());
-        h.get_by_label("Sat").click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Sat").click();
         h.run_steps(3);
         // Leave on Tuesday 3 November: Agree the brief (Priya, 2 days from Monday) finishes Wednesday.
         let finish = |h: &Harness<'static, App>| h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(1)].finish;
         assert_eq!(finish(&h), Date::from_ymd(2026, 11, 3).unwrap());
+        h.get_by_label("Exceptions").click();
+        h.run_steps(2);
         h.get_by_label("Date").focus();
         h.run_steps(1);
         h.get_by_label("Date").type_text("2026-11-03");
@@ -1772,22 +2456,92 @@ mod tests {
         assert_eq!(finish(&h), Date::from_ymd(2026, 11, 4).unwrap());
         assert!(h.state().session.project.calendar.exceptions.is_empty(), "the project calendar has none");
         // Friday back to the project's times, and the leave removed.
+        h.get_by_label("Working Week").click();
+        h.run_steps(2);
         h.state_mut().working_time.as_mut().unwrap().day = 4;
         h.run_steps(3);
-        h.get_by_label("Use Project Times").click();
+        h.get_by_label("Use Base Times").click();
         h.run_steps(3);
+        h.get_by_label("Exceptions").click();
+        h.run_steps(2);
         h.get_by_label("Remove").click();
         h.run_steps(3);
         assert!(h.state().session.project.resource(priya).unwrap().calendar.is_empty());
         assert_eq!(finish(&h), Date::from_ymd(2026, 11, 3).unwrap());
         // Undo, step by step, back to where it started; back on the project calendar, no Use
-        // Project Times.
+        // Base Times.
         while h.state().session.can_undo() {
             h.state_mut().session.run("edit.undo", &json!({})).unwrap();
         }
-        h.state_mut().working_time.as_mut().unwrap().resource = None;
+        h.state_mut().working_time.as_mut().unwrap().shown = None;
         h.run_steps(3);
-        assert!(h.query_by_label("Use Project Times").is_none());
+        assert!(h.query_by_label("Use Base Times").is_none());
+    }
+
+    /// New Calendar shows the calendar it made; an exception and a work week typed there are its
+    /// own; Task Information puts a task on it, and it can't be deleted while used.
+    #[test]
+    fn a_new_calendar_takes_exceptions_and_work_weeks_and_a_task() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        use projectcraft_engine::model::CalendarId;
+        let mut app = App::new(projectcraft_engine::sample(), None);
+        app.open_change_working_time();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(3);
+        let click = |h: &mut Harness<'static, App>, label: &str| {
+            h.query_all_by_label(label).last().unwrap().click();
+            h.run_steps(3);
+        };
+        let typed = |h: &mut Harness<'static, App>, label: &str, text: &str| {
+            let field =
+                |h: &Harness<'static, App>| h.query_all_by_label(label).position(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput);
+            let at = field(h).unwrap();
+            h.query_all_by_label(label).nth(at).unwrap().focus();
+            h.run_steps(1);
+            h.query_all_by_label(label).nth(at).unwrap().type_text(text);
+            h.run_steps(2);
+        };
+        click(&mut h, "New Calendar…");
+        typed(&mut h, "Calendar name", "Site");
+        click(&mut h, "Create");
+        let site = h.state().session.project.calendars.first().map(|c| c.id).unwrap();
+        assert_eq!(h.state().working_time.as_ref().unwrap().shown, Some(projectcraft_engine::model::CalendarOf::Base(site)));
+        click(&mut h, "Exceptions");
+        typed(&mut h, "Name", "Road closed");
+        typed(&mut h, "Date", "2026-11-03");
+        typed(&mut h, "Finish", "2026-11-04");
+        click(&mut h, "Add Exception");
+        click(&mut h, "Work Weeks");
+        typed(&mut h, "Name", "Late start");
+        typed(&mut h, "Start", "2026-11-09");
+        typed(&mut h, "Finish", "2026-11-13");
+        click(&mut h, "Monday");
+        click(&mut h, "Non-working");
+        click(&mut h, "Add Work Week");
+        let rules = h.state().session.project.base_calendar(site).unwrap().rules().clone();
+        assert_eq!((rules.exceptions()[0].name.as_str(), rules.exceptions()[0].finish), ("Road closed", Date::from_ymd(2026, 11, 4).unwrap()));
+        assert_eq!(
+            (rules.work_weeks()[0].name.as_str(), rules.work_weeks()[0].week[0].as_deref()),
+            ("Late start", Some(&[][..])),
+            "{}",
+            h.state().status
+        );
+        click(&mut h, "2026-11-03: Exception day");
+        assert!(h.query_by_label("Based on: Exception \"Road closed\" on calendar \"Site\"").is_some());
+        click(&mut h, "Close");
+
+        h.state_mut().sel.select_only(TaskId(1));
+        h.state_mut().open_task_information();
+        h.run_steps(3);
+        click(&mut h, "Advanced");
+        click(&mut h, "Calendar");
+        click(&mut h, "Site");
+        click(&mut h, "OK");
+        let task = |h: &Harness<'static, App>| h.state().session.project.task(TaskId(1)).unwrap().clone();
+        assert_eq!((task(&h).calendar, task(&h).ignore_resource_calendar), (Some(CalendarId(site.0)), false));
+        // Two days from Monday 2 November, the 3rd and 4th closed.
+        assert_eq!(h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(1)].finish, Date::from_ymd(2026, 11, 5).unwrap());
+        assert!(h.state_mut().session.run("calendar.delete", &json!({"calendar": site.0})).is_err());
     }
 
     /// A file whose resource has no working weekday left (the commands refuse that) opens with
@@ -1842,13 +2596,17 @@ mod tests {
             assert!(!h.state().status.is_empty());
         }
         // A worked Saturday, 9:00–13:00.
+        h.get_by_label("Exceptions").click();
+        h.run_steps(2);
         h.get_by_label("Date").focus();
         h.run_steps(1);
         h.get_by_label("Date").type_text("2026-11-07");
-        h.get_by_label("Working").click();
+        h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Working").click();
         h.run_steps(2);
-        let form = h.state_mut().working_time.as_mut().unwrap();
-        (form.from, form.to) = ("9:00".into(), "13:00".into());
+        h.get_by_label("Hours").focus();
+        h.run_steps(1);
+        h.get_by_label("Hours").type_text("9:00-13:00");
+        h.run_steps(2);
         h.get_by_label("Add Exception").click();
         h.run_steps(3);
         let sat = Date::from_ymd(2026, 11, 7).unwrap();
@@ -1874,17 +2632,44 @@ mod tests {
         }
         assert_eq!(h.state().view, View::ResourceUsage);
         assert!(h.query_by_label("Network cabling").is_some(), "Tom Okafor's assignment is listed");
-        assert!(h.state().session.usage().unwrap().is_overallocated(ResourceId(1)));
+        assert!(h.state().session.usage().unwrap().is_overallocated(projectcraft_engine::model::ResourceId(1)));
         h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Minus);
         h.run_steps(2);
         assert_eq!(h.state().usage_day_w, timescale::zoom_out(resource_usage::day_w(timescale::Preset::Days)));
         assert_eq!(h.state().day_w, timescale::Preset::Days.day_w(), "the Gantt Chart's zoom is its own");
         h.get_by_label("View").click();
         h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Timescale").click();
+        h.run_steps(3);
         h.get_by_label("Weeks").click();
         h.run_steps(3);
         assert_eq!(timescale::Preset::of(h.state().usage_day_w), timescale::Preset::Weeks);
         assert_eq!(h.state().session.project, before);
+    }
+
+    /// File, Dates Shown As: the sheet shows and takes dates that way, the plan is as it was, and the
+    /// shell is told once.
+    #[test]
+    fn dates_are_shown_and_typed_as_chosen() {
+        use egui_kittest::kittest::Queryable;
+        let app = App::new(projectcraft_engine::sample(), None);
+        let before = app.session.project.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(2);
+        for label in ["File", "Dates Shown As", "Mon 02/11/26"] {
+            h.get_by_label(label).click();
+            h.run_steps(3);
+        }
+        assert_eq!(h.state().session.project, before);
+        let format = projectcraft_engine::model::DateFormat::WeekdayDay;
+        assert_eq!((h.state_mut().take_date_format_changed(), h.state_mut().take_date_format_changed()), (Some(format), None));
+        assert!(h.query_by_label_contains("Start Mon 02/11/26 · Finish Fri 20/11/26").is_some());
+        h.state().use_date_format();
+        assert_eq!(h.state().cell_text(TaskId(1), Field::Start).as_deref(), Some("Mon 02/11/26"));
+        for (text, deadline) in [("4/12/26", Some("2026-12-04")), ("2026-12-07", Some("2026-12-07")), ("soon", Some("2026-12-07")), ("", None)] {
+            h.state_mut().commit(TaskId(2), Field::Deadline, text.to_owned());
+            assert_eq!(h.state().session.project.tasks[1].deadline.map(|d| d.to_string()).as_deref(), deadline, "{text}");
+        }
     }
 
     #[test]
@@ -1904,6 +2689,8 @@ mod tests {
         assert_eq!(h.state().day_w, timescale::zoom_out(timescale::Preset::Days.day_w()));
         h.get_by_label("View").click();
         h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Timescale").click();
+        h.run_steps(3);
         h.get_by_label("Months").click();
         h.run_steps(2);
         assert_eq!(timescale::Preset::of(h.state().day_w), timescale::Preset::Months);
@@ -1988,6 +2775,775 @@ mod tests {
     }
 
     #[test]
+    fn the_resource_sheets_tables_add_up_and_a_custom_field_column_takes_typing() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("project.setFieldName", json!({"table": "Resource", "field": "Text1", "name": "Office"})));
+        assert!(h.state_mut().run("view.setResourceColumns", json!({"columns": ["Office"]})));
+        h.state_mut().set_view(View::ResourceSheet);
+        h.run_steps(3);
+        h.get_by_label("Office");
+        let office = CustomField::from_name("Text1").unwrap();
+        h.state_mut().commit_resource(projectcraft_engine::model::ResourceId(1), resource_sheet::RField::Custom(office), "Leeds".into());
+        h.run_steps(3);
+        h.get_by_label("Leeds");
+        for table in resource_sheet::ResourceTable::ALL {
+            h.state_mut().set_resource_table(table);
+            h.run_steps(3);
+        }
+        // The last, Work: no baseline yet, so no variance; Priya's work is every assignment's.
+        h.get_by_label("% Complete");
+        let s = &h.state().session;
+        let work: i64 = s.usage().unwrap().resource(projectcraft_engine::model::ResourceId(1)).unwrap().work();
+        h.get_all_by_label(&format!("{}h", work / 60)).next().unwrap();
+    }
+
+    #[test]
+    fn the_team_planner_moves_work_to_another_day_and_person() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().set_view(View::TeamPlanner);
+        h.run_steps(3);
+        let day = h.state().usage_day_w;
+        let drag = |h: &mut Harness<'static, App>, label: &str, by: Vec2| {
+            let from = h.get_by_label(label).rect().center();
+            h.drag_at(from);
+            h.run_steps(2);
+            h.hover_at(from + by * 0.5);
+            h.run_steps(2);
+            h.hover_at(from + by);
+            h.run_steps(2);
+            h.drop_at(from + by);
+            h.run_steps(3);
+        };
+        let start = |h: &Harness<'static, App>| h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(5)].start.to_string();
+        assert_eq!(start(&h), "2026-11-09");
+        drag(&mut h, "Tom Okafor: Network cabling", Vec2::new(day * 2.0, 0.0));
+        assert_eq!(start(&h), "2026-11-11");
+        // On to the row of tasks nobody has, and from there to Priya.
+        let gap = |h: &Harness<'static, App>, a: &str, b: &str| h.get_by_label(a).rect().center().y - h.get_by_label(b).rect().center().y;
+        let up = gap(&h, "Priya Shah: Agree the brief", "Tom Okafor: Network cabling");
+        drag(&mut h, "Tom Okafor: Network cabling", Vec2::new(0.0, up));
+        h.get_by_label("Priya Shah: Network cabling");
+        let down = gap(&h, "Unassigned Tasks: Furniture delivered", "Priya Shah: Network cabling");
+        drag(&mut h, "Priya Shah: Network cabling", Vec2::new(0.0, down));
+        h.get_by_label("Unassigned Tasks: Network cabling");
+        assert_eq!(h.state().session.project.assignments_of(TaskId(5)).count(), 0);
+        for _ in 0..3 {
+            key(&mut h, Modifiers::COMMAND, Key::Z);
+        }
+        h.run_steps(2);
+        h.get_by_label("Tom Okafor: Network cabling");
+        assert_eq!(start(&h), "2026-11-09", "each drag is one undo step");
+    }
+
+    #[test]
+    fn the_chart_zooms_to_the_project_and_to_the_selected_tasks() {
+        let mut s = projectcraft_engine::sample();
+        s.run("task.setDuration", &json!({"id": 4, "duration": 90})).unwrap();
+        let mut h = sheet(s);
+        // The toolbar has a Timescale of its own.
+        let pick = |h: &mut Harness<'static, App>, label: &str| {
+            click(h, "View", Modifiers::NONE);
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Timescale").click();
+            h.run_steps(3);
+            click(h, label, Modifiers::NONE);
+        };
+        let mut zoomed = |label: &str| {
+            pick(&mut h, label);
+            h.run_steps(3);
+            assert!(h.state().zoom_to.is_none() && h.state().reveal_days.is_none());
+            h.state().day_w
+        };
+        let all = zoomed("Zoom to Entire Project");
+        let same = zoomed("Zoom to Entire Project");
+        assert_eq!(all, same);
+        // The table is scrolled away by now.
+        h.state_mut().sel.select_only(TaskId(7));
+        pick(&mut h, "Zoom to Selected Tasks");
+        h.run_steps(3);
+        assert_eq!(h.state().day_w, timescale::MAX_DAY_W, "one day fills the view");
+        assert!(all < timescale::MAX_DAY_W);
+    }
+
+    /// Move day waits for Pack the old office, which waits for Furniture delivered rather than Network
+    /// cabling; Details says so, and goes there.
+    #[test]
+    fn the_task_path_is_coloured_and_details_says_what_sets_a_start() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Move day", Modifiers::NONE);
+        for label in ["Predecessors", "Driving Predecessors", "Driven Successors"] {
+            for menu in ["View", "Task Path"] {
+                click(&mut h, menu, Modifiers::NONE);
+            }
+            h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
+            h.run_steps(2);
+        }
+        let t = Tokens::light();
+        let colours = |h: &Harness<App>| {
+            let app = h.state();
+            let path = app.session.task_path(app.sel.cursor.unwrap()).unwrap();
+            (1..=8).map(|id| app.path_colour(&t, Some(&path), TaskId(id))).collect::<Vec<_>>()
+        };
+        let (some, drives) = (Some(t.path_before), Some(t.path_driving));
+        assert_eq!(colours(&h), [drives, some, drives, drives, some, drives, None, Some(t.path_driven)]);
+        // Printed as shown.
+        let params = h.state().export_params(projectcraft_engine::interchange::Format::Pdf, std::path::Path::new("x.pdf"));
+        assert_eq!((&params["pathOf"], &params["pathShows"]), (&json!(7), &json!("Predecessors, Driving Predecessors, Driven Successors")));
+        for label in ["View", "Task Path", "Clear Task Path", "View", "Details"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state().task_path, [false; 4]);
+        h.get_by_label("Its start is set by its link to");
+        h.get_by_role_and_label(egui::accesskit::Role::Link, "Pack the old office").click();
+        h.run_steps(3);
+        assert_eq!(h.state().sel.cursor, Some(TaskId(6)));
+        h.get_by_role_and_label(egui::accesskit::Role::Link, "Furniture delivered");
+        // Worked out again when the plan changes.
+        assert!(h.state_mut().run("task.setPredecessors", json!({"id": 6, "text": "5"})));
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Link, "Network cabling");
+        assert_eq!(h.state().session.task_path(TaskId(6)).unwrap().driving.len(), 3);
+    }
+
+    #[test]
+    fn the_details_pane_edits_the_selected_task_and_shows_a_resources_work() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["View", "Details"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        click(&mut h, "Network cabling", Modifiers::NONE);
+        let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Duration");
+        field.click();
+        h.run_steps(2);
+        key(&mut h, Modifiers::COMMAND, Key::A);
+        typed(&mut h, "8d");
+        key(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(h.state().session.project.tasks[4].duration, 8 * 480);
+        // Picking another task commits what was being typed in the one before.
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Duration").click();
+        h.run_steps(2);
+        key(&mut h, Modifiers::COMMAND, Key::A);
+        typed(&mut h, "6d");
+        click(&mut h, "Move day", Modifiers::NONE);
+        h.run_steps(2);
+        assert_eq!(h.state().session.project.tasks[4].duration, 6 * 480);
+        assert_eq!(h.state().session.project.tasks[6].duration, 480, "and not on the task picked");
+        h.state_mut().set_view(View::ResourceSheet);
+        h.run_steps(2);
+        click(&mut h, "Tom Okafor", Modifiers::NONE);
+        h.get_by_label("Network cabling");
+    }
+
+    #[test]
+    fn a_plan_is_compared_with_an_earlier_file_of_it() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let path = std::env::temp_dir().join(format!("projectcraft-compare-{}.projectcraft", std::process::id()));
+        std::fs::write(&path, h.state().session.save_json().unwrap()).unwrap();
+        h.state_mut().run("task.setDuration", json!({"id": 8, "duration": 1}));
+        for label in ["Project", "Compare Projects…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Compare));
+        h.state_mut().file_picked(files::FileRequest::Compare, Some(path.clone()));
+        std::fs::remove_file(path).unwrap();
+        h.run();
+        assert!(h.query_by_label_contains("0 added, 0 removed, 1 changed").is_some());
+        assert!(h.query_by_label("0d").is_some() && h.state().session.can_undo(), "and the plan stays open");
+        h.state_mut().file_picked(files::FileRequest::Compare, Some("/no/such/plan.projectcraft".into()));
+        assert!(h.state().status.starts_with("Couldn't compare"));
+    }
+
+    #[test]
+    fn a_pool_s_resources_are_taken_in_one_step() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let before = h.state().session.project.clone();
+        let mut pool = Session::new(before.clone());
+        pool.run("resource.rename", &json!({"id": 3, "name": "Forklift"})).unwrap();
+        let path = std::env::temp_dir().join(format!("projectcraft-pool-{}.projectcraft", std::process::id()));
+        std::fs::write(&path, pool.save_json().unwrap()).unwrap();
+        for label in ["Resource", "Take from a Pool…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Pool));
+        h.state_mut().file_picked(files::FileRequest::Pool, Some(path.clone()));
+        std::fs::remove_file(path).unwrap();
+        assert!(h.state().status.starts_with("Resources taken from"), "{}", h.state().status);
+        assert_eq!(h.state().session.project.resources.last().unwrap().name, "Forklift");
+        h.state_mut().run("edit.undo", json!({}));
+        assert_eq!(h.state().session.project, before);
+        h.state_mut().file_picked(files::FileRequest::Pool, Some("/no/such/plan.projectcraft".into()));
+        assert!(h.state().status.starts_with("Couldn't take the resources"));
+    }
+
+    #[test]
+    fn a_new_window_is_asked_of_the_shell() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "File", Modifiers::NONE);
+        assert!(h.query_by_label_contains("New Window").is_none(), "a shell that can't start one");
+        h.key_press(Key::Escape);
+        h.state_mut().windows = true;
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+        h.run();
+        assert_eq!(h.state_mut().take_window_request(), Some(None));
+        assert!(h.state_mut().take_window_request().is_none() && h.state().session.project.tasks.len() == 8, "this one's plan stays");
+        for label in ["File", "Open in New Window…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::NewWindow));
+    }
+
+    #[test]
+    fn another_plan_s_work_is_counted_and_forgotten() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let name = format!("projectcraft-other-{}.projectcraft", std::process::id());
+        let path = std::env::temp_dir().join(&name);
+        std::fs::write(&path, h.state().session.save_json().unwrap()).unwrap();
+        for label in ["Resource", "Count Another Plan's Work…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::OtherPlan));
+        // Not the open plan itself.
+        h.state_mut().path = Some(path.clone());
+        h.state_mut().file_picked(files::FileRequest::OtherPlan, Some(path.clone()));
+        assert!(h.state().status.contains("the open plan") && !h.state().session.can_undo());
+        h.state_mut().path = None;
+        h.state_mut().file_picked(files::FileRequest::OtherPlan, Some(path.clone()));
+        std::fs::remove_file(path).unwrap();
+        assert!(h.state().status.contains("is counted"), "{}", h.state().status);
+        h.state_mut().set_view(View::ResourceUsage);
+        h.run_steps(2);
+        assert!(h.query_all_by_label("Other plans").count() > 0);
+        for label in ["Resource".to_owned(), format!("Stop counting {name}")] {
+            click(&mut h, &label, Modifiers::NONE);
+        }
+        assert!(h.state().session.project.other_plans.is_empty());
+    }
+
+    #[test]
+    fn a_plan_is_inserted_and_brought_up_to_date() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let mut other = projectcraft_engine::sample();
+        let path = std::env::temp_dir().join(format!("projectcraft-inserted-{}.projectcraft", std::process::id()));
+        std::fs::write(&path, other.save_json().unwrap()).unwrap();
+        for label in ["Order furniture", "Project", "Insert Project…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Insert));
+        h.state_mut().file_picked(files::FileRequest::Insert, Some(path.clone()));
+        h.run_steps(3);
+        assert!(h.state().status().contains("inserted"), "{}", h.state().status());
+        assert!(h.state().session.project.tasks[2].is_inserted_project());
+        // Its tasks are changed here, and saved to it when this plan is, if wanted.
+        let first = h.state().session.project.tasks[3].id;
+        let own = path.with_extension("own.projectcraft");
+        let there = |path: &std::path::Path| Session::open(path).unwrap().project.tasks[0].name.clone();
+        for (name, answer, saved) in [("Mine", "Keep Them Here", "Agree the brief"), ("Ours", "Save to Their Files", "Ours")] {
+            assert!(h.state_mut().run("task.rename", json!({"id": first.0, "name": name})), "{}", h.state().status());
+            h.state_mut().file_picked(files::FileRequest::SaveAs, Some(own.clone()));
+            h.run_steps(3);
+            click(&mut h, answer, Modifiers::NONE);
+            assert_eq!(there(&path), saved, "{}", h.state().status());
+            assert!(!h.state().is_dirty());
+        }
+        assert!(h.state().session.project.held_plans().is_empty());
+        for file in [&own, &path].map(|p| std::path::PathBuf::from(format!("{}.bak", p.display()))) {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_file(&own).unwrap();
+
+        // A name moves no date, and still counts as a change.
+        other.run("task.rename", &json!({"id": 1, "name": "Agree it all"})).unwrap();
+        std::fs::write(&path, other.save_json().unwrap()).unwrap();
+        for label in ["Project", "Links Between Projects…", "Check a Plan…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        h.state_mut().file_picked(files::FileRequest::CheckLinks, Some(path.clone()));
+        h.run_steps(3);
+        assert!(h.query_by_label("changed").is_some());
+        click(&mut h, "Accept Changes", Modifiers::NONE);
+        std::fs::remove_file(&path).unwrap();
+        assert!(h.query_by_label("the same").is_some());
+        assert_eq!(h.state().session.project.task(first).unwrap().name, "Agree it all");
+    }
+
+    #[test]
+    fn a_task_is_linked_to_another_plan_s_and_brought_up_to_date() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let mut other = projectcraft_engine::sample();
+        other.run("task.rename", &json!({"id": 5, "name": "Lay cables"})).unwrap();
+        let path = std::env::temp_dir().join(format!("projectcraft-linked-{}.projectcraft", std::process::id()));
+        std::fs::write(&path, other.save_json().unwrap()).unwrap();
+        for label in ["Order furniture", "Project", "Link to Another Plan's Task…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::LinkTo));
+        h.state_mut().file_picked(files::FileRequest::LinkTo, Some(path.clone()));
+        h.run_steps(3);
+        for label in ["Lay cables", "Link"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let ghost = h.state().session.project.tasks.iter().find(|t| t.is_external()).unwrap().id;
+        assert!(h.state().session.project.task(TaskId(3)).unwrap().preds.iter().any(|l| l.pred == ghost));
+
+        other.run("task.setDuration", &json!({"id": 5, "duration": 9})).unwrap();
+        std::fs::write(&path, other.save_json().unwrap()).unwrap();
+        for label in ["Project", "Links Between Projects…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.query_by_label("not checked").is_some());
+        click(&mut h, "Check a Plan…", Modifiers::NONE);
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::CheckLinks));
+        h.state_mut().file_picked(files::FileRequest::CheckLinks, Some(path.clone()));
+        h.run_steps(3);
+        click(&mut h, "Accept Changes", Modifiers::NONE);
+        std::fs::remove_file(&path).unwrap();
+        assert!(h.query_by_label("the same").is_some());
+        assert_eq!(h.state().session.project.task(ghost).unwrap().duration, 9 * 480);
+
+        // The other way: Order furniture is shown in the plan it follows.
+        let shell = std::env::temp_dir().join(format!("projectcraft-follows-{}.projectcraft", std::process::id()));
+        std::fs::write(&shell, h.state().session.save_json().unwrap()).unwrap();
+        let mut h = sheet(other);
+        h.state_mut().path = Some(path);
+        for label in ["Project", "Links Between Projects…", "Show What Follows…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Followers));
+        h.state_mut().file_picked(files::FileRequest::Followers, Some(shell.clone()));
+        h.run_steps(3);
+        std::fs::remove_file(shell).unwrap();
+        let t = h.state().session.project.tasks.iter().find(|t| t.is_external()).unwrap();
+        assert_eq!((t.name.as_str(), t.preds[0].pred), ("Order furniture", TaskId(5)));
+        assert!(h.query_by_label("the same").is_some());
+    }
+
+    /// Keys meant for the start screen don't reach the sheet, and unsaved work is asked about.
+    #[test]
+    fn the_start_screen_starts_a_plan_from_a_template() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().windows = true;
+        h.state_mut().show_start_screen(true);
+        h.run_steps(3);
+        h.key_press(Key::Delete);
+        h.run_steps(2);
+        assert_eq!(h.state().session.project.tasks.len(), 8);
+        click(&mut h, "Show this when ProjectCraft starts", Modifiers::NONE);
+        assert_eq!(h.state_mut().take_start_screen_changed(), Some(false));
+        assert_eq!(h.state_mut().take_start_screen_changed(), None);
+        click(&mut h, "House Extension", Modifiers::NONE);
+        assert!(h.state().session.project.tasks.iter().any(|t| t.name == "Put on the roof"));
+        assert!(h.state().is_dirty() && h.state().path.is_none());
+        for label in ["File", "New from a Template…", "Conference"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.query_by_label("Save changes?").is_some());
+        click(&mut h, "Don't Save", Modifiers::NONE);
+        assert_eq!(h.state().session.project.name, "Conference");
+    }
+
+    /// Work and Cost together: a line of each under every task and resource, in both views.
+    #[test]
+    fn the_usage_views_show_several_figures_at_once() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for view in [View::TaskUsage, View::ResourceUsage] {
+            h.state_mut().set_view(view);
+            h.state_mut().usage_figures = vec![Default::default()];
+            h.run_steps(3);
+            let names = h.query_all_by_label("Priya Shah").count();
+            for label in ["Show", "Cost"] {
+                click(&mut h, label, Modifiers::NONE);
+            }
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+            assert_eq!(h.state().usage_figures.len(), 2);
+            assert!(h.query_by_label("Details").is_some() && h.query_by_label("Total").is_some());
+            assert_eq!(h.query_all_by_label("Priya Shah").count(), names, "each named once");
+            assert!(h.query_all_by_label("Cost").count() >= h.state().session.project.resources.len());
+        }
+    }
+
+    /// A click in an assignment's days types that day's work; Escape leaves it.
+    #[test]
+    fn work_is_typed_by_day_in_task_usage() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().set_view(View::TaskUsage);
+        h.run_steps(3);
+        let cells = |h: &egui_kittest::Harness<'_, App>| h.query_all_by_label_contains("Work by day: Priya Shah").count();
+        assert!(cells(&h) > 0);
+        for (key, changed) in [(Key::Escape, false), (Key::Enter, true)] {
+            h.query_all_by_label("Work by day: Priya Shah").next().unwrap().click();
+            h.run_steps(3);
+            let day = h.state().day_edit.is_some();
+            assert!(day, "a cell opens");
+            h.get_by_label_contains("Work on 2026-").type_text("5");
+            h.run_steps(1);
+            h.key_press(key);
+            h.run_steps(3);
+            assert!(h.state().day_edit.is_none());
+            assert_eq!(h.state().session.can_undo(), changed, "{}", h.state().status);
+        }
+        assert!(h.state().session.project.assignments[0].shape.is_some());
+        // Work done, on the line of its own.
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().set_view(View::TaskUsage);
+        h.state_mut().usage_figures = vec![projectcraft_engine::model::DayFigure::Work, projectcraft_engine::model::DayFigure::ActualWork];
+        assert!(h.state_mut().run("assignment.setDayActualWork", json!({"task": 1, "resource": 1, "date": "2026-11-02", "work": 6})));
+        h.run_steps(3);
+        h.query_all_by_label("Actual work by day: Priya Shah").next().unwrap().click();
+        h.run_steps(3);
+        assert!(h.state().day_edit.as_ref().is_some_and(resource_usage::DayEdit::is_done));
+        h.key_press(Key::Escape);
+        h.run_steps(2);
+        // The first of its days has gone, 8 of its 18 hours now, though 6 were worked.
+        assert_eq!(h.state().session.project.tasks[0].percent_complete(), 44);
+    }
+
+    /// A budget is typed by day on its resource's own line in Resource Usage.
+    #[test]
+    fn a_budget_is_typed_by_day_in_resource_usage() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("resource.add", json!({"name": "Hire", "type": "Cost"})));
+        let id = h.state().session.project.resources.last().unwrap().id;
+        assert!(h.state_mut().run("resource.set", json!({"id": id.0, "budget": true, "budgetAmount": "£1500"})));
+        h.state_mut().set_view(View::ResourceUsage);
+        h.state_mut().usage_figures = vec![projectcraft_engine::model::DayFigure::BudgetCost];
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label_contains("Budget by day").count(), 1);
+        h.get_by_label("Budget by day: Hire").click();
+        h.run_steps(3);
+        h.get_by_label_contains("Budget on 2026-").type_text("£250");
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let d = &h.state().session.project.resource(id).unwrap().details;
+        assert!(d.budget_days.values().any(|n| *n == 25_000), "{} {:?}", h.state().status, d.budget_days);
+        // And as the baseline saved it, which leaves that alone.
+        let now = d.budget_amount;
+        assert!(h.state_mut().run("baseline.set", json!({"slot": 0})));
+        h.state_mut().usage_figures = vec![projectcraft_engine::model::DayFigure::BaselineBudgetCost];
+        h.run_steps(3);
+        h.get_by_label("Baseline budget by day: Hire").click();
+        h.run_steps(3);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.get_by_label_contains("Baseline budget on 2026-").type_text("£75");
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        let d = &h.state().session.project.resource(id).unwrap().details;
+        assert!(d.budget_baselines[&0].days.values().any(|n| *n == 7_500) && d.budget_amount == now, "{}", h.state().status);
+    }
+
+    /// Actual cost is typed by day only where it can be: here, once the plan's are typed.
+    #[test]
+    fn actual_cost_is_typed_by_day_in_task_usage() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().set_view(View::TaskUsage);
+        h.state_mut().usage_figures = vec![projectcraft_engine::model::DayFigure::ActualCost];
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label_contains("Actual cost by day").count(), 0);
+        assert!(h.state_mut().run("project.setOptions", json!({"calculateActualCosts": false})), "{}", h.state().status);
+        h.run_steps(3);
+        for (typed, held) in [("12.x", false), ("£12.50", true)] {
+            h.query_all_by_label("Actual cost by day: Priya Shah").next().unwrap().click();
+            h.run_steps(3);
+            h.get_by_label_contains("Actual cost on 2026-").type_text(typed);
+            h.run_steps(1);
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+            let a = &h.state().session.project.assignments[0];
+            assert_eq!(a.actual_cost == Some(1_250) && a.actual_cost_days.len() == 1, held, "{}", h.state().status);
+        }
+        // On the task's own line, all of that day's: Priya's part is all it cost.
+        h.get_by_label("Actual cost by day: Agree the brief").click();
+        h.run_steps(3);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.get_by_label_contains("Actual cost on 2026-").type_text("£40");
+        h.run_steps(1);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert!(h.state().session.project.assignments[0].actual_cost_days.values().any(|c| *c == 4_000), "{}", h.state().status);
+    }
+
+    #[test]
+    fn recurring_tasks_and_interim_plans_are_made_from_their_dialogs() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["Edit", "Recurring Task…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        h.get_by_label("Name").type_text("Site meeting");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        // Mondays from 2 to 20 November, as the plan starts on one and finishes then.
+        let names: Vec<String> = h.state().session.project.tasks.iter().skip(8).map(|t| t.name.clone()).collect();
+        assert_eq!(names, ["Site meeting", "Site meeting 1", "Site meeting 2", "Site meeting 3"]);
+        for label in ["Project", "Set Interim Plan…", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let start1 = projectcraft_engine::model::CustomField::from_name("Start1").unwrap();
+        assert!(h.state().session.project.tasks.iter().all(|t| t.details.custom.contains_key(&start1)));
+    }
+
+    #[test]
+    fn find_replace_and_go_to_move_the_cursor() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let ids: Vec<TaskId> = h.state().session.project.tasks.iter().map(|t| t.id).collect();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::F);
+        h.run();
+        h.get_by_label("Find").type_text("office");
+        h.run();
+        click(&mut h, "Find Next", Modifiers::NONE);
+        assert_eq!((h.state().sel.cursor, h.state().field), (Some(ids[5]), Field::Name));
+        h.get_by_label("1 of 1");
+        // Any column can't be replaced in.
+        click(&mut h, "Replace All", Modifiers::NONE);
+        assert!(!h.state().session.can_undo());
+        assert!(h.state_mut().run("edit.replace", json!({"field": "Resource Names", "find": "priya shah", "with": "Tom Okafor", "ids": [ids[0].0]})));
+        assert_eq!(h.state().session.project.resource_names(ids[0]), "Tom Okafor[50%]");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::G);
+        h.run();
+        for (text, error) in [("99", "There is no task 99"), ("soon", "Type a task's ID, or a date as YYYY-MM-DD")] {
+            assert_eq!(h.state_mut().go_to(text).unwrap_err(), error);
+        }
+        h.get_by_label("Task ID or date").type_text("3");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert_eq!(h.state().sel.cursor, Some(ids[2]));
+    }
+
+    #[test]
+    fn rows_copy_paste_cut_and_fill_down() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let names = |h: &Harness<App>| h.state().session.project.tasks.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        let ids: Vec<TaskId> = h.state().session.project.tasks.iter().map(|t| t.id).collect();
+        h.state_mut().sel.select_all(&ids[..2]);
+        h.state_mut().sel.cursor = Some(ids[1]);
+        h.event(egui::Event::Copy);
+        h.run();
+        let text = h.state().session.clipboard_text().unwrap().to_owned();
+        assert!(text.starts_with("ID\tTask Name\t"), "{text}");
+        h.event(egui::Event::Paste(text.replace("\r\n", "\n")));
+        h.run();
+        assert_eq!(names(&h)[..4], ["Agree the brief", "Agree the brief", "Survey the new floor", "Survey the new floor"]);
+        assert_eq!(h.state().session.project.assignments.iter().filter(|a| a.task.0 > 8).count(), 3, "with who does them");
+        // The pasted rows are the ones selected: cut them again.
+        h.event(egui::Event::Cut);
+        h.run();
+        assert_eq!(names(&h).len(), 8);
+        // From another program, at the end.
+        h.state_mut().sel = Selection::default();
+        h.event(egui::Event::Paste("Paint\nClean".into()));
+        h.run();
+        assert_eq!(names(&h)[8..], ["Paint", "Clean"]);
+        // The first task's duration down two more, and back in one step.
+        h.state_mut().sel.select_all(&ids[..3]);
+        h.state_mut().field = Field::Duration;
+        h.key_press_modifiers(Modifiers::COMMAND, Key::D);
+        h.run();
+        let days = |h: &Harness<App>| ids[..3].iter().map(|id| h.state().session.project.task(*id).unwrap().duration / 480).collect::<Vec<_>>();
+        assert_eq!(days(&h), [2, 2, 2]);
+        h.state_mut().run("edit.undo", json!({}));
+        assert_eq!(days(&h), [2, 3, 1]);
+    }
+
+    #[test]
+    fn print_shows_the_pages_and_changes_how_they_are_laid_out() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+        h.run();
+        h.get_by_label("Page 1 of 1");
+        h.get_by_label("Portrait").click();
+        h.run();
+        assert!(!h.state().session.project.page.landscape);
+        h.get_by_label("Gantt bars").click();
+        h.run();
+        assert!(!h.state().session.project.page.chart);
+        h.get_by_label("Fit to").click();
+        h.run();
+        assert_eq!(h.state().session.project.page.fit, Some(1), "{}", h.state().status());
+        h.get_by_label("Headers and Footers").click();
+        h.run();
+        h.get_by_label("Footer, centre").focus();
+        h.run();
+        h.get_by_label("Footer, centre").type_text("Draft [Page]");
+        h.run();
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert_eq!(h.state().session.project.page_text.footer[1], "Draft [Page]");
+        h.get_by_label("Save as PDF…").click();
+        h.run();
+        assert!(h.query_by_label("Portrait").is_none(), "the file dialog takes over");
+        let pdf = projectcraft_engine::interchange::Format::Pdf;
+        assert_eq!(h.state_mut().take_file_request(), Some(files::FileRequest::Export(pdf)));
+        let path = std::env::temp_dir().join(format!("projectcraft-print-{}.pdf", std::process::id()));
+        h.state_mut().set_table(tracking::Table::Cost);
+        h.state_mut().file_picked(files::FileRequest::Export(pdf), Some(path.clone()));
+        let printed = |h: &Harness<App>, what| h.state().session.printed(what, tracking::Table::Cost, &[], Default::default(), None).bytes;
+        use projectcraft_engine::interchange::Printout;
+        assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::Tasks), "the table shown is printed");
+        // A report opens in the same dialog, and is what is saved from it.
+        for label in ["Project", "Reports", "Cost Overview"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        h.get_by_label("Page 1 of 1");
+        h.state_mut().file_picked(files::FileRequest::Export(pdf), Some(path.clone()));
+        assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::CostOverview));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn project_statistics_and_every_bar_option_show() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["Project", "Project Statistics…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        h.get_by_label("Current");
+        click(&mut h, "Close", Modifiers::NONE);
+        assert!(h.state_mut().run("baseline.set", json!({"slot": 0})));
+        assert!(h.state_mut().run("project.setStatusDate", json!({"date": "2026-11-10"})));
+        assert!(h.state_mut().run("view.setGanttFormat", json!({"slack": true, "late": true, "baseline": true})));
+        for text in BarText::ALL {
+            assert!(h.state_mut().run("view.setGanttFormat", json!({"barText": text.name()})));
+            for view in [View::GanttChart, View::TrackingGantt] {
+                h.state_mut().set_view(view);
+                h.run_steps(2);
+            }
+        }
+        for label in ["View", "Gantt Bars", "Links"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(!h.state().session.project.gantt.links);
+    }
+
+    #[test]
+    fn the_timeline_shows_the_tasks_put_on_it() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Move day", Modifiers::NONE);
+        click(&mut h, "Settled in", Modifiers::SHIFT);
+        for label in ["View", "Timeline", "Add Selected Tasks"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        click(&mut h, "Timeline: Settled in", Modifiers::NONE);
+        assert_eq!(picked(&h), [8]);
+        for label in ["View", "Timeline", "Remove Selected Tasks"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.query_by_label("Timeline: Settled in").is_none() && h.query_by_label("Timeline: Move day").is_some());
+    }
+
+    #[test]
+    fn the_calendar_and_network_diagram_select_and_open_tasks() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let before = h.state().session.project.clone();
+        for view in [View::Calendar, View::Network] {
+            h.state_mut().set_view(view);
+            h.run_steps(3);
+            click(&mut h, "Network cabling", Modifiers::NONE);
+            assert_eq!(picked(&h), [5], "{view:?}");
+            // Nothing to type into: a stray key edits no hidden cell.
+            key(&mut h, Modifiers::NONE, Key::Delete);
+            assert_eq!(h.state().session.project, before);
+        }
+        h.state_mut().set_view(View::Calendar);
+        h.run_steps(2);
+        h.get_by_label("November 2026");
+        click(&mut h, "Next Month", Modifiers::NONE);
+        h.get_by_label("December 2026");
+        click(&mut h, "Next Month", Modifiers::NONE);
+        h.get_by_label("January 2027");
+        click(&mut h, "Project Start", Modifiers::NONE);
+        h.get_by_label("November 2026");
+        // The very last month there is stays put.
+        h.state_mut().calendar_month = Date::from_ymd(9999, 12, 1);
+        h.state_mut().step_month(1);
+        h.run_steps(2);
+        h.get_by_label("December 9999");
+    }
+
+    /// Task Usage can show costs in place of work: the task's total is its Cost.
+    #[test]
+    fn task_usage_shows_the_figure_chosen() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().view = View::TaskUsage;
+        h.run_steps(3);
+        for f in projectcraft_engine::model::DayFigure::ALL {
+            h.state_mut().usage_figures = vec![f];
+            h.run_steps(3);
+            // The box and the column's heading.
+            assert!(h.query_all_by_label_contains(f.name()).count() >= 1, "{}", f.name());
+        }
+    }
+
+    #[test]
+    fn task_usage_and_the_resource_graph_show_the_work_and_change_nothing() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let before = h.state().session.project.clone();
+        h.state_mut().set_view(View::TaskUsage);
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label("Priya Shah").count(), 4, "under each of her tasks");
+        h.state_mut().set_view(View::ResourceGraph);
+        h.run_steps(3);
+        h.get_by_label("Priya Shah: peak 150%");
+        click(&mut h, "Removals crew", Modifiers::NONE);
+        h.get_by_label("Removals crew: peak 300%");
+        for preset in timescale::Preset::ALL {
+            h.state_mut().set_timescale(preset);
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().session.project, before);
+        // Task Usage follows the filter.
+        assert!(h.state_mut().run("view.setFilter", json!({"any": [[{"field": "ID", "test": "equals", "value": "5"}]]})));
+        h.state_mut().set_view(View::TaskUsage);
+        h.run_steps(3);
+        assert!(h.query_by_label("Agree the brief").is_none() && h.query_by_label("Network cabling").is_some());
+        h.get_by_label("Filter on");
+    }
+
+    #[test]
+    fn every_table_shows_its_columns_and_the_project_row() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("baseline.set", json!({"slot": 0})));
+        assert!(h.state_mut().run("view.setProjectSummary", json!({"show": true})));
+        for table in tracking::Table::ALL {
+            h.state_mut().set_table(table);
+            h.run_steps(3);
+            let headings: Vec<&str> = h.state().fields().iter().map(|f| f.column().0).collect();
+            assert!(headings.len() > 4, "{table:?}");
+            for heading in headings {
+                assert!(h.query_all_by_label(heading).next().is_some(), "{table:?}: {heading}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sorted_filtered_or_folded_sheet_edits_the_task_shown() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let run = |h: &mut Harness<'static, App>, cmd: &str, v: Value| {
+            assert!(h.state_mut().run(cmd, v), "{cmd}: {}", h.state().status);
+            h.run_steps(3);
+        };
+        run(&mut h, "view.setSort", json!({"by": [{"field": "ID", "descending": true}]}));
+        assert_eq!(order(&h), [8, 7, 6, 5, 4, 3, 2, 1]);
+        click(&mut h, "Move day", Modifiers::NONE);
+        click(&mut h, "Network cabling", Modifiers::SHIFT);
+        assert_eq!(picked(&h), [7, 6, 5], "a range follows the rows as shown");
+        run(&mut h, "view.setFilter", json!({"any": [[{"field": "Task Name", "test": "contains", "value": "move day"}]]}));
+        assert_eq!((order(&h), picked(&h)), (vec![7], vec![]), "hiding the focused row clears the selection");
+        click(&mut h, "Move day", Modifiers::NONE);
+        h.get_by_label("Filter on");
+        key(&mut h, Modifiers::NONE, Key::Delete);
+        assert_eq!(h.state().session.project.tasks.len(), 7, "only the row that shows went");
+        run(&mut h, "view.setFilter", json!({}));
+        run(&mut h, "view.setSort", json!({"by": []}));
+        run(&mut h, "task.add", json!({"name": "Handover"}));
+        run(&mut h, "task.add", json!({"name": "Snag list"}));
+        run(&mut h, "task.indent", json!({"ids": [10]}));
+        click(&mut h, "Hide subtasks of Handover", Modifiers::NONE);
+        assert_eq!(order(&h).last(), Some(&9));
+        click(&mut h, "Show subtasks of Handover", Modifiers::NONE);
+        assert_eq!(order(&h).last(), Some(&10));
+    }
+
+    #[test]
     fn click_shift_click_ctrl_click_and_delete_the_selection() {
         let mut h = sheet(projectcraft_engine::sample());
         click(&mut h, "Survey the new floor", Modifiers::NONE);
@@ -2061,12 +3617,12 @@ mod tests {
         key(&mut h, Modifiers::NONE, Key::Enter);
         let p = &h.state().session.project;
         assert_eq!(p.task(TaskId(4)).unwrap().fixed_cost, 109_950);
-        assert_eq!(p.cost_by_task()[&TaskId(4)], 109_950);
+        assert_eq!(p.cost_by_task(None)[&TaskId(4)], 109_950);
         assert_eq!(h.state().cell_text(TaskId(4), Field::FixedCost).as_deref(), Some("£1,099.50"));
-        assert_eq!(assign::cost_lines(p, TaskId(4)), "Fixed cost: £1,099.50");
-        assert_eq!(assign::cost_lines(p, TaskId(7)), "Removals crew: £1,062.00\nPriya Shah: £360.00\nTravel: £150.00\nTotal: £1,572.00");
-        assert_eq!(assign::cost_lines(p, TaskId(8)), "No costs");
-        assert!(h.query_all_by_label_contains("Cost £13,467.50").next().is_some(), "the project total in the status bar");
+        assert_eq!(assign::cost_lines(p, None, TaskId(4)), "Fixed cost: £1,099.50");
+        assert_eq!(assign::cost_lines(p, None, TaskId(7)), "Removals crew: £1,362.00\nPriya Shah: £360.00\nTravel: £150.00\nTotal: £1,872.00");
+        assert_eq!(assign::cost_lines(p, None, TaskId(8)), "No costs");
+        assert!(h.query_all_by_label_contains("Cost £13,917.50").next().is_some(), "the project total in the status bar");
         // Back up to task 4 and type something that isn't money: nothing changes, the status says why.
         key(&mut h, Modifiers::NONE, Key::ArrowUp);
         let before = h.state().session.project.clone();
@@ -2171,9 +3727,9 @@ mod tests {
         key(&mut h, Modifiers::NONE, Key::Enter);
         assert_eq!(h.state().cell_text(TaskId(3), Field::Duration).as_deref(), Some("4h"));
         key(&mut h, Modifiers::NONE, Key::ArrowUp);
-        typed(&mut h, "3ed");
+        typed(&mut h, "3x");
         key(&mut h, Modifiers::NONE, Key::Enter);
-        assert!(h.state().status.contains("elapsed durations aren't supported yet"), "{}", h.state().status);
+        assert!(h.state().status.contains("not a duration"), "{}", h.state().status);
         assert_eq!(h.state().cell_text(TaskId(3), Field::Duration).as_deref(), Some("4h"));
         // Enter alone moves down too.
         key(&mut h, Modifiers::NONE, Key::Enter);
@@ -2423,7 +3979,7 @@ mod tests {
         click(&mut h, "Resource", Modifiers::NONE);
         click(&mut h, "Level All", Modifiers::NONE);
         assert_eq!(h.state().status(), "Levelling delayed 1 task.");
-        assert!(h.state().session.project.task(TaskId(2)).unwrap().leveling_delay > 0);
+        assert!(h.state().session.project.assignments.iter().any(|a| a.task == TaskId(2) && a.leveling_delay > 0));
         click(&mut h, "Resource", Modifiers::NONE);
         click(&mut h, "Clear Leveling", Modifiers::NONE);
         assert_eq!(h.state().session.project, before);
@@ -2458,6 +4014,7 @@ mod tests {
         let mut h = sheet(projectcraft_engine::sample());
         assert!(h.query_by_label("Predecessors").is_some() && h.query_by_label("Actual Start").is_none());
         click(&mut h, "View", Modifiers::NONE);
+        click(&mut h, "Table", Modifiers::NONE);
         click(&mut h, "Tracking", Modifiers::NONE);
         assert_eq!(h.state().table(), tracking::Table::Tracking);
         for heading in
@@ -2474,6 +4031,7 @@ mod tests {
             use egui_kittest::kittest::NodeT;
             assert!(h.get_by_label("Columns…").accesskit_node().is_disabled(), "Columns… is the Entry table's");
         }
+        click(&mut h, "Table", Modifiers::NONE);
         click(&mut h, "Variance", Modifiers::NONE);
         for heading in [
             "Start",
@@ -2499,6 +4057,7 @@ mod tests {
         assert_eq!(shown(&h, 2, Field::DurationVariance), "2d");
         assert_eq!(shown(&h, 2, Field::WorkVariance), "16h");
         click(&mut h, "View", Modifiers::NONE);
+        click(&mut h, "Table", Modifiers::NONE);
         click(&mut h, "Entry", Modifiers::NONE);
         assert!(h.query_by_label("Predecessors").is_some());
     }
@@ -2575,6 +4134,329 @@ mod tests {
         assert_eq!(h.state().session.project.task(TaskId(7)).unwrap().percent_complete(), 50, "the fields before it ran");
         click(&mut h, "Cancel", Modifiers::NONE);
         assert!(h.state().info.is_none());
+    }
+
+    /// Project ▸ Custom Fields… names a field; as a column it shows that name, and a cell sets it;
+    /// Task Information's tab shows the value.
+    #[test]
+    fn selected_tasks_get_a_colour_from_the_edit_menu() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().sel.select_only(TaskId(2));
+        h.run_steps(2);
+        for label in ["Edit", "Bar Colour", "Green"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        for label in ["Edit", "Highlight", "Amber"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let d = h.state().session.project.task(TaskId(2)).unwrap().details.clone();
+        assert_eq!(d.highlight, Some(projectcraft_engine::model::MarkColour::Amber));
+        assert_eq!((d.bar_colour, d.text_colour), (Some(projectcraft_engine::model::MarkColour::Green), None));
+        for label in ["Edit", "Bar Colour", "Automatic"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state().session.project.task(TaskId(2)).unwrap().details.bar_colour, None);
+    }
+
+    /// Ctrl+B, Ctrl+I and Ctrl+U on the selected tasks, on and off, over their kind's font.
+    #[test]
+    fn selected_tasks_are_written_in_bold_italics_or_underlined() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().run("view.setBarStyles", json!({"criticalFont": {"italic": true}}));
+        h.state_mut().sel.select_only(TaskId(1));
+        h.run_steps(2);
+        let own = |h: &Harness<'static, App>, id| {
+            h.state().session.project.task(TaskId(id)).unwrap().details.text_font.map(|f| (f.bold, f.italic, f.underline))
+        };
+        key(&mut h, Modifiers::COMMAND, Key::B);
+        assert_eq!((own(&h, 1), own(&h, 2)), (Some((true, true, false)), None), "critical, so in italics already");
+        key(&mut h, Modifiers::COMMAND, Key::I);
+        key(&mut h, Modifiers::COMMAND, Key::U);
+        key(&mut h, Modifiers::COMMAND, Key::B);
+        assert_eq!(own(&h, 1), Some((false, false, true)));
+        for label in ["Edit", "Font", "Automatic"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(own(&h, 1), None);
+    }
+
+    #[test]
+    fn the_resource_form_edits_the_resource_and_its_assignments() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["View", "Resource Sheet", "View", "Details"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let tom = h.state().session.project.resources.iter().find(|r| r.name == "Tom Okafor").unwrap().id;
+        h.state_mut().resources.sel.select_only(tom);
+        h.run_steps(3);
+        let retype = |h: &mut Harness<App>, label: &str, text: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).focus();
+            h.run_steps(2);
+            h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).type_text(text);
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+        };
+        retype(&mut h, "Group", "Networks");
+        assert_eq!(h.state().session.project.resource(tom).unwrap().group, "Networks");
+        retype(&mut h, "Network cabling", "80%");
+        let units = |h: &Harness<App>| {
+            let p = &h.state().session.project;
+            p.assignments_of(TaskId(5)).map(|a| p.units_text_full(a)).collect::<Vec<_>>()
+        };
+        assert_eq!(units(&h), ["80%"], "{}", h.state().status());
+        let before = h.state().session.project.task_work(TaskId(5));
+        retype(&mut h, "Network cabling Work", "50h");
+        assert_eq!((h.state().session.project.task_work(TaskId(5)), units(&h)), (3_000, vec!["80%".to_owned()]), "was {before}");
+        h.get_by_label("Remove: Network cabling").click();
+        h.run_steps(3);
+        assert!(units(&h).is_empty());
+    }
+
+    #[test]
+    fn a_resource_field_s_formula_and_mark_show_in_the_resource_sheet() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let app = h.state_mut();
+        assert!(app.run("project.setFieldFormula", json!({"table": "Resource", "field": "Cost1", "formula": "[Standard Rate] * 2"})));
+        let tests = json!([{"test": "is greater than", "value": "100", "mark": "Flag", "colour": "Red"}]);
+        assert!(app.run("project.setFieldIndicators", json!({"table": "Resource", "field": "Cost1", "tests": tests})));
+        assert!(app.run("view.setResourceColumns", json!({"columns": ["Cost1"]})));
+        for label in ["View", "Resource Sheet"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        // Priya's £45 an hour, and Tom's £52.50, which is marked.
+        h.get_by_label("£90.00");
+        h.get_by_label("£105.00");
+        h.get_by_label("Red Flag");
+    }
+
+    #[test]
+    fn bar_styles_are_one_command() {
+        let mut h = sheet(projectcraft_engine::sample());
+        for label in ["View", "Gantt Bars", "Bar and Text Styles…", "Lines between rows", "Shade days off", "Milestones Bars", "Green", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let g = h.state().session.project.gantt;
+        assert_eq!((g.colours.milestone, g.row_lines, g.shade_days_off), (Some(projectcraft_engine::model::MarkColour::Green), true, false));
+        h.state_mut().run("edit.undo", json!({}));
+        assert!(h.state().session.project.gantt.is_default());
+    }
+
+    #[test]
+    fn next_overallocation_goes_through_them_and_round_again() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            for label in ["Resource", "Next Overallocation"] {
+                click(&mut h, label, Modifiers::NONE);
+            }
+            seen.push(h.state().sel.cursor.unwrap().0);
+        }
+        assert_eq!(seen, [2, 3, 2]);
+        assert_eq!(h.state().status(), "Priya Shah has too much to do from 2026-11-04");
+    }
+
+    #[test]
+    fn a_field_s_marks_are_chosen_and_drawn_beside_its_values() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let f = projectcraft_engine::model::CustomField::from_name("Number1").unwrap();
+        assert!(h.state_mut().run("task.setField", json!({"ids": [3], "field": "Number1", "value": 12})));
+        assert!(h.state_mut().run("view.setColumns", json!({"columns": ["Number1"]})));
+        h.state_mut().open_custom_fields();
+        h.state_mut().field_names.as_mut().unwrap().show_kind(f.kind());
+        h.run();
+        h.get_all_by_label("Indicators…").next().unwrap().click();
+        h.run();
+        click(&mut h, "Add Test", Modifiers::NONE);
+        h.get_by_label("Value 1").focus();
+        h.run();
+        h.get_by_label("Value 1").type_text("12");
+        h.run();
+        for label in ["OK", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert_eq!(h.state().session.project.task_fields[&f].indicators.len(), 1);
+        assert!(h.query_by_label("Green Circle").is_some());
+    }
+
+    #[test]
+    fn a_formula_is_typed_shown_and_never_typed_over() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().open_custom_fields();
+        h.run();
+        h.get_all_by_label("Formula…").next().unwrap().click();
+        h.run();
+        h.get_by_label("Text1 =").focus();
+        h.run();
+        h.get_by_label("Text1 =").type_text("ProjDurConv([Duration], pjHours) & Now(");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().status.contains("ends too soon"), "{}", h.state().status);
+        h.get_by_label("Text1 =").focus();
+        h.run();
+        h.get_by_label("Text1 =").type_text(")");
+        h.run();
+        for label in ["OK", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.state().field_names.is_none());
+        let text1 = projectcraft_engine::model::CustomField::from_name("Text1").unwrap();
+        let cell = |h: &Harness<App>, field| {
+            let s = &h.state().session;
+            shown_cell(&SheetText::new(&s.project, s.schedule.as_ref().ok()), &s.project, s.schedule.as_ref().ok(), 0, field)
+        };
+        assert_eq!(cell(&h, Field::Custom(text1)), ("#ERROR".to_owned(), false), "no clock yet");
+        h.state_mut().today = "2026-11-10".parse().ok();
+        h.run();
+        assert_eq!(cell(&h, Field::Custom(text1)).0, "16h2026-11-10");
+    }
+
+    #[test]
+    fn a_custom_field_is_named_shown_as_a_column_and_typed() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Custom Fields…", Modifiers::NONE);
+        assert!(h.query_by_label("Text1").is_some());
+        click(&mut h, "Cancel", Modifiers::NONE);
+        h.state_mut().run("project.setFieldName", json!({"field": "Text1", "name": "Site"}));
+        h.state_mut().run("view.setColumns", json!({"columns": ["Duration", "Text1", "Number1"]}));
+        h.run_steps(3);
+        assert!(h.query_by_label("Site").is_some() && h.query_by_label("Number1").is_some());
+        let (site, number) = (CustomField::from_name("Text1").unwrap(), CustomField::from_name("Number1").unwrap());
+        h.state_mut().commit(TaskId(7), Field::Custom(site), "North yard".into());
+        h.state_mut().commit(TaskId(7), Field::Custom(number), "lots".into());
+        assert!(h.state().status().contains("not a number"), "{}", h.state().status());
+        h.run_steps(3);
+        click(&mut h, "North yard", Modifiers::NONE);
+        key(&mut h, Modifiers::SHIFT, Key::F2);
+        click(&mut h, "Custom Fields", Modifiers::NONE);
+        assert!(h.query_by_label("Site (Text1)").is_some());
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().info.is_none());
+    }
+
+    /// An outline code's list, opened from Custom Fields, drawn with every button it has, and saved.
+    #[test]
+    fn an_outline_code_s_list_is_edited_from_custom_fields() {
+        let mut s = projectcraft_engine::sample();
+        s.run("task.setField", &json!({"ids": [1], "field": "Outline Code1", "value": "EMEA.UK"})).unwrap();
+        let mut h = sheet(s);
+        h.state_mut().open_custom_fields();
+        let field = CustomField::from_name("Outline Code1").unwrap();
+        let list = field_list::ListForm::new(&h.state().session.project, FieldTable::Task, field);
+        h.state_mut().field_names.as_mut().unwrap().list = Some(list);
+        h.run_steps(3);
+        assert!(h.query_by_label("Value 2").is_some() && h.query_all_by_label("Indent").count() == 2);
+        click(&mut h, "Add Level", Modifiers::NONE);
+        click(&mut h, "Take only values in this list", Modifiers::NONE);
+        click(&mut h, "OK", Modifiers::NONE);
+        let l = h.state().session.project.lookup(FieldTable::Task, field).unwrap();
+        assert!(l.only_listed && l.mask.len() == 1 && l.values.len() == 2);
+        assert!(h.state().field_names.is_some(), "back to the names");
+    }
+
+    /// Resource Information: a budget resource has an amount, which its table then shows.
+    #[test]
+    fn a_budget_is_typed_in_resource_information() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let app = h.state_mut();
+        assert!(app.run("resource.add", json!({"name": "Hire budget", "type": "Cost"})));
+        let id = app.session.project.resources.last().unwrap().id;
+        app.view = View::ResourceSheet;
+        app.set_resource_table(resource_sheet::ResourceTable::Cost);
+        app.resources.sel.select_only(id);
+        app.open_resource_information();
+        h.run();
+        assert!(h.query_by_label("Budget Cost").is_none(), "no budget in the plan yet");
+        click(&mut h, "Budget", Modifiers::NONE);
+        h.get_by_label("Amount").focus();
+        h.run();
+        h.get_by_label("Amount").type_text("1200");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert_eq!(h.state().session.project.resource(id).unwrap().details.budget_amount, 120_000, "{}", h.state().status());
+        assert!(h.query_by_label("Budget Cost").is_some());
+    }
+
+    /// Project ▸ Incomplete Parts to Status Date moves the selected task's remaining work.
+    #[test]
+    fn incomplete_parts_move_to_the_status_date() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("project.setStatusDate", json!({"date": "2026-11-06"})));
+        h.state_mut().sel.select_only(TaskId(1));
+        h.run();
+        for label in ["Project", "Incomplete Parts to Status Date"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        let s = h.state().session.schedule.as_ref().unwrap();
+        assert_eq!(s.tasks[&TaskId(1)].start_at.date, Date::from_ymd(2026, 11, 9).unwrap());
+    }
+
+    /// Update Project can start unfinished work after the status date instead.
+    #[test]
+    fn update_project_reschedules_unfinished_work() {
+        let mut h = sheet(projectcraft_engine::sample());
+        assert!(h.state_mut().run("project.setStatusDate", json!({"date": "2026-11-06"})));
+        for label in ["Project", "Update Project…", "Reschedule uncompleted work to start after it", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.state().update.is_none(), "{}", h.state().status());
+        let s = h.state().session.schedule.as_ref().unwrap();
+        assert_eq!(s.tasks[&TaskId(1)].start_at.date, Date::from_ymd(2026, 11, 9).unwrap());
+    }
+
+    /// Project ▸ Project Properties… keeps who made the plan; Task Information hides a bar.
+    #[test]
+    fn a_plan_says_who_made_it_and_a_task_hides_its_bar() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Project Properties…", Modifiers::NONE);
+        h.get_by_label("Author").focus();
+        h.run();
+        h.get_by_label("Author").type_text("Ann Lee");
+        h.run();
+        click(&mut h, "OK", Modifiers::NONE);
+        assert_eq!(h.state().session.project.properties.author, "Ann Lee");
+        h.state_mut().sel.select_only(TaskId(2));
+        h.state_mut().open_task_information();
+        h.run();
+        for label in ["Advanced", "Hide bar", "OK"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        assert!(h.state().session.project.task(TaskId(2)).unwrap().details.hide_bar);
+    }
+
+    /// Project ▸ Project Information… schedules from a finish date, and OK on the start goes back.
+    #[test]
+    fn project_information_schedules_from_the_finish() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Project Information…", Modifiers::NONE);
+        click(&mut h, "Project finish date: tasks begin as late as possible", Modifiers::NONE);
+        h.state_mut().project_dates.as_mut().unwrap().date = jiff::civil::date(2026, 12, 18);
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.state().project_dates.is_none());
+        let finish = Date::from_ymd(2026, 12, 18);
+        assert_eq!((h.state().session.project.finish, h.state().session.schedule.as_ref().ok().map(|s| s.finish)), (finish, finish));
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(h.state().session.project.finish, None, "one undo step");
+    }
+
+    /// Project ▸ Inactivate leaves the task out of the finish; Activate counts it again.
+    #[test]
+    fn inactivate_and_activate_from_the_project_menu() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let finish = |h: &Harness<'_, App>| h.state().session.schedule.as_ref().unwrap().finish;
+        let before = finish(&h);
+        click(&mut h, "Move day", Modifiers::NONE);
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Inactivate", Modifiers::NONE);
+        assert!(h.state().is_inactive(TaskId(7)) && finish(&h) < before);
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Activate", Modifiers::NONE);
+        assert!(!h.state().is_inactive(TaskId(7)) && finish(&h) == before);
     }
 
     fn today() -> Date {

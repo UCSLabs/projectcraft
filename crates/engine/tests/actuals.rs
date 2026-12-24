@@ -8,7 +8,7 @@
 //! every date: an actual start holds the task's start over its links and constraints (a conflict
 //! gives negative slack and a warning, as a constraint that wins over a link does); an actual
 //! finish fixes a complete task's dates; the remaining duration follows straight on from the done
-//! part (no split). A complete task is never critical and its finish no longer drives the
+//! part (no split), unless a late predecessor holds it. A complete task is never critical and its finish no longer drives the
 //! critical path; levelling never moves a started or complete task.
 //!
 //! The project calendar works Monday to Friday, 8:00–12:00 and 13:00–17:00. The project starts on
@@ -52,13 +52,17 @@ fn span(s: &Session, id: u32) -> (Moment, Moment) {
 }
 
 /// A (2 days, Monday–Tuesday) → B (2 days, Wednesday–Thursday). B started on Tuesday 6, while A
-/// still ran: the actual start holds, so B runs Tuesday–Wednesday. Its link wanted Wednesday, a
+/// still ran: the actual start holds, and B's work waits for A, so it still finishes on Thursday.
+/// With tasks in progress left whole, B runs Tuesday–Wednesday. Its link wanted Wednesday, a
 /// day later: a warning, and a day of negative slack, which the late dates carry back to A.
 #[test]
 fn an_actual_start_holds_over_a_link_with_negative_slack_and_a_warning() {
     let mut s = plan(&[("A", 2, ""), ("B", 2, "1")]);
     assert_eq!(span(&s, 2), (at("2026-01-07", 8, 0), at("2026-01-08", 17, 0)));
     run(&mut s, "task.setProgress", json!({"id": 2, "actualStart": "2026-01-06"}));
+    assert_eq!(span(&s, 2), (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
+    assert!(!dates(&s, 2).constraint_conflict && dates(&s, 2).slack == 0);
+    run(&mut s, "project.setOptions", json!({"splitInProgress": false}));
     assert_eq!(span(&s, 2), (at("2026-01-06", 8, 0), at("2026-01-07", 17, 0)));
     let (a, b) = (dates(&s, 1), dates(&s, 2));
     assert!(b.constraint_conflict, "the warning");
@@ -151,7 +155,7 @@ fn a_task_on_a_resource_calendar_is_pinned_too() {
     run(&mut s, "calendar.addException", json!({"date": "2026-01-07", "resource": 1}));
     run(&mut s, "task.setProgress", json!({"id": 1, "actualStart": "2026-01-06"}));
     assert_eq!(span(&s, 1), (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
-    let worked = s.schedule.as_ref().unwrap().assignments[&(TaskId(1), ResourceId(1))];
+    let worked = s.schedule.as_ref().unwrap().assignments.get(&(TaskId(1), ResourceId(1))).copied().unwrap();
     assert_eq!(worked, (at("2026-01-06", 8, 0), at("2026-01-08", 17, 0)));
 }
 
@@ -214,15 +218,23 @@ fn summaries_marked_milestones_and_deadlines_follow_the_pins() {
 }
 
 /// The sample: Priya Shah is overallocated on Wednesday 4 November by the survey (task 2) and the
-/// furniture order (task 3). The survey has started, so levelling can't move it: it delays the
-/// furniture order instead, to Monday 9 November, as when the survey has priority 1000.
+/// furniture order (task 3). The survey has started, so levelling can't move what is done of it on
+/// Wednesday: the furniture order waits a day, and the rest of the survey for the order. Without
+/// splits the order waits for the whole survey, to Monday 9 November, as when the survey has
+/// priority 1000.
 #[test]
-fn levelling_never_moves_a_started_task() {
+fn levelling_never_moves_the_start_of_a_started_task() {
     let mut s = sample();
     run(&mut s, "task.setProgress", json!({"id": 2, "percent": 10}));
     run(&mut s, "project.level", json!({}));
-    assert_eq!(s.level_report().unwrap().delayed, vec![TaskId(3)]);
+    let r = s.level_report().unwrap();
+    assert_eq!((&r.delayed, &r.split, r.still_over.len()), (&vec![TaskId(3)], &vec![TaskId(2)], 0));
     assert_eq!(dates(&s, 2).start.to_string(), "2026-11-04");
+    assert_eq!(dates(&s, 3).start.to_string(), "2026-11-05");
+    assert_eq!(s.schedule.as_ref().unwrap().segments[&TaskId(2)][1].0, at("2026-11-06", 8, 0));
+    run(&mut s, "project.level", json!({"split": false}));
+    let r = s.level_report().unwrap();
+    assert_eq!((&r.delayed, r.split.len()), (&vec![TaskId(3)], 0));
     assert_eq!(dates(&s, 3).start.to_string(), "2026-11-09");
     // A complete task neither.
     let mut s = sample();

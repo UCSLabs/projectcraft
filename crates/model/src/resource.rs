@@ -12,7 +12,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Currency, ModelError, Project, ResourceCalendar, TaskId, UnitsFormat};
+use crate::{Currency, ModelError, Project, ResourceCalendar, ResourceDetails, TaskId, UnitsFormat};
 
 /// Most resources in one project. ponytail: a cap, not a measured limit.
 pub const MAX_RESOURCES: usize = 100_000;
@@ -107,7 +107,7 @@ impl AccrueAt {
         pick(text, &AccrueAt::ALL, AccrueAt::name, "Accrue At value")
     }
 
-    fn is_prorated(&self) -> bool {
+    pub(crate) fn is_prorated(&self) -> bool {
         *self == AccrueAt::Prorated
     }
 }
@@ -116,6 +116,10 @@ impl AccrueAt {
 pub(crate) fn pick<T: Copy>(text: &str, all: &[T], name: fn(T) -> &'static str, what: &str) -> Result<T, ModelError> {
     let typed = text.trim().to_lowercase();
     let names = || all.iter().map(|t| name(*t)).collect::<Vec<_>>().join(", ");
+    // A whole name is that one, though another starts with it.
+    if let Some(one) = all.iter().find(|t| name(**t).to_lowercase() == typed) {
+        return Ok(*one);
+    }
     let hits: Vec<T> = all.iter().copied().filter(|t| !typed.is_empty() && name(*t).to_lowercase().starts_with(&typed)).collect();
     match hits.as_slice() {
         [one] => Ok(*one),
@@ -159,6 +163,18 @@ pub struct Resource {
     /// leave). A file without one follows the project calendar.
     #[serde(default, skip_serializing_if = "ResourceCalendar::is_empty")]
     pub calendar: ResourceCalendar,
+    /// Work resources: the base calendar its own is based on; none for the project calendar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<crate::CalendarId>,
+    /// Contact details, notes and marks.
+    #[serde(default, skip_serializing_if = "ResourceDetails::is_empty")]
+    pub details: ResourceDetails,
+    /// The cost rate tables past table A's first row (the rates above), by table and date.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rates: Vec<crate::RateRow>,
+    /// Work resources: when it is available and how much of it; empty for its Max Units always.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub availability: Vec<crate::Available>,
 }
 
 fn full_time() -> u32 {
@@ -186,6 +202,19 @@ pub enum ResourceField {
     OvertimeRate(i64),
     CostPerUse(i64),
     AccrueAt(AccrueAt),
+    Email(String),
+    Code(String),
+    /// Booked as Proposed, not Committed.
+    Proposed(bool),
+    Generic(bool),
+    Inactive(bool),
+    Budget(bool),
+    /// A budget resource's amount as typed: work, a quantity or money, by its type; empty is none.
+    BudgetAmount(String),
+    /// Whether leveling may delay its work.
+    CanLevel(bool),
+    Notes(String),
+    Hyperlink(crate::Hyperlink),
 }
 
 impl ResourceField {
@@ -201,6 +230,16 @@ impl ResourceField {
             ResourceField::OvertimeRate(_) => "Overtime Rate",
             ResourceField::CostPerUse(_) => "Cost/Use",
             ResourceField::AccrueAt(_) => "Accrue At",
+            ResourceField::Email(_) => "Email",
+            ResourceField::Code(_) => "Code",
+            ResourceField::Proposed(_) => "Booking Type",
+            ResourceField::Generic(_) => "Generic",
+            ResourceField::Inactive(_) => "Inactive",
+            ResourceField::Budget(_) => "Budget",
+            ResourceField::BudgetAmount(_) => "Budget Amount",
+            ResourceField::CanLevel(_) => "Can Level",
+            ResourceField::Notes(_) => "Notes",
+            ResourceField::Hyperlink(_) => "Hyperlink",
         }
     }
 }
@@ -221,6 +260,10 @@ impl Resource {
             cost_per_use: 0,
             accrue_at: AccrueAt::default(),
             calendar: ResourceCalendar::default(),
+            base: None,
+            details: ResourceDetails::default(),
+            rates: Vec::new(),
+            availability: Vec::new(),
         }
     }
 
@@ -230,10 +273,11 @@ impl Resource {
     pub fn takes(kind: ResourceType, field: &ResourceField) -> bool {
         use ResourceType::{Material, Work};
         match field {
-            ResourceField::Initials(_) | ResourceField::Group(_) | ResourceField::Type(_) | ResourceField::AccrueAt(_) => true,
             ResourceField::MaxUnits(_) | ResourceField::OvertimeRate(_) => kind == Work,
             ResourceField::MaterialLabel(_) => kind == Material,
             ResourceField::StandardRate(_) | ResourceField::CostPerUse(_) => kind != ResourceType::Cost,
+            ResourceField::Email(_) => kind != Material,
+            _ => true,
         }
     }
 
@@ -250,6 +294,14 @@ impl Resource {
                 return Err(ModelError::Invalid(format!("resource {}: the {what} are too long or hold control characters", self.id)));
             }
         }
+        self.details.check()?;
+        let most = if self.details.budget { crate::max_budget(self.kind) } else { 0 };
+        let saved = self.details.budget_baselines.values().map(|b| b.amount);
+        if !saved.chain([self.details.budget_amount]).all(|n| (0..=most).contains(&n)) {
+            return Err(ModelError::Invalid(format!("resource {}: its budget is out of range", self.id)));
+        }
+        self.check_rates()?;
+        self.check_availability()?;
         check_units(self.max_units)?;
         for n in [self.standard_rate, self.overtime_rate, self.cost_per_use] {
             check_money(n)?;
@@ -382,7 +434,8 @@ pub fn parse_money(text: &str, symbol: &str, digits: u32) -> Result<i64, ModelEr
         }
     }
     if !symbol.is_empty() {
-        t = t.strip_prefix(symbol).unwrap_or(t).trim_start();
+        // Either side, wherever the currency shows it.
+        t = t.strip_prefix(symbol).or_else(|| t.strip_suffix(symbol)).unwrap_or(t).trim();
     }
     let t: String = t.chars().filter(|c| *c != ',').collect();
     let n = parse_fixed(&t, digits, i64::MAX).ok_or_else(bad)?;
@@ -435,11 +488,81 @@ pub fn format_money(minor: i64, symbol: &str, digits: u32) -> String {
 
 impl Project {
     pub fn resource(&self, id: ResourceId) -> Result<&Resource, ModelError> {
-        self.resources.iter().find(|r| r.id == id).ok_or_else(|| ModelError::Invalid(format!("no resource {id}")))
+        // Until some are moved or deleted, each sits at its own number's place: no search.
+        let usual = usize::try_from(id.0).ok().and_then(|n| self.resources.get(n.checked_sub(1)?)).filter(|r| r.id == id);
+        usual.or_else(|| self.resources.iter().find(|r| r.id == id)).ok_or_else(|| ModelError::Invalid(format!("no resource {id}")))
     }
 
     pub(crate) fn resource_mut(&mut self, id: ResourceId) -> Result<&mut Resource, ModelError> {
         self.resources.iter_mut().find(|r| r.id == id).ok_or_else(|| ModelError::Invalid(format!("no resource {id}")))
+    }
+
+    /// A budget as typed, in what a resource of `kind` counts; empty is 0.
+    fn budget_of(&self, kind: ResourceType, text: &str) -> Result<i64, ModelError> {
+        if text.trim().is_empty() {
+            return Ok(0);
+        }
+        let n = match kind {
+            ResourceType::Work => crate::parse_work(text, &self.options)?,
+            _ => match crate::parse_assignment_units(kind, text, &self.currency, self.options.units_format)? {
+                crate::Units::Fixed(n) | crate::Units::Cost(n) => n,
+                _ => return Err(ModelError::Invalid("a material's budget is a quantity, such as 5 tons".into())),
+            },
+        };
+        Ok(n.min(crate::max_budget(kind)))
+    }
+
+    /// Types a budget resource's budget on `day`, as [`ResourceField::BudgetAmount`] is typed; the other
+    /// days stay as they are, and the budget is all of them.
+    pub fn set_day_budget(&mut self, s: &crate::Schedule, id: ResourceId, day: crate::Date, text: &str) -> Result<(), ModelError> {
+        let r = self.resource(id)?;
+        if !r.details.budget {
+            return Err(ModelError::Invalid(format!("{} isn't a budget resource", r.name)));
+        }
+        let (amount, most) = (self.budget_of(r.kind, text)?, crate::max_budget(r.kind));
+        let mut days = crate::by_day::budget_days(self, s, r)?;
+        if days.get(&day).copied().unwrap_or(0) == amount {
+            return Ok(());
+        }
+        days.insert(day, amount);
+        days.retain(|_, n| *n != 0);
+        crate::actual_cost::check_days(&days)?;
+        let all = crate::actual_cost::sum(&days);
+        if all > most {
+            return Err(ModelError::Invalid("the budget is more than one resource holds".into()));
+        }
+        let d = &mut self.resource_mut(id)?.details;
+        (d.budget_amount, d.budget_days) = (all, days);
+        Ok(())
+    }
+
+    /// The same for that budget as baseline `slot` saved it; what is budgeted now stays. One no
+    /// baseline saved begins with that day.
+    pub fn set_day_baseline_budget(&mut self, id: ResourceId, slot: u8, day: crate::Date, text: &str) -> Result<(), ModelError> {
+        crate::baseline::check_slot(slot)?;
+        let r = self.resource(id)?;
+        if !r.details.budget {
+            return Err(ModelError::Invalid(format!("{} isn't a budget resource", r.name)));
+        }
+        let (amount, most) = (self.budget_of(r.kind, text)?, crate::max_budget(r.kind));
+        let mut saved = r.details.budget_baselines.get(&slot).cloned().unwrap_or_default();
+        if saved.days.is_empty() && saved.amount > 0 {
+            return Err(ModelError::Invalid("this baseline kept only the whole budget, not its days".into()));
+        }
+        saved.days.insert(day, amount);
+        saved.days.retain(|_, n| *n != 0);
+        crate::actual_cost::check_days(&saved.days)?;
+        saved.amount = crate::actual_cost::sum(&saved.days);
+        if saved.amount > most {
+            return Err(ModelError::Invalid("the budget is more than one resource holds".into()));
+        }
+        let all = &mut self.resource_mut(id)?.details.budget_baselines;
+        if saved.amount == 0 {
+            all.remove(&slot);
+        } else {
+            all.insert(slot, saved);
+        }
+        Ok(())
     }
 
     /// The 1-based row a resource is on in the Resource Sheet: its ID, which renumbers.
@@ -489,7 +612,11 @@ impl Project {
             }
             None => self.free_name(id),
         };
-        self.resources.insert(row, Resource::new(id, name, kind));
+        let mut new = Resource::new(id, name, kind);
+        if kind == ResourceType::Work {
+            (new.standard_rate, new.overtime_rate) = (self.options.standard_rate, self.options.overtime_rate);
+        }
+        self.resources.insert(row, new);
         self.next_resource_id = next;
         Ok(id)
     }
@@ -517,15 +644,63 @@ impl Project {
                 // Changing the type drops the resource's assignments below (as Microsoft Project);
                 // the sheet asks first.
                 ResourceField::Type(k) => r.kind = *k,
-                ResourceField::MaxUnits(u) => r.max_units = check_units(*u)?,
+                ResourceField::MaxUnits(u) => {
+                    let units = check_units(*u)?;
+                    // With periods, the Max Units are the project start's.
+                    let (start, always) = (self.start, r.availability.is_empty());
+                    let now = r.availability.iter_mut().find(|a| a.from.is_none_or(|f| f <= start) && a.to.is_none_or(|t| start <= t));
+                    match now {
+                        Some(a) => a.units = units,
+                        None if always => r.max_units = units,
+                        None => {
+                            return Err(ModelError::Invalid(format!("{} isn't available at the project's start: change its availability", r.name)));
+                        }
+                    }
+                }
                 ResourceField::MaterialLabel(s) => r.material_label = clean(s),
                 ResourceField::StandardRate(n) => r.standard_rate = check_money(*n)?,
                 ResourceField::OvertimeRate(n) => r.overtime_rate = check_money(*n)?,
                 ResourceField::CostPerUse(n) => r.cost_per_use = check_money(*n)?,
                 ResourceField::AccrueAt(a) => r.accrue_at = *a,
+                ResourceField::Email(s) => r.details.email = clean(s),
+                ResourceField::Code(s) => r.details.code = clean(s),
+                ResourceField::Proposed(b) => r.details.proposed = *b,
+                ResourceField::Generic(b) => r.details.generic = *b,
+                ResourceField::Inactive(b) => r.details.inactive = *b,
+                ResourceField::Budget(b) => {
+                    // A new type drops its assignments anyway.
+                    let stays = self.resource(id)?.kind == r.kind;
+                    if *b && !r.details.budget && stays && self.assignments.iter().any(|a| a.resource == id) {
+                        return Err(ModelError::Invalid(format!("{} works on tasks: a budget resource is only on the whole project", r.name)));
+                    }
+                    r.details.budget = *b;
+                }
+                ResourceField::BudgetAmount(_) if !r.details.budget => {
+                    return Err(ModelError::Invalid(format!("{} isn't a budget resource", r.name)));
+                }
+                ResourceField::BudgetAmount(s) => r.details.budget_amount = self.budget_of(r.kind, s)?,
+                ResourceField::CanLevel(b) => r.details.no_leveling = !*b,
+                ResourceField::Notes(s) => r.details.notes.clone_from(s),
+                ResourceField::Hyperlink(h) => r.details.hyperlink = h.clone(),
             }
         }
-        let retyped = self.resource(id)?.kind != r.kind;
+        if r.details.fit() {
+            return Err(ModelError::Invalid(format!("{}: the text is longer than a resource holds", r.name)));
+        }
+        let had = self.resource(id)?;
+        let retyped = had.kind != r.kind;
+        // The old type's amount means nothing to the new one.
+        if !r.details.budget || (retyped && r.details.budget_amount == had.details.budget_amount) {
+            r.details.budget_amount = 0;
+        }
+        // Nor does what baselines saved of it.
+        if !r.details.budget || retyped {
+            r.details.budget_baselines.clear();
+        }
+        // Another amount is spread evenly again.
+        if retyped || r.details.budget_amount != had.details.budget_amount {
+            r.details.budget_days.clear();
+        }
         *self.resource_mut(id)? = r;
         if retyped {
             // Only a work resource has a calendar.
@@ -533,10 +708,11 @@ impl Project {
                 && r.kind != ResourceType::Work
             {
                 r.calendar = ResourceCalendar::default();
+                r.availability.clear();
             }
             let tasks: BTreeSet<TaskId> = self.assignments.iter().filter(|a| a.resource == id).map(|a| a.task).collect();
             self.assignments.retain(|a| a.resource != id);
-            self.settle_all(&tasks);
+            self.settle_assigned(&tasks);
         }
         Ok(())
     }
@@ -549,10 +725,15 @@ impl Project {
         }
         let gone: BTreeSet<ResourceId> = ids.iter().copied().collect();
         self.resources.retain(|r| !gone.contains(&r.id));
+        for o in &mut self.other_plans {
+            o.work.retain(|r, _| !gone.contains(r));
+            o.times.retain(|r, _| !gone.contains(r));
+        }
+        self.other_plans.retain(|o| !o.work.is_empty());
         // Each task's duration is then its longest work assignment left.
         let tasks: BTreeSet<TaskId> = self.assignments.iter().filter(|a| gone.contains(&a.resource)).map(|a| a.task).collect();
         self.assignments.retain(|a| !gone.contains(&a.resource));
-        self.settle_all(&tasks);
+        self.settle_assigned(&tasks);
         Ok(())
     }
 
@@ -611,6 +792,87 @@ mod tests {
 
     fn project() -> Project {
         Project::new("t", Date::from_ymd(2026, 1, 5).unwrap())
+    }
+
+    #[test]
+    fn a_budget_resource_has_an_amount_for_the_whole_project() {
+        use crate::{Figure, SheetText};
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let task = p.add_task("Dig", 480).unwrap();
+        for (name, kind, typed, amount) in [
+            ("Labour", ResourceType::Work, "100", 6_000),
+            ("Sand", ResourceType::Material, "5 tons", 500),
+            ("Travel", ResourceType::Cost, "£1,200.50", 120_050),
+        ] {
+            let id = p.add_resource(Some(name), kind, None).unwrap();
+            let amount_of = |s: &str| ResourceField::BudgetAmount(s.into());
+            assert!(p.set_resource(id, &[amount_of(typed)]).is_err(), "not a budget resource yet");
+            p.set_resource(id, &[ResourceField::Budget(true), amount_of(typed)]).unwrap();
+            assert_eq!(p.resource(id).unwrap().details.budget_amount, amount, "{name}");
+            assert!(p.set_resource(id, &[amount_of("lots")]).is_err());
+            assert!(p.assign(task, id, None).is_err(), "only on the whole project");
+            assert!(p.resource(id).unwrap().check().is_ok());
+        }
+        let s = crate::schedule(&p).unwrap();
+        let sheet = SheetText::new(&p, Some(&s));
+        assert_eq!([sheet.figure(None, Figure::BudgetWork), sheet.figure(None, Figure::BudgetCost)], ["100h", "£1,200.50"]);
+        assert_eq!(sheet.figure(Some(0), Figure::BudgetCost), "");
+        let ids: Vec<ResourceId> = p.resources.iter().map(|r| r.id).collect();
+        // By day: evenly over the plan's days until one is typed, and again once the amount is.
+        let s = crate::schedule(&p).unwrap();
+        let days = |p: &Project, id| -> Vec<i64> { crate::day_amounts(p, &s).unwrap().budgets[&id].values().copied().collect() };
+        assert_eq!(days(&p, ids[0]).iter().sum::<i64>(), 6_000);
+        let even = days(&p, ids[2]);
+        assert_eq!(even.iter().sum::<i64>(), 120_050);
+        let first = s.project.unwrap().start;
+        p.set_day_budget(&s, ids[2], first, "£100").unwrap();
+        let typed = days(&p, ids[2]);
+        assert_eq!((typed[0], &typed[1..]), (10_000, &even[1..]));
+        assert_eq!(p.resource(ids[2]).unwrap().details.budget_amount, 120_050 - even[0] + 10_000);
+        let mut other = p.clone();
+        other.set_currency(crate::Currency { digits: 3, ..p.currency.clone() }).unwrap();
+        assert_eq!(days(&other, ids[2])[0], 100_000);
+        other.set_resource(ids[2], &[ResourceField::BudgetAmount("5".into())]).unwrap();
+        assert!(other.resource(ids[2]).unwrap().details.budget_days.is_empty());
+        assert!(p.set_day_budget(&s, ids[1], first, "junk").is_err());
+        p.set_resource(ids[2], &[ResourceField::BudgetAmount("£1200.50".into())]).unwrap();
+        // A baseline saves it, by day too, until it is cleared; one of chosen tasks doesn't.
+        let saved = |p: &Project| p.resource(ids[2]).unwrap().details.budget_baselines.get(&0).cloned();
+        p.set_baseline(&s, 0, Some(&[p.tasks[0].id]), None).unwrap();
+        assert_eq!(saved(&p), None);
+        p.set_baseline(&s, 0, None, None).unwrap();
+        p.set_day_budget(&s, ids[2], first, "£1").unwrap();
+        let b = saved(&p).unwrap();
+        assert_eq!((b.amount, b.days.values().copied().collect::<Vec<_>>()), (120_050, even));
+        let by_day = crate::day_amounts(&p, &s).unwrap();
+        assert_eq!(by_day.budget(p.resource(ids[2]).unwrap(), crate::DayFigure::BaselineBudgetCost), Some(&b.days));
+        assert_eq!(by_day.budget(p.resource(ids[2]).unwrap(), crate::DayFigure::BaselineBudgetWork), None);
+        let sheet = SheetText::new(&p, Some(&s));
+        assert_eq!([Figure::BaselineBudgetWork, Figure::BaselineBudgetCost].map(|f| sheet.figure(None, f)), ["100h", "£1,200.50"]);
+        // Typed over: a day of it, and not what is budgeted now.
+        let mut typed = p.clone();
+        typed.set_day_baseline_budget(ids[2], 0, first, "£300").unwrap();
+        let day = b.days[&first];
+        assert_eq!(saved(&typed).unwrap().amount, 120_050 - day + 30_000);
+        assert_eq!(typed.resource(ids[2]).unwrap().details.budget_amount, p.resource(ids[2]).unwrap().details.budget_amount);
+        typed.set_day_baseline_budget(ids[2], 3, first, "£5").unwrap();
+        assert_eq!(typed.resource(ids[2]).unwrap().details.budget_baselines[&3].amount, 500);
+        typed.set_day_baseline_budget(ids[2], 3, first, "").unwrap();
+        assert!(!typed.resource(ids[2]).unwrap().details.budget_baselines.contains_key(&3));
+        assert!(typed.set_day_baseline_budget(ids[2], 11, first, "£5").is_err() && typed.set_day_baseline_budget(ids[2], 0, first, "x").is_err());
+        let mut cleared = p.clone();
+        cleared.clear_baseline(0, None).unwrap();
+        assert_eq!(saved(&cleared), None);
+        p.set_resource(ids[2], &[ResourceField::BudgetAmount("£1200.50".into())]).unwrap();
+        // Another type, or no longer a budget resource: the amount goes.
+        p.set_resource(ids[0], &[ResourceField::Type(ResourceType::Cost)]).unwrap();
+        p.set_resource(ids[1], &[ResourceField::Budget(false)]).unwrap();
+        assert_eq!(p.resources.iter().map(|r| r.details.budget_amount).collect::<Vec<_>>(), [0, 0, 120_050]);
+        // One at work on a task can't become one.
+        p.assign(task, ids[1], None).unwrap();
+        assert!(p.set_resource(ids[1], &[ResourceField::Budget(true)]).is_err());
+        p.resources[2].details.budget_amount = -1;
+        assert!(p.resources[2].check().is_err());
     }
 
     #[test]

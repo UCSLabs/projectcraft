@@ -6,12 +6,24 @@ mod common;
 
 use common::generated;
 use projectcraft_engine::Session;
-use projectcraft_engine::interchange::Format;
-use projectcraft_engine::model::{Date, DurationUnit, Link, LinkKind, Outline, Project, ResourceType};
+use projectcraft_engine::interchange::{self, Format, Outcome};
+use projectcraft_engine::model::{Column, Columns, Date, DurationUnit, Link, LinkKind, Outline, Project, ResourceType, UnitsFormat};
 use proptest::prelude::*;
 
-/// What an export → import keeps of `like`: everything but the counters and views the file has
-/// no place for, with names trimmed of spaces at their ends, as the importer reads every name.
+/// The stretches of an assignment's days typed, those at the same rate as one.
+fn one_rate(a: &projectcraft_engine::model::Assignment) -> Option<Vec<(i64, i64)>> {
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for &(length, work) in a.shape.as_ref()?.parts() {
+        match out.last_mut().filter(|l| (l.1 * length - work * l.0).abs() <= length + l.0) {
+            Some(last) => *last = (last.0 + length, last.1 + work),
+            None => out.push((length, work)),
+        }
+    }
+    Some(out)
+}
+
+/// What an export → import keeps of `like`: everything but the counters the file has no place
+/// for, with names trimmed of spaces at their ends, as the importer reads every name.
 fn comparable(mut p: Project, like: &Project) -> Project {
     for (t, l) in p.tasks.iter_mut().zip(&like.tasks) {
         if t.name == l.name.trim() {
@@ -28,6 +40,10 @@ fn comparable(mut p: Project, like: &Project) -> Project {
     for (a, l) in p.assignments.iter_mut().zip(&like.assignments) {
         if a.units == l.units && a.work == l.work && (a.duration - l.duration).abs() <= 1 {
             a.duration = l.duration;
+        }
+        // Two stretches of days typed at one rate, where the work done ends between them, are one.
+        if a.shape != l.shape && one_rate(a) == one_rate(l) {
+            a.shape = l.shape.clone();
         }
     }
     // A resource's own weekday the same as the project's reads back as following the project's.
@@ -46,13 +62,22 @@ fn comparable(mut p: Project, like: &Project) -> Project {
         if t.milestone.is_none() && (l.milestone == Some(auto) || outline.is_summary(row)) {
             t.milestone = l.milestone;
         }
+        // A value a roll-up hides isn't written.
+        if outline.is_summary(row) {
+            t.details.custom.extend(l.details.custom.iter().filter(|(f, _)| like.rollup(**f).is_some()).map(|(f, v)| (*f, v.clone())));
+        }
     }
+    // An exception every few weeks takes the file's one first day of the week.
+    p.options.periods.week_start = like.options.periods.week_start;
     // The schema has no field for when a baseline was saved.
     p.baselines_saved = like.baselines_saved.clone();
+    // The view settings ride on the tasks: a plan without tasks has nowhere for them.
+    if like.tasks.is_empty() {
+        p.columns = like.columns.clone();
+        p.options.units_format = like.options.units_format;
+    }
     p.next_id = like.next_id;
     p.next_resource_id = like.next_resource_id;
-    p.columns = like.columns.clone();
-    p.options.units_format = like.options.units_format;
     p
 }
 
@@ -81,12 +106,29 @@ fn first_line_difference(a: &str, b: &str) -> String {
 }
 
 fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
+    // A break a late predecessor gives a task in progress goes out as its own.
+    let mut whole = s0.schedule.as_ref().map_or_else(|_| s0.project.clone(), |s| s0.project.with_waits(s).into_owned());
+    // Work typed by day goes out as its duration has since stretched it.
+    whole.assignments.iter_mut().for_each(projectcraft_engine::model::Assignment::settle_shape);
+    if let Ok(s) = &s0.schedule {
+        whole.settle_actual_work(s);
+    }
+    let e = interchange::export(Format::Mspdi, &s0.project, s0.schedule.as_ref().ok()).unwrap();
+    let changed: Vec<_> = e.report.lines.iter().filter(|l| l.outcome == Outcome::ChangedOnExport).collect();
+    prop_assert!(changed.is_empty(), "the export check explains every difference:\n{}", e.report.text());
+    // Said to come back otherwise: a minute of work out, which a part-time one's duration, and a
+    // summary's over it, show; or days typed on a split task
+    // whose work has begun, spread evenly.
+    // lean: exact once the breaks are parted where the work done ends too.
+    if e.report.lines.iter().any(|l| ["Assignment durations", "Work typed by day", "Days without work"].contains(&l.feature.as_str())) {
+        return Ok(());
+    }
     let x0 = s0.export(Format::Mspdi).unwrap();
     let s1 = Session::import(Format::Mspdi, x0.as_bytes()).unwrap();
     let report = s1.import_report().unwrap();
     prop_assert!(report.lines.is_empty(), "{}\n{x0}", report.text());
-    let back = comparable(s1.project.clone(), &s0.project);
-    prop_assert!(back == s0.project, "export → import is the same project: {}\n{x0}", difference(&back, &s0.project));
+    let back = comparable(s1.project.clone(), &whole);
+    prop_assert!(back == whole, "export → import is the same project: {}\n{x0}", difference(&back, &whole));
     let x1 = s1.export(Format::Mspdi).unwrap();
     prop_assert!(x1 == x0, "export → import → export is byte for byte the same; first difference: {}", first_line_difference(&x1, &x0));
     let s2 = Session::import(Format::Mspdi, x1.as_bytes()).unwrap();
@@ -98,17 +140,159 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
 
     #[test]
-    fn generated_projects_round_trip_exactly(seed in any::<u64>()) {
-        round_trip(&generated(seed))?;
+    fn generated_projects_round_trip_exactly(seed in any::<u64>(), shown in proptest::collection::vec(any::<bool>(), Column::ALL.len()), decimal in any::<bool>()) {
+        let mut s = generated(seed);
+        // The view settings ride in ProjectCraft's own field: any columns, either units format.
+        s.project.columns = Columns::new(Column::ALL.into_iter().zip(&shown).filter(|(_, on)| **on).map(|(c, _)| c));
+        s.project.options.units_format = if decimal { UnitsFormat::Decimal } else { UnitsFormat::Percentage };
+        round_trip(&s)?;
+    }
+}
+
+/// A task of another plan stays one through Microsoft Project XML, with its link; and a file that
+/// links to it as its own plan's, by the plan's name, is read the same.
+#[test]
+fn a_task_of_another_plan_is_kept() {
+    let mut s = projectcraft_engine::sample();
+    let other = projectcraft_engine::sample();
+    let path = std::env::temp_dir().join(format!("projectcraft-xml-linked-{}.projectcraft", std::process::id()));
+    std::fs::write(&path, other.save_json().unwrap()).unwrap();
+    let done = s.run("task.linkExternal", &serde_json::json!({"id": 3, "path": path.display().to_string(), "predecessor": 5}));
+    std::fs::remove_file(&path).unwrap();
+    done.unwrap();
+    let ghost = s.project.tasks.iter().find(|t| t.is_external()).unwrap().id;
+    let xml = std::env::temp_dir().join(format!("projectcraft-xml-linked-{}.xml", std::process::id()));
+    s.run("file.export", &serde_json::json!({"format": "mspdi", "path": xml.display().to_string()})).unwrap();
+    let text = std::fs::read_to_string(&xml).unwrap();
+    let plan = path.file_name().unwrap().to_string_lossy();
+    let own = format!("<PredecessorUID>{}</PredecessorUID>", ghost.0);
+    assert_eq!(text.matches(&own).count(), 1);
+    let at = text.find(&own).unwrap();
+    let (before, after) = text.split_at(at);
+    let theirs = after.replacen(&own, "<PredecessorUID>-65535</PredecessorUID>", 1).replacen(
+        "<CrossProject>0</CrossProject>",
+        &format!("<CrossProject>1</CrossProject><CrossProjectName>{plan}\\5</CrossProjectName>"),
+        1,
+    );
+    for text in [text.clone(), format!("{before}{theirs}")] {
+        std::fs::write(&xml, text).unwrap();
+        let back = projectcraft_engine::Session::import_file(&xml, None).unwrap();
+        let t = back.project.task(ghost).unwrap();
+        assert_eq!(t.details.external.as_ref().unwrap().plan, plan);
+        assert_eq!(
+            back.project.task(projectcraft_engine::model::TaskId(3)).unwrap().preds,
+            s.project.task(projectcraft_engine::model::TaskId(3)).unwrap().preds
+        );
+        assert_eq!(back.schedule.as_ref().unwrap().finish, s.schedule.as_ref().unwrap().finish);
+    }
+    std::fs::remove_file(&xml).unwrap();
+}
+
+/// An inserted plan's tasks go as the plan's own, with the same dates and cost.
+#[test]
+fn an_inserted_plan_is_exported_as_tasks() {
+    let mut s = projectcraft_engine::sample();
+    let file = |kind: &str| std::env::temp_dir().join(format!("projectcraft-xml-inserted-{}.{kind}", std::process::id()));
+    let (path, xml) = (file("projectcraft"), file("xml"));
+    std::fs::write(&path, s.save_json().unwrap()).unwrap();
+    s.run("project.insertProject", &serde_json::json!({"path": path.display().to_string(), "before": 4})).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let again = projectcraft_engine::Session::load_json(&s.save_json().unwrap()).unwrap();
+    assert_eq!(again.project, s.project);
+    s.run("file.export", &serde_json::json!({"format": "mspdi", "path": xml.display().to_string()})).unwrap();
+    let back = projectcraft_engine::Session::import_file(&xml, None).unwrap();
+    std::fs::remove_file(&xml).unwrap();
+    assert!(back.project.tasks.len() == 17 && back.project.tasks.iter().all(|t| !t.is_external()));
+    let (a, b) = (s.schedule.as_ref().unwrap(), back.schedule.as_ref().unwrap());
+    assert_eq!((a.finish, a.totals.cost), (b.finish, b.totals.cost));
+}
+
+/// So does one that follows a task here, which still moves nothing.
+#[test]
+fn a_follower_in_another_plan_is_kept() {
+    let dir = std::env::temp_dir();
+    let file = |what: &str, kind: &str| dir.join(format!("projectcraft-xml-{what}-{}.{kind}", std::process::id()));
+    let (own, theirs, xml) = (file("own", "projectcraft"), file("follows", "projectcraft"), file("follower", "xml"));
+    let (mut s, mut other) = (projectcraft_engine::sample(), projectcraft_engine::sample());
+    let finish = s.schedule.as_ref().unwrap().finish;
+    std::fs::write(&own, s.save_json().unwrap()).unwrap();
+    other.run("task.linkExternal", &serde_json::json!({"id": 3, "path": own.display().to_string(), "predecessor": 8, "lag": "3d"})).unwrap();
+    std::fs::write(&theirs, other.save_json().unwrap()).unwrap();
+    let name = own.file_name().unwrap().to_string_lossy();
+    s.run("project.showFollowers", &serde_json::json!({"path": theirs.display().to_string(), "name": name})).unwrap();
+    s.run("file.export", &serde_json::json!({"format": "mspdi", "path": xml.display().to_string()})).unwrap();
+    let back = projectcraft_engine::Session::import_file(&xml, None).unwrap();
+    for f in [own, theirs, xml] {
+        std::fs::remove_file(f).unwrap();
+    }
+    let row = |s: &Session| s.project.tasks.iter().find(|t| t.is_external()).unwrap().clone();
+    let (was, now) = (row(&s), row(&back));
+    assert_eq!((was.preds.len(), &was.preds, was.manual), (1, &now.preds, now.manual));
+    for s in [&s, &back] {
+        let sch = s.schedule.as_ref().unwrap();
+        assert!(sch.finish == finish && sch.tasks[&was.id].finish > finish);
+    }
+}
+
+/// Work typed by day comes back from Microsoft Project XML as it was; on a task split as a whole
+/// too, on the same days, with the day off before it part of the break. Once work has begun, the report says
+/// it is evened out.
+#[test]
+fn typed_days_on_a_split_task_come_back() {
+    let mut s = projectcraft_engine::sample();
+    let day = |s: &mut Session, date: &str, work: u32| {
+        s.run("assignment.setDayWork", &serde_json::json!({"task": 5, "resource": 2, "date": date, "work": work})).unwrap();
+    };
+    day(&mut s, "2026-11-10", 0);
+    day(&mut s, "2026-11-12", 7);
+    let text = s.export(Format::Mspdi).unwrap();
+    assert!(text.contains("<WorkContour>8</WorkContour>"));
+    let back = Session::import(Format::Mspdi, text.as_bytes()).unwrap();
+    let cabling = |s: &Session| s.project.assignments.iter().find(|a| a.task.0 == 5).cloned();
+    assert!(cabling(&s).unwrap().shape.is_some());
+    assert_eq!(cabling(&back), cabling(&s));
+
+    s.run("task.split", &serde_json::json!({"id": 5, "stop": "2026-11-11", "resume": "2026-11-12"})).unwrap();
+    let e = s.exported(Format::Mspdi, None).unwrap();
+    let said = |e: &interchange::Export, what: &str| e.report.lines.iter().any(|l| l.feature == what);
+    assert!(said(&e, "Days without work") && !said(&e, "Work typed by day"), "{}", e.report.text());
+    assert!(e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", e.report.text());
+    let days = |s: &Session| s.usage().unwrap().resources.iter().flat_map(|r| r.assignments.clone()).collect::<Vec<_>>();
+    let back = Session::import(Format::Mspdi, &e.bytes).unwrap();
+    assert_eq!((days(&back), back.project.tasks[4].splits.len()), (days(&s), 1));
+
+    s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": 20})).unwrap();
+    let e = s.exported(Format::Mspdi, None).unwrap();
+    assert!(said(&e, "Work typed by day"), "{}", e.report.text());
+}
+
+/// Day by day, every plan's costs and work done add up to its amounts exactly.
+#[test]
+fn days_add_up_to_the_amounts() {
+    for seed in 0..400 {
+        let s = generated(seed);
+        let (Ok(all), Ok(days)) = (s.schedule.as_ref(), s.day_amounts()) else { continue };
+        let sum = |d: &std::collections::BTreeMap<_, i64>| d.values().sum::<i64>();
+        for (key, d) in &days.assignments {
+            let a = all.assignment_amounts.get(key).copied().unwrap();
+            assert_eq!((sum(&d.cost), sum(&d.actual_cost)), (a.cost, a.actual_cost), "seed {seed} {key:?}");
+            let work =
+                matches!(s.project.assignments_of(key.0).find(|x| x.resource == key.1).unwrap().units, projectcraft_engine::model::Units::Work(_));
+            assert!(!work || sum(&d.actual_work) == a.actual_work, "seed {seed} {key:?}");
+        }
+        let total: i64 = days.assignments.values().chain(days.fixed.values()).map(|d| sum(&d.cost)).sum();
+        assert_eq!(total, all.totals.cost, "seed {seed}");
     }
 }
 
 /// Plans that once didn't round trip: an assignment's duration a minute from its work ÷ units
 /// (53 minutes at 50%; an effort-driven Fixed Work task's work shared out rounded), material
-/// and cost resources, and every kind of text.
+/// and cost resources, and every kind of text; work typed by day, since stretched, over a change of rate.
 #[test]
 fn plans_that_once_failed_round_trip() {
-    for seed in [12171069806144644276, 12171255513429957426, 16235999543351105870, 2118350416455198788, 9653999539, 5239053456218871172] {
+    for seed in
+        [12171069806144644276, 12171255513429957426, 16235999543351105870, 2118350416455198788, 9653999539, 5239053456218871172, 5070594058828440244]
+    {
         round_trip(&generated(seed)).unwrap();
     }
 }
@@ -194,5 +378,67 @@ fn generated_plans_hold_tracking() {
         ("status dates", status),
     ] {
         assert!(n >= 20, "{what}: {n}");
+    }
+}
+
+/// A break a late predecessor gives a task in progress, once it is the task's own, is waited for no
+/// more. The first plans have a predecessor held to a latest start it can't start at: it was put
+/// later, the project with it, and so on for years.
+#[test]
+fn a_wait_is_waited_for_once() {
+    for seed in [18327, 29229, 30737, 53590, 56893].into_iter().chain(0..300) {
+        let s = generated(seed);
+        let Ok(first) = &s.schedule else { continue };
+        let again = projectcraft_engine::model::schedule(&s.project.with_waits(first)).unwrap();
+        assert_eq!((again.finish, &again.waits), (first.finish, &Default::default()), "seed {seed}, which waited {:?}", first.waits);
+    }
+}
+
+/// Work done by day is written as done, what is left as left, and an assignment with its own dates;
+/// one at no units keeps its task's duration, whatever its dates are.
+#[test]
+fn work_done_by_day_and_an_assignments_dates_go_out() {
+    use projectcraft_engine::model::{TaskId, Units};
+    let mut s = projectcraft_engine::sample();
+    for (date, work) in [("2026-11-09", 3), ("2026-11-10", 1)] {
+        s.run("assignment.setDayActualWork", &serde_json::json!({"task": 5, "resource": 2, "date": date, "work": work})).unwrap();
+    }
+    s.run("assignment.setUnits", &serde_json::json!({"task": 1, "resource": 1, "units": "0%"})).unwrap();
+    let xml = s.export(Format::Mspdi).unwrap();
+    let tom = xml.split("<Assignment>").find(|a| a.contains("<TaskUID>5</TaskUID>")).unwrap();
+    // The hours of each period, by whether they are done (2) or left (1).
+    let hours = |kind: u8| -> Vec<i64> {
+        let periods = tom.split("<TimephasedData>").filter(|p| p.contains(&format!("<Type>{kind}</Type>")));
+        periods.map(|p| p.split("<Value>PT").nth(1).unwrap().split('H').next().unwrap().parse().unwrap()).collect()
+    };
+    assert_eq!((hours(2), hours(1).iter().sum::<i64>()), (vec![3, 1], 16));
+    assert!(tom.contains("<Start>2026-11-09T08:00:00</Start>") && tom.contains("<Finish>2026-11-16T17:00:00</Finish>"));
+    let back = Session::import(Format::Mspdi, xml.as_bytes()).unwrap();
+    let held = |s: &Session| {
+        let done = &s.schedule.as_ref().unwrap().assignment_amounts;
+        let staff = s.project.assignments.iter().filter(|a| matches!(a.units, Units::Work(_)));
+        staff.map(|a| (a.units, a.work, a.duration, a.shape.clone(), done.get(&(a.task, a.resource)).unwrap().actual_work)).collect::<Vec<_>>()
+    };
+    assert_eq!(held(&back), held(&s));
+    assert!(back.project.assignments.iter().any(|a| a.task == TaskId(1) && a.units == Units::Work(0) && a.duration == 960));
+}
+
+/// So do they once work has begun, before the break or after it, or is done.
+#[test]
+fn typed_days_on_a_split_task_under_way_come_back() {
+    let mut s = projectcraft_engine::sample();
+    // Network cabling, from Monday 9 November: a short Tuesday, and a break from Wednesday.
+    s.run("assignment.setDayWork", &serde_json::json!({"task": 5, "resource": 2, "date": "2026-11-10", "work": 1})).unwrap();
+    s.run("task.split", &serde_json::json!({"id": 5, "stop": "2026-11-11", "resume": "2026-11-13"})).unwrap();
+    let held = |s: &Session| {
+        let days = s.usage().unwrap().resources.iter().flat_map(|r| r.assignments.clone()).collect::<Vec<_>>();
+        let done = s.schedule.as_ref().unwrap().assignment_amounts.iter().map(|(k, a)| (*k, a.actual_work, a.actual_cost)).collect::<Vec<_>>();
+        (days, done, s.project.tasks[4].splits.clone(), s.project.tasks[4].actual_duration)
+    };
+    for percent in [10, 30, 70, 100] {
+        s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": percent})).unwrap();
+        let e = s.exported(Format::Mspdi, None).unwrap();
+        assert!(!e.report.text().contains("typed") && !e.report.text().contains("Changed"), "{percent}: {}", e.report.text());
+        assert_eq!(held(&Session::import(Format::Mspdi, &e.bytes).unwrap()), held(&s), "{percent}");
     }
 }

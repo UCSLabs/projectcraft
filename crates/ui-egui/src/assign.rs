@@ -12,18 +12,14 @@ use std::collections::BTreeMap;
 
 use egui::{Key, RichText};
 use projectcraft_engine::model::{
-    Assignment, AssignmentWork, DurationUnit, Project, Resource, ResourceId, ResourceType, TaskId, UnitsFormat, assignment_work, default_units,
-    duration_text, material_rate_text, quantity_text,
+    Assignment, AssignmentWork, DurationUnit, Project, RATE_TABLES, Resource, ResourceId, ResourceType, TaskId, UnitsFormat, assignment_work,
+    material_rate_text, quantity_text,
 };
 use serde_json::{Value, json};
 
 use crate::App;
 use crate::theme::Tokens;
-
-/// Working minutes as the Work column shows them: hours, to two decimals (`20h`, `7.5h`).
-pub(crate) fn work_text(minutes: i64, project: &Project) -> String {
-    duration_text(minutes, DurationUnit::Hours, &project.options)
-}
+pub(crate) use projectcraft_engine::model::work_text;
 
 /// What one assignment uses over its task: hours of work, a material's quantity with its label,
 /// or a cost resource's amount.
@@ -55,13 +51,13 @@ pub(crate) fn work_lines(project: &Project, task: TaskId) -> String {
 
 /// The Cost cell's tooltip: each assignment's cost, the fixed cost, and for a summary what its
 /// subtasks add (`Ann: £1,000.00`).
-pub(crate) fn cost_lines(project: &Project, task: TaskId) -> String {
+pub(crate) fn cost_lines(project: &Project, s: Option<&projectcraft_engine::model::Schedule>, task: TaskId) -> String {
     let money = |m: i64| project.currency.format(m);
     let mut lines: Vec<String> = project
         .assignments_of(task)
         .map(|a| {
             let name = project.resource(a.resource).map(|r| r.name.clone()).unwrap_or_default();
-            format!("{name}: {}", money(project.assignment_cost(a)))
+            format!("{name}: {}", money(project.assignment_cost(a, s)))
         })
         .collect();
     let fixed = project.task(task).map_or(0, |t| t.fixed_cost);
@@ -69,8 +65,8 @@ pub(crate) fn cost_lines(project: &Project, task: TaskId) -> String {
         lines.push(format!("{}: {}", tl!("Fixed cost"), money(fixed)));
     }
     let own = lines.len();
-    let total = project.cost_by_task().get(&task).copied().unwrap_or(0);
-    let mine = project.assignments_of(task).fold(fixed, |sum, a| sum.saturating_add(project.assignment_cost(a)));
+    let total = project.cost_by_task(s).get(&task).copied().unwrap_or(0);
+    let mine = project.assignments_of(task).fold(fixed, |sum, a| sum.saturating_add(project.assignment_cost(a, s)));
     if total != mine {
         lines.push(format!("{}: {}", tl!("Subtasks"), money(total.saturating_sub(mine))));
     }
@@ -111,13 +107,15 @@ pub(crate) struct AssignForm {
     pub task: TaskId,
     pub tasks: Vec<TaskId>,
     pub units: BTreeMap<ResourceId, String>,
+    /// The assignment whose details are open, with its delay, overtime, notes and actual cost as typed.
+    pub details: Option<(ResourceId, String, String, String, String, projectcraft_engine::model::Hyperlink)>,
 }
 
 impl AssignForm {
     /// Each row the focused task has shows its units; the others start empty (the default).
     fn read(project: &Project, task: TaskId, tasks: Vec<TaskId>) -> AssignForm {
         let units = project.assignments_of(task).map(|a| (a.resource, project.units_text_full(a))).collect();
-        AssignForm { task, tasks, units }
+        AssignForm { task, tasks, units, details: None }
     }
 
     /// The params naming the tasks and the resource: `task` for one, `tasks` for a selection.
@@ -132,7 +130,25 @@ impl AssignForm {
 /// A resource's default units, as the empty units field's hint: `100%`, `1 boxes`, `£0.00`.
 fn default_hint(project: &Project, id: ResourceId) -> String {
     let Ok(r) = project.resource(id) else { return String::new() };
-    let a = Assignment { task: TaskId(0), resource: id, units: default_units(r.kind, r.max_units), work: 0, duration: 0, baselines: Vec::new() };
+    let a = Assignment {
+        task: TaskId(0),
+        resource: id,
+        units: project.default_units_of(r),
+        work: 0,
+        duration: 0,
+        baselines: Vec::new(),
+        rate_table: 0,
+        contour: Default::default(),
+        shape: None,
+        delay: 0,
+        leveling_delay: 0,
+        overtime: 0,
+        notes: String::new(),
+        hyperlink: Default::default(),
+        actual_cost: None,
+        actual_work: None,
+        actual_cost_days: Default::default(),
+    };
     project.units_text_full(&a)
 }
 
@@ -184,8 +200,15 @@ impl App {
             .chain(others.iter().copied().filter(|id| count_of(*id) > 0))
             .chain(others.iter().copied().filter(|id| count_of(*id) == 0))
             .collect();
+        // What one resource's part really cost, as shown, and whether it can be typed.
+        let focused = form.task;
+        let spent = |r: ResourceId| {
+            let s = self.session.schedule.as_ref().ok();
+            p.currency.format(s.and_then(|s| s.assignment_amounts.get(&(focused, r))).map_or(0, |x| x.actual_cost))
+        };
+        let can_spend = p.options.actual_costs.by_hand || form.tasks.iter().all(|t| p.task(*t).is_ok_and(|t| t.is_complete()));
         let modal = egui::Modal::new(egui::Id::unique("assign_resources")).show(ctx, |ui| {
-            ui.set_width(600.0);
+            ui.set_width(720.0);
             ui.heading(tl!("Assign Resources"));
             if selected > 1 {
                 let count = selected.to_string();
@@ -202,8 +225,8 @@ impl App {
                 );
             }
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                egui::Grid::new("assign_rows").striped(true).num_columns(6).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for h in ["", "Resource Name", "Type", "Units", "Work", ""] {
+                egui::Grid::new("assign_rows").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for h in ["", "Resource Name", "Type", "Units", "Work", "Contour", "Rates", ""] {
                         ui.label(RichText::new(tl!(h)).strong());
                     }
                     ui.end_row();
@@ -238,6 +261,49 @@ impl App {
                         let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         ui.label(a.map(|a| assignment_work_text(&p, a)).unwrap_or_default());
                         let typed = text.trim().to_owned();
+                        // How the work is spread, for work already assigned.
+                        match a.filter(|a| all && matches!(a.units, projectcraft_engine::model::Units::Work(_))) {
+                            Some(a) => {
+                                // One typed day by day is none of these; choosing one replaces it.
+                                let had = a.shape.is_none().then_some(a.contour);
+                                let mut now = had;
+                                egui::ComboBox::from_id_salt(("contour", id.0)).width(96.0).selected_text(tl!(a.contour_name())).show_ui(ui, |ui| {
+                                    for c in projectcraft_engine::model::Contour::ALL {
+                                        ui.selectable_value(&mut now, Some(c), tl!(c.name()));
+                                    }
+                                });
+                                if let Some(now) = now.filter(|_| now != had) {
+                                    let mut params = form.target(*id);
+                                    params["contour"] = json!(now.name());
+                                    command = Some(("assignment.setContour", params));
+                                }
+                            }
+                            None => {
+                                ui.label("");
+                            }
+                        }
+                        // Which cost rate table: only for a resource with more than A.
+                        match a.filter(|a| a.rate_table > 0 || r.rates.iter().any(|x| x.table > 0)) {
+                            Some(a) => {
+                                let mut table = usize::from(a.rate_table);
+                                let name = |i: usize| RATE_TABLES.get(i).copied().unwrap_or("A");
+                                let combo =
+                                    egui::ComboBox::from_id_salt(("rate_table", id.0)).width(44.0).selected_text(name(table)).show_ui(ui, |ui| {
+                                        for i in 0..RATE_TABLES.len() {
+                                            ui.selectable_value(&mut table, i, name(i));
+                                        }
+                                    });
+                                combo.response.on_hover_text(tl!("The resource's cost rate table this work is costed with"));
+                                if table != usize::from(a.rate_table) {
+                                    let mut params = form.target(*id);
+                                    params["table"] = json!(name(table));
+                                    command = Some(("assignment.setRateTable", params));
+                                }
+                            }
+                            None => {
+                                ui.label("");
+                            }
+                        }
                         ui.horizontal(|ui| match a.filter(|_| all) {
                             // On every selected task: new units go to all of them.
                             Some(a) => {
@@ -248,6 +314,12 @@ impl App {
                                 }
                                 if ui.button(tl!("Remove")).clicked() {
                                     command = Some(("assignment.remove", form.target(*id)));
+                                }
+                                let open = form.details.as_ref().is_some_and(|(r, ..)| r == id);
+                                if ui.selectable_label(open, tl!("Details")).clicked() {
+                                    let delay = projectcraft_engine::model::duration_text(a.delay, DurationUnit::Days, &p.options);
+                                    form.details = (!open)
+                                        .then(|| (*id, delay, work_text(a.overtime, &p), a.notes.clone(), spent(a.resource), a.hyperlink.clone()));
                                 }
                             }
                             // On none or some: Assign gives it to the rest, Remove (when some
@@ -269,6 +341,50 @@ impl App {
                     }
                 });
             });
+            let open = form.details.as_ref().and_then(|(r, ..)| assigned.iter().find(|a| a.resource == *r));
+            if let (Some(a), Ok(r)) = (open, open.map_or(Err(()), |a| p.resource(a.resource).map_err(|_| ()))) {
+                let target = form.target(a.resource);
+                if let Some((_, delay, overtime, notes, cost, link)) = &mut form.details {
+                    ui.separator();
+                    ui.label(RichText::new(crate::i18n::fmt(tl!("{name} on this task"), &[("name", &r.name)])).strong());
+                    egui::Grid::new("assignment_details").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                        let l = ui.label(tl!("Delay"));
+                        ui.add_enabled(r.kind == ResourceType::Work, egui::TextEdit::singleline(delay).desired_width(90.0))
+                            .labelled_by(l.id)
+                            .on_hover_text(tl!("How long to wait after the task starts, such as 2d"));
+                        ui.end_row();
+                        let l = ui.label(tl!("Overtime Work"));
+                        ui.add_enabled(r.kind == ResourceType::Work, egui::TextEdit::singleline(overtime).desired_width(90.0))
+                            .labelled_by(l.id)
+                            .on_hover_text(tl!("How much of the work is overtime, such as 8h"));
+                        ui.end_row();
+                        let l = ui.label(tl!("Actual Cost"));
+                        ui.add_enabled(can_spend, egui::TextEdit::singleline(cost).desired_width(90.0))
+                            .labelled_by(l.id)
+                            .on_hover_text(tl!("What was really spent, once the task is complete or where you type actual costs"));
+                        ui.end_row();
+                        let l = ui.label(tl!("Notes"));
+                        ui.add(egui::TextEdit::multiline(notes).desired_rows(2).desired_width(420.0)).labelled_by(l.id);
+                        ui.end_row();
+                    });
+                    crate::tracking::link_fields(ui, link, t.text_dim);
+                    if ui.button(tl!("Apply")).clicked() {
+                        let mut params = target;
+                        if r.kind == ResourceType::Work {
+                            params["delay"] = json!(delay.trim());
+                            params["overtime"] = json!(overtime.trim());
+                        }
+                        params["notes"] = json!(notes.as_str());
+                        params["hyperlink"] = json!({"address": link.address, "display": link.text, "subAddress": link.sub_address});
+                        match p.currency.parse(cost.trim()) {
+                            Ok(n) if can_spend && *cost != spent(a.resource) => params["actualCost"] = json!(n),
+                            Err(_) if can_spend && cost.trim().is_empty() => params["actualCost"] = Value::Null,
+                            _ => {}
+                        }
+                        command = Some(("assignment.set", params));
+                    }
+                }
+            }
             ui.add_space(6.0);
             let decimal = p.options.units_format == UnitsFormat::Decimal;
             let hint = match (p.resources.iter().any(|r| r.kind == ResourceType::Material), decimal) {

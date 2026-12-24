@@ -19,21 +19,27 @@
 //! (`PT16H0M0S` is two 8-hour days). A day component (`P1D`) is 24 hours, as `xs:duration` has
 //! it; years and months are refused as unreadable, having no fixed length.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
+use crate::custom::{self, FileValue, field_of};
+use crate::lookup::{FileTable, Listed, Tables};
+use crate::model::FieldTable;
 use crate::model::{
     self, Calendar, Constraint, Currency, DEFAULT_CURRENCY_CODE, Date, DurationUnit, MAX_CURRENCY_DIGITS, MAX_MINUTES, MAX_OUTLINE_LEVEL, MAX_TASKS,
-    MINUTES_IN_DAY, Options, Outline, Project, ResourceCalendar, Task, TaskId, TaskType, WorkingTime,
+    MINUTES_IN_DAY, Options, Outline, Project, Task, TaskId, TaskType, WorkingTime,
 };
 use crate::mspdi_links::{self, FileRow};
 use crate::xml::{self, Visitor};
-use crate::{Format, Import, ImportError, ImportReport, Outcome, ReportLine};
+use crate::{Direction, Format, Import, ImportError, Outcome, Report, ReportLine};
 
+mod calendars;
 mod fields;
-mod number;
+pub(crate) mod number;
 pub(crate) mod own;
 mod resources;
 mod tracking;
+
+pub(crate) use calendars::ITEMS;
 
 #[cfg(test)]
 pub(crate) use tracking::quantity as quantity_of;
@@ -44,13 +50,10 @@ pub(crate) const NAMESPACE: &str = "http://schemas.microsoft.com/project";
 const MAX_CALENDARS: usize = 10_000;
 /// Exceptions kept for reading across the file's calendars; more are only counted.
 const MAX_STORED_EXCEPTIONS: usize = 2 * model::MAX_EXCEPTIONS;
-/// Days looked at while working out recurring exceptions' days, across the whole calendar. Keeps
-/// thousands of exceptions recurring over thousands of years from taking long.
-const MAX_EXCEPTION_STEPS: u64 = 2_000_000;
 /// Calendars named one to a report line before the rest share a line.
 const NAMED_CALENDARS: usize = 50;
 /// Tasks named in one report line before "and n more".
-const NAMED_IN_LINE: usize = 3;
+pub(crate) const NAMED_IN_LINE: usize = 3;
 
 /// Whether the root element is MSPDI's: `Project`, in the MSPDI namespace or none.
 fn root_is_mspdi(name: &str, ns: Option<&str>) -> Result<(), ImportError> {
@@ -67,10 +70,18 @@ pub(crate) fn detect(bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn import(bytes: &[u8]) -> Result<Import, ImportError> {
+    import_with(bytes, BTreeMap::new(), BTreeMap::new())
+}
+
+/// With splits read from elsewhere, by the task's Unique ID in the file, and work typed by day, by the
+/// task's and the resource's.
+pub(crate) fn import_with(bytes: &[u8], splits: BTreeMap<i64, Vec<model::Split>>, shapes: resources::Shapes) -> Result<Import, ImportError> {
     let text = xml::text_of(bytes)?;
     let (name, ns) = xml::root(text)?;
     root_is_mspdi(&name, ns.as_deref())?;
     let mut file = FileProject::default();
+    file.res.splits = splits;
+    file.res.shapes = shapes;
     xml::walk(text, &mut file)?;
     file.into_import()
 }
@@ -83,15 +94,11 @@ enum Note {
     BadDuration,
     NegativeDuration,
     LongDuration,
-    Elapsed,
-    Estimated,
     Outline,
     Manual,
     Recurring,
-    Notes,
-    Hyperlink,
+    Details,
     CustomFields,
-    OutlineCodes,
     Priority,
     LevelingDelay,
     Timephased,
@@ -99,20 +106,16 @@ enum Note {
 }
 
 impl Note {
-    const ALL: [Note; 17] = [
+    const ALL: [Note; 13] = [
         Note::NoDuration,
         Note::BadDuration,
         Note::NegativeDuration,
         Note::LongDuration,
-        Note::Elapsed,
-        Note::Estimated,
         Note::Outline,
         Note::Manual,
         Note::Recurring,
-        Note::Notes,
-        Note::Hyperlink,
+        Note::Details,
         Note::CustomFields,
-        Note::OutlineCodes,
         Note::Priority,
         Note::LevelingDelay,
         Note::Timephased,
@@ -131,21 +134,13 @@ impl Note {
             Note::BadDuration => (Converted, "Duration", "unreadable; 1 day used"),
             Note::NegativeDuration => (Converted, "Duration", "negative; read as 0 (a milestone)"),
             Note::LongDuration => (Converted, "Duration", "longer than ProjectCraft holds; cut to 100,000 days"),
-            Note::Elapsed => (
-                Converted,
-                "Elapsed duration",
-                "ProjectCraft counts durations in working time, so the elapsed span is the same number of working units (3ed becomes 3d, for example)",
-            ),
-            Note::Estimated => (Dropped, "Estimated duration (?)", "ProjectCraft has no estimate mark; the duration is kept"),
             Note::Outline => (Converted, "Outline level", "deeper than the row above allows; moved up to fit the outline"),
-            Note::Manual => (Converted, "Manually scheduled", "auto-scheduled: ProjectCraft schedules every task"),
+            Note::Manual => (Converted, "Manually scheduled", "its dates are out of order or over a century from the project start; auto-scheduled"),
             Note::Recurring => {
                 (Dropped, "Recurring task", "the recurrence is dropped; its occurrences are imported as ordinary tasks under a summary task")
             }
-            Note::Notes => (Dropped, "Notes", "ProjectCraft doesn't hold task notes yet"),
-            Note::Hyperlink => (Dropped, "Hyperlink", "ProjectCraft doesn't hold hyperlinks yet"),
-            Note::CustomFields => (Dropped, "Custom fields", "ProjectCraft doesn't hold custom fields yet"),
-            Note::OutlineCodes => (Dropped, "Outline codes", "ProjectCraft doesn't hold custom outline codes yet"),
+            Note::Details => (Converted, "Notes, hyperlink, WBS or contact", "longer than ProjectCraft holds; cut to fit"),
+            Note::CustomFields => (Dropped, "Custom fields", custom::DROPPED),
             Note::Priority => (Converted, "Priority", "unreadable or outside 0 to 1,000; brought within it (500 if unreadable)"),
             Note::LevelingDelay => (
                 Converted,
@@ -170,6 +165,8 @@ struct FileTask {
     null: bool,
     /// Its own calendar's UID (`-1`, none, is left out).
     calendar: Option<i64>,
+    /// `IgnoreResourceCalendar`.
+    ignore_resources: bool,
     /// [`Note`] bits.
     notes: u32,
     /// Constraint, deadline, task type and the like ([`fields`]).
@@ -183,12 +180,27 @@ struct FileTask {
     leveling_delay_format: Option<i64>,
     /// Progress, the Milestone flag and baselines ([`tracking`]).
     tracking: tracking::TaskTracking,
-    /// Its custom field values (`FieldID`, `Value`), the one open last; a few kept, to find
-    /// ProjectCraft's own ([`own`]) once the definitions are known.
-    custom: Vec<(Option<i64>, String)>,
+    /// Its custom field values, the one open last, ProjectCraft's own ([`own`]) among them.
+    custom: Vec<FileValue>,
+    /// `Active` is 0.
+    inactive: bool,
+    /// `Manual` is 1, with its `Start` and `Finish`, then `ManualStart` and `ManualFinish`; and
+    /// whether the file has any of the latter's fields.
+    manual: bool,
+    dates: [Option<model::Moment>; 4],
+    own_dates: bool,
+    /// Notes, hyperlink and `WBS`, as the file writes them.
+    details: model::Details,
 }
 
 impl FileTask {
+    /// Its typed dates when it is manually scheduled: `ManualStart` and `ManualFinish`, or in a
+    /// file without them its start and finish.
+    fn manual(&self) -> Option<model::Manual> {
+        let [s, f, own_s, own_f] = self.dates;
+        self.manual.then_some(if self.own_dates { model::Manual { start: own_s, finish: own_f } } else { model::Manual { start: s, finish: f } })
+    }
+
     fn note(&mut self, n: Note) {
         self.notes |= n.bit();
     }
@@ -241,7 +253,16 @@ struct FileCalendar {
     old_exceptions: Vec<FileException>,
     /// Exceptions past [`MAX_STORED_EXCEPTIONS`], only counted.
     overflow: usize,
-    work_weeks: usize,
+    work_weeks: Vec<FileWorkWeek>,
+}
+
+/// One `WorkWeek`: a week of its own between two dates.
+#[derive(Debug, Default)]
+struct FileWorkWeek {
+    name: String,
+    from: Option<Date>,
+    to: Option<Date>,
+    week: Vec<FileWeekDay>,
 }
 
 impl FileCalendar {
@@ -255,15 +276,20 @@ impl FileCalendar {
 struct Fields {
     name: Option<String>,
     title: Option<String>,
+    properties: model::Properties,
     start: Option<String>,
     calendar_uid: Option<i64>,
     minutes_per_day: Option<i64>,
     minutes_per_week: Option<i64>,
     days_per_month: Option<i64>,
+    duration_format: Option<i64>,
+    work_format: Option<i64>,
+    finish: Option<String>,
     from_finish: bool,
     currency: Option<String>,
     currency_symbol: Option<String>,
     currency_digits: Option<i64>,
+    currency_position: model::SymbolPosition,
     /// The type and effort-driven setting new tasks get ([`fields`]).
     defaults: fields::ProjectDefaults,
     /// `WeekStartDay`: 0 Sunday … 6 Saturday.
@@ -288,11 +314,12 @@ struct FileProject {
     /// The resources and assignments ([`resources`]).
     res: resources::Reader,
     custom_fields: usize,
-    /// The custom field definition open: its `FieldID` and `Alias`.
-    definition: Option<(Option<i64>, String)>,
+    /// The custom field definition open, and those read.
+    definition: Option<FileDefinition>,
+    definitions: Vec<FileDefinition>,
     /// ProjectCraft's own field's `FieldID` ([`own`]), when the file defines it.
     own_field: Option<i64>,
-    outline_codes: usize,
+    tables: Tables,
     /// Links kept, and links past [`mspdi_links::MAX_FILE_LINKS`], only counted.
     links: usize,
     links_overflow: usize,
@@ -310,13 +337,33 @@ fn child<'a>(path: &'a [String], pattern: &[&str]) -> Option<&'a str> {
     }
 }
 
+/// A custom field's definition as the file has it.
+#[derive(Debug, Default)]
+struct FileDefinition {
+    id: Option<i64>,
+    alias: String,
+    formula: String,
+    /// Summaries use the formula.
+    formula_on_summaries: bool,
+    /// Its lookup table: one named by GUID, or a list of its own.
+    table: String,
+    list: FileTable,
+    /// `RollupType`, and whether summaries show it.
+    rollup: Option<i64>,
+    rolls_up: bool,
+}
+
 const TASK: &[&str] = &["Project", "Tasks", "Task"];
 const LINK: &[&str] = &["Project", "Tasks", "Task", "PredecessorLink"];
 const TASK_BASELINE: &[&str] = &["Project", "Tasks", "Task", "Baseline"];
+const TASK_CODE: &[&str] = &["Project", "Tasks", "Task", "OutlineCode"];
+const LISTED: &[&str] = &["Project", "ExtendedAttributes", "ExtendedAttribute", "ValueList", "Value"];
 const TASK_CUSTOM: &[&str] = &["Project", "Tasks", "Task", "ExtendedAttribute"];
 const DEFINITION: &[&str] = &["Project", "ExtendedAttributes", "ExtendedAttribute"];
 /// Custom field values read from one task; a task with more has the rest reported dropped.
-const MAX_CUSTOM: usize = 64;
+pub(super) const MAX_CUSTOM: usize = 160;
+/// Custom field definitions read; a file has at most one a field.
+const MAX_DEFINITIONS: usize = 1_000;
 const CALENDAR: &[&str] = &["Project", "Calendars", "Calendar"];
 const WEEKDAY: &[&str] = &["Project", "Calendars", "Calendar", "WeekDays", "WeekDay"];
 const WORKING_TIME: &[&str] = &["Project", "Calendars", "Calendar", "WeekDays", "WeekDay", "WorkingTimes", "WorkingTime"];
@@ -325,6 +372,9 @@ const EXCEPTION: &[&str] = &["Project", "Calendars", "Calendar", "Exceptions", "
 const EXCEPTION_PERIOD: &[&str] = &["Project", "Calendars", "Calendar", "Exceptions", "Exception", "TimePeriod"];
 const EXCEPTION_TIME: &[&str] = &["Project", "Calendars", "Calendar", "Exceptions", "Exception", "WorkingTimes", "WorkingTime"];
 const WORK_WEEK: &[&str] = &["Project", "Calendars", "Calendar", "WorkWeeks", "WorkWeek"];
+const WORK_WEEK_PERIOD: &[&str] = &["Project", "Calendars", "Calendar", "WorkWeeks", "WorkWeek", "TimePeriod"];
+const WORK_WEEK_DAY: &[&str] = &["Project", "Calendars", "Calendar", "WorkWeeks", "WorkWeek", "WeekDays", "WeekDay"];
+const WORK_WEEK_TIME: &[&str] = &["Project", "Calendars", "Calendar", "WorkWeeks", "WorkWeek", "WeekDays", "WeekDay", "WorkingTimes", "WorkingTime"];
 
 fn int(text: &str) -> Option<i64> {
     text.trim().parse().ok()
@@ -347,7 +397,7 @@ fn text_field(text: &str) -> Option<String> {
 
 impl Visitor for FileProject {
     fn open(&mut self, path: &[String]) -> Result<(), ImportError> {
-        if self.res.open(path) {
+        if self.res.open(path) || self.tables.open(path) {
             return Ok(());
         }
         if is(path, TASK) {
@@ -362,12 +412,11 @@ impl Visitor for FileProject {
                     task.tracking.baselines.open();
                     None
                 }
-                "ExtendedAttribute" if task.custom.len() < MAX_CUSTOM => {
-                    task.custom.push((None, String::new()));
+                "ExtendedAttribute" | "OutlineCode" if task.custom.len() < MAX_CUSTOM => {
+                    task.custom.push(FileValue::default());
                     None
                 }
-                "ExtendedAttribute" | "EnterpriseExtendedAttribute" => Some(Note::CustomFields),
-                "OutlineCode" => Some(Note::OutlineCodes),
+                "ExtendedAttribute" | "OutlineCode" | "EnterpriseExtendedAttribute" => Some(Note::CustomFields),
                 "TimephasedData" => Some(Note::Timephased),
                 "Project" => Some(Note::Subproject),
                 _ => None,
@@ -381,26 +430,31 @@ impl Visitor for FileProject {
             }
         } else if is(path, CALENDAR) {
             self.calendar = Some(FileCalendar::default());
-        } else if is(path, WEEKDAY) {
+        } else if is(path, WEEKDAY) || is(path, WORK_WEEK_DAY) {
             self.weekday = Some(FileWeekDay::default());
-        } else if is(path, WORKING_TIME) || is(path, EXCEPTION_TIME) {
+        } else if is(path, WORKING_TIME) || is(path, EXCEPTION_TIME) || is(path, WORK_WEEK_TIME) {
             self.time = Some(Default::default());
         } else if is(path, EXCEPTION) {
             self.exception = Some(FileException::default());
         } else if let Some(cal) = self.calendar.as_mut() {
             if is(path, WORK_WEEK) {
-                cal.work_weeks = cal.work_weeks.saturating_add(1);
+                // One past the limit, so the import can say some are left out.
+                if cal.work_weeks.len() <= model::MAX_RULES {
+                    cal.work_weeks.push(FileWorkWeek::default());
+                }
             }
         } else if is(path, DEFINITION) {
-            self.definition = Some((None, String::new()));
-        } else if child(path, &["Project", "OutlineCodes"]) == Some("OutlineCode") {
-            self.outline_codes = self.outline_codes.saturating_add(1);
+            self.definition = Some(FileDefinition::default());
+        } else if is(path, LISTED)
+            && let Some(d) = self.definition.as_mut()
+        {
+            d.list.open_value();
         }
         Ok(())
     }
 
     fn close(&mut self, path: &[String], text: &str) -> Result<(), ImportError> {
-        if self.res.close(path, text) {
+        if self.res.close(path, text) || self.tables.close(path, text) {
             return Ok(());
         }
         if is(path, TASK) {
@@ -426,30 +480,36 @@ impl Visitor for FileProject {
             if let Some(b) = self.task.as_mut().and_then(|t| t.tracking.baselines.current()) {
                 b.read(name, text);
             }
-        } else if let Some(name) = child(path, TASK_CUSTOM) {
-            if let Some((id, value)) = self.task.as_mut().and_then(|t| t.custom.last_mut()) {
-                match name {
-                    "FieldID" => *id = int(text),
-                    "Value" => text.trim().clone_into(value),
-                    _ => {}
-                }
+        } else if let Some(name) = child(path, TASK_CUSTOM).or_else(|| child(path, TASK_CODE)) {
+            if let Some(v) = self.task.as_mut().and_then(|t| t.custom.last_mut()) {
+                v.read(name, text);
             }
         } else if is(path, DEFINITION) {
             match self.definition.take() {
-                Some((Some(id), alias)) if alias == own::ALIAS && self.own_field.is_none() => self.own_field = Some(id),
+                Some(d) if d.id.is_some() && d.alias == own::ALIAS && self.own_field.is_none() => self.own_field = d.id,
+                Some(d) if d.id.and_then(field_of).is_some() && self.definitions.len() < MAX_DEFINITIONS => self.definitions.push(d),
                 _ => self.custom_fields = self.custom_fields.saturating_add(1),
             }
+        } else if let Some(name) = child(path, LISTED) {
+            if let Some(d) = self.definition.as_mut() {
+                d.list.value_field(name, text);
+            }
         } else if let Some(name) = child(path, DEFINITION) {
-            if let Some((id, alias)) = self.definition.as_mut() {
+            if let Some(d) = self.definition.as_mut() {
                 match name {
-                    "FieldID" => *id = int(text),
-                    "Alias" => text.trim().clone_into(alias),
+                    "FieldID" => d.id = int(text),
+                    "Alias" => text.trim().clone_into(&mut d.alias),
+                    "Formula" => text.trim().clone_into(&mut d.formula),
+                    "Ltuid" => d.table = text.trim().to_lowercase(),
+                    "RollupType" => d.rollup = int(text),
+                    "CalculationType" => (d.rolls_up, d.formula_on_summaries) = (text.trim() == "1", text.trim() == "2"),
+                    "RestrictValues" => d.list.restrict(text),
                     _ => {}
                 }
             }
         } else if let Some(name) = child(path, TASK) {
             self.task_field(name, text);
-        } else if is(path, WORKING_TIME) {
+        } else if is(path, WORKING_TIME) || is(path, WORK_WEEK_TIME) {
             if let (Some(t), Some(day)) = (self.time.take(), self.weekday.as_mut())
                 && day.times.len() <= model::MAX_WORKING_TIMES
             {
@@ -461,7 +521,7 @@ impl Visitor for FileProject {
             {
                 e.times.push(t);
             }
-        } else if let Some(name) = child(path, WORKING_TIME).or_else(|| child(path, EXCEPTION_TIME)) {
+        } else if let Some(name) = child(path, WORKING_TIME).or_else(|| child(path, EXCEPTION_TIME)).or_else(|| child(path, WORK_WEEK_TIME)) {
             if let Some(t) = self.time.as_mut() {
                 match name {
                     "FromTime" => t.0 = text.trim().to_owned(),
@@ -481,7 +541,27 @@ impl Visitor for FileProject {
             if let Some(d) = self.weekday.take() {
                 self.close_weekday(d);
             }
-        } else if let Some(name) = child(path, WEEKDAY) {
+        } else if is(path, WORK_WEEK_DAY) {
+            if let (Some(d), Some(w)) = (self.weekday.take(), self.calendar.as_mut().and_then(|c| c.work_weeks.last_mut()))
+                && w.week.len() < 14
+            {
+                w.week.push(d);
+            }
+        } else if let Some(name) = child(path, WORK_WEEK_PERIOD) {
+            if let Some(w) = self.calendar.as_mut().and_then(|c| c.work_weeks.last_mut()) {
+                match name {
+                    "FromDate" => w.from = date_of(text),
+                    "ToDate" => w.to = date_of(text),
+                    _ => {}
+                }
+            }
+        } else if let Some(name) = child(path, WORK_WEEK) {
+            if name == "Name"
+                && let Some(w) = self.calendar.as_mut().and_then(|c| c.work_weeks.last_mut())
+            {
+                w.name = text.trim().chars().take(255).collect();
+            }
+        } else if let Some(name) = child(path, WEEKDAY).or_else(|| child(path, WORK_WEEK_DAY)) {
             if let Some(d) = self.weekday.as_mut() {
                 match name {
                     "DayType" => d.day_type = int(text),
@@ -513,7 +593,7 @@ impl Visitor for FileProject {
             if let Some(c) = self.calendar.as_mut() {
                 match name {
                     "UID" => c.uid = int(text),
-                    "Name" => c.name = text_field(text).map(|n| n.chars().take(40).collect()),
+                    "Name" => c.name = text_field(text).map(|n| n.chars().take(255).collect()),
                     "IsBaseCalendar" => c.base = truthy(text),
                     "BaseCalendarUID" => c.base_uid = int(text),
                     _ => {}
@@ -528,7 +608,7 @@ impl Visitor for FileProject {
 
 fn exception_field(e: &mut FileException, name: &str, text: &str) {
     match name {
-        "Name" => e.name = text.trim().chars().take(40).collect(),
+        "Name" => e.name = text.trim().chars().take(255).collect(),
         "EnteredByOccurrences" => e.by_occurrences = truthy(text),
         "Occurrences" => e.occurrences = int(text),
         "Type" => e.kind = int(text),
@@ -571,14 +651,8 @@ impl FileProject {
         }
     }
 
-    /// Keeps a calendar read. A base calendar known not to be the project calendar keeps no
-    /// exceptions: they are never imported. A resource calendar keeps its own.
-    fn close_calendar(&mut self, mut c: FileCalendar) {
-        if c.base && self.fields.calendar_uid.is_some() && c.uid != self.fields.calendar_uid {
-            self.stored_exceptions = self.stored_exceptions.saturating_sub(c.stored());
-            c.exceptions = Vec::new();
-            c.old_exceptions = Vec::new();
-        }
+    /// Keeps a calendar read.
+    fn close_calendar(&mut self, c: FileCalendar) {
         if self.calendars.len() < MAX_CALENDARS {
             self.calendars.push(c);
         } else {
@@ -592,18 +666,32 @@ impl FileProject {
             "Name" => f.name = text_field(text),
             "Title" => f.title = text_field(text),
             "StartDate" => f.start = text_field(text),
+            "FinishDate" => f.finish = text_field(text),
             "CalendarUID" => f.calendar_uid = int(text),
             "MinutesPerDay" => f.minutes_per_day = int(text),
             "MinutesPerWeek" => f.minutes_per_week = int(text),
             "DaysPerMonth" => f.days_per_month = int(text),
+            "DurationFormat" => f.duration_format = int(text),
+            "WorkFormat" => f.work_format = int(text),
             "ScheduleFromStart" => f.from_finish = !truthy(text),
             "CurrencyCode" => f.currency = text_field(text).map(|c| c.chars().take(20).collect()),
             "CurrencySymbol" => f.currency_symbol = text_field(text).map(|c| c.chars().take(20).collect()),
             "CurrencyDigits" => f.currency_digits = int(text),
-            "WeekStartDay" => f.week_start = int(text),
+            "CurrencySymbolPosition" => {
+                let at = int(text).and_then(|n| usize::try_from(n).ok());
+                f.currency_position = at.and_then(|i| model::SymbolPosition::ALL.get(i)).copied().unwrap_or_default();
+            }
+            "WeekStartDay" => {
+                f.week_start = int(text);
+                f.defaults.read(name, text);
+            }
             "StatusDate" => f.status_date = text_field(text),
             _ => {
-                f.defaults.read(name, text);
+                if let Some((_, own)) = f.properties.parts().into_iter().find(|(n, _)| *n == name) {
+                    text.clone_into(own);
+                } else {
+                    f.defaults.read(name, text);
+                }
             }
         }
     }
@@ -639,22 +727,102 @@ impl FileProject {
                 t.null = truthy(text);
                 None
             }
+            "ExternalTaskProject" => {
+                t.details.external = (!text.trim().is_empty()).then(|| model::External::new(text.trim(), None, false));
+                None
+            }
+            // From a `.mpp`: the published format has no such element.
+            crate::mpp::THEIR_UID => {
+                if let (Some(x), Some(id)) = (t.details.external.as_mut(), text.trim().parse().ok().filter(|n| *n > 0)) {
+                    x.task = Some(model::TaskId(id));
+                }
+                None
+            }
+            "ManualStart" | "ManualFinish" | "ManualDuration" => {
+                t.own_dates = true;
+                match name {
+                    "ManualStart" => t.dates[2] = tracking::moment(text),
+                    "ManualFinish" => t.dates[3] = tracking::moment(text),
+                    _ => {}
+                }
+                None
+            }
+            "Manual" => {
+                t.manual = truthy(text);
+                None
+            }
             "Start" | "Finish" => {
+                t.dates[usize::from(name == "Finish")] = tracking::moment(text);
+                t.row.start_at = t.dates[0];
                 t.row.date_field(name, text);
                 if let Some(d) = date_of(text).filter(|_| name == "Start") {
                     self.first_start = Some(self.first_start.map_or(d, |f| f.min(d)));
                 }
                 None
             }
-            "Manual" => truthy(text).then_some(Note::Manual),
             "Recurring" => truthy(text).then_some(Note::Recurring),
-            "IsSubproject" => truthy(text).then_some(Note::Subproject),
+            "IsSubproject" => {
+                t.row.inserted = truthy(text);
+                None
+            }
+            "SubprojectName" => {
+                if !text.trim().is_empty() {
+                    t.details.external = Some(model::External::new(text.trim(), None, true));
+                }
+                None
+            }
+            "Active" => {
+                t.inactive = matches!(text.trim(), "0" | "false");
+                None
+            }
+            "IgnoreResourceCalendar" => {
+                t.ignore_resources = truthy(text);
+                None
+            }
             "CalendarUID" => {
                 t.calendar = int(text).filter(|c| *c != -1);
                 None
             }
-            "Notes" => text_field(text).map(|_| Note::Notes),
-            "Hyperlink" | "HyperlinkAddress" | "HyperlinkSubAddress" => text_field(text).map(|_| Note::Hyperlink),
+            "Notes" | "Hyperlink" | "HyperlinkAddress" | "HyperlinkSubAddress" | "WBS" => {
+                let d = &mut t.details;
+                *match name {
+                    "Notes" => &mut d.notes,
+                    "Hyperlink" => &mut d.hyperlink.text,
+                    "HyperlinkAddress" => &mut d.hyperlink.address,
+                    "HyperlinkSubAddress" => &mut d.hyperlink.sub_address,
+                    _ => &mut d.wbs,
+                } = text.to_owned();
+                None
+            }
+            "Contact" => {
+                text.clone_into(&mut t.details.contact);
+                None
+            }
+            // On unless the file says otherwise.
+            "LevelingCanSplit" => {
+                t.details.no_level_split = !truthy(text);
+                None
+            }
+            "LevelAssignments" => {
+                t.details.no_level_assignments = !truthy(text);
+                None
+            }
+            "HideBar" => {
+                t.details.hide_bar = truthy(text);
+                None
+            }
+            "FixedCostAccrual" => {
+                t.details.fixed_cost_accrual = fields::accrual(int(text));
+                None
+            }
+            "PhysicalPercentComplete" => {
+                t.details.earned_by.percent = int(text).and_then(|n| u8::try_from(n.clamp(0, 100)).ok()).unwrap_or(0);
+                None
+            }
+            "EarnedValueMethod" => {
+                t.details.earned_by.physical = int(text) == Some(1);
+                None
+            }
             "Priority" => {
                 t.priority = text_field(text).map(|p| p.chars().take(64).collect());
                 None
@@ -689,29 +857,52 @@ impl FileProject {
         }
         let mut p = Project::new(name.unwrap_or_else(|| "Imported project".into()), start.unwrap_or(Date::EPOCH));
         p.status_date = f.status_date.as_deref().and_then(date_of);
+        p.properties = f.properties.clone();
+        if p.properties.fit() {
+            lines.push(line(Outcome::Converted, "Project properties", "Project", "longer than ProjectCraft holds; cut to fit"));
+        }
         p.options = options(f, &mut lines);
-        f.defaults.apply(&mut p.options, &mut lines);
-        if f.from_finish {
+        p.finish = f.finish.as_deref().filter(|_| f.from_finish).and_then(date_of);
+        if f.from_finish && p.finish.is_none() {
             lines.push(line(
                 Outcome::Converted,
                 "Scheduled from the finish date",
                 "Project",
-                "scheduled from the start date instead; scheduling from the finish comes later",
+                "the file gives no finish date; scheduled from the start date instead",
             ));
         }
         p.currency = currency(f, &mut lines);
-        p.calendar = self.calendar(&mut lines);
+        p.currency.position = f.currency_position;
+        f.defaults.apply(&mut p.options, p.currency.digits, &mut lines);
+        let mut steps = 0;
+        let bases = self.base_calendars(&mut p, &mut steps, &mut lines);
+        let mut listed = self.field_names(&mut p, &mut lines);
         let mut saved = BTreeMap::new();
+        let (mut columns, mut units) = (None, None);
         for t in &mut self.tasks {
-            for (id, value) in std::mem::take(&mut t.custom) {
-                match (id, self.own_field) {
+            // A break between the work done and the rest, for a file without each day's work.
+            if let (Some(uid), [Some(start), Some(finish), ..], Some((stop, resume))) = (t.uid, t.dates, t.fields.pause())
+                && start < stop
+                && resume < finish
+            {
+                self.res.alone.push((uid, vec![(start, stop), (resume, finish)]));
+            }
+            for v in std::mem::take(&mut t.custom) {
+                match (v.id, self.own_field) {
                     (Some(id), Some(own_id)) if id == own_id => {
-                        let o = own::parse(&value);
+                        let o = own::parse(&v.value);
                         for (slot, d) in &o.saved {
                             saved.entry(*slot).or_insert(*d);
                         }
+                        if let Some(c) = o.columns {
+                            columns.get_or_insert(c);
+                        }
+                        if let Some(u) = o.units {
+                            units.get_or_insert(u);
+                        }
                         t.tracking.own_mark = Some(o.mark);
                     }
+                    _ if listed.keep(&mut p, FieldTable::Task, &v, &mut t.details.custom) => {}
                     _ => t.note(Note::CustomFields),
                 }
             }
@@ -719,177 +910,155 @@ impl FileProject {
         let (tasks, task_lines, on, rows, tracked) = tasks(std::mem::take(&mut self.tasks), &p.options, p.start, p.currency.digits, &p.calendar)?;
         lines.extend(task_lines);
         let resource_calendars = self.res.calendar_uids();
-        lines.extend(self.other_calendars(&tasks, &on, &resource_calendars));
-        let built = self.resource_calendars(&resource_calendars, &p.calendar);
+        lines.extend(self.unused_calendars(&resource_calendars));
+        let built = self.resource_calendars(&p, &resource_calendars, &bases, &mut steps);
         let count = tasks.len();
         p.next_id = tasks.iter().map(|t| t.id.0).max().unwrap_or(0).saturating_add(1);
         p.tasks = tasks;
+        FileProject::task_calendars(&mut p, &on, &bases, &mut lines);
         lines.extend(self.collections());
         lines.extend(outline_lines(&mut p));
         lines.extend(mspdi_links::links(&mut p, &rows, self.links_overflow));
-        let uids: Vec<Option<i64>> = rows.iter().map(|r| r.uid).collect();
-        let (resource_lines, actuals) = resources::apply(&mut p, std::mem::take(&mut self.res), &uids, &built);
+        let uids: Vec<_> = rows.iter().map(|r| (r.uid, r.start_at)).collect();
+        let (resource_lines, actuals) = resources::apply(&mut p, std::mem::take(&mut self.res), &uids, &built, &mut listed);
         lines.extend(resource_lines);
+        // One without a plan, dates or room for another's is an ordinary task.
+        for (t, r) in p.tasks.iter_mut().zip(&rows) {
+            t.details.external.take_if(|x| if x.inserted { !r.inserted } else { !r.external });
+        }
+        // An inserted plan's tasks, where the file has them, aren't known as its own.
+        let outline = model::Outline::of(&p);
+        for (_, t) in p.tasks.iter_mut().enumerate().filter(|(row, t)| t.is_inserted() && outline.is_summary(*row)) {
+            // lean: one scheduled by hand is too, by its tasks; keep whose dates they were if it matters.
+            (t.details.external, t.manual) = (None, None);
+        }
+        for id in p.bad_external() {
+            if let Some(t) = p.tasks.iter_mut().find(|t| t.id == id) {
+                t.details.external = None;
+            }
+        }
+        let lost: Vec<usize> = p.tasks.iter().zip(&rows).enumerate().filter(|(_, (t, r))| r.external && !t.is_external()).map(|(i, _)| i).collect();
+        if !lost.is_empty() {
+            let why = "kept as an ordinary task, without its link to the other plan";
+            lines.push(line(Outcome::Dropped, "Task of another plan", &rows_named(&p.tasks, &lost), why));
+        }
+        let (inserted, whole): (Vec<usize>, Vec<usize>) =
+            rows.iter().enumerate().filter(|(_, r)| r.inserted).map(|(i, _)| i).partition(|i| p.tasks.get(*i).is_some_and(|t| t.is_inserted()));
+        if !inserted.is_empty() {
+            let why = "the file has its name and dates only: update the links between projects to bring its tasks";
+            lines.push(line(Outcome::Converted, "Inserted project", &rows_named(&p.tasks, &inserted), why));
+        }
+        if !whole.is_empty() {
+            let why = "inserted projects are imported as ordinary tasks";
+            lines.push(line(Outcome::Dropped, "Inserted project", &rows_named(&p.tasks, &whole), why));
+        }
         let digits = p.currency.digits;
         lines.extend(tracking::apply(&mut p, &tracked, digits));
         // Saved dates of the slots some task holds a baseline in.
         saved.retain(|slot, _| p.tasks.iter().any(|t| t.baselines.iter().any(|b| b.slot == *slot)));
         p.baselines_saved = saved;
+        if let Some(c) = columns {
+            p.columns = c;
+        }
+        if let Some(u) = units {
+            p.options.units_format = u;
+        }
+        // One that can't be scheduled keeps the file's start: scheduling says why.
+        let _ = p.settle_start();
         // Scheduled once, to compare the file's dates and actual amounts with ProjectCraft's.
         let compare_amounts = tracking::has_actual_amounts(&tracked, &actuals);
         if compare_amounts || mspdi_links::has_dates(&rows) {
-            let s = model::schedule(&p);
+            let mut s = model::schedule(&p);
+            if let Ok(plain) = &s
+                && compare_amounts
+                && tracking::typed_work(&mut p, plain, &actuals)
+            {
+                s = model::schedule(&p);
+            }
+            if let Ok(plain) = &s
+                && compare_amounts
+                && tracking::typed_costs(&mut p, plain, &tracked, &actuals)
+            {
+                s = model::schedule(&p);
+            }
             if let (true, Ok(s)) = (compare_amounts, &s) {
                 lines.extend(tracking::compare(&p, s, &tracked, &actuals));
             }
             lines.extend(mspdi_links::date_lines(&p, &rows, &s));
         }
+        // Days read that no cost was seen to be.
+        p.normalize_actual_costs();
         lines.sort_by_key(|l| l.outcome);
-        Ok(Import { project: p, report: ImportReport { format: Format::Mspdi, tasks: count, lines } })
+        Ok(Import { project: p, report: Report { direction: Direction::Import, format: Format::Mspdi, tasks: count, lines } })
     }
 
-    /// The index of the project calendar among the calendars read.
-    fn project_calendar(&self) -> Option<usize> {
-        let uid = self.fields.calendar_uid;
-        self.calendars.iter().position(|c| c.uid.is_some() && c.uid == uid)
-    }
-
-    /// The project calendar: its working week and exceptions, with report lines about them.
-    fn calendar(&self, lines: &mut Vec<ReportLine>) -> Calendar {
-        let Some(cal) = self.project_calendar().and_then(|i| self.calendars.get(i)) else {
+    /// The names the file gives its custom fields, and what else it says of them.
+    fn field_names(&self, p: &mut Project, lines: &mut Vec<ReportLine>) -> Listed {
+        let (mut unnamed, mut cut, mut unrolled) = (0usize, 0usize, 0usize);
+        let mut listed = Listed::default();
+        if p.set_wbs_codes(self.tables.wbs.clone()).is_err() {
             lines.push(line(
-                Outcome::Converted,
-                "Project calendar",
-                "Project",
-                "the file names no project calendar it holds; the Standard week is used (Monday to Friday, 8:00–12:00 and 13:00–17:00)",
-            ));
-            return Calendar::default();
-        };
-        if cal.work_weeks > 0 {
-            lines.push(line(
-                Outcome::NotYetImported,
-                "Work weeks",
-                &plural(cal.work_weeks, "work week"),
-                "work weeks come in a later version; the default week is used all year",
-            ));
-        }
-        let mut c = week(cal, lines);
-        // Newer files write each exception twice, as an Exception and as a DayType 0 WeekDay.
-        let each = if cal.exceptions.is_empty() { &cal.old_exceptions } else { &cal.exceptions };
-        let week_start = self.fields.week_start.filter(|d| (0..7).contains(d)).unwrap_or(0);
-        let mut steps = 0u64;
-        lines.extend(exception_days(&mut c, each, cal.overflow, week_start, &mut steps));
-        c
-    }
-
-    /// A line for each calendar other than the project calendar: a task calendar names the tasks
-    /// on it; a base calendar no task uses is dropped, and so is a resource calendar no resource
-    /// uses. `on` is each task's calendar, by row; `resources` the calendars resources name.
-    fn other_calendars(&self, tasks: &[Task], on: &[Option<i64>], resources: &BTreeSet<i64>) -> Vec<ReportLine> {
-        let project = self.project_calendar();
-        let project_uid = project.and_then(|i| self.calendars.get(i)).and_then(|c| c.uid);
-        let label = |c: &FileCalendar| match c.uid {
-            Some(uid) => format!("{} (UID {uid})", c.name.as_deref().unwrap_or("Calendar")),
-            None => c.name.clone().unwrap_or_else(|| "A calendar".into()),
-        };
-        // Task calendars in the order of their first task, each with its tasks' rows.
-        let mut used: Vec<(i64, Vec<usize>)> = Vec::new();
-        for (row, uid) in on.iter().enumerate() {
-            let Some(uid) = uid.filter(|u| Some(*u) != project_uid) else { continue };
-            match used.iter_mut().find(|(u, _)| *u == uid) {
-                Some((_, rows)) => rows.push(row),
-                None => used.push((uid, vec![row])),
-            }
-        }
-        let mut task_lines = Vec::new();
-        for (uid, rows) in &used {
-            let cal = self.calendars.iter().find(|c| c.uid == Some(*uid));
-            let name = cal.map_or_else(|| format!("UID {uid}, not in the file"), label);
-            task_lines.push(line(
                 Outcome::Dropped,
-                "Task calendar",
-                &format!("{name}: {}", rows_named(tasks, rows)),
-                "ProjectCraft schedules every task on the project calendar; these tasks are scheduled on it",
+                "WBS code definition",
+                "Project",
+                "longer than a code can be, or a blank between levels; the tasks keep their codes",
             ));
+        } else if self.tables.wbs_by_hand && !self.tables.wbs.mask.is_empty() {
+            lines.push(line(Outcome::Converted, "WBS code definition", "Project", "new tasks are given codes, which the file has off"));
         }
-        let others =
-            self.calendars.iter().enumerate().filter(|(i, c)| Some(*i) != project && !c.uid.is_some_and(|u| used.iter().any(|(x, _)| *x == u)));
-        let (mut base_lines, mut unused) = (Vec::new(), Vec::new());
-        for (_, c) in others {
-            if c.base {
-                base_lines.push(line(Outcome::Dropped, "Base calendar", &label(c), "only the project calendar is imported; no task uses this one"));
-            } else if !c.uid.is_some_and(|u| resources.contains(&u)) {
-                unused.push(line(Outcome::Dropped, "Resource calendars", &label(c), "no resource uses this calendar"));
-            }
-        }
-        let mut out = capped(task_lines, "Task calendar");
-        out.extend(capped(base_lines, "Base calendar"));
-        out.extend(capped(unused, "Resource calendars"));
-        out
-    }
-
-    /// Each resource calendar the resources name, built on the project calendar `base`: its own
-    /// weekdays (and those of another base calendar it is based on), and its exceptions worked
-    /// out to their days. Exceptions are worked out against one budget of steps for the file.
-    fn resource_calendars(&self, wanted: &BTreeSet<i64>, base: &Calendar) -> BTreeMap<i64, resources::BuiltCalendar> {
-        let project = self.project_calendar().and_then(|i| self.calendars.get(i)).and_then(|c| c.uid);
-        let week_start = self.fields.week_start.filter(|d| (0..7).contains(d)).unwrap_or(0);
-        let mut steps = 0u64;
-        let mut out = BTreeMap::new();
-        // Base calendars by UID, the first of any repeated.
-        let mut bases: HashMap<i64, &FileCalendar> = HashMap::new();
-        for c in self.calendars.iter().filter(|c| c.base) {
-            if let Some(u) = c.uid {
-                bases.entry(u).or_insert(c);
-            }
-        }
-        for c in self.calendars.iter().filter(|c| !c.base && c.uid.is_some_and(|u| wanted.contains(&u))) {
-            let Some(uid) = c.uid else { continue };
-            if out.contains_key(&uid) {
-                continue;
-            }
-            let mut built = resources::BuiltCalendar::default();
-            let mut week: [Option<Vec<WorkingTime>>; 7] = Default::default();
-            // Another base calendar's own weekdays first, then the calendar's own on top.
-            let other = c.base_uid.filter(|b| *b >= 0 && Some(*b) != project).and_then(|b| bases.get(&b).copied());
-            built.other_base = other.is_some();
-            for (inherited, cal) in other.into_iter().map(|o| (true, o)).chain(std::iter::once((false, c))) {
-                for d in &cal.week {
-                    let Some(i) = weekday_index(d) else { continue };
-                    match (day_times(d), week.get_mut(i)) {
-                        (Some(times), Some(slot)) => *slot = Some(times),
-                        _ if !inherited => built.lines.push(line(
-                            Outcome::Converted,
-                            "Working times",
-                            WEEKDAY_NAMES.get(i).copied().unwrap_or("A weekday"),
-                            "unreadable, overlapping or out of order; the day follows the project calendar",
-                        )),
-                        _ => {}
-                    }
+        // An older file's tables, which name their field.
+        for t in self.tables.by_field() {
+            if let Some((table, field)) = t.id.and_then(field_of) {
+                cut += usize::from(!listed.add(p, table, field, t));
+                if !t.alias.is_empty() && p.set_field_name(table, field, &t.alias).is_err() {
+                    unnamed += 1;
                 }
             }
-            // A weekday the same as the project's follows it, so a later change there reaches it.
-            for (i, day) in week.iter_mut().enumerate() {
-                if day.as_deref().is_some_and(|t| t == base.weekday_times(i)) {
-                    *day = None;
+        }
+        for d in &self.definitions {
+            if let Some((table, field)) = d.id.and_then(field_of).filter(|_| d.rolls_up) {
+                // A file that says no type means the first.
+                let rollup = usize::try_from(d.rollup.unwrap_or(0)).ok().and_then(|n| model::Rollup::ALL.get(n).copied());
+                if table == FieldTable::Resource || rollup.is_none() || p.set_rollup(field, rollup).is_err() {
+                    unrolled += 1;
                 }
             }
-            if c.work_weeks > 0 {
-                built.lines.push(line(
-                    Outcome::NotYetImported,
-                    "Work weeks",
-                    &plural(c.work_weeks, "work week"),
-                    "work weeks come in a later version; the default week is used all year",
-                ));
+            let list = self.tables.named(&d.table).or(Some(&d.list).filter(|l| !l.is_empty()));
+            if let Some(((table, field), list)) = d.id.and_then(field_of).zip(list) {
+                cut += usize::from(!listed.add(p, table, field, list));
             }
-            let mut scratch = Calendar::default();
-            let each = if c.exceptions.is_empty() { &c.old_exceptions } else { &c.exceptions };
-            built.lines.extend(exception_days(&mut scratch, each, c.overflow, week_start, &mut steps));
-            let exceptions = scratch.exceptions.keys().map(|d| (*d, scratch.times_on(*d).to_vec())).collect();
-            built.calendar = ResourceCalendar { week, exceptions };
-            out.insert(uid, built);
+            if let Some((table, field)) = d.id.and_then(field_of)
+                && !d.alias.is_empty()
+                && p.set_field_name(table, field, &d.alias).is_err()
+            {
+                unnamed = unnamed.saturating_add(1);
+            }
         }
-        out
+        // Once every field they read has its name.
+        let mut kept = 0usize;
+        for d in self.definitions.iter().filter(|d| !d.formula.is_empty()) {
+            let set = match d.id.and_then(field_of) {
+                Some((table, field)) => p.set_formula_in(table, field, &crate::formula::from_file(&d.formula), d.formula_on_summaries).is_ok(),
+                None => false,
+            };
+            kept += usize::from(!set);
+        }
+        for (n, outcome, feature, why) in [
+            (unnamed, Outcome::Dropped, "Custom field names", "another field's name, or too long; the field keeps its original name"),
+            (kept, Outcome::Converted, "Formulas", "with something ProjectCraft doesn't have: the values they last gave are kept, as if typed"),
+            (unrolled, Outcome::Dropped, "Roll-ups", "of resources in groups, or of a kind the field can't have"),
+            (
+                cut,
+                Outcome::Dropped,
+                "Lookup tables",
+                "values listed twice, past the 1,000 a field's list holds, too deep or unreadable are left out of it",
+            ),
+        ] {
+            if n > 0 {
+                lines.push(line(outcome, feature, &plural(n, "field"), why));
+            }
+        }
+        listed
     }
 
     /// The project's custom field definitions, as report lines.
@@ -900,15 +1069,15 @@ impl FileProject {
                 Outcome::Dropped,
                 "Custom field definitions",
                 &plural(self.custom_fields, "field"),
-                "ProjectCraft doesn't hold custom fields yet",
+                "enterprise or assignment fields, which ProjectCraft doesn't hold",
             ));
         }
-        if self.outline_codes > 0 {
+        if self.tables.enterprise > 0 {
             out.push(line(
                 Outcome::Dropped,
-                "Outline code definitions",
-                &plural(self.outline_codes, "code"),
-                "ProjectCraft doesn't hold custom outline codes yet",
+                "Enterprise lookup tables",
+                &plural(self.tables.enterprise, "table"),
+                "ProjectCraft holds a project's own tables only",
             ));
         }
         out
@@ -966,6 +1135,15 @@ fn options(f: &Fields, lines: &mut Vec<ReportLine>) -> Options {
         minutes_per_day: pick(f.minutes_per_day, d.minutes_per_day),
         minutes_per_week: pick(f.minutes_per_week, d.minutes_per_week),
         days_per_month: pick(f.days_per_month, d.days_per_month),
+        // An elapsed or unknown one is days or hours.
+        duration_unit: Some(unit_of(f.duration_format).0).filter(|u| !u.entry_name().is_empty()).unwrap_or(d.duration_unit),
+        // Minutes to months are 1 to 5
+        // (<https://learn.microsoft.com/office-project/xml-data-interchange/workformat-element>).
+        work_unit: f
+            .work_format
+            .and_then(|n| usize::try_from(n).ok()?.checked_sub(1))
+            .and_then(|i| DurationUnit::ENTRY.get(i))
+            .map_or(d.work_unit, |(u, _)| *u),
         ..d
     };
     if o.check().is_ok() {
@@ -1116,30 +1294,32 @@ fn thousandths(number: &str, fraction: bool) -> Option<i128> {
     whole.checked_mul(1000)?.checked_add(digits.parse::<i128>().ok()?)
 }
 
-/// The unit a `DurationFormat` shows, whether it is elapsed, and whether estimated
+/// The unit a `DurationFormat` or `LagFormat` shows, and whether it is an estimate; none or
+/// unknown as days
 /// (<https://learn.microsoft.com/office-project/xml-data-interchange/durationformat-element>).
-fn unit_of(format: Option<i64>) -> (DurationUnit, bool, bool) {
-    let Some(f) = format else { return (DurationUnit::Days, false, false) };
+pub(crate) fn unit_of(format: Option<i64>) -> (DurationUnit, bool) {
+    let Some(f) = format else { return (DurationUnit::Days, false) };
     let estimated = (35..=52).contains(&f);
-    let base = if estimated { f - 32 } else { f };
-    let (unit, elapsed) = match base {
-        3 => (DurationUnit::Minutes, false),
-        4 => (DurationUnit::Minutes, true),
-        5 => (DurationUnit::Hours, false),
-        6 => (DurationUnit::Hours, true),
-        8 => (DurationUnit::Days, true),
-        9 => (DurationUnit::Weeks, false),
-        10 => (DurationUnit::Weeks, true),
-        11 => (DurationUnit::Months, false),
-        12 => (DurationUnit::Months, true),
-        _ => (DurationUnit::Days, false),
+    let unit = match if estimated { f - 32 } else { f } {
+        3 => DurationUnit::Minutes,
+        4 => DurationUnit::ElapsedMinutes,
+        5 => DurationUnit::Hours,
+        6 => DurationUnit::ElapsedHours,
+        8 => DurationUnit::ElapsedDays,
+        9 => DurationUnit::Weeks,
+        10 => DurationUnit::ElapsedWeeks,
+        11 => DurationUnit::Months,
+        12 => DurationUnit::ElapsedMonths,
+        19 => DurationUnit::Percent,
+        20 => DurationUnit::ElapsedPercent,
+        _ => DurationUnit::Days,
     };
-    (unit, elapsed, estimated)
+    (unit, estimated)
 }
 
 /// The project's tasks, the report lines about them, and by row each one's own calendar and its
 /// links and dates in the file.
-type Tasks = (Vec<Task>, Vec<ReportLine>, Vec<Option<i64>>, Vec<FileRow>, Vec<tracking::TaskTracking>);
+type Tasks = (Vec<Task>, Vec<ReportLine>, Vec<(Option<i64>, bool)>, Vec<FileRow>, Vec<tracking::TaskTracking>);
 
 /// The file's tasks as the project's, in the file's ID order. An elapsed duration is read as the
 /// same number of working units.
@@ -1183,9 +1363,10 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
     let mut rows = Vec::with_capacity(kept.len());
     let mut tracked = Vec::with_capacity(kept.len());
     for (row, mut t) in kept.into_iter().enumerate() {
-        let (unit, elapsed, estimated) = unit_of(t.format);
-        let read =
-            t.duration.as_deref().map(|d| duration_minutes(d).map(|m| if elapsed { mspdi_links::elapsed_to_working(m, unit, options) } else { m }));
+        let (unit, estimated) = unit_of(t.format);
+        // A duration is never a percentage.
+        let unit = if unit.is_percent() { DurationUnit::Days } else { unit };
+        let read = t.duration.as_deref().map(duration_minutes);
         let duration = match read {
             None => {
                 t.note(Note::NoDuration);
@@ -1205,11 +1386,8 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             }
             Some(Some(m)) => m,
         };
-        if elapsed {
-            t.note(Note::Elapsed);
-        }
-        if estimated {
-            t.note(Note::Estimated);
+        if t.details.fit() {
+            t.note(Note::Details);
         }
         let id = match (keep_uids, t.uid.and_then(|u| u32::try_from(u).ok())) {
             (true, Some(u)) => u,
@@ -1235,6 +1413,17 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             actual_finish: None,
             actual_duration: 0,
             baselines: Vec::new(),
+            calendar: None,
+            ignore_resource_calendar: false,
+            estimated,
+            inactive: t.inactive,
+            // Another plan's is held where it is there.
+            manual: t.manual().or_else(|| {
+                ((t.fields.external || t.row.inserted) && t.details.external.is_some())
+                    .then_some(model::Manual { start: t.dates[0], finish: t.dates[1] })
+            }),
+            splits: Vec::new(),
+            details: std::mem::take(&mut t.details),
         };
         if let Some(text) = t.priority.as_deref() {
             match int(text).map(|p| p.clamp(0, i64::from(model::MAX_PRIORITY))) {
@@ -1257,8 +1446,9 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
         field_notes.push(fields::apply(&t.fields, &mut task, start, digits, calendar));
         out.push(task);
         notes.push(t.notes);
-        on.push(t.calendar);
+        on.push((t.calendar, t.ignore_resources));
         t.row.uid = t.uid;
+        t.row.external = t.fields.external;
         rows.push(std::mem::take(&mut t.row));
         tracked.push(std::mem::take(&mut t.tracking));
     }
@@ -1280,7 +1470,8 @@ fn leveling_delay(text: &str, format: Option<i64>, options: &Options) -> (i64, b
     if matches!(base, Some(19 | 20)) {
         return (0, tenths == 0);
     }
-    let (unit, elapsed, _) = unit_of(base);
+    let (unit, _) = unit_of(base);
+    let elapsed = unit.is_elapsed();
     let working = if elapsed { mspdi_links::elapsed_to_working(minutes, unit, options) } else { minutes };
     let kept = working.clamp(0, MAX_MINUTES);
     (kept, kept == working && (!elapsed || minutes == 0))
@@ -1289,11 +1480,26 @@ fn leveling_delay(text: &str, format: Option<i64>, options: &Options) -> (i64, b
 /// Rows whose level breaks the outline rule are moved up to fit, each with a report line.
 fn outline_lines(p: &mut Project) -> Vec<ReportLine> {
     let legal = Outline::of(p).levels;
-    let mut moved = vec![0u32; p.tasks.len()];
+    let mut moved: Vec<u32> =
+        p.tasks.iter().map(|t| if t.manual.is_some_and(|m| p.check_manual(&m).is_err()) { Note::Manual.bit() } else { 0 }).collect();
+    for (t, _) in p.tasks.iter_mut().zip(&moved).filter(|(_, m)| **m != 0) {
+        t.manual = None;
+    }
     for ((t, l), m) in p.tasks.iter_mut().zip(legal).zip(moved.iter_mut()) {
         if t.outline_level != l {
             t.outline_level = l;
-            *m = Note::Outline.bit();
+            *m |= Note::Outline.bit();
+        }
+    }
+    // A code that is the one the task's place gives it is no code of its own.
+    p.settle_wbs();
+    // Nor does a summary keep `Active`: it is inactive when its subtasks are.
+    let outline = Outline::of(p);
+    for (row, t) in p.tasks.iter_mut().enumerate() {
+        if outline.is_summary(row) {
+            t.inactive = false;
+            // Worked out again from the subtasks.
+            t.details.custom.retain(|f, _| p.task_fields.get(f).is_none_or(|s| s.rollup.is_none()));
         }
     }
     task_lines(&p.tasks, &moved)
@@ -1321,7 +1527,7 @@ pub(crate) fn rows_named(tasks: &[Task], rows: &[usize]) -> String {
 }
 
 /// The first [`NAMED_IN_LINE`] of `names`, then "and n more …" for the rest of `total`.
-fn named_list(names: Vec<String>, total: usize, more: &str) -> String {
+pub(crate) fn named_list(names: Vec<String>, total: usize, more: &str) -> String {
     let mut place = names.into_iter().take(NAMED_IN_LINE).collect::<Vec<_>>().join(", ");
     if total > NAMED_IN_LINE {
         place = format!("{place} and {}", plural(total - NAMED_IN_LINE, more));
@@ -1351,256 +1557,6 @@ fn thousands(n: usize) -> String {
         out.push(c);
     }
     out
-}
-
-/// Why an exception gave no more days.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
-    /// Its days ran out (or its occurrences).
-    Done,
-    /// Its pattern, dates or working times can't be read.
-    Unreadable,
-    /// The calendar holds [`model::MAX_EXCEPTIONS`] exception days.
-    Full,
-    /// [`MAX_EXCEPTION_STEPS`] days have been looked at.
-    OutOfSteps,
-}
-
-/// Sets each exception's days on `c`, in file order (a later one wins on a shared day), with
-/// report lines for those dropped. `overflow` exceptions were never kept; `week_start` is the
-/// file's first day of the week (0 Sunday), for weekly exceptions every n weeks; `steps` the days
-/// looked at so far, against [`MAX_EXCEPTION_STEPS`].
-fn exception_days(c: &mut Calendar, each: &[FileException], overflow: usize, week_start: i64, steps: &mut u64) -> Vec<ReportLine> {
-    let mut lines = Vec::new();
-    let mut unreadable = Vec::new();
-    let mut unreadable_count = 0usize;
-    let mut stopped = None;
-    for (n, e) in each.iter().enumerate() {
-        match expand(c, e, week_start, steps) {
-            Stop::Done => {}
-            Stop::Unreadable => {
-                unreadable_count += 1;
-                if unreadable.len() < NAMED_IN_LINE {
-                    unreadable.push(if e.name.is_empty() { format!("Exception {}", n + 1) } else { e.name.clone() });
-                }
-            }
-            s => {
-                stopped = Some((s, each.len() - n));
-                break;
-            }
-        }
-    }
-    if unreadable_count > 0 {
-        lines.push(line(
-            Outcome::Dropped,
-            "Calendar exceptions",
-            &named_list(unreadable, unreadable_count, "more exception"),
-            "their dates, recurrence or working times can't be read; those days follow the working week",
-        ));
-    }
-    match stopped {
-        Some((Stop::Full, left)) => lines.push(line(
-            Outcome::Dropped,
-            "Calendar exceptions",
-            &plural(left, "exception"),
-            &format!(
-                "a calendar holds at most {} exception days; the days after that are dropped and follow the working week",
-                thousands(model::MAX_EXCEPTIONS)
-            ),
-        )),
-        Some((_, left)) => lines.push(line(
-            Outcome::Dropped,
-            "Calendar exceptions",
-            &plural(left, "exception"),
-            "these recurring exceptions run too long to work out; their days follow the working week",
-        )),
-        None => {}
-    }
-    if overflow > 0 {
-        lines.push(line(
-            Outcome::Dropped,
-            "Calendar exceptions",
-            &plural(overflow, "exception"),
-            &format!("the file holds more than {} exceptions; the rest are dropped", thousands(MAX_STORED_EXCEPTIONS)),
-        ));
-    }
-    lines
-}
-
-/// The working times an exception gives its days (none: non-working), or `None` if unreadable.
-/// `DayWorking` missing means working when the exception has working times.
-fn exception_times(e: &FileException) -> Option<Vec<WorkingTime>> {
-    if !e.working.unwrap_or(!e.times.is_empty()) {
-        return Some(Vec::new());
-    }
-    if e.times.is_empty() {
-        return Some(model::DEFAULT_WORKING_TIMES.to_vec());
-    }
-    e.times
-        .iter()
-        .map(|(from, to)| WorkingTime::new(clock(from, false)?, clock(to, true)?).ok())
-        .collect::<Option<Vec<_>>>()
-        .filter(|t| model::check_working_times(t).is_ok())
-}
-
-/// MSPDI's weekday index: 0 Sunday … 6 Saturday.
-fn mspdi_weekday(d: Date) -> i64 {
-    (i64::from(d.weekday()) + 1) % 7
-}
-
-/// Months since year 0: `y * 12 + m - 1`.
-fn month_index(d: Date) -> i64 {
-    let (y, m, _) = d.ymd();
-    i64::from(y) * 12 + i64::from(m) - 1
-}
-
-/// The `position` (0 first … 3 fourth, 4 last) day of month `index` that is a `item` (0 day,
-/// 1 weekday, 2 weekend day, 3 Sunday … 9 Saturday). Looks at up to 31 days, counted in `steps`.
-fn nth_in_month(index: i64, item: i64, position: i64, steps: &mut u64) -> Option<Date> {
-    let y = i32::try_from(index.div_euclid(12)).ok()?;
-    let m = u32::try_from(index.rem_euclid(12) + 1).ok()?;
-    let fits = |d: Date| {
-        let w = mspdi_weekday(d);
-        match item {
-            0 => true,
-            1 => (1..=5).contains(&w),
-            2 => w == 0 || w == 6,
-            i => w == i - 3,
-        }
-    };
-    let mut found = None;
-    let mut seen = 0i64;
-    for day in 1..=31 {
-        let Some(d) = Date::from_ymd(y, m, day) else { break };
-        *steps = steps.saturating_add(1);
-        if fits(d) {
-            if seen == position {
-                return Some(d);
-            }
-            seen += 1;
-            found = Some(d);
-        }
-    }
-    if position == 4 { found } else { None }
-}
-
-/// Sets `e`'s days on `c`. Daily (types 1, 7 and 9) every `Period` days; weekly (6 and 8) on its
-/// `DaysOfWeek` every `Period` weeks; monthly (4, 5) every `Period` months; yearly (2, 3) every
-/// year; all within its `TimePeriod`, and no more than its `Occurrences` when entered by them.
-fn expand(c: &mut Calendar, e: &FileException, week_start: i64, steps: &mut u64) -> Stop {
-    let Some(times) = exception_times(e) else { return Stop::Unreadable };
-    let Some(from) = e.from else { return Stop::Unreadable };
-    let limit = e.occurrences.filter(|n| e.by_occurrences && *n >= 1).and_then(|n| usize::try_from(n).ok());
-    let to = match (e.to, limit) {
-        (Some(to), _) => to,
-        // Entered by occurrences without an end: as far as the occurrences go.
-        (None, Some(_)) => Date::from_ymd(9999, 12, 31).unwrap_or(from),
-        (None, None) => from,
-    };
-    if to < from {
-        return Stop::Unreadable;
-    }
-    let every = e.period.filter(|p| *p >= 1).unwrap_or(1);
-    let mut count = 0usize;
-    // Sets one day; `Some` stops the exception.
-    let mut emit = |d: Date, steps: &mut u64| -> Option<Stop> {
-        *steps = steps.saturating_add(1);
-        if *steps > MAX_EXCEPTION_STEPS {
-            return Some(Stop::OutOfSteps);
-        }
-        if d < from {
-            return None;
-        }
-        if d > to {
-            return Some(Stop::Done);
-        }
-        if c.set_exception(d, times.clone()).is_err() {
-            return Some(Stop::Full);
-        }
-        count += 1;
-        limit.is_some_and(|l| count >= l).then_some(Stop::Done)
-    };
-    match e.kind {
-        None | Some(1 | 7 | 9) => {
-            let mut d = from;
-            loop {
-                if let Some(s) = emit(d, steps) {
-                    return s;
-                }
-                match d.add_days(every) {
-                    Some(next) => d = next,
-                    None => return Stop::Done,
-                }
-            }
-        }
-        Some(6 | 8) => {
-            let mask = e.days_of_week.unwrap_or(1 << mspdi_weekday(from));
-            if !(1..=127).contains(&mask) {
-                return Stop::Unreadable;
-            }
-            let back = (mspdi_weekday(from) - week_start).rem_euclid(7);
-            let Some(mut week) = from.add_days(-back) else { return Stop::Unreadable };
-            loop {
-                for k in 0..7 {
-                    let Some(d) = week.add_days(k) else { return Stop::Done };
-                    if d > to {
-                        return Stop::Done;
-                    }
-                    if mask & (1 << mspdi_weekday(d)) != 0 {
-                        if let Some(s) = emit(d, steps) {
-                            return s;
-                        }
-                    } else {
-                        *steps = steps.saturating_add(1);
-                    }
-                }
-                match every.checked_mul(7).and_then(|n| week.add_days(n)) {
-                    Some(next) => week = next,
-                    None => return Stop::Done,
-                }
-            }
-        }
-        Some(kind @ 2..=5) => {
-            let yearly = kind <= 3;
-            let by_day = kind == 2 || kind == 4;
-            let day = e.month_day.filter(|d| (1..=31).contains(d));
-            let item = e.month_item.filter(|i| (0..=9).contains(i));
-            let position = e.month_position.filter(|p| (0..=4).contains(p));
-            if (by_day && day.is_none()) || (!by_day && (item.is_none() || position.is_none())) {
-                return Stop::Unreadable;
-            }
-            let (mut index, step) = if yearly {
-                let Some(month) = e.month.filter(|m| (0..=11).contains(m)) else { return Stop::Unreadable };
-                let (y, _, _) = from.ymd();
-                (i64::from(y) * 12 + month, 12)
-            } else {
-                (month_index(from), every)
-            };
-            let last = month_index(to);
-            while index <= last {
-                *steps = steps.saturating_add(1);
-                if *steps > MAX_EXCEPTION_STEPS {
-                    return Stop::OutOfSteps;
-                }
-                let d = match (day, item, position) {
-                    (Some(day), _, _) if by_day => i32::try_from(index.div_euclid(12))
-                        .ok()
-                        .and_then(|y| Date::from_ymd(y, u32::try_from(index.rem_euclid(12) + 1).ok()?, u32::try_from(day).ok()?)),
-                    (_, Some(item), Some(position)) => nth_in_month(index, item, position, steps),
-                    _ => None,
-                };
-                // A month without the day (the 31st of April) has no occurrence.
-                if let Some(d) = d
-                    && let Some(s) = emit(d, steps)
-                {
-                    return s;
-                }
-                index = index.saturating_add(step);
-            }
-            Stop::Done
-        }
-        Some(_) => Stop::Unreadable,
-    }
 }
 
 #[cfg(test)]
@@ -1640,14 +1596,21 @@ mod tests {
 
     #[test]
     fn duration_formats_give_the_unit_shown() {
-        assert_eq!(unit_of(Some(7)), (DurationUnit::Days, false, false));
-        assert_eq!(unit_of(Some(39)), (DurationUnit::Days, false, true));
-        assert_eq!(unit_of(Some(5)), (DurationUnit::Hours, false, false));
-        assert_eq!(unit_of(Some(8)), (DurationUnit::Days, true, false));
-        assert_eq!(unit_of(Some(44)), (DurationUnit::Months, true, true));
-        assert_eq!(unit_of(Some(53)), (DurationUnit::Days, false, false));
-        assert_eq!(unit_of(None), (DurationUnit::Days, false, false));
-        assert_eq!(unit_of(Some(-4)), (DurationUnit::Days, false, false));
+        use DurationUnit::*;
+        for (format, unit) in [
+            (Some(7), (Days, false)),
+            (Some(39), (Days, true)),
+            (Some(5), (Hours, false)),
+            (Some(8), (ElapsedDays, false)),
+            (Some(44), (ElapsedMonths, true)),
+            (Some(51), (Percent, true)),
+            (Some(20), (ElapsedPercent, false)),
+            (Some(53), (Days, false)),
+            (None, (Days, false)),
+            (Some(-4), (Days, false)),
+        ] {
+            assert_eq!(unit_of(format), unit, "{format:?}");
+        }
     }
 
     #[test]

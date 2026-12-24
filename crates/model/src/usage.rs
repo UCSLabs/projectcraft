@@ -4,7 +4,7 @@
 //! (<https://support.microsoft.com/en-US/project/view-resource-workloads-and-availability-in-project-desktop>),
 //! counted day by day.
 //!
-//! Work contours are flat: an assignment's work is spread over the working minutes it spans, each
+//! Without a contour ([`crate::Contour`]) an assignment's work is spread over the working minutes it spans, each
 //! day taking its share (rounded so the days add up to the assignment's work exactly). A work
 //! assignment worked on its resource's calendar spans what the schedule says
 //! ([`Schedule::assignments`]); any other runs from its task's start for its own duration.
@@ -16,7 +16,7 @@
 //! whose assignments span more than [`MAX_USAGE_DAYS`] days in all is refused, not walked.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{Calendar, Date, FULL_TIME, MAX_MINUTES, ModelError, Moment, Project, ResourceId, ResourceType, Schedule, TaskId, Units};
 
@@ -32,14 +32,25 @@ pub struct ResourceUsage {
     pub days: BTreeMap<Date, i64>,
     /// Each assignment's work by day, by task, in the project's assignment order.
     pub assignments: Vec<(TaskId, BTreeMap<Date, i64>)>,
-    /// The days it is overallocated.
+    /// The part of that which is overtime, by day and task: it doesn't count towards `over`.
+    pub overtime: BTreeMap<(Date, TaskId), i64>,
+    /// Its regular work in other plans ([`Project::work_elsewhere`]): in none of the above.
+    pub elsewhere: BTreeMap<Date, i64>,
+    /// The days this plan works it that it is overallocated, its work in other plans counted.
     pub over: BTreeSet<Date>,
+    /// The units it works each day, overtime aside and other plans' counted, in hundredths of a percent.
+    pub units: BTreeMap<Date, i64>,
 }
 
 impl ResourceUsage {
     /// Whether it is overallocated on any day.
     pub fn is_overallocated(&self) -> bool {
         !self.over.is_empty()
+    }
+
+    /// The most units it works on any day, in hundredths of a percent.
+    pub fn peak(&self) -> i64 {
+        self.units.values().copied().max().unwrap_or(0)
     }
 
     /// Its total work, in working minutes.
@@ -78,6 +89,15 @@ impl Usage {
         }
         out
     }
+
+    /// Each overallocated assignment with the first day it is, the earliest first.
+    pub fn overallocations(&self) -> Vec<(Date, TaskId, ResourceId)> {
+        let first = |r: &ResourceUsage, days: &BTreeMap<Date, i64>| days.keys().find(|d| r.over.contains(d)).copied();
+        let of = |r: &ResourceUsage| r.assignments.iter().filter_map(|(t, days)| Some((first(r, days)?, *t, r.id))).collect::<Vec<_>>();
+        let mut out: Vec<_> = self.resources.iter().flat_map(of).collect();
+        out.sort();
+        out
+    }
 }
 
 /// The working minutes of `times` between minutes `lo` and `hi` of the day.
@@ -85,10 +105,14 @@ fn clipped(times: &[crate::WorkingTime], lo: u16, hi: u16) -> i64 {
     times.iter().map(|t| i64::from(t.to.min(hi).saturating_sub(t.from.max(lo)))).sum()
 }
 
+fn too_long() -> ModelError {
+    ModelError::Invalid(format!("the resources' work spans more than {MAX_USAGE_DAYS} days: too much to show day by day"))
+}
+
 /// Walks a calendar from `from`, day by day: the working minutes of each day up to `to` (if
 /// given) and no more than `budget` minutes in all. Counts each day it steps against `steps`;
 /// `None` when that runs out.
-fn walk(cal: &Calendar, from: Moment, to: Option<Moment>, budget: i64, steps: &mut usize) -> Option<Vec<(Date, i64)>> {
+pub(crate) fn walk(cal: &Calendar, from: Moment, to: Option<Moment>, budget: i64, steps: &mut usize) -> Option<Vec<(Date, i64)>> {
     let mut out = Vec::new();
     let mut left = budget.clamp(0, MAX_MINUTES);
     let mut d = from.date;
@@ -112,8 +136,8 @@ fn walk(cal: &Calendar, from: Moment, to: Option<Moment>, budget: i64, steps: &m
     Some(out)
 }
 
-/// Spreads `work` over the days in proportion to their minutes, rounding so they add up to it.
-fn spread(work: i64, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
+/// Spreads `work` over the days in proportion to their minutes, as the contour shapes it, rounding so they add up to it.
+pub(crate) fn spread(work: i64, contour: crate::Contour, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
     let total: i128 = minutes.iter().map(|(_, m)| i128::from(*m)).sum();
     let mut out = BTreeMap::new();
     if total <= 0 {
@@ -122,7 +146,7 @@ fn spread(work: i64, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
     let (mut done, mut given) = (0i128, 0i64);
     for (d, m) in minutes {
         done += i128::from(*m);
-        let upto = i64::try_from(i128::from(work.max(0)) * done / total).unwrap_or(i64::MAX);
+        let upto = contour.work_after(work, done, total);
         let w = upto.saturating_sub(given);
         given = upto;
         if w > 0 {
@@ -132,52 +156,177 @@ fn spread(work: i64, minutes: &[(Date, i64)]) -> BTreeMap<Date, i64> {
     out
 }
 
-/// The calendar a work resource is scheduled on: its own, or the project's (no calendar of its
-/// own, or one a file left with no working weekday: those named in `off`).
-pub(crate) fn calendar_of<'a>(p: &'a Project, r: &crate::Resource, off: &[&str]) -> Cow<'a, Calendar> {
-    if r.calendar.is_empty() || off.contains(&r.name.as_str()) { Cow::Borrowed(&p.calendar) } else { Cow::Owned(r.calendar.on(&p.calendar)) }
+/// What a task's own calendar makes of a resource's: its calendar, whether resources' are
+/// ignored, and whether it runs in elapsed time.
+type Own = (Option<crate::CalendarId>, bool, bool);
+
+/// Spreads assignments' work over the days they are worked, walking at most [`MAX_USAGE_DAYS`].
+pub(crate) struct Spreader<'a> {
+    p: &'a Project,
+    s: &'a Schedule,
+    /// The tasks with a calendar of their own: their work falls in the time both work.
+    own: HashMap<TaskId, &'a crate::Task>,
+    splits: HashMap<TaskId, &'a crate::Task>,
+    calendars: BTreeMap<(ResourceId, Option<Own>), Cow<'a, Calendar>>,
+    steps: usize,
+}
+
+impl<'a> Spreader<'a> {
+    pub(crate) fn new(p: &'a Project, s: &'a Schedule) -> Self {
+        let of = |f: fn(&crate::Task) -> bool| p.tasks.iter().filter(|t| f(t)).map(|t| (t.id, t)).collect();
+        let own = of(|t| t.calendar.is_some() || t.duration_unit.is_elapsed());
+        Spreader { p, s, own, splits: of(|t| !t.splits.is_empty()), calendars: BTreeMap::new(), steps: MAX_USAGE_DAYS }
+    }
+
+    /// The calendar a resource works on by itself.
+    fn calendar(&mut self, r: &'a crate::Resource) -> &Calendar {
+        let p = self.p;
+        self.calendars.entry((r.id, None)).or_insert_with(|| p.calendar_of(r))
+    }
+
+    /// The working minutes of each day of a task, in its own working time; a summary's in the project's.
+    pub(crate) fn task_days(&mut self, t: &crate::Task, d: &crate::TaskDates, summary: bool) -> Result<BTreeMap<Date, i64>, ModelError> {
+        let cal = if summary { Cow::Borrowed(&self.p.calendar) } else { self.p.working_time_for(t, None) };
+        let minutes = walk(&cal, d.start_at, Some(d.finish_at), MAX_MINUTES, &mut self.steps).ok_or_else(too_long)?;
+        Ok(if summary || t.splits.is_empty() { minutes } else { worked_days(t, &minutes) }.into_iter().collect())
+    }
+
+    /// The project calendar's minutes on each day between two moments.
+    pub(crate) fn project_days(&mut self, from: Moment, to: Moment) -> Result<Vec<(Date, i64)>, ModelError> {
+        walk(&self.p.calendar, from, Some(to), MAX_MINUTES, &mut self.steps).ok_or_else(too_long)
+    }
+
+    /// A work assignment's work on each day; `None` for another kind, or a task without dates.
+    pub(crate) fn days(&mut self, a: &crate::Assignment, r: &'a crate::Resource) -> Result<Option<BTreeMap<Date, i64>>, ModelError> {
+        Ok(self.minutes(a, r, None)?.map(|minutes| a.spread(&minutes)))
+    }
+
+    /// The working minutes a work assignment has on each day: from its start to its end, or to the
+    /// end of the day `through`.
+    pub(crate) fn minutes(
+        &mut self,
+        a: &crate::Assignment,
+        r: &'a crate::Resource,
+        through: Option<Date>,
+    ) -> Result<Option<Vec<(Date, i64)>>, ModelError> {
+        let Units::Work(_) = a.units else { return Ok(None) };
+        let through = through.map(|date| Moment { date, minute: 1_440 });
+        let (p, own) = (self.p, self.own.get(&a.task).copied());
+        let key = own.map(|t| (t.calendar, t.ignore_resource_calendar, t.duration_unit.is_elapsed()));
+        let cal = self.calendars.entry((r.id, key)).or_insert_with(|| own.map_or_else(|| p.calendar_of(r), |t| p.working_time_for(t, Some(r))));
+        let split = self.splits.get(&a.task);
+        let length = split.map_or(a.span(), |t| t.with_splits(a.span()));
+        let wait = a.offset();
+        // One that waits is counted from the task's start, so a split before it does is seen.
+        let own = if wait == 0 { self.s.assignments.get(&(a.task, r.id)) } else { None };
+        let minutes = match own {
+            Some((from, to)) => walk(cal, *from, Some(through.unwrap_or(*to)), MAX_MINUTES, &mut self.steps),
+            None => {
+                let Some(dates) = self.s.tasks.get(&a.task) else { return Ok(None) };
+                walk(cal, dates.start_at, through, if through.is_some() { MAX_MINUTES } else { length }, &mut self.steps)
+            }
+        }
+        .ok_or_else(too_long)?;
+        let worked = split.map(|t| worked_days(t, &minutes)).unwrap_or(minutes);
+        Ok(Some(if wait > 0 { after(wait, worked) } else { worked }))
+    }
 }
 
 /// Each work resource's usage over `s`, the schedule of `p`. An error when the assignments span
 /// more than [`MAX_USAGE_DAYS`] days in all.
 pub fn usage(p: &Project, s: &Schedule) -> Result<Usage, ModelError> {
-    let too_big = || ModelError::Invalid(format!("the resources' work spans more than {MAX_USAGE_DAYS} days: too much to show day by day"));
-    let mut steps = MAX_USAGE_DAYS;
-    let off = p.resources_on_the_project_calendar();
+    let held = p.with_waits(s);
+    let p = held.as_ref();
+    let mut spreader = Spreader::new(p, s);
     let mut resources = Vec::new();
     // Each resource's assignments, in the project's order: one pass, however many resources.
-    let mut by_resource: std::collections::HashMap<ResourceId, Vec<&crate::Assignment>> = std::collections::HashMap::new();
-    for a in &p.assignments {
+    let mut by_resource: HashMap<ResourceId, Vec<&crate::Assignment>> = HashMap::new();
+    let inactive = p.inactive_tasks();
+    for a in p.assignments.iter().filter(|a| !inactive.contains(&a.task)) {
         by_resource.entry(a.resource).or_default().push(a);
     }
     for r in p.resources.iter().filter(|r| r.kind == ResourceType::Work) {
-        let cal = calendar_of(p, r, &off);
-        let mut u = ResourceUsage { id: r.id, days: BTreeMap::new(), assignments: Vec::new(), over: BTreeSet::new() };
+        let mut u = ResourceUsage {
+            id: r.id,
+            days: BTreeMap::new(),
+            assignments: Vec::new(),
+            overtime: BTreeMap::new(),
+            elsewhere: p.work_elsewhere(r.id),
+            over: BTreeSet::new(),
+            units: BTreeMap::new(),
+        };
         for a in by_resource.get(&r.id).into_iter().flatten() {
-            let Units::Work(_) = a.units else { continue };
-            let Some(dates) = s.tasks.get(&a.task) else { continue };
-            let minutes = match s.assignments.get(&(a.task, r.id)) {
-                Some((from, to)) => walk(&cal, *from, Some(*to), MAX_MINUTES, &mut steps),
-                None => walk(&cal, dates.start_at, None, a.duration, &mut steps),
-            }
-            .ok_or_else(too_big)?;
-            let days = spread(a.work, &minutes);
+            let Some(days) = spreader.days(a, r)? else { continue };
             for (d, w) in &days {
                 let e = u.days.entry(*d).or_insert(0);
                 *e = e.saturating_add(*w);
             }
+            if a.overtime > 0 {
+                // Spread as the work is.
+                let (mut done, mut given) = (0i64, 0i64);
+                for (d, w) in &days {
+                    done = done.saturating_add(*w);
+                    let upto = part(a.overtime, done, a.work);
+                    u.overtime.insert((*d, a.task), upto - given);
+                    given = upto;
+                }
+            }
             u.assignments.push((a.task, days));
         }
-        // Over when work × 100% > Max Units × the day's working time.
-        for (d, w) in &u.days {
-            let room = i128::from(r.max_units) * i128::from(cal.minutes_on(*d));
-            if i128::from(*w) * i128::from(FULL_TIME) > room {
+        let mut extra: BTreeMap<Date, i64> = BTreeMap::new();
+        for ((d, _), w) in &u.overtime {
+            *extra.entry(*d).or_insert(0) += *w;
+        }
+        // Over when regular work × 100% > Max Units × the day's working time.
+        let cal = spreader.calendar(r);
+        let all: BTreeSet<Date> = u.days.keys().chain(u.elsewhere.keys()).copied().collect();
+        for d in &all {
+            let own = u.days.get(d).copied().unwrap_or(0);
+            let minutes = i128::from(cal.minutes_on(*d));
+            let room = i128::from(r.units_on(*d)) * minutes;
+            let there = u.elsewhere.get(d).copied().unwrap_or(0);
+            let regular = own.saturating_sub(extra.get(d).copied().unwrap_or(0)).saturating_add(there);
+            // On a day off by its calendar (a task's own works it), of a day as the options count one.
+            let whole = if minutes > 0 { minutes } else { i128::from(p.minutes_per_day()).max(1) };
+            u.units.insert(*d, i64::try_from(i128::from(regular) * i128::from(FULL_TIME) / whole).unwrap_or(i64::MAX));
+            if own > 0 && i128::from(regular) * i128::from(FULL_TIME) > room {
                 u.over.insert(*d);
             }
         }
         resources.push(u);
     }
     Ok(Usage { resources })
+}
+
+/// `n` × `done` ÷ `all`, rounded down.
+pub(crate) fn part(n: i64, done: i64, all: i64) -> i64 {
+    if all <= 0 { 0 } else { i64::try_from(i128::from(n) * i128::from(done) / i128::from(all)).unwrap_or(i64::MAX) }
+}
+
+/// Each day's minutes less the first `wait` in all.
+fn after(mut wait: i64, days: Vec<(Date, i64)>) -> Vec<(Date, i64)> {
+    days.into_iter()
+        .filter_map(|(d, m)| {
+            let skip = wait.min(m);
+            wait -= skip;
+            (m > skip).then_some((d, m - skip))
+        })
+        .collect()
+}
+
+/// Each day's minutes of a split task's span less those in its gaps.
+fn worked_days(t: &crate::Task, days: &[(Date, i64)]) -> Vec<(Date, i64)> {
+    let (mut span, mut worked) = (0i64, 0i64);
+    let mut out = Vec::with_capacity(days.len());
+    for (d, m) in days {
+        span = span.saturating_add(*m);
+        let now = t.without_splits(span);
+        if now > worked {
+            out.push((*d, now - worked));
+        }
+        worked = now;
+    }
+    out
 }
 
 impl Project {
@@ -198,11 +347,11 @@ mod tests {
     #[test]
     fn work_is_spread_by_minutes_and_adds_up_exactly() {
         let days = [(d("2026-01-05"), 240), (d("2026-01-06"), 480), (d("2026-01-07"), 240)];
-        let w = spread(1000, &days);
+        let w = spread(1000, crate::Contour::Flat, &days);
         assert_eq!(w.values().sum::<i64>(), 1000);
         assert_eq!(w[&d("2026-01-06")], 500);
-        assert!(spread(100, &[]).is_empty());
-        assert_eq!(spread(-5, &days).values().sum::<i64>(), 0);
+        assert!(spread(100, crate::Contour::Flat, &[]).is_empty());
+        assert_eq!(spread(-5, crate::Contour::Flat, &days).values().sum::<i64>(), 0);
     }
 
     #[test]

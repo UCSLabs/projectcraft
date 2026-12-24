@@ -99,6 +99,13 @@ impl Project {
         for m in g.actual_start.iter().chain(&g.actual_finish) {
             self.check_actual(*m)?;
         }
+        if g.percent != Some(0) {
+            self.keep_wait(id)?;
+        }
+        // The task's progress is every assignment's again.
+        if g.percent.or(g.actual_duration).or(g.remaining_duration).is_some() || g.actual_finish.is_some() {
+            self.assignments.iter_mut().filter(|a| a.task == id).for_each(|a| a.actual_work = None);
+        }
         if let Some(s) = g.actual_start {
             let t = self.task_mut(id)?;
             if t.actual_finish.is_some_and(|f| f < s) && g.actual_finish.is_none() {
@@ -162,7 +169,7 @@ impl Project {
             self.start_if_needed(id)?;
             self.finish_at(id, f)?;
         }
-        Ok(())
+        self.settle_at_status(id, g.actual_start.is_some() || g.actual_finish.is_some())
     }
 
     /// Sets the Milestone mark (Microsoft's Milestone field:
@@ -183,37 +190,30 @@ impl Project {
     /// the status date. A task finishing by then is complete at its scheduled dates; one
     /// starting before then has the working time up to it done; one starting after it, a
     /// complete one and a summary are left alone, and progress already entered is never lowered.
+    /// With `whole`, only complete tasks are set, none part done.
     /// Refused without a status date. Moves no task: actual dates are the scheduled ones.
-    pub fn update_progress(&mut self, s: &crate::Schedule, tasks: Option<&[TaskId]>) -> Result<(), ModelError> {
+    pub fn update_progress(&mut self, s: &crate::Schedule, tasks: Option<&[TaskId]>, whole: bool) -> Result<(), ModelError> {
         let status =
             self.status_date.ok_or_else(|| ModelError::Invalid("Update Project needs a status date: set the project's status date first".into()))?;
         let through = Moment { date: status, minute: crate::MINUTES_IN_DAY };
-        let outline = crate::Outline::of(self);
-        let chosen: Vec<bool> = match tasks {
-            None => vec![true; self.tasks.len()],
-            Some([]) => return Err(ModelError::Invalid("no tasks given to update".into())),
-            Some(ids) => {
-                let mut chosen = vec![false; self.tasks.len()];
-                for id in ids {
-                    let row = self.tasks.iter().position(|t| t.id == *id).ok_or(ModelError::NoTask(*id))?;
-                    chosen.iter_mut().take(outline.subtree_end(row)).skip(row).for_each(|c| *c = true);
-                }
-                chosen
-            }
-        };
+        let chosen = self.chosen_rows(tasks)?;
         let since = |m: Moment| count_to(&self.calendar, self.start, m);
         let mut updates = Vec::new();
         for (row, t) in self.tasks.iter().enumerate() {
-            if !chosen.get(row).copied().unwrap_or(false) || outline.is_summary(row) || t.is_complete() {
+            if !chosen.get(row).copied().unwrap_or(false) || t.is_complete() {
                 continue;
             }
             let d = s.tasks.get(&t.id).ok_or(ModelError::NoTask(t.id))?;
             let dur = t.duration.max(0);
             if d.finish_at <= through {
                 updates.push((row, d.start_at, dur, Some(d.finish_at.max(d.start_at))));
-            } else if d.start_at < through && dur > 0 {
+            } else if d.start_at < through && dur > 0 && !whole {
                 // lean: counted on the project calendar, also for a task on its resources' calendars.
-                let done = since(through).saturating_sub(since(d.start_at)).clamp(0, dur);
+                let mut held = t.clone();
+                if let Some(w) = s.waits.get(&t.id) {
+                    held.splits.clone_from(w);
+                }
+                let done = held.without_splits(since(through).saturating_sub(since(d.start_at)).max(0)).clamp(0, dur);
                 if done == dur {
                     updates.push((row, d.start_at, dur, Some(d.finish_at.max(d.start_at))));
                 } else if done > t.actual_duration {
@@ -225,18 +225,41 @@ impl Project {
             if let Some(t) = self.tasks.get_mut(row) {
                 t.actual_start = Some(t.actual_start.unwrap_or(start));
                 (t.actual_duration, t.actual_finish) = (done, finish);
+                let id = t.id;
+                self.assignments.iter_mut().filter(|a| a.task == id).for_each(|a| a.actual_work = None);
+                if let Some(w) = s.waits.get(&t.id) {
+                    t.splits.clone_from(w);
+                }
             }
         }
         Ok(())
     }
 
+    /// The rows Update Project is for: `tasks` and their subtasks, or all, less summaries and
+    /// inactive tasks.
+    pub(crate) fn chosen_rows(&self, tasks: Option<&[TaskId]>) -> Result<Vec<bool>, ModelError> {
+        let outline = crate::Outline::of(self);
+        let mut chosen = vec![tasks.is_none(); self.tasks.len()];
+        if tasks.is_some_and(<[TaskId]>::is_empty) {
+            return Err(ModelError::Invalid("no tasks given to update".into()));
+        }
+        for id in tasks.unwrap_or_default() {
+            let row = self.tasks.iter().position(|t| t.id == *id).ok_or(ModelError::NoTask(*id))?;
+            chosen.iter_mut().take(outline.subtree_end(row)).skip(row).for_each(|c| *c = true);
+        }
+        for (row, (c, inactive)) in chosen.iter_mut().zip(self.inactive_rows()).enumerate() {
+            *c &= !inactive && !outline.is_summary(row);
+        }
+        Ok(chosen)
+    }
+
     /// An actual date in range: a minute of the day, within [`MAX_ACTUAL_DAYS`] of the start.
-    fn check_actual(&self, m: Moment) -> Result<(), ModelError> {
+    pub(crate) fn check_actual(&self, m: Moment) -> Result<(), ModelError> {
         if m.minute > crate::MINUTES_IN_DAY {
             return Err(ModelError::Invalid(format!("minute {} of a day is past midnight", m.minute)));
         }
         if m.date.days_since(self.start).abs() > MAX_ACTUAL_DAYS {
-            return Err(ModelError::Invalid(format!("an actual date is within a century of the project start, not {}", m.date)));
+            return Err(ModelError::Invalid(format!("an actual or manual date is within a century of the project start, not {}", m.date)));
         }
         Ok(())
     }
@@ -271,7 +294,7 @@ impl Project {
             return Err(ModelError::Invalid("the actual finish is before the actual start".into()));
         }
         let unit: DurationUnit = t.duration_unit;
-        let dur = check_minutes(self.working_time_of(id, start, f)?)?;
+        let dur = check_minutes(t.without_splits(self.working_time_of(id, start, f)?))?;
         self.task_mut(id)?.actual_duration = 0;
         self.set_duration(id, dur, unit)?;
         let t = self.task_mut(id)?;
@@ -280,21 +303,17 @@ impl Project {
     }
 
     /// Working minutes of task `id` from `a` to `b` on the calendars the scheduler works it on:
-    /// each work assignment's resource calendar, else the project calendar. With several, the
+    /// each work assignment's, else the task's own ([`Project::working_time_for`]). With several, the
     /// fewest: the duration whose last assignment finishes at `b`.
     fn working_time_of(&self, id: TaskId, a: Moment, b: Moment) -> Result<i64, ModelError> {
         let span = |c: &crate::Calendar| count_to(c, self.start, b).saturating_sub(count_to(c, self.start, a)).max(0);
         let mut fewest: Option<i64> = None;
+        let t = self.task(id)?;
         for x in self.assignments.iter().filter(|x| x.task == id && crate::schedule::works(x)) {
-            // A resource left with no working weekday is worked on the project calendar.
-            let n = if self.resource(x.resource)?.calendar.works_a_weekday(&self.calendar) {
-                span(&self.resource_calendar(x.resource)?)
-            } else {
-                span(&self.calendar)
-            };
+            let n = span(&self.working_time_for(t, Some(self.resource(x.resource)?)));
             fewest = Some(fewest.map_or(n, |f| f.min(n)));
         }
-        Ok(fewest.unwrap_or_else(|| span(&self.calendar)))
+        Ok(fewest.unwrap_or_else(|| span(&self.working_time_for(t, None))))
     }
 
     /// The task's dates as the plan schedules now.
@@ -314,6 +333,14 @@ impl Project {
             }
             if t.actual_finish.is_some() && dur > t.actual_duration {
                 t.actual_finish = None;
+            }
+        }
+        // Work done of its own counts while the task is in progress.
+        if self.assignments.iter().any(|a| a.actual_work.is_some()) {
+            let going: std::collections::BTreeSet<TaskId> =
+                self.tasks.iter().filter(|t| t.actual_start.is_some() && !t.is_complete()).map(|t| t.id).collect();
+            for a in &mut self.assignments {
+                a.actual_work = a.actual_work.filter(|_| going.contains(&a.task)).map(|w| w.clamp(0, a.work.max(0)));
             }
         }
     }

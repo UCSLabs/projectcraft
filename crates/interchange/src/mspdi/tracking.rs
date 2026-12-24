@@ -9,7 +9,9 @@
 //!
 //! A material's work is its quantity written as hours (`PT2H0M0S` is 2 of its label), so a
 //! quantity in hundredths is 36 seconds each. Interim plans, timephased baselines and actuals,
-//! Physical % Complete and actual overtime are dropped, a report line each.
+//! Actual overtime is dropped, with a report line.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::model::{
     AssignmentBaseline, BASELINE_SLOTS, Baseline, Date, MAX_MINUTES, MAX_MONEY, MAX_QUANTITY, MAX_WORK, Moment, Outline, Project, ResourceId,
@@ -120,7 +122,6 @@ pub(super) struct TaskTracking {
     /// The Milestone mark ProjectCraft's own field gives ([`super::own`]): `Some` when the task
     /// has that field, then it wins over the `Milestone` flag.
     pub(super) own_mark: Option<Option<bool>>,
-    physical: bool,
     overtime: bool,
     pub(super) baselines: Baselines,
 }
@@ -137,7 +138,6 @@ impl TaskTracking {
             "ActualWork" => self.actual_work = kept(text),
             "ActualCost" => self.actual_cost = kept(text),
             "Milestone" => self.milestone = Some(truthy(text)),
-            "PhysicalPercentComplete" => self.physical |= number::scaled(text, 0).is_some_and(|(v, _)| v != 0),
             "ActualOvertimeWork" => self.overtime |= duration_minutes(text).is_some_and(|m| m != 0),
             "ActualOvertimeCost" => self.overtime |= number::scaled(text, 4).is_some_and(|(v, _)| v != 0),
             _ => return false,
@@ -157,14 +157,13 @@ enum Note {
     BaselineDates,
     BaselineAmounts,
     BaselineTimephased,
-    Physical,
     Overtime,
     ActualWork,
     ActualCost,
 }
 
 impl Note {
-    const ALL: [Note; 11] = [
+    const ALL: [Note; 10] = [
         Note::BadActual,
         Note::SummaryMilestone,
         Note::BaselineNumber,
@@ -172,7 +171,6 @@ impl Note {
         Note::BaselineDates,
         Note::BaselineAmounts,
         Note::BaselineTimephased,
-        Note::Physical,
         Note::Overtime,
         Note::ActualWork,
         Note::ActualCost,
@@ -198,8 +196,7 @@ impl Note {
             Note::BaselineTimephased => {
                 (Dropped, "Timephased baselines", "ProjectCraft holds each baseline's totals; the day-by-day values are dropped")
             }
-            Note::Physical => (Dropped, "Physical % complete", "ProjectCraft doesn't do earned value; % complete is used"),
-            Note::Overtime => (Dropped, "Actual overtime", "ProjectCraft doesn't schedule overtime yet; all the work is regular work"),
+            Note::Overtime => (Dropped, "Actual overtime", "ProjectCraft works out how much overtime is done from % complete"),
             Note::ActualWork => {
                 (Converted, "Actual work", "the file's isn't ProjectCraft's, worked out from each task's % complete and its assignments' work")
             }
@@ -240,7 +237,7 @@ fn common(b: &FileBaseline, digits: u32, seen: &mut [bool; BASELINE_SLOTS as usi
     let cost = match b.cost.as_deref() {
         None => 0,
         Some(text) => {
-            let (v, read) = number::within(text, digits, MAX_MONEY, 0);
+            let (v, read) = number::cost_within(text, digits, MAX_MONEY);
             if read == Read::OutOfRange {
                 *n |= Note::BaselineAmounts.bit();
             }
@@ -344,9 +341,6 @@ pub(super) fn apply(p: &mut Project, file: &[TaskTracking], digits: u32) -> Vec<
             },
         };
         t.baselines = task_baselines(&f.baselines, digits, n);
-        if f.physical {
-            *n |= Note::Physical.bit();
-        }
         if f.overtime {
             *n |= Note::Overtime.bit();
         }
@@ -391,6 +385,19 @@ pub(super) struct AssignmentActuals {
     pub(super) kind: ResourceType,
     pub(super) work: Option<String>,
     pub(super) cost: Option<String>,
+    /// The actual cost by day; no day for a period of several.
+    pub(super) cost_days: Vec<(Option<Date>, String)>,
+}
+
+/// Costs by day added up, when each is of one day and within what ProjectCraft holds.
+pub(super) fn cost_days(file: &[(Option<Date>, String)], digits: u32) -> Option<BTreeMap<Date, i64>> {
+    let mut days = BTreeMap::new();
+    for (day, text) in file {
+        let cost = i64::try_from(number::cost(text, digits)?.0).ok().filter(|v| (0..=crate::model::MAX_MONEY).contains(v))?;
+        let e = days.entry((*day)?).or_insert(0i64);
+        *e = e.saturating_add(cost);
+    }
+    Some(days).filter(|d| d.len() <= crate::model::MAX_COST_DAYS)
 }
 
 /// Whether the file's actual work `text` (a work resource's minutes, a material's hundredths)
@@ -405,7 +412,95 @@ fn work_differs(text: Option<&str>, kind: ResourceType, ours: i64) -> bool {
 }
 
 fn cost_differs(text: Option<&str>, digits: u32, ours: i64) -> bool {
-    text.is_some_and(|t| number::scaled(t, digits).is_none_or(|(v, _)| v != i128::from(ours)))
+    text.is_some_and(|t| number::cost(t, digits).is_none_or(|(v, _)| v != i128::from(ours)))
+}
+
+/// Takes the file's actual work of assignments where it isn't their task's share, on tasks in
+/// progress. Whether any was.
+pub(super) fn typed_work(p: &mut Project, s: &Schedule, assignments: &[AssignmentActuals]) -> bool {
+    let going: BTreeSet<TaskId> = p.tasks.iter().filter(|t| t.actual_start.is_some() && !t.is_complete()).map(|t| t.id).collect();
+    let file: HashMap<(TaskId, ResourceId), i64> = assignments
+        .iter()
+        .filter(|a| a.kind == ResourceType::Work && going.contains(&a.task))
+        .filter_map(|a| Some(((a.task, a.resource), a.work.as_deref().and_then(duration_minutes)?)))
+        .collect();
+    let ours = |key: &(TaskId, ResourceId)| s.assignment_amounts.get(key).map_or(0, |x| x.actual_work);
+    let own: BTreeSet<TaskId> = file.iter().filter(|(key, w)| **w != ours(key)).map(|(key, _)| key.0).collect();
+    for a in p.assignments.iter_mut().filter(|a| own.contains(&a.task) && matches!(a.units, crate::model::Units::Work(_))) {
+        let key = (a.task, a.resource);
+        a.actual_work = Some(file.get(&key).copied().unwrap_or_else(|| ours(&key)).clamp(0, a.work.max(0)));
+    }
+    !own.is_empty()
+}
+
+/// Takes the file's actual costs where they are typed, not worked out: all of them when the plan
+/// says so, else a complete task's or its assignment's that isn't ProjectCraft's. Whether any was.
+pub(super) fn typed_costs(p: &mut Project, s: &Schedule, file: &[TaskTracking], assignments: &[AssignmentActuals]) -> bool {
+    let (digits, by_hand) = (p.currency.digits, p.options.actual_costs.by_hand);
+    let read = |text: &Option<String>| {
+        let v = number::cost(text.as_deref()?, digits)?.0;
+        i64::try_from(v).ok().filter(|v| (0..=crate::model::MAX_MONEY).contains(v))
+    };
+    let far = |file: i64, ours: i64| by_hand || file != ours;
+    let done: BTreeSet<TaskId> = p.tasks.iter().filter(|t| by_hand || t.is_complete()).map(|t| t.id).collect();
+    let at: HashMap<(TaskId, ResourceId), usize> = p.assignments.iter().enumerate().map(|(i, a)| ((a.task, a.resource), i)).collect();
+    let complete: BTreeSet<TaskId> = p.tasks.iter().filter(|t| t.is_complete()).map(|t| t.id).collect();
+    let mut any = false;
+    // What of each task's actual cost its assignments and subtasks account for: the file's, and ours.
+    let mut held: HashMap<TaskId, (i64, i64)> = HashMap::new();
+    let mut add = |id: TaskId, file: i64, ours: i64| {
+        let e = held.entry(id).or_default();
+        *e = (e.0.saturating_add(file), e.1.saturating_add(ours));
+    };
+    let costs: HashMap<(TaskId, ResourceId), i64> = assignments.iter().filter_map(|a| Some(((a.task, a.resource), read(&a.cost)?))).collect();
+    let by_day: HashMap<(TaskId, ResourceId), BTreeMap<Date, i64>> = assignments
+        .iter()
+        .filter(|a| !a.cost_days.is_empty())
+        .filter_map(|a| Some(((a.task, a.resource), cost_days(&a.cost_days, digits)?)))
+        .collect();
+    // On other days than ours, though the total is the same.
+    let spread = if by_day.is_empty() { None } else { crate::model::day_amounts(p, s).ok() };
+    let days_differ = |key: &(TaskId, ResourceId)| {
+        let ours = spread.as_ref().and_then(|d| d.assignments.get(key)).map(|d| &d.actual_cost);
+        by_day.get(key).is_some_and(|days| ours.is_some_and(|ours| ours != days))
+    };
+    for (key, x) in s.assignment_amounts.iter() {
+        let theirs = costs.get(key).copied();
+        add(key.0, theirs.unwrap_or(x.actual_cost), x.actual_cost);
+        let typed = theirs.filter(|c| done.contains(&key.0) && (far(*c, x.actual_cost) || days_differ(key)));
+        if let (Some(c), Some(a)) = (typed, at.get(key).and_then(|i| p.assignments.get_mut(*i))) {
+            let complete = complete.contains(&key.0);
+            // By day, when the days read add up to it.
+            match by_day.get(key).filter(|days| days.values().fold(0i64, |sum, c| sum.saturating_add(*c)) == c) {
+                Some(days) => a.spend_by_day(days.clone(), complete),
+                None => a.spend(Some(c), complete),
+            }
+            any = true;
+        }
+    }
+    let ours = |id: TaskId| s.tasks.get(&id).map_or(0, |d| d.amounts.actual_cost);
+    let outline = crate::model::Outline::of(p);
+    let inactive = p.inactive_rows();
+    for (row, kids) in outline.children().iter().enumerate() {
+        let Some(id) = p.tasks.get(row).map(|t| t.id) else { continue };
+        // An inactive one counts for nothing in an active summary.
+        for k in kids.iter().filter(|k| inactive.get(**k) != Some(&true) || inactive.get(row) == Some(&true)) {
+            let Some(kid) = p.tasks.get(*k).map(|t| t.id) else { continue };
+            add(id, file.get(*k).and_then(|f| read(&f.actual_cost)).unwrap_or_else(|| ours(kid)), ours(kid));
+        }
+    }
+    for (row, (t, f)) in p.tasks.iter_mut().zip(file).enumerate() {
+        let (file_held, our_held) = held.get(&t.id).copied().unwrap_or_default();
+        let Some(own) = read(&f.actual_cost).map(|c| c.saturating_sub(file_held)).filter(|c| *c >= 0) else { continue };
+        let days = &t.details.actual_fixed_days;
+        let by_day = !days.is_empty() && days.values().fold(0i64, |sum, c| sum.saturating_add(*c)) == own;
+        if done.contains(&t.id) && (by_hand || !outline.is_summary(row)) && (by_day || far(own, ours(t.id).saturating_sub(our_held))) {
+            t.details.actual_fixed_cost = Some(own);
+            any = true;
+        }
+    }
+    p.normalize_actual_costs();
+    any
 }
 
 /// Compares the file's `ActualWork` and `ActualCost` of tasks (by row) and assignments with the
@@ -423,6 +518,12 @@ pub(super) fn compare(p: &Project, s: &Schedule, file: &[TaskTracking], assignme
         }
     }
     let mut out = lines(p, &notes);
+    let kept: BTreeSet<_> = p.assignments.iter().filter(|a| !a.actual_cost_days.is_empty()).map(|a| (a.task, a.resource)).collect();
+    let lost = assignments.iter().filter(|a| !a.cost_days.is_empty() && !kept.contains(&(a.task, a.resource))).count();
+    if lost > 0 {
+        let why = "only actual costs that are typed, each on a day of its own, are kept by day; the others are spread as ProjectCraft works them out";
+        out.push(line(Outcome::Dropped, "Actual costs by day", &plural(lost, "assignment"), why));
+    }
     let (mut work, mut cost) = (0usize, 0usize);
     for a in assignments {
         let Some(ours) = s.assignment_amounts.get(&(a.task, a.resource)) else { continue };
@@ -467,5 +568,32 @@ mod tests {
         let bits: Vec<u32> = Note::ALL.iter().map(|n| n.bit()).collect();
         assert!(bits.iter().enumerate().all(|(i, b)| *b == 1 << i));
         assert!(Note::ALL.iter().all(|n| !n.line().2.is_empty()));
+    }
+
+    /// A file whose actual costs are typed: they are the plan's, and what no assignment accounts
+    /// for is the task's own. Where they are worked out only a complete task's can be.
+    #[test]
+    fn typed_actual_costs_come_in() {
+        let xml = |by_hand: u8, done: u8| {
+            format!(
+                "<Project xmlns=\"http://schemas.microsoft.com/project\"><StartDate>2026-01-05T08:00:00</StartDate>\
+                <EditableActualCosts>{by_hand}</EditableActualCosts><SpreadActualCost>1</SpreadActualCost><Tasks><Task><UID>1</UID><ID>1</ID>\
+                <Name>Dig</Name><OutlineLevel>1</OutlineLevel><Duration>PT16H0M0S</Duration><DurationFormat>7</DurationFormat>\
+                <PercentComplete>{done}</PercentComplete><ActualStart>2026-01-05T08:00:00</ActualStart><ActualCost>9000</ActualCost></Task></Tasks>\
+                <Resources><Resource><UID>1</UID><ID>1</ID><Name>Ann</Name><Type>1</Type><StandardRate>10</StandardRate></Resource></Resources>\
+                <Assignments><Assignment><UID>1</UID><TaskUID>1</TaskUID><ResourceUID>1</ResourceUID><Units>1</Units><Work>PT16H0M0S</Work>\
+                <ActualCost>7000</ActualCost></Assignment></Assignments></Project>"
+            )
+        };
+        let read = |by_hand, done| {
+            let i = crate::import(crate::Format::Mspdi, xml(by_hand, done).as_bytes()).unwrap();
+            let a = crate::model::schedule(&i.project).unwrap().totals;
+            let told = i.report.lines.iter().filter(|l| l.feature.to_lowercase().contains("actual cost")).count();
+            ((a.actual_cost, a.remaining_cost), i.project.options.actual_costs.spread_cost, told)
+        };
+        assert_eq!(read(1, 50), ((9_000, 8_000), true, 0));
+        assert_eq!(read(0, 100), ((9_000, 0), true, 0));
+        // Worked out while in progress: 80.00, and the report says the file's is another.
+        assert_eq!(read(0, 50), ((8_000, 8_000), true, 2));
     }
 }

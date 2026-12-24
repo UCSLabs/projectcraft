@@ -6,7 +6,8 @@
 
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::model::{
-    self, AccrueAt, Project, Resource, ResourceId, ResourceType, material_rate_text, parse_material_rate, parse_units_as, units_text_as,
+    self, AccrueAt, CustomField, FieldKind, FieldTable, Project, Resource, ResourceFigure, ResourceId, ResourceType, material_rate_text,
+    parse_material_rate, parse_units_as, units_text_as,
 };
 use serde_json::{Value, json};
 
@@ -28,10 +29,17 @@ pub(crate) enum RField {
     OvertimeRate,
     CostPerUse,
     AccrueAt,
+    BaseCalendar,
+    Custom(CustomField),
+    /// The most units it works on any day.
+    Peak,
+    /// Worked out from its assignments, never typed.
+    Figure(ResourceFigure),
 }
 
-/// The columns, left to right: heading, width, and whether the text sits on the right (amounts).
-const COLUMNS: [(RField, &str, f32, bool); 10] = [
+/// The Entry table's own columns, left to right: heading, width, and whether the text sits on the
+/// right (amounts).
+const COLUMNS: [(RField, &str, f32, bool); 11] = [
     (RField::Name, "Resource Name", 180.0, false),
     (RField::Type, "Type", 72.0, false),
     (RField::Material, "Material", 72.0, false),
@@ -42,13 +50,49 @@ const COLUMNS: [(RField, &str, f32, bool); 10] = [
     (RField::OvertimeRate, "Ovt. Rate", 96.0, true),
     (RField::CostPerUse, "Cost/Use", 88.0, true),
     (RField::AccrueAt, "Accrue At", 76.0, false),
+    (RField::BaseCalendar, "Base Calendar", 110.0, false),
 ];
+
+/// The Resource Sheet's tables, as Microsoft Project's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ResourceTable {
+    #[default]
+    Entry,
+    Cost,
+    Summary,
+    Usage,
+    Work,
+}
+
+impl ResourceTable {
+    pub const ALL: [ResourceTable; 5] =
+        [ResourceTable::Entry, ResourceTable::Cost, ResourceTable::Summary, ResourceTable::Usage, ResourceTable::Work];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ResourceTable::Entry => "Entry",
+            ResourceTable::Cost => "Cost",
+            ResourceTable::Summary => "Summary",
+            ResourceTable::Usage => "Usage",
+            ResourceTable::Work => "Work",
+        }
+    }
+}
+
+/// A column showing: its heading, width, and whether its text sits on the right.
+struct Shown {
+    field: RField,
+    heading: String,
+    width: f32,
+    right: bool,
+}
 
 /// The Resource Sheet's own state: its selection, focused column and the cell being typed in.
 #[derive(Default)]
 pub(crate) struct ResourceSheet {
     pub sel: Selection<ResourceId>,
     pub field: RField,
+    pub table: ResourceTable,
     pub editing: Option<(ResourceId, RField, String)>,
     focus_editor: bool,
     down_after_edit: bool,
@@ -73,12 +117,17 @@ pub(crate) fn cell_text(r: &Resource, field: RField, p: &Project) -> Option<Stri
         RField::Material if r.kind == ResourceType::Material => r.material_label.clone(),
         RField::Initials => r.initials.clone(),
         RField::Group => r.group.clone(),
-        RField::MaxUnits if work => units_text_as(r.max_units, p.options.units_format),
+        RField::MaxUnits if work => units_text_as(p.max_units(r), p.options.units_format),
         RField::StandardRate if work => per_hour(r.standard_rate),
         RField::StandardRate if r.kind == ResourceType::Material => material_rate_text(r.standard_rate, &r.material_label, &p.currency),
         RField::OvertimeRate if work => per_hour(r.overtime_rate),
         RField::CostPerUse if r.kind != ResourceType::Cost => money(r.cost_per_use),
         RField::AccrueAt => tl!(r.accrue_at.name()).to_owned(),
+        RField::BaseCalendar if work => {
+            let id = r.base.unwrap_or(p.calendar_id);
+            p.calendar_names().find(|(c, _)| *c == id).map(|(_, n)| n.to_owned()).unwrap_or_default()
+        }
+        RField::Custom(f) => r.details.custom.get(&f).map(|v| crate::dates::field(f, p.field_text(v))).unwrap_or_default(),
         _ => return None,
     })
 }
@@ -95,9 +144,7 @@ pub(crate) fn typed(id: ResourceId, field: RField, text: &str, p: &Project) -> R
         RField::Group => set("group", json!(text)),
         RField::MaxUnits => {
             let u = parse_units_as(text, p.options.units_format).map_err(|e| e.to_string())?;
-            // Exact: the percent as a decimal number (`37.50`), read back without a float.
-            let percent = format!("{}.{:02}", u / model::UNITS_PER_PERCENT, u % model::UNITS_PER_PERCENT);
-            set("maxUnits", serde_json::from_str::<Value>(&percent).map_err(|e| e.to_string())?)
+            set("maxUnits", percent(u)?)
         }
         RField::StandardRate => match p.resource(id) {
             // A material's rate may be typed with its label: `£2.50/ton`.
@@ -108,6 +155,17 @@ pub(crate) fn typed(id: ResourceId, field: RField, text: &str, p: &Project) -> R
         },
         RField::OvertimeRate => set("overtimeRate", json!(amount(text)?)),
         RField::CostPerUse => set("costPerUse", json!(amount(text)?)),
+        RField::BaseCalendar => {
+            let name = text.trim().to_lowercase();
+            let found = p.calendar_names().find(|(_, n)| n.to_lowercase() == name);
+            let (calendar, _) = found.ok_or_else(|| tl!("There is no base calendar called that.").to_owned())?;
+            Ok(("resource.setBaseCalendar", json!({"id": id.0, "calendar": calendar.0})))
+        }
+        RField::Custom(f) => Ok((
+            "resource.setField",
+            json!({"id": id.0, "field": f.name(), "value": if f.kind().is_date() { crate::dates::typed(text) } else { text.to_owned() }}),
+        )),
+        RField::Figure(_) | RField::Peak => Err(tl!("Worked out from its assignments").to_owned()),
         RField::AccrueAt => set("accrueAt", json!(AccrueAt::from_name(text).map_err(|e| e.to_string())?.name())),
     }
 }
@@ -118,16 +176,128 @@ impl App {
         self.session.project.resources.iter().map(|r| r.id).collect()
     }
 
+    /// The columns of the table showing, left to right.
+    fn resource_columns(&self) -> Vec<Shown> {
+        use ResourceFigure as F;
+        let p = &self.session.project;
+        let own = |(field, heading, width, right): &(RField, &str, f32, bool)| Shown {
+            field: *field,
+            heading: tl!(*heading).to_owned(),
+            width: *width,
+            right: *right,
+        };
+        let pick = |list: &[RField]| list.iter().filter_map(|f| COLUMNS.iter().find(|c| c.0 == *f)).map(own).collect::<Vec<_>>();
+        let figures = |list: &[ResourceFigure]| {
+            list.iter().map(|f| Shown { field: RField::Figure(*f), heading: tl!(f.name()).to_owned(), width: 108.0, right: true }).collect::<Vec<_>>()
+        };
+        // Only in a plan with a budget.
+        let budget = |f: ResourceFigure, kinds: &[ResourceType]| {
+            if p.resources.iter().any(|r| r.details.budget && kinds.contains(&r.kind)) { figures(&[f]) } else { Vec::new() }
+        };
+        // And only once a baseline has saved it.
+        let saved = |f: ResourceFigure, kinds: &[ResourceType]| {
+            let has = |r: &projectcraft_engine::model::Resource| r.details.budget_baselines.contains_key(&0) && kinds.contains(&r.kind);
+            if p.resources.iter().any(has) { figures(&[f]) } else { Vec::new() }
+        };
+        let custom = |f: &CustomField| Shown {
+            field: RField::Custom(*f),
+            heading: p.field_name(FieldTable::Resource, *f),
+            width: if f.kind().is_date() { crate::dates::column_width(100.0) } else { 100.0 },
+            right: matches!(f.kind(), FieldKind::Cost | FieldKind::Number),
+        };
+        match self.resources.table {
+            ResourceTable::Entry => COLUMNS.iter().map(own).chain(p.resource_columns.iter().map(custom)).collect(),
+            ResourceTable::Cost => [
+                pick(&[RField::Name]),
+                figures(&[F::Cost, F::BaselineCost, F::CostVariance, F::ActualCost, F::RemainingCost]),
+                budget(F::BudgetCost, &[ResourceType::Cost]),
+                saved(F::BaselineBudgetCost, &[ResourceType::Cost]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            ResourceTable::Summary => [
+                pick(&[RField::Name, RField::Group, RField::MaxUnits]),
+                vec![Shown { field: RField::Peak, heading: tl!("Peak").to_owned(), width: 76.0, right: true }],
+                pick(&[RField::StandardRate, RField::OvertimeRate]),
+                figures(&[F::Cost, F::Work]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            ResourceTable::Usage => [pick(&[RField::Name]), figures(&[F::Work])].into_iter().flatten().collect(),
+            ResourceTable::Work => [
+                pick(&[RField::Name]),
+                figures(&[F::PercentWorkComplete, F::Work, F::OvertimeWork, F::BaselineWork, F::WorkVariance, F::ActualWork, F::RemainingWork]),
+                budget(F::BudgetWork, &[ResourceType::Work, ResourceType::Material]),
+                saved(F::BaselineBudgetWork, &[ResourceType::Work, ResourceType::Material]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        }
+    }
+
+    /// Switches the Resource Sheet's table. An edit in progress is committed first.
+    pub fn set_resource_table(&mut self, table: ResourceTable) {
+        if let Some((id, field, text)) = self.resources.editing.take() {
+            self.commit_resource(id, field, text);
+        }
+        self.resources.table = table;
+        self.resources.field = RField::Name;
+    }
+
+    /// View ▸ Table, of the sheet showing.
+    pub(crate) fn table_menu(&mut self, ui: &mut egui::Ui) {
+        if self.view != crate::View::ResourceSheet {
+            for table in crate::tracking::Table::ALL {
+                if ui.add_enabled(self.view.is_gantt(), egui::RadioButton::new(self.table == table, tl!(table.name()))).clicked() {
+                    self.set_table(table);
+                    ui.close();
+                }
+            }
+            self.own_tables_menu(ui);
+            return;
+        }
+        for table in ResourceTable::ALL {
+            if ui.radio(self.resources.table == table, tl!(table.name())).clicked() {
+                self.set_resource_table(table);
+                ui.close();
+            }
+        }
+        // The custom fields in use: named, shown, or with a value.
+        let p = &self.session.project;
+        let shown = p.resource_columns.clone();
+        let valued = p.resources.iter().flat_map(|r| r.details.custom.keys());
+        let used: std::collections::BTreeSet<CustomField> = valued.chain(p.resource_fields.keys()).chain(&shown).copied().collect();
+        let mut chosen = None;
+        ui.add_enabled_ui(!used.is_empty() && self.resources.table == ResourceTable::Entry, |ui| {
+            ui.menu_button(tl!("Custom Field Columns"), |ui| {
+                for f in &used {
+                    let mut on = shown.contains(f);
+                    if ui.checkbox(&mut on, p.field_name(FieldTable::Resource, *f)).on_hover_text(f.name()).changed() {
+                        let names: Vec<&str> = used.iter().filter(|g| if *g == f { on } else { shown.contains(g) }).map(|g| g.name()).collect();
+                        chosen = Some(json!({"columns": names}));
+                    }
+                }
+            });
+        });
+        if let Some(v) = chosen {
+            self.run("view.setResourceColumns", v);
+        }
+    }
+
     /// The sheet keys, read by the caller, acted on in the Resource Sheet.
     pub(crate) fn resource_keys(&mut self, k: SheetKeys) {
         let order = self.resource_order();
+        let columns = self.resource_columns();
         let rs = &mut self.resources;
         if k.rows != 0 {
             rs.sel.step(&order, k.rows, k.extend);
         }
         if k.cols != 0 {
-            let at = COLUMNS.iter().position(|c| c.0 == rs.field).unwrap_or(0);
-            rs.field = COLUMNS.get(at.saturating_add_signed(k.cols)).map_or(rs.field, |c| c.0);
+            let at = columns.iter().position(|c| c.field == rs.field).unwrap_or(0);
+            rs.field = columns.get(at.saturating_add_signed(k.cols)).map_or(rs.field, |c| c.field);
             if rs.sel.cursor.is_none() {
                 rs.sel.step(&order, 0, false);
             }
@@ -146,6 +316,12 @@ impl App {
     fn begin_resource_edit(&mut self, typed: Option<String>) {
         let rs = &mut self.resources;
         let Some(id) = rs.sel.cursor else { return };
+        if let RField::Custom(f) = rs.field
+            && self.session.project.formula_in(FieldTable::Resource, f).is_some()
+        {
+            self.status = tl!("Worked out by the field's formula").to_owned();
+            return;
+        }
         let Some(text) = self.session.project.resource(id).ok().and_then(|r| cell_text(r, rs.field, &self.session.project)) else { return };
         rs.editing = Some((id, rs.field, typed.unwrap_or(text)));
         rs.focus_editor = true;
@@ -287,6 +463,12 @@ impl App {
             ui.label(RichText::new(tl!("No resources yet. Press Insert or New Resource to add one.")).color(t.text_dim));
             return;
         }
+        let columns = self.resource_columns();
+        let fields = match self.session.schedule.as_ref().ok().and_then(|s| s.resource_fields.clone()) {
+            Some(f) => f,
+            None => self.session.project.shown_resource_fields(None),
+        };
+        let totals = self.session.schedule.as_ref().map(|s| self.session.project.resource_totals(s)).unwrap_or_default();
         let mut edits: Vec<(ResourceId, RField, String)> = Vec::new();
         // Overallocated resources show red, their whole row, as in Microsoft Project.
         let over: Vec<ResourceId> =
@@ -300,8 +482,8 @@ impl App {
         egui::Grid::new("resource_sheet").with_row_color(row_colour).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {
             ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
             // Each heading sits over its column's text: amounts on the right.
-            for (_, heading, width, right) in COLUMNS {
-                let text = tl!(heading);
+            for Shown { heading, width, right, .. } in &columns {
+                let (text, width, right) = (heading.as_str(), *width, *right);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
                 let font = egui::TextStyle::Body.resolve(ui.style());
@@ -322,9 +504,23 @@ impl App {
                 ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &row_id, egui::TextStyle::Body.resolve(ui.style()), colour);
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row_id));
                 self.take_resource_click(ui, &resp, id, None);
-                for (field, _, width, right) in COLUMNS {
-                    if let Some(text) = self.resource_cell(ui, &r, field, width, right, over.contains(&id)) {
-                        edits.push((id, field, text));
+                for c in &columns {
+                    let value = match c.field {
+                        RField::Peak => {
+                            let u = self.session.usage().ok().and_then(|u| u.resource(id));
+                            u.map(|u| crate::resource_graph::units_text(&self.session.project, u.peak()))
+                        }
+                        RField::Figure(f) => totals.get(&id).map(|t| t.text(&self.session.project, id, f)),
+                        RField::Custom(f) if fields.errors.contains(&(i, f)) => Some(model::FORMULA_ERROR.to_owned()),
+                        RField::Custom(f) => {
+                            let values = fields.rows.get(&i).unwrap_or(&r.details.custom);
+                            Some(values.get(&f).map(|v| crate::dates::field(f, self.session.project.field_text(v))).unwrap_or_default())
+                        }
+                        f => cell_text(&r, f, &self.session.project),
+                    };
+                    let mark = if let RField::Custom(f) = c.field { fields.marks.get(&(i, f)).copied() } else { None };
+                    if let Some(text) = self.resource_cell(ui, &r, c, value, mark, over.contains(&id)) {
+                        edits.push((id, c.field, text));
                     }
                 }
                 ui.end_row();
@@ -362,7 +558,16 @@ impl App {
 
     /// One cell: its text, outlined when focused; an editor while being edited, returning the new
     /// text once when editing ends (Escape cancels).
-    fn resource_cell(&mut self, ui: &mut egui::Ui, r: &Resource, field: RField, width: f32, right: bool, over: bool) -> Option<String> {
+    fn resource_cell(
+        &mut self,
+        ui: &mut egui::Ui,
+        r: &Resource,
+        column: &Shown,
+        value: Option<String>,
+        mark: Option<(model::Mark, model::MarkColour)>,
+        over: bool,
+    ) -> Option<String> {
+        let Shown { field, width, right, .. } = *column;
         if let Some((_, _, text)) = self.resources.editing.as_mut().filter(|(i, f, _)| *i == r.id && *f == field) {
             let edit = egui::TextEdit::singleline(text).desired_width(width).min_size(Vec2::new(width, 0.0));
             let edit = if right { edit.align(egui::Align2::RIGHT_TOP) } else { edit };
@@ -381,9 +586,17 @@ impl App {
             }
             return None;
         }
-        let value = cell_text(r, field, &self.session.project);
         let shown = value.clone().unwrap_or_default();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
+        let lead = mark.map_or(0.0, |_| crate::indicator::MARK_W);
+        let (rect, resp) = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if let Some((m, colour)) = mark {
+                    crate::indicator::mark(ui, m, colour);
+                }
+                ui.allocate_exact_size(Vec2::new(width - lead, ROW_H), Sense::click())
+            })
+            .inner;
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &shown));
         let t = Tokens::get(ui.ctx());
         let font = egui::TextStyle::Body.resolve(ui.style());
@@ -400,6 +613,8 @@ impl App {
         let resp = if value.is_none() {
             let kind = tl!(r.kind.name()).to_lowercase();
             resp.on_hover_text(crate::i18n::fmt(tl!("Doesn't apply to a {type} resource"), &[("type", &kind)]))
+        } else if matches!(field, RField::Figure(_) | RField::Peak) {
+            resp.on_hover_text(tl!("Worked out from its assignments"))
         } else if over && field == RField::Name {
             resp.on_hover_text(tl!("Overallocated: more work on some days than Max Units allow on this resource's calendar (see Resource Usage)"))
         } else {
@@ -408,6 +623,12 @@ impl App {
         self.take_resource_click(ui, &resp, r.id, Some(field));
         None
     }
+}
+
+/// Units as a command takes them: exact, the percent as a decimal number (`37.50`), never a float.
+pub(crate) fn percent(u: u32) -> Result<Value, String> {
+    let text = format!("{}.{:02}", u / model::UNITS_PER_PERCENT, u % model::UNITS_PER_PERCENT);
+    serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -489,6 +710,8 @@ mod tests {
         assert_eq!(cell_text(r, RField::MaxUnits, &s.project).as_deref(), Some("37.5%"));
         assert_eq!(cell_text(r, RField::StandardRate, &s.project).as_deref(), Some("£1,250.50/hr"));
         assert_eq!(cell_text(r, RField::Material, &s.project), None, "a work resource has no material label");
+        assert_eq!(cell_text(r, RField::BaseCalendar, &s.project).as_deref(), Some("Standard"));
+        assert!(typed(r.id, RField::BaseCalendar, "Moon hours", &s.project).is_err());
         for (field, text) in [(RField::MaxUnits, "lots"), (RField::StandardRate, "-5"), (RField::Type, "Person"), (RField::AccrueAt, "")] {
             assert!(typed(id, field, text, &s.project).is_err(), "{text}");
         }

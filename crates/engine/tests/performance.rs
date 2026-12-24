@@ -15,8 +15,9 @@
 
 use std::time::{Duration, Instant};
 
-use projectcraft_engine::Session;
+use projectcraft_engine::interchange::{Format, import};
 use projectcraft_engine::model::{Assignment, Constraint, Date, Link, LinkKind, Project, ResourceId, ResourceType, TaskId, Units};
+use projectcraft_engine::{Session, model};
 use serde_json::json;
 
 /// The gate: the median reschedule of the 200-task plan, in release.
@@ -184,6 +185,50 @@ fn staffed(n: usize, seed: u64) -> Project {
     p
 }
 
+/// `staffed` on ten base calendars, each with a work week and three recurring exceptions: every
+/// third person is based on one, and every fourth task has one as its calendar.
+fn on_ten_calendars(n: usize, seed: u64) -> Project {
+    let mut s = Session::new(staffed(n, seed));
+    for k in 0..10u32 {
+        s.run("calendar.add", &json!({"name": format!("Calendar {k}")})).unwrap();
+        let id = s.project.calendars.last().unwrap().id.0;
+        for (name, recurrence) in [
+            ("Stocktake", json!({"type": "monthly", "every": 1, "nth": "last", "item": "Fri"})),
+            ("Safety day", json!({"type": "yearly", "month": 6, "day": 1 + k})),
+            ("Deliveries", json!({"type": "weekly", "every": 4, "days": ["Tue"]})),
+        ] {
+            let params = json!({"calendar": id, "name": name, "date": "2026-01-01", "finish": "2030-12-31", "recurrence": recurrence});
+            s.run("calendar.addException", &params).unwrap();
+        }
+        let summer =
+            json!([{"name": "Summer", "start": "2026-06-01", "finish": "2026-08-31", "days": {"Mon": ["7:00-15:00"], "Fri": ["7:00-12:00"]}}]);
+        s.run("calendar.setWorkWeeks", &json!({"calendar": id, "weeks": summer})).unwrap();
+    }
+    let mut p = s.project;
+    let ids: Vec<_> = p.calendars.iter().map(|c| c.id).collect();
+    let people: Vec<_> = p.resources.iter().map(|r| r.id).step_by(3).collect();
+    people.into_iter().zip(ids.iter().cycle()).for_each(|(r, c)| p.set_resource_base(r, *c).unwrap());
+    let tasks: Vec<_> = p.tasks.iter().filter(|t| t.outline_level == 4).map(|t| t.id).step_by(4).collect();
+    tasks.into_iter().zip(ids.iter().cycle()).for_each(|(t, c)| p.set_task_calendar(t, Some(*c), false).unwrap());
+    p
+}
+
+/// The most a reschedule of the staffed 200-task plan on ten base calendars may take, in release:
+/// about 6 ms on a developer machine (105 combinations of resource and task calendar).
+const CALENDARS_GATE: Duration = Duration::from_millis(20);
+
+/// The speed gate for calendars.
+#[test]
+#[ignore = "timed in release by cargo xtask perf"]
+fn reschedule_on_ten_calendars_under_20_ms() {
+    let mut s = Session::new(on_ten_calendars(200, 19));
+    let t = median_reschedule(&mut s, RUNS);
+    println!("perf (median of {RUNS}): reschedule the staffed 200-task plan on ten base calendars {t:.2?} (gate: under {CALENDARS_GATE:?})");
+    if !cfg!(debug_assertions) {
+        assert!(t < CALENDARS_GATE, "the ten-calendar reschedule took {t:.2?}, over the {CALENDARS_GATE:?} gate");
+    }
+}
+
 /// One phase's rows: (outline level, name).
 fn phase_rows(phase: usize) -> Vec<(u32, String)> {
     let mut rows = vec![(1, format!("Phase {phase}"))];
@@ -327,6 +372,36 @@ fn reschedule_200_tasks_under_10_ms() {
 /// a generous ceiling over what is reported (a few milliseconds), to catch a quadratic export.
 const EXPORT_GATE: Duration = Duration::from_secs(1);
 
+/// The most the Microsoft Project XML export check of the 2,000-task tracked plan may take, in
+/// release: export, import again and compare field by field. Measured at about 70 ms (2026-12-20);
+/// a generous ceiling, to catch a quadratic compare.
+const EXPORT_CHECK_GATE: Duration = Duration::from_millis(500);
+
+/// The export check of a 2,000-task tracked plan (a baseline, half its tasks with progress): the
+/// median of 9 runs is gated by [`EXPORT_CHECK_GATE`], and nothing is changed on export.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn the_export_check_of_a_large_tracked_plan_is_gated() {
+    use projectcraft_engine::interchange::{self, Format, Outcome};
+    let s = tracked(2_000, 23);
+    let mut times = Vec::new();
+    let mut report = None;
+    for _ in 0..9 {
+        let t0 = Instant::now();
+        report = Some(interchange::export(Format::Mspdi, &s.project, s.schedule.as_ref().ok()).unwrap().report);
+        times.push(t0.elapsed());
+    }
+    times.sort();
+    let t = times[times.len() / 2];
+    let report = report.unwrap();
+    assert!(!report.lines.iter().any(|l| l.outcome == Outcome::ChangedOnExport), "{}", report.text());
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    println!("perf ({build}): export check of 2,000 tracked tasks as Microsoft Project XML {t:.2?} (median of 9; gate: under {EXPORT_CHECK_GATE:?})");
+    if !cfg!(debug_assertions) {
+        assert!(t < EXPORT_CHECK_GATE, "the export check of 2,000 tasks took {t:.2?}, over the {EXPORT_CHECK_GATE:?} gate");
+    }
+}
+
 /// The most importing a 2,000-task Microsoft Project XML file may take, in release, as Open does
 /// it: read, checked, scheduled and compared with the file's dates for the report, then scheduled
 /// again for the new session.
@@ -361,6 +436,28 @@ fn exporting_a_large_plan_is_reported() {
     );
     if !cfg!(debug_assertions) {
         assert!(t_export < EXPORT_GATE, "exporting 2,000 tasks took {t_export:.2?}, over the {EXPORT_GATE:?} gate");
+    }
+}
+
+/// A large plan as a Microsoft Project file, and back, within the gates of its XML.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn a_large_mpp_file_is_gated() {
+    use projectcraft_engine::interchange::Format;
+    let s = Session::new(staffed(2_000, 19));
+    let t0 = Instant::now();
+    let file = s.exported(Format::Mpp, None).unwrap().bytes;
+    let t_export = t0.elapsed();
+    let t0 = Instant::now();
+    let back = Session::import(Format::Mpp, &file).unwrap();
+    let t_import = t0.elapsed();
+    assert_eq!(back.project.tasks.len(), 2_000);
+    println!(
+        "perf: 2,000 tasks as a Microsoft Project file ({} KB) {t_export:.2?}, import it again {t_import:.2?} (gate: under 1s each)",
+        file.len() / 1024
+    );
+    if !cfg!(debug_assertions) {
+        assert!(t_export < EXPORT_GATE && t_import < EXPORT_GATE, "export {t_export:.2?}, import {t_import:.2?}");
     }
 }
 
@@ -485,7 +582,25 @@ fn hostile_staffed() -> Project {
     let leaves: Vec<(TaskId, i64)> = p.tasks.iter().filter(|t| t.outline_level == deepest).map(|t| (t.id, t.duration)).collect();
     for (t, d) in leaves {
         for r in &people {
-            p.assignments.push(Assignment { task: t, resource: *r, units: Units::Work(10_000), work: d, duration: d, baselines: Vec::new() });
+            p.assignments.push(Assignment {
+                task: t,
+                resource: *r,
+                units: Units::Work(10_000),
+                work: d,
+                duration: d,
+                baselines: Vec::new(),
+                rate_table: 0,
+                contour: Default::default(),
+                shape: None,
+                delay: 0,
+                leveling_delay: 0,
+                overtime: 0,
+                notes: String::new(),
+                hyperlink: Default::default(),
+                actual_cost: None,
+                actual_work: None,
+                actual_cost_days: Default::default(),
+            });
         }
     }
     p
@@ -510,7 +625,25 @@ fn staffed_to_the_cap() -> Project {
     let tasks: Vec<TaskId> = p.tasks.iter().map(|t| t.id).collect();
     for t in tasks {
         for r in &people {
-            p.assignments.push(Assignment { task: t, resource: *r, units: Units::Work(10_000), work: DAY, duration: DAY, baselines: Vec::new() });
+            p.assignments.push(Assignment {
+                task: t,
+                resource: *r,
+                units: Units::Work(10_000),
+                work: DAY,
+                duration: DAY,
+                baselines: Vec::new(),
+                rate_table: 0,
+                contour: Default::default(),
+                shape: None,
+                delay: 0,
+                leveling_delay: 0,
+                overtime: 0,
+                notes: String::new(),
+                hyperlink: Default::default(),
+                actual_cost: None,
+                actual_work: None,
+                actual_cost_days: Default::default(),
+            });
         }
     }
     p
@@ -558,12 +691,17 @@ fn hostile_finish_holds_stay_bounded() {
     }
     // As many assignments as a plan holds, every one walked on its resource's calendar.
     let p = staffed_to_the_cap();
-    let t0 = Instant::now();
-    let s = projectcraft_engine::model::schedule(&p);
-    let t = t0.elapsed();
+    // The middle of three, as above: one slow moment of the machine isn't a slow schedule.
+    let mut runs = [(); 3].map(|()| {
+        let t0 = Instant::now();
+        let s = projectcraft_engine::model::schedule(&p);
+        (t0.elapsed(), s)
+    });
+    runs.sort_by_key(|r| r.0);
+    let [_, (t, s), _] = runs;
     assert!(s.is_ok());
     println!(
-        "perf ({build}): {} tasks with {} assignments on resource calendars, 2,000 exceptions {t:.2?} (gate: under {HOSTILE_GATE:?})",
+        "perf ({build}, median of 3): {} tasks with {} assignments on resource calendars, 2,000 exceptions {t:.2?} (gate: under {HOSTILE_GATE:?})",
         p.tasks.len(),
         p.assignments.len()
     );
@@ -624,7 +762,25 @@ fn crowded() -> Project {
     for (k, t) in tasks.iter().enumerate() {
         for j in 0..4 {
             let resource = people[(k * 4 + j) % people.len()];
-            p.assignments.push(Assignment { task: *t, resource, units: Units::Work(10_000), work: DAY, duration: DAY, baselines: Vec::new() });
+            p.assignments.push(Assignment {
+                task: *t,
+                resource,
+                units: Units::Work(10_000),
+                work: DAY,
+                duration: DAY,
+                baselines: Vec::new(),
+                rate_table: 0,
+                contour: Default::default(),
+                shape: None,
+                delay: 0,
+                leveling_delay: 0,
+                overtime: 0,
+                notes: String::new(),
+                hyperlink: Default::default(),
+                actual_cost: None,
+                actual_work: None,
+                actual_cost_days: Default::default(),
+            });
         }
     }
     p
@@ -658,6 +814,66 @@ fn resource_names_on_a_large_plan_stay_fast() {
     );
     if !cfg!(debug_assertions) {
         assert!(t < NAMES_GATE, "Resource Names took {t:.2?}, over the {NAMES_GATE:?} gate");
+    }
+}
+
+/// An Excel workbook of 5,000 tasks and 20,000 assignments, under a second in release.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn exporting_a_large_workbook_is_gated() {
+    let s = Session::new(crowded());
+    let t0 = Instant::now();
+    let bytes = s.exported(projectcraft_engine::interchange::Format::Xlsx, None).unwrap().bytes;
+    let t = t0.elapsed();
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    println!("perf ({build}): export 5,000 tasks and 20,000 assignments as an Excel workbook ({} KB) {t:.2?} (gate: under 1s)", bytes.len() / 1024);
+    if !cfg!(debug_assertions) {
+        assert!(t < Duration::from_secs(1), "the workbook took {t:.2?}, over the 1 s gate");
+    }
+}
+
+/// A PDF of 5,000 tasks and 20,000 assignments, under a second in release: the Print dialog lays
+/// the pages out again at each change.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn printing_a_large_plan_is_gated() {
+    let s = Session::new(crowded());
+    let t0 = Instant::now();
+    let bytes = s.exported(projectcraft_engine::interchange::Format::Pdf, None).unwrap().bytes;
+    let t = t0.elapsed();
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    println!("perf ({build}): print 5,000 tasks and 20,000 assignments as a PDF ({} KB) {t:.2?} (gate: under 1s)", bytes.len() / 1024);
+    if !cfg!(debug_assertions) {
+        assert!(t < Duration::from_secs(1), "the PDF took {t:.2?}, over the 1 s gate");
+    }
+}
+
+/// The most working out the rows to show may take on a large plan, in release: once per change.
+const ROWS_GATE: Duration = Duration::from_millis(250);
+
+/// A 5,000-task plan with 20,000 assignments, filtered, then sorted and grouped by three fields:
+/// its rows under [`ROWS_GATE`] in release (median of 5).
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn arranging_a_large_plan_stays_fast() {
+    let mut s = Session::new(crowded());
+    s.run("view.setFilter", &json!({"any": [[{"field": "Duration", "test": "is greater than", "value": "0d"}, {"field": "Resource Names", "test": "contains", "value": "r"}]]}))
+        .unwrap();
+    s.run("view.setSort", &json!({"by": [{"field": "Finish"}, {"field": "Resource Names", "descending": true}, {"field": "Cost"}]})).unwrap();
+    s.run("view.setGroup", &json!({"by": [{"field": "Critical"}, {"field": "Duration"}, {"field": "Resource Names"}]})).unwrap();
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let t0 = Instant::now();
+        let rows = model::SheetText::new(&s.project, s.schedule.as_ref().ok()).rows();
+        times.push(t0.elapsed());
+        assert!(rows.tasks().count() > 1_000);
+    }
+    times.sort();
+    let t = times[times.len() / 2];
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    println!("perf ({build}, median of 5): the rows of 5,000 tasks filtered, sorted and grouped {t:.2?} (gate: under {ROWS_GATE:?})");
+    if !cfg!(debug_assertions) {
+        assert!(t < ROWS_GATE, "arranging took {t:.2?}, over the {ROWS_GATE:?} gate");
     }
 }
 
@@ -709,10 +925,19 @@ fn levelling_a_staffed_plan_stays_bounded() {
     if !cfg!(debug_assertions) {
         assert!(t < LEVEL_GATE, "Level All took {t:.2?}, over the {LEVEL_GATE:?} gate");
     }
-    for (what, p) in [("5,000 tasks with 20,000 assignments", crowded()), ("the assignment cap", staffed_to_the_cap())] {
+    // By the week or month a task moves a day at a time, so it takes more rounds.
+    for (what, p, options) in [
+        ("5,000 tasks with 20,000 assignments", crowded(), json!({})),
+        ("the same by the week", crowded(), json!({"basis": "Week by Week"})),
+        ("the same by the month, within slack", crowded(), json!({"basis": "Month by Month", "withinSlack": true})),
+        ("the same by the minute", crowded(), json!({"basis": "Minute by Minute"})),
+        ("the assignment cap", staffed_to_the_cap(), json!({})),
+        ("the assignment cap by the minute", staffed_to_the_cap(), json!({"basis": "Minute by Minute"})),
+        ("the assignment cap by the month", staffed_to_the_cap(), json!({"basis": "Month by Month"})),
+    ] {
         let mut s = Session::new(p);
         let t0 = Instant::now();
-        s.run("project.level", &json!({})).unwrap();
+        s.run("project.level", &options).unwrap();
         let t = t0.elapsed();
         let r = s.level_report().unwrap();
         println!(
@@ -723,6 +948,126 @@ fn levelling_a_staffed_plan_stays_bounded() {
         );
         if !cfg!(debug_assertions) {
             assert!(t < LEVEL_LARGE_GATE, "Level All on {what} took {t:.2?}, over the {LEVEL_LARGE_GATE:?} gate");
+        }
+    }
+}
+
+/// The most importing a file may take whose tasks have ten thousand outline codes that no table
+/// lists: each is a change to its field's list.
+const CODES_GATE: Duration = Duration::from_secs(5);
+
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn unlisted_outline_codes_import_in_bounded_time() {
+    let mut xml = String::from("<Project xmlns=\"http://schemas.microsoft.com/project\"><StartDate>2026-03-02T08:00:00</StartDate><Tasks>");
+    for i in 1..=20_000 {
+        xml.push_str(&format!("<Task><UID>{i}</UID><ID>{i}</ID><Name>T</Name><OutlineLevel>1</OutlineLevel><Duration>PT8H0M0S</Duration>"));
+        for k in 0..10 {
+            xml.push_str(&format!(
+                "<ExtendedAttribute><FieldID>{}</FieldID><Value>A{}.B{i}</Value></ExtendedAttribute>",
+                188_744_096 + 2 * k,
+                i % 40
+            ));
+        }
+        xml.push_str("</Task>");
+    }
+    xml.push_str("</Tasks></Project>");
+    let t0 = Instant::now();
+    let i = import(Format::Mspdi, xml.as_bytes()).unwrap();
+    let t = t0.elapsed();
+    println!("perf: importing 200,000 unlisted outline codes {t:.2?} (gate: under {CODES_GATE:?})");
+    assert!(i.project.task_fields.values().all(|s| s.lookup.values.len() <= model::MAX_LOOKUP));
+    if !cfg!(debug_assertions) {
+        assert!(t < CODES_GATE, "took {t:.2?}, over the {CODES_GATE:?} gate");
+    }
+}
+
+/// The most rolling up every field that can be may take, on a plan of ten thousand tasks: the
+/// sheet does it again whenever it is drawn, for the fields that have one.
+const ROLLUP_GATE: Duration = Duration::from_secs(1);
+
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn rolling_up_every_field_stays_bounded() {
+    let mut p = Project::new("Rolled up", "2026-03-02".parse().unwrap());
+    let fields: Vec<_> = model::CustomField::all().filter(|f| !model::Rollup::of(f.kind()).is_empty()).collect();
+    for i in 0..10_000u32 {
+        let id = p.add_task("T", 480).unwrap();
+        let t = p.task_mut(id).unwrap();
+        t.outline_level = 1 + i % 5;
+        t.details.custom =
+            fields.iter().filter(|f| f.kind() == model::FieldKind::Number).map(|f| (*f, model::FieldValue::Number(i64::from(i)))).collect();
+    }
+    for f in &fields {
+        p.set_rollup(*f, model::Rollup::of(f.kind()).last().copied()).unwrap();
+    }
+    let t0 = Instant::now();
+    let rolled = p.shown_fields(None).rows;
+    let t = t0.elapsed();
+    println!("perf: rolling up {} fields over 10,000 tasks {t:.2?} (gate: under {ROLLUP_GATE:?})", fields.len());
+    assert_eq!(rolled.len(), 8_000);
+    if !cfg!(debug_assertions) {
+        assert!(t < ROLLUP_GATE, "took {t:.2?}, over the {ROLLUP_GATE:?} gate");
+    }
+}
+
+/// Ten formulas over a large plan, worked out after every edit.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn formulas_stay_bounded() {
+    let mut p = Project::new("Worked out", "2026-03-02".parse().unwrap());
+    for i in 0..10_000u32 {
+        let id = p.add_task("T", 480).unwrap();
+        p.task_mut(id).unwrap().outline_level = 1 + i % 5;
+    }
+    let s = model::schedule(&p).unwrap();
+    for n in 1..=10 {
+        let formula =
+            "IIf([Finish Variance] > 0, \"Late by \" & ProjDurConv([Finish Variance], pjDays), ProjDateDiff([Start], [Finish]) / 60 & \"h\")";
+        p.set_formula(model::CustomField::new(model::FieldKind::Text, n).unwrap(), formula, true).unwrap();
+    }
+    let t0 = Instant::now();
+    let shown = p.shown_fields(Some(&s));
+    let t = t0.elapsed();
+    println!("perf: 10 formulas over 10,000 tasks {t:.2?} (gate: under {ROLLUP_GATE:?})");
+    assert!(shown.errors.is_empty() && shown.rows.len() == 10_000);
+    if !cfg!(debug_assertions) {
+        assert!(t < ROLLUP_GATE, "took {t:.2?}, over the {ROLLUP_GATE:?} gate");
+    }
+}
+
+/// Working out the start of a plan scheduled from its finish, which every edit of one does: many
+/// trial schedules. A plan of an ordinary large size stays quick; the largest a file can hold is
+/// slow but ends.
+const FINISH_GATE: Duration = Duration::from_millis(250);
+const FINISH_HOSTILE_GATE: Duration = Duration::from_secs(5);
+
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn scheduling_from_the_finish_stays_bounded() {
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    // No fixed dates: one near the start would end the search at its first trial.
+    let mut large = plan(2_000, 19);
+    large.tasks.iter_mut().for_each(|t| t.constraint = Constraint::Asap);
+    // 1,000 chains of 100 days, linked here: `set_preds` looks for a loop each time.
+    let mut cap = Project::new("Cap", date("2026-01-05"));
+    for i in 0..projectcraft_engine::model::MAX_TASKS {
+        let id = cap.add_task("T", DAY).unwrap();
+        if i % 100 > 0 {
+            let link = Link { pred: TaskId(id.0 - 1), kind: LinkKind::FS, lag: 0, lag_unit: Default::default() };
+            cap.tasks.last_mut().unwrap().preds.push(link);
+        }
+    }
+    for (what, mut p, gate) in [("2,000 tasks", large, FINISH_GATE), ("as many as a plan holds", cap, FINISH_HOSTILE_GATE)] {
+        let finish = projectcraft_engine::model::schedule(&p).unwrap().finish;
+        p.schedule_from_finish(Some(finish)).unwrap();
+        let t0 = Instant::now();
+        p.settle_start().unwrap();
+        let t = t0.elapsed();
+        assert!(projectcraft_engine::model::schedule(&p).unwrap().finish <= finish, "{what}: finishes in time");
+        println!("perf ({build}): start worked out from the finish, {what} {t:.2?} (gate: under {gate:?})");
+        if !cfg!(debug_assertions) {
+            assert!(t < gate, "{what}: {t:.2?}, over the {gate:?} gate");
         }
     }
 }

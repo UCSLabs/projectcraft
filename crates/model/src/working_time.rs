@@ -8,7 +8,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ModelError, TaskType};
+use crate::{Date, ModelError, TaskType};
 
 /// Minutes in a day: a working time ends at most here (24:00).
 pub const MINUTES_IN_DAY: u16 = 1440;
@@ -129,10 +129,141 @@ pub struct Options {
     /// unless changed.
     #[serde(skip_serializing_if = "is_false")]
     pub effort_driven: bool,
+    /// Whether new tasks are manually scheduled, as Project's "New tasks created" option: off
+    /// unless changed.
+    #[serde(skip_serializing_if = "is_false")]
+    pub manual: bool,
+    /// Whether new tasks' durations are marked as estimates, as Project's "New tasks have
+    /// estimated durations": off unless changed.
+    #[serde(skip_serializing_if = "is_false")]
+    pub estimated: bool,
     /// How work assignment units and Max Units show, as Project's "Show assignment units as a"
     /// schedule option: a percentage (`50%`) unless changed. A file from before it has none.
     #[serde(skip_serializing_if = "UnitsFormat::is_percentage")]
     pub units_format: UnitsFormat,
+    /// The unit of a duration or lag typed as a bare number, and of new tasks', as Project's
+    /// "Duration is entered in": days unless changed.
+    #[serde(skip_serializing_if = "crate::DurationUnit::is_days")]
+    pub duration_unit: crate::DurationUnit,
+    /// The unit work is shown in, and of work typed as a bare number: "Work is entered in".
+    #[serde(skip_serializing_if = "is_hours")]
+    pub work_unit: crate::DurationUnit,
+    /// How the units of durations and work are written.
+    #[serde(skip_serializing_if = "crate::UnitLabels::is_short")]
+    pub labels: crate::UnitLabels,
+    /// The baseline earned value is measured against, 0 to 10.
+    #[serde(skip_serializing_if = "crate::earned::is_zero")]
+    pub earned_baseline: u8,
+    /// Whether new tasks' earned value is by physical % complete.
+    #[serde(skip_serializing_if = "is_false")]
+    pub earned_physical: bool,
+    /// Tasks with this many days of total slack or fewer are critical, as Project's "Tasks are
+    /// critical if slack is less than or equal to": 0 unless changed.
+    #[serde(skip_serializing_if = "is_no_slack")]
+    pub critical_slack: u32,
+    /// Every chain of tasks has a critical path of its own, not only the one to the project's finish.
+    #[serde(skip_serializing_if = "is_false")]
+    pub multiple_critical: bool,
+    /// Links win over constraint dates: Project's "Tasks will always honor their constraint
+    /// dates" turned off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub soft_constraints: bool,
+    /// Inserted, moved and deleted tasks join and leave a Finish-to-Start chain (Autolink).
+    #[serde(skip_serializing_if = "is_false")]
+    pub autolink: bool,
+    /// New tasks start no earlier than the day they are made on, not the project's start.
+    #[serde(skip_serializing_if = "is_false")]
+    pub new_on_today: bool,
+    /// What a new work resource costs an hour, and an hour of overtime, in minor units.
+    #[serde(skip_serializing_if = "is_no_money")]
+    pub standard_rate: i64,
+    #[serde(skip_serializing_if = "is_no_money")]
+    pub overtime_rate: i64,
+    /// When a new task's fixed cost is spent.
+    #[serde(skip_serializing_if = "crate::AccrueAt::is_prorated")]
+    pub fixed_cost_accrual: crate::AccrueAt,
+    /// What entering progress moves to the status date.
+    #[serde(skip_serializing_if = "crate::StatusMoves::is_none")]
+    pub status_moves: crate::StatusMoves,
+    /// A task in progress is never split to move the rest of it: Project's "Split in-progress
+    /// tasks" turned off.
+    #[serde(skip_serializing_if = "is_false")]
+    pub whole_in_progress: bool,
+    /// Whether actual costs are typed or worked out.
+    #[serde(skip_serializing_if = "crate::ActualCosts::is_default")]
+    pub actual_costs: crate::ActualCosts,
+    /// Where weeks and fiscal years start, for the views and the timescale: no date depends on it.
+    #[serde(skip_serializing_if = "Periods::is_default")]
+    pub periods: Periods,
+}
+
+/// Where weeks and fiscal years start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Periods {
+    /// 0 Monday to 6 Sunday.
+    pub week_start: u8,
+    /// The fiscal year's first month, 1 to 12.
+    pub fiscal_month: u8,
+    /// A fiscal year is named after the year it starts in, not the one it ends in.
+    pub fiscal_by_start: bool,
+}
+
+impl Default for Periods {
+    fn default() -> Self {
+        Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false }
+    }
+}
+
+impl Periods {
+    pub fn is_default(&self) -> bool {
+        *self == Periods::default()
+    }
+
+    fn check(&self) -> Result<(), ModelError> {
+        if self.week_start > 6 || !(1..=12).contains(&self.fiscal_month) {
+            return Err(ModelError::Invalid("a week starts on one of its seven days, and a fiscal year in month 1 to 12".into()));
+        }
+        Ok(())
+    }
+
+    /// The first day of `d`'s week.
+    pub fn week_of(self, d: Date) -> Date {
+        let into = (i64::from(d.weekday()) - i64::from(self.week_start)).rem_euclid(7);
+        d.add_days(-into).unwrap_or(d)
+    }
+
+    /// The first day of `d`'s fiscal year.
+    pub fn year_of(self, d: Date) -> Date {
+        let (y, m, _) = d.ymd();
+        let month = u32::from(self.fiscal_month);
+        Date::from_ymd(if m < month { y.saturating_sub(1) } else { y }, month, 1).unwrap_or(d)
+    }
+
+    /// The first day of `d`'s fiscal quarter, and which it is, from 1.
+    pub fn quarter_of(self, d: Date) -> (Date, u32) {
+        let (y, m, _) = d.ymd();
+        let into = (m.saturating_add(12).saturating_sub(u32::from(self.fiscal_month))) % 12;
+        let back = into % 3;
+        let start = if m > back { Date::from_ymd(y, m - back, 1) } else { Date::from_ymd(y.saturating_sub(1), m + 12 - back, 1) };
+        (start.unwrap_or(d), into / 3 + 1)
+    }
+
+    /// The name of the fiscal year `d` is in: `2026`, or `FY2027` for one that isn't a calendar year.
+    pub fn year_name(self, d: Date) -> String {
+        let y = self.year_of(d).ymd().0;
+        match self.fiscal_month {
+            1 => y.to_string(),
+            _ => format!("FY{}", if self.fiscal_by_start { y } else { y.saturating_add(1) }),
+        }
+    }
+}
+
+/// The most days of slack a critical task may have.
+pub const MAX_CRITICAL_SLACK: u32 = 9_999;
+
+fn is_no_slack(n: &u32) -> bool {
+    *n == 0
 }
 
 /// How a work resource's units show and how a bare number typed for them reads, as Microsoft
@@ -186,9 +317,38 @@ impl Default for Options {
             days_per_month: 20,
             task_type: TaskType::FixedUnits,
             effort_driven: false,
+            estimated: false,
+            manual: false,
             units_format: UnitsFormat::Percentage,
+            duration_unit: crate::DurationUnit::Days,
+            work_unit: crate::DurationUnit::Hours,
+            labels: crate::UnitLabels::default(),
+            earned_baseline: 0,
+            earned_physical: false,
+            critical_slack: 0,
+            multiple_critical: false,
+            soft_constraints: false,
+            autolink: false,
+            new_on_today: false,
+            standard_rate: 0,
+            overtime_rate: 0,
+            fixed_cost_accrual: crate::AccrueAt::Prorated,
+            status_moves: crate::StatusMoves::default(),
+            whole_in_progress: false,
+            actual_costs: crate::ActualCosts::default(),
+            periods: Periods::default(),
         }
     }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_hours(u: &crate::DurationUnit) -> bool {
+    *u == crate::DurationUnit::Hours
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_no_money(n: &i64) -> bool {
+    *n == 0
 }
 
 impl Options {
@@ -203,6 +363,19 @@ impl Options {
         let ok = (60..=MAX_MINUTES_PER_DAY).contains(&self.minutes_per_day)
             && (60..=MAX_MINUTES_PER_WEEK).contains(&self.minutes_per_week)
             && (1..=MAX_DAYS_PER_MONTH).contains(&self.days_per_month);
+        if self.earned_baseline >= crate::BASELINE_SLOTS {
+            return Err(ModelError::Invalid("the earned value baseline is 0 to 10".into()));
+        }
+        if [self.duration_unit, self.work_unit].iter().any(|u| !crate::DurationUnit::ENTRY.iter().any(|(x, _)| x == u)) {
+            return Err(ModelError::Invalid("durations and work are entered in minutes, hours, days, weeks or months".into()));
+        }
+        self.labels.check()?;
+        self.periods.check()?;
+        crate::check_money(self.standard_rate)?;
+        crate::check_money(self.overtime_rate)?;
+        if self.critical_slack > MAX_CRITICAL_SLACK {
+            return Err(ModelError::Invalid(format!("the critical slack limit is 0 to {MAX_CRITICAL_SLACK} days")));
+        }
         if ok { Ok(()) } else { Err(ModelError::Invalid("hours per day are 1 to 24, hours per week 1 to 168, and days per month 1 to 31".into())) }
     }
 }
@@ -210,6 +383,22 @@ impl Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weeks_and_fiscal_years_start_where_asked() {
+        let d = |s: &str| s.parse::<Date>().unwrap();
+        // 1 March 2026 is a Sunday.
+        let p = Periods { week_start: 6, fiscal_month: 4, fiscal_by_start: false };
+        assert_eq!((p.week_of(d("2026-03-01")), p.week_of(d("2026-03-07"))), (d("2026-03-01"), d("2026-03-01")));
+        assert_eq!(Periods::default().week_of(d("2026-03-01")), d("2026-02-23"));
+        assert_eq!((p.year_of(d("2026-03-31")), p.year_of(d("2026-04-01"))), (d("2025-04-01"), d("2026-04-01")));
+        assert_eq!((p.year_name(d("2026-03-31")), p.year_name(d("2026-04-01"))), ("FY2026".into(), "FY2027".into()));
+        assert_eq!(Periods { fiscal_by_start: true, ..p }.year_name(d("2026-04-01")), "FY2026");
+        assert_eq!(p.quarter_of(d("2026-02-10")), (d("2026-01-01"), 4));
+        assert_eq!(Periods { fiscal_month: 11, ..p }.quarter_of(d("2026-01-10")), (d("2025-11-01"), 1));
+        assert_eq!(Periods::default().quarter_of(d("2026-12-31")), (d("2026-10-01"), 4));
+        assert!(Periods { fiscal_month: 0, ..p }.check().is_err() && Periods { week_start: 7, ..p }.check().is_err());
+    }
 
     #[test]
     fn clock_times_parse_and_print() {

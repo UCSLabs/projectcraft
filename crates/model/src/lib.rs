@@ -4,18 +4,83 @@
 //! Everything here is plain data with edit primitives; undo and commands live in the engine.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod actual_cost;
 mod assignment;
+mod assignment_delay;
+mod availability;
+pub use availability::{Available, MAX_AVAILABILITY};
+mod base_calendar;
 mod baseline;
+mod by_day;
+mod calendar_rules;
+mod contour;
+pub use contour::Contour;
 mod cost;
+mod custom;
+mod details;
+pub use custom::{CustomField, FieldKind, FieldSetup, FieldTable, FieldValue, FieldValues, MAX_FIELD_NAME, MAX_FIELD_NUMBER, MAX_FIELD_TEXT};
 mod duration;
+mod from_finish;
+mod inactive;
+mod inserted;
+mod manual;
+pub use manual::Manual;
+mod arrange;
+mod clipboard;
+mod compare;
+mod figures;
+mod find;
+mod formula;
+mod gantt;
+mod indicator;
+mod page_setup;
+mod path;
+pub use path::{PathParts, TaskPath};
+mod per_assignment;
+pub use per_assignment::PerAssignment;
+mod pool;
+mod recurring;
+pub use clipboard::Clip;
+pub use compare::{Change, Difference, compare, compare_text};
+pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics};
+pub use find::{find_text, replace_text};
+pub use formula::{FORMULA_ERROR, FUNCTIONS, MAX_FORMULA, ShownFields, formula_fields};
+pub use gantt::{BarColours, BarText, Font, GanttFormat, TextColours, TextFonts};
+pub use indicator::{Indicator, MAX_INDICATORS, Mark, MarkColour};
+pub use page_setup::{MAX_PAGE_TEXT, PageSetup, PageText, Paper};
+pub use pool::{Busy, MAX_OTHER_DAYS, MAX_OTHER_PLANS, OtherPlan};
+pub use recurring::InterimFrom;
+mod earned;
+mod external;
+mod inserted_crew;
+pub use arrange::{Arrangement, Compare, Filter, MAX_KEYS, MAX_TESTS, RowField, RowKey, RowTest, ShownRow, ShownRows};
+pub use inserted_crew::ResourceFrom;
 mod level;
+mod lookup;
+pub use earned::{EarnedBy, EarnedColumn, EarnedValue};
+mod rollup;
+pub use rollup::Rollup;
+mod wbs;
+pub use lookup::{CodeKind, Lookup, LookupValue, MAX_CODE_LEVELS, MAX_LOOKUP, MAX_SEPARATOR, MaskLevel};
+pub use wbs::{MAX_WBS_PREFIX, WbsCodes};
+mod move_project;
 mod outline;
 mod progress;
+mod rates;
 mod resource;
 mod resource_calendar;
+mod row_of;
+pub use rates::{MAX_TABLE_RATES, RATE_TABLES, RateRow, rate_table_from_name};
+mod resource_details;
+pub use resource_details::{BudgetBaseline, ResourceDetails, max_budget};
 mod rows;
+mod saved;
 mod schedule;
+mod shape;
 mod sheet;
+mod split;
+pub use split::{MAX_SPLITS, Split};
+mod status_moves;
 mod task_type;
 mod tracking;
 mod usage;
@@ -27,32 +92,45 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub use actual_cost::{ActualCosts, MAX_COST_DAYS};
 pub use assignment::{
     Assignment, AssignmentWork, MAX_ASSIGNMENTS, MAX_NAMES_TEXT, MAX_QUANTITY, MAX_TASK_ASSIGNMENTS, Units, assignment_work, default_units,
     parse_assignment_units, quantity_text,
 };
+pub use base_calendar::{BaseCalendar, CalendarId, CalendarOf, MAX_CALENDARS, NewCalendar};
 pub use baseline::{AssignmentBaseline, BASELINE_SLOTS, Baseline, check_baselines};
-pub use cost::{Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, assignment_cost, div_half_even};
-pub use duration::{DurationUnit, duration_text, lag_text, parse_duration, parse_lag, parse_work};
-pub use level::{DEFAULT_PRIORITY, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority, level};
+pub use by_day::{ByDay, DayAmounts, DayFigure, day_amounts};
+pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
+pub use cost::{
+    Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, SymbolPosition, assignment_cost, div_half_even,
+};
+pub use details::{Details, Hyperlink, MAX_DETAIL, MAX_NOTES, MAX_PROPERTY, MAX_WBS, Properties, clean_notes};
+pub use duration::{
+    DurationUnit, UnitLabels, duration_text, lag_text, parse_duration, parse_lag, parse_work, parse_working_duration, split_estimate,
+};
+pub use external::{External, ExternalChange, Held, file_name, same_plan};
+pub use level::{DEFAULT_PRIORITY, LevelBasis, LevelOptions, LevelOrder, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority};
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
 pub use progress::{MAX_ACTUAL_DAYS, Progress};
-pub use projectcraft_time::Date;
+pub use projectcraft_time::{Date, DateFormat};
 pub use resource::{
     AccrueAt, DEFAULT_CURRENCY_SYMBOL, DEFAULT_MINOR_DIGITS, FULL_TIME, MAX_MONEY, MAX_RESOURCE_TEXT, MAX_RESOURCES, MAX_UNITS, Resource,
     ResourceField, ResourceId, ResourceType, UNITS_PER_PERCENT, check_money, check_name, format_money, material_rate_text, parse_material_rate,
     parse_money, parse_units, parse_units_as, units_text, units_text_as,
 };
 pub use resource_calendar::ResourceCalendar;
+pub use saved::{MAX_SAVED, MAX_TABLE_COLUMNS, SavedTable, SavedView};
 pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule};
-pub use sheet::SheetText;
+pub use shape::{MAX_STRETCHES, Shape};
+pub use sheet::{SheetText, work_text};
+pub use status_moves::StatusMoves;
 pub use task_type::{MAX_WORK, TaskType};
-pub use tracking::{Amounts, Variance};
+pub use tracking::{Amounts, Variance, work_gone};
 pub use usage::{MAX_USAGE_DAYS, ResourceUsage, Usage, usage};
 pub use view::{Column, Columns};
 pub use working_time::{
-    DEFAULT_WORKING_TIMES, MAX_WORKING_TIMES, MINUTES_IN_DAY, Options, UnitsFormat, WorkingTime, check_working_times, clock, minutes_of, parse_clock,
-    parse_working_time,
+    DEFAULT_WORKING_TIMES, MAX_CRITICAL_SLACK, MAX_WORKING_TIMES, MINUTES_IN_DAY, Options, Periods, UnitsFormat, WorkingTime, check_working_times,
+    clock, minutes_of, parse_clock, parse_working_time,
 };
 
 /// Longest duration or lag accepted in days (about 400 years of working days): keeps all
@@ -102,7 +180,8 @@ pub struct Link {
     pub pred: TaskId,
     #[serde(default)]
     pub kind: LinkKind,
-    /// Working minutes; negative is lead.
+    /// Working minutes, or as its unit counts: calendar minutes for an elapsed one, tenths of a
+    /// percent of the predecessor's duration for a percentage. Negative is lead.
     #[serde(default)]
     pub lag: i64,
     /// The unit the lag was typed in, to show it the same way. A file without one has days.
@@ -269,6 +348,29 @@ pub struct Task {
     /// Its saved baselines, by slot, at most one per slot ([`Baseline`]). A file without them has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baselines: Vec<Baseline>,
+    /// A base calendar of its own, as Microsoft Project's Task Calendar field: it is worked only
+    /// in that calendar's time, and in its resources' too. A file without one has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<CalendarId>,
+    /// With a calendar of its own: its resources' calendars don't count (Ignore Resource Calendar).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ignore_resource_calendar: bool,
+    /// Its duration is a guess, shown with a `?` (Microsoft Project's Estimated). It schedules the same.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub estimated: bool,
+    /// Kept but not counted: not scheduled against, no work, no cost ([`Project::inactive_rows`]).
+    /// A summary's own isn't read: it is inactive when all its subtasks are.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub inactive: bool,
+    /// Manually scheduled, at these dates; none: automatically scheduled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual: Option<Manual>,
+    /// Where its work stops and resumes, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub splits: Vec<Split>,
+    /// Notes, hyperlink and WBS code. A file without them has none.
+    #[serde(default, skip_serializing_if = "Details::is_empty")]
+    pub details: Details,
 }
 
 fn default_priority() -> u32 {
@@ -316,7 +418,8 @@ pub const MAX_EXCEPTIONS: usize = 100_000;
 ///
 /// Work resources have calendars of their own on top of this one ([`ResourceCalendar`]).
 ///
-/// ponytail: work weeks and task calendars come later.
+/// Named exceptions, recurring ones included, and work weeks are its [`Rules`]: the days they
+/// work out to are in `exceptions` with the single days set by hand.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(into = "CalendarFile", try_from = "CalendarFile")]
 pub struct Calendar {
@@ -328,6 +431,7 @@ pub struct Calendar {
     week_times: [Vec<WorkingTime>; 7],
     /// A working exception's times when they differ from the default.
     exception_times: BTreeMap<Date, Vec<WorkingTime>>,
+    rules: Rules,
 }
 
 /// The calendar as the file holds it.
@@ -343,6 +447,11 @@ struct CalendarFile {
     /// Before exceptions: non-working days. Read, never written.
     #[serde(default, skip_serializing)]
     holidays: BTreeSet<Date>,
+    /// Named and recurring exceptions, in order; `exceptions` has only the single days.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<CalendarException>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    work_weeks: Vec<WorkWeek>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -389,6 +498,7 @@ impl TryFrom<CalendarFile> for Calendar {
                 c.exception_times.insert(e.date, times);
             }
         }
+        c.set_rules(f.rules, f.work_weeks, None)?;
         Ok(c)
     }
 }
@@ -399,13 +509,21 @@ impl From<Calendar> for CalendarFile {
         let exceptions = c
             .exceptions
             .iter()
+            .filter(|(d, _)| c.rules.source(**d).is_none())
             .map(|(&date, &working)| ExceptionFile {
                 date,
                 working,
                 times: c.exception_times.get(&date).filter(|_| working).cloned().unwrap_or_default(),
             })
             .collect();
-        CalendarFile { working: c.working, times: Some(times), exceptions, holidays: BTreeSet::new() }
+        CalendarFile {
+            working: c.working,
+            times: Some(times),
+            exceptions,
+            holidays: BTreeSet::new(),
+            rules: c.rules.exceptions().to_vec(),
+            work_weeks: c.rules.work_weeks().to_vec(),
+        }
     }
 }
 
@@ -416,11 +534,38 @@ impl Default for Calendar {
             exceptions: BTreeMap::new(),
             week_times: Default::default(),
             exception_times: BTreeMap::new(),
+            rules: Rules::default(),
         }
     }
 }
 
+impl calendar_rules::Days for Calendar {
+    fn has(&self, d: Date) -> bool {
+        self.exceptions.contains_key(&d)
+    }
+
+    fn count(&self) -> usize {
+        self.exceptions.len()
+    }
+
+    fn put(&mut self, d: Date, times: &[WorkingTime]) {
+        self.exceptions.insert(d, !times.is_empty());
+        self.exception_times.remove(&d);
+        let times = own_times(times.to_vec());
+        if !times.is_empty() {
+            self.exception_times.insert(d, times);
+        }
+    }
+
+    fn take(&mut self, d: Date) {
+        self.exceptions.remove(&d);
+        self.exception_times.remove(&d);
+    }
+}
+
 impl Calendar {
+    calendar_rules::rule_edits!();
+
     pub fn is_workday(&self, d: Date) -> bool {
         self.exceptions.get(&d).copied().unwrap_or_else(|| self.works_weekday(d))
     }
@@ -446,6 +591,18 @@ impl Calendar {
             Some(false) => &[],
             None => self.weekday_times(usize::from(d.weekday())),
         }
+    }
+
+    /// How far through its day a moment is, from 0 to 1: by the working time before it, or by the
+    /// clock on a day off.
+    pub fn share_of_day(&self, m: Moment) -> f32 {
+        let times = self.times_on(m.date);
+        let total = working_time::minutes_of(times);
+        if total == 0 {
+            return f32::from(m.minute.min(1440)) / 1440.0;
+        }
+        let before: u32 = times.iter().map(|t| u32::from(m.minute.clamp(t.from, t.to) - t.from)).sum();
+        before as f32 / total as f32
     }
 
     /// Sets the working weekdays (Monday first). Refuses a week with no working day, even when
@@ -494,19 +651,21 @@ impl Calendar {
         if self.exceptions.len() >= MAX_EXCEPTIONS && !self.exceptions.contains_key(&date) {
             return Err(ModelError::Invalid(format!("a calendar holds at most {MAX_EXCEPTIONS} exceptions")));
         }
-        self.exceptions.insert(date, !times.is_empty());
-        self.exception_times.remove(&date);
-        let times = own_times(times);
-        if !times.is_empty() {
-            self.exception_times.insert(date, times);
-        }
+        calendar_rules::Days::put(self, date, &times);
+        self.rules.release(date);
         Ok(())
     }
 
-    /// Removes the exception on `date`; the day goes back to its weekday.
+    /// Removes the single-day exception on `date`; the day goes back to what its rules or its
+    /// weekday say. Refused on a day a rule decides.
     pub fn remove_exception(&mut self, date: Date) -> Result<(), ModelError> {
+        self.rules.refuse_removing(date)?;
         self.exception_times.remove(&date);
-        self.exceptions.remove(&date).map(|_| ()).ok_or_else(|| ModelError::Invalid(format!("there is no exception on {date}")))
+        self.exceptions.remove(&date).map(|_| ()).ok_or_else(|| ModelError::Invalid(format!("there is no exception on {date}")))?;
+        let mut rules = std::mem::take(&mut self.rules);
+        let done = rules.restore(self, date);
+        self.rules = rules;
+        done
     }
 
     /// Working minutes on `d`: none on a day off.
@@ -571,8 +730,21 @@ impl Calendar {
 pub struct Project {
     pub name: String,
     pub start: Date,
+    /// Scheduled from this finish date: `start` is worked out from it
+    /// ([`Project::settle_start`]). None: scheduled from `start`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<Date>,
     #[serde(default)]
     pub calendar: Calendar,
+    /// The project calendar's name.
+    #[serde(default = "base_calendar::standard_name", skip_serializing_if = "base_calendar::is_standard_name")]
+    pub calendar_name: String,
+    /// The project calendar's Unique ID among the base calendars.
+    #[serde(default = "base_calendar::first_calendar", skip_serializing_if = "base_calendar::is_first_calendar")]
+    pub calendar_id: CalendarId,
+    /// The other base calendars. A file without them has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calendars: Vec<BaseCalendar>,
     #[serde(default)]
     pub tasks: Vec<Task>,
     #[serde(default)]
@@ -596,6 +768,9 @@ pub struct Project {
     /// The task sheet's columns after ID and Task Name. A file without them shows every column.
     #[serde(default, skip_serializing_if = "Columns::is_default")]
     pub columns: Columns,
+    /// Whether the task sheet shows the project summary task, the whole project as row 0.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_summary: bool,
     /// The date progress is reported as of, as Microsoft Project's Status Date. Set by the owner,
     /// never read from the clock. A file without one has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -604,6 +779,41 @@ pub struct Project {
     /// reads the clock). A slot saved without a date, or not saved, has none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub baselines_saved: BTreeMap<u8, Date>,
+    /// What the Gantt Chart's bars show.
+    #[serde(default, skip_serializing_if = "GanttFormat::is_default")]
+    pub gantt: GanttFormat,
+    /// How the plan prints.
+    #[serde(default, skip_serializing_if = "PageSetup::is_default")]
+    pub page: PageSetup,
+    /// The head and foot of each printed page.
+    #[serde(default, skip_serializing_if = "PageText::is_default")]
+    pub page_text: PageText,
+    /// Its subject, author and so on.
+    #[serde(default, skip_serializing_if = "Properties::is_empty")]
+    pub properties: Properties,
+    /// The work other plans give this one's resources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_plans: Vec<OtherPlan>,
+    /// The custom fields the Resource Sheet shows after its own columns.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub resource_columns: BTreeSet<CustomField>,
+    /// How the task sheet's rows are filtered, sorted and grouped.
+    #[serde(default, skip_serializing_if = "Arrangement::is_default")]
+    pub arrangement: Arrangement,
+    /// Tables of one's own ([`Project::save_table`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_tables: Vec<SavedTable>,
+    /// Views of one's own ([`Project::save_view`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_views: Vec<SavedView>,
+    /// How WBS codes are made; the default is the outline number.
+    #[serde(default, skip_serializing_if = "WbsCodes::is_default")]
+    pub wbs: WbsCodes,
+    /// The custom fields given a name, for tasks and for resources.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_fields: BTreeMap<CustomField, FieldSetup>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resource_fields: BTreeMap<CustomField, FieldSetup>,
 }
 
 fn is_first_id(n: &u32) -> bool {
@@ -615,7 +825,11 @@ impl Project {
         Project {
             name: name.into(),
             start,
+            finish: None,
             calendar: Calendar::default(),
+            calendar_name: base_calendar::standard_name(),
+            calendar_id: base_calendar::first_calendar(),
+            calendars: Vec::new(),
             tasks: Vec::new(),
             next_id: 1,
             resources: Vec::new(),
@@ -624,8 +838,21 @@ impl Project {
             options: Options::default(),
             currency: Currency::default(),
             columns: Columns::default(),
+            show_summary: false,
             status_date: None,
             baselines_saved: BTreeMap::new(),
+            gantt: GanttFormat::default(),
+            other_plans: Vec::new(),
+            page: PageSetup::default(),
+            page_text: PageText::default(),
+            properties: Properties::default(),
+            resource_columns: BTreeSet::new(),
+            arrangement: Arrangement::default(),
+            saved_tables: Vec::new(),
+            saved_views: Vec::new(),
+            wbs: WbsCodes::default(),
+            task_fields: BTreeMap::new(),
+            resource_fields: BTreeMap::new(),
         }
     }
 
@@ -691,6 +918,15 @@ impl Project {
                 Ok(Link { pred, ..l })
             })
             .collect()
+    }
+
+    /// This project with the short labels for units, for files that are read as data.
+    pub fn with_short_labels(&self) -> std::borrow::Cow<'_, Project> {
+        let mut p = std::borrow::Cow::Borrowed(self);
+        if !self.options.labels.is_short() {
+            p.to_mut().options.labels = UnitLabels::default();
+        }
+        p
     }
 
     /// The Predecessors column's text with each row ID turned into its task's Unique ID and every
@@ -810,7 +1046,26 @@ mod tests {
         days_per_month: 20,
         task_type: crate::TaskType::FixedUnits,
         effort_driven: false,
+        manual: false,
+        estimated: false,
         units_format: crate::UnitsFormat::Percentage,
+        duration_unit: DurationUnit::Days,
+        work_unit: DurationUnit::Hours,
+        labels: UnitLabels { minutes: 0, hours: 0, days: 0, weeks: 0, months: 0, space: false },
+        earned_baseline: 0,
+        earned_physical: false,
+        critical_slack: 0,
+        multiple_critical: false,
+        soft_constraints: false,
+        autolink: false,
+        new_on_today: false,
+        standard_rate: 0,
+        overtime_rate: 0,
+        fixed_cost_accrual: crate::AccrueAt::Prorated,
+        status_moves: crate::StatusMoves { completed_back: false, remaining_back: false, remaining_forward: false, completed_forward: false },
+        whole_in_progress: false,
+        actual_costs: crate::ActualCosts { by_hand: false, spread_cost: false, spread_percent: false },
+        periods: Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
 
     fn link(pred: u32, kind: LinkKind, lag: i64, lag_unit: DurationUnit) -> Link {
@@ -827,8 +1082,9 @@ mod tests {
         assert!(parse_preds("1d", &O).is_err(), "a unit needs a number");
         assert_eq!(parse_preds("1FS+999999999999999999999", &O).unwrap()[0].lag, MAX_MINUTES, "clamped, as a duration is");
         assert_eq!(parse_preds("", &O).unwrap(), vec![]);
-        assert!(parse_preds("1FS+3ed", &O).unwrap_err().to_string().contains("elapsed lags aren't supported yet"));
-        assert!(parse_preds("1SS+50%", &O).unwrap_err().to_string().contains("percent lags aren't supported yet"));
+        for text in ["1FS+3ed", "1SS+50%", "1FF-12.5e%"] {
+            assert_eq!(preds_text(&parse_preds(text, &O).unwrap(), &O), text);
+        }
         // Part-day lags keep the unit typed.
         let part = parse_preds("2SS+4h, 3FS-1.5d, 4FF+30m, 5SF+1w, 6+1mo, 7 FS + 2 hrs", &O).unwrap();
         assert_eq!(

@@ -14,7 +14,8 @@
 //! `1.33d` is 638.4) is rounded to the nearest minute, a half minute away from zero (`2.5m` is 3,
 //! `-2.5m` is -3). Integer arithmetic on the decimal digits as typed (the first nine decimals; any
 //! after are ignored), so the same text always gives the same minutes. Elapsed units (`ed`, `eh`,
-//! …) and percent lags are refused for now with a message that says so.
+//! …) count calendar time, 24 hours a day and 30 days a month. A percent lag (`50%`) is kept in
+//! tenths of a percent and worked out from the predecessor's duration at each schedule.
 
 use serde::{Deserialize, Serialize};
 
@@ -36,10 +37,45 @@ pub enum DurationUnit {
     Weeks,
     #[serde(rename = "mo")]
     Months,
+    #[serde(rename = "em")]
+    ElapsedMinutes,
+    #[serde(rename = "eh")]
+    ElapsedHours,
+    #[serde(rename = "ed")]
+    ElapsedDays,
+    #[serde(rename = "ew")]
+    ElapsedWeeks,
+    #[serde(rename = "emo")]
+    ElapsedMonths,
+    /// A lag only: a share of the predecessor's duration, in tenths of a percent.
+    #[serde(rename = "%")]
+    Percent,
+    /// The same, counted in calendar time.
+    #[serde(rename = "e%")]
+    ElapsedPercent,
 }
 
 impl DurationUnit {
-    /// Its short form, as typed and shown: `m`, `h`, `d`, `w`, `mo`.
+    /// Those a project's durations and work can be entered in, by name.
+    pub const ENTRY: [(DurationUnit, &'static str); 5] = [
+        (DurationUnit::Minutes, "Minutes"),
+        (DurationUnit::Hours, "Hours"),
+        (DurationUnit::Days, "Days"),
+        (DurationUnit::Weeks, "Weeks"),
+        (DurationUnit::Months, "Months"),
+    ];
+
+    /// The name of one of those.
+    pub fn entry_name(self) -> &'static str {
+        DurationUnit::ENTRY.iter().find(|(u, _)| *u == self).map_or("", |(_, n)| n)
+    }
+
+    pub fn from_entry_name(name: &str) -> Result<DurationUnit, ModelError> {
+        let found = DurationUnit::ENTRY.iter().find(|(_, n)| n.eq_ignore_ascii_case(name.trim())).map(|(u, _)| *u);
+        found.ok_or_else(|| ModelError::Invalid(format!("{:?} is not Minutes, Hours, Days, Weeks or Months", short(name))))
+    }
+
+    /// Its short form, as typed, and shown until the project has other labels: `m`, `h`, `d`, `w`, `mo`.
     pub fn suffix(self) -> &'static str {
         match self {
             DurationUnit::Minutes => "m",
@@ -47,6 +83,49 @@ impl DurationUnit {
             DurationUnit::Days => "d",
             DurationUnit::Weeks => "w",
             DurationUnit::Months => "mo",
+            DurationUnit::ElapsedMinutes => "em",
+            DurationUnit::ElapsedHours => "eh",
+            DurationUnit::ElapsedDays => "ed",
+            DurationUnit::ElapsedWeeks => "ew",
+            DurationUnit::ElapsedMonths => "emo",
+            DurationUnit::Percent => "%",
+            DurationUnit::ElapsedPercent => "e%",
+        }
+    }
+
+    /// Whether it counts calendar time, nights and days off included, not working time.
+    pub fn is_elapsed(self) -> bool {
+        self != self.working()
+    }
+
+    /// Whether it is a share of a duration, for lags only.
+    pub fn is_percent(self) -> bool {
+        self.working() == DurationUnit::Percent
+    }
+
+    /// The working-time unit of the same name.
+    pub fn working(self) -> DurationUnit {
+        match self {
+            DurationUnit::ElapsedMinutes => DurationUnit::Minutes,
+            DurationUnit::ElapsedHours => DurationUnit::Hours,
+            DurationUnit::ElapsedDays => DurationUnit::Days,
+            DurationUnit::ElapsedWeeks => DurationUnit::Weeks,
+            DurationUnit::ElapsedMonths => DurationUnit::Months,
+            DurationUnit::ElapsedPercent => DurationUnit::Percent,
+            u => u,
+        }
+    }
+
+    /// The elapsed unit of the same name.
+    pub fn elapsed(self) -> DurationUnit {
+        match self {
+            DurationUnit::Minutes => DurationUnit::ElapsedMinutes,
+            DurationUnit::Hours => DurationUnit::ElapsedHours,
+            DurationUnit::Days => DurationUnit::ElapsedDays,
+            DurationUnit::Weeks => DurationUnit::ElapsedWeeks,
+            DurationUnit::Months => DurationUnit::ElapsedMonths,
+            DurationUnit::Percent => DurationUnit::ElapsedPercent,
+            u => u,
         }
     }
 
@@ -59,11 +138,70 @@ impl DurationUnit {
         Some(match w {
             "m" | "min" | "mins" | "minute" | "minutes" => DurationUnit::Minutes,
             "h" | "hr" | "hrs" | "hour" | "hours" => DurationUnit::Hours,
-            "" | "d" | "day" | "days" => DurationUnit::Days,
+            "" | "d" | "dy" | "dys" | "day" | "days" => DurationUnit::Days,
             "w" | "wk" | "wks" | "week" | "weeks" => DurationUnit::Weeks,
             "mo" | "mon" | "mons" | "month" | "months" => DurationUnit::Months,
-            _ => return None,
+            "%" => DurationUnit::Percent,
+            // Elapsed: an `e` before the unit.
+            _ => {
+                return w
+                    .strip_prefix('e')
+                    .filter(|r| !r.is_empty() && !r.starts_with('e'))
+                    .and_then(DurationUnit::from_word)
+                    .map(DurationUnit::elapsed);
+            }
         })
+    }
+}
+
+/// How a project labels the units of the durations and work it shows, as Project's "Display options
+/// for this project": which of [`UnitLabels::WORDS`] each has, and whether a space goes before it. The
+/// longer ones take an `s` where there isn't one of them (`40 hrs`). Any can be typed, whatever these are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UnitLabels {
+    pub minutes: u8,
+    pub hours: u8,
+    pub days: u8,
+    pub weeks: u8,
+    pub months: u8,
+    pub space: bool,
+}
+
+impl UnitLabels {
+    /// Each unit's labels, the short form first.
+    pub const WORDS: [(DurationUnit, [&'static str; 3]); 5] = [
+        (DurationUnit::Minutes, ["m", "min", "minute"]),
+        (DurationUnit::Hours, ["h", "hr", "hour"]),
+        (DurationUnit::Days, ["d", "dy", "day"]),
+        (DurationUnit::Weeks, ["w", "wk", "week"]),
+        (DurationUnit::Months, ["mo", "mon", "month"]),
+    ];
+
+    pub fn is_short(&self) -> bool {
+        *self == UnitLabels::default()
+    }
+
+    /// Which label each unit has, in the order of [`UnitLabels::WORDS`].
+    pub fn each(&mut self) -> [&mut u8; 5] {
+        [&mut self.minutes, &mut self.hours, &mut self.days, &mut self.weeks, &mut self.months]
+    }
+
+    pub(crate) fn check(mut self) -> Result<(), ModelError> {
+        if self.each().iter().any(|i| **i > 2) {
+            return Err(ModelError::Invalid("a unit has three labels, 0 to 2".into()));
+        }
+        Ok(())
+    }
+
+    /// `n`, an amount as text, with its unit.
+    fn text(mut self, n: &str, unit: DurationUnit) -> String {
+        let of = self.each().into_iter().zip(UnitLabels::WORDS).find(|(_, (u, _))| *u == unit.working());
+        let (i, word) = of.map_or((0, unit.working().suffix()), |(i, (_, words))| (*i, words.get(usize::from(*i)).copied().unwrap_or(words[0])));
+        let e = if unit.is_elapsed() { "e" } else { "" };
+        let space = if self.space && !unit.is_percent() { " " } else { "" };
+        let s = if i == 0 || matches!(n.trim_start_matches(['+', '-']), "1") { "" } else { "s" };
+        format!("{n}{space}{e}{word}{s}")
     }
 }
 
@@ -73,8 +211,13 @@ impl Options {
     /// they hold, so it is always at least 1.
     pub fn minutes_in(&self, unit: DurationUnit) -> i64 {
         match unit {
-            DurationUnit::Minutes => 1,
-            DurationUnit::Hours => 60,
+            DurationUnit::Minutes | DurationUnit::ElapsedMinutes => 1,
+            DurationUnit::Hours | DurationUnit::ElapsedHours => 60,
+            DurationUnit::ElapsedDays => 1_440,
+            DurationUnit::ElapsedWeeks => 7 * 1_440,
+            DurationUnit::ElapsedMonths => 30 * 1_440,
+            // Tenths of a percent.
+            DurationUnit::Percent | DurationUnit::ElapsedPercent => 10,
             DurationUnit::Days => self.day(),
             DurationUnit::Weeks => i64::from(self.minutes_per_week.clamp(60, crate::working_time::MAX_MINUTES_PER_WEEK)),
             DurationUnit::Months => i64::from(self.days_per_month.clamp(1, crate::working_time::MAX_DAYS_PER_MONTH)) * self.day(),
@@ -86,16 +229,9 @@ impl Options {
 const DECIMALS: u32 = 9;
 const SCALE: i128 = 1_000_000_000;
 
-/// Why text is not an amount.
-enum Refusal {
-    Elapsed,
-    Percent,
-    Junk,
-}
-
 /// Reads `[+|-]number[unit]` (the sign only when `signed`) into working minutes, rounded to the
 /// nearest minute (a half away from zero) and clamped to [`MAX_MINUTES`] either way, and its unit.
-fn parse_amount(text: &str, options: &Options, signed: bool) -> Result<(i64, DurationUnit), Refusal> {
+fn parse_amount(text: &str, options: &Options, signed: bool) -> Option<(i64, DurationUnit)> {
     let t = text.trim().to_ascii_lowercase();
     let (negative, rest) = match t.strip_prefix('-') {
         Some(r) if signed => (true, r),
@@ -104,17 +240,10 @@ fn parse_amount(text: &str, options: &Options, signed: bool) -> Result<(i64, Dur
     let rest = rest.trim_start();
     let split = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
     let (num, word) = (rest.get(..split).unwrap_or(""), rest.get(split..).unwrap_or("").trim());
-    let unit = match DurationUnit::from_word(word) {
-        Some(u) => u,
-        None if word.len() > 1 && word.starts_with('e') && DurationUnit::from_word(word.get(1..).unwrap_or("x")).is_some() => {
-            return Err(Refusal::Elapsed);
-        }
-        None if word == "%" || word == "e%" => return Err(Refusal::Percent),
-        None => return Err(Refusal::Junk),
-    };
+    let unit = if word.is_empty() { options.duration_unit } else { DurationUnit::from_word(word)? };
     let (whole, frac) = num.split_once('.').unwrap_or((num, ""));
     if (whole.is_empty() && frac.is_empty()) || frac.contains('.') {
-        return Err(Refusal::Junk);
+        return None;
     }
     // Past 15 digits the amount is far over the cap in any unit: clamp.
     let whole = if whole.len() > 15 { 1_000_000_000_000_000 } else { whole.parse::<i128>().unwrap_or(0) };
@@ -122,42 +251,52 @@ fn parse_amount(text: &str, options: &Options, signed: bool) -> Result<(i64, Dur
     let scaled = (whole * SCALE + frac) * i128::from(options.minutes_in(unit));
     let minutes = ((scaled + SCALE / 2) / SCALE).min(i128::from(MAX_MINUTES));
     let minutes = i64::try_from(minutes).unwrap_or(MAX_MINUTES);
-    Ok((if negative { -minutes } else { minutes }, unit))
+    Some((if negative { -minutes } else { minutes }, unit))
 }
 
 /// Parses a duration such as `3`, `1.5d`, `4h`, `30m`, `2 w` or `1MO` into working minutes at the
 /// project's `options` (rounded to the minute, clamped to [`MAX_MINUTES`]) and the unit it was
-/// typed in. A bare number is days. Negative and elapsed (`ed`, `ew`, …) durations are refused.
+/// typed in. A bare number is in the unit durations are entered in, days unless changed. Negative ones and percentages are refused.
 pub fn parse_duration(text: &str, options: &Options) -> Result<(i64, DurationUnit), ModelError> {
-    parse_amount(text, options, false).map_err(|r| {
-        let why = match r {
-            Refusal::Elapsed => "elapsed durations aren't supported yet; use m, h, d, w or mo",
-            Refusal::Percent | Refusal::Junk => "use a number with m, h, d, w or mo, such as 30m, 4h, 1.5d, 2w or 1mo",
-        };
+    parse_amount(text, options, false).filter(|(_, u)| !u.is_percent()).ok_or_else(|| {
+        let why = "use a number with m, h, d, w or mo, such as 30m, 4h, 1.5d, 2w or 1mo; an e before the unit counts calendar time, such as 2ed";
         ModelError::Invalid(format!("not a duration: {:?} ({why})", short(text)))
     })
 }
 
-/// Reads work as the Work column takes it, into working minutes: hours when no unit is given
+/// [`parse_duration`] for an amount that is always working time: elapsed units are refused.
+pub fn parse_working_duration(text: &str, options: &Options) -> Result<(i64, DurationUnit), ModelError> {
+    parse_duration(text, options).and_then(|(m, u)| {
+        if u.is_elapsed() {
+            return Err(ModelError::Invalid(format!("{:?} is elapsed time: use working time here, in m, h, d, w or mo", short(text))));
+        }
+        Ok((m, u))
+    })
+}
+
+/// A duration's text without the `?` that marks it as an estimate (`3d?`), and whether it had one.
+pub fn split_estimate(text: &str) -> (&str, bool) {
+    let t = text.trim();
+    t.strip_suffix('?').map_or((t, false), |t| (t.trim_end(), true))
+}
+
+/// Reads work as the Work column takes it, into working minutes: in the unit work is entered in, hours
+/// unless changed, when none is given
 /// (`20`, `7.5`), otherwise as a duration (`30m`, `2d`, `1w`). Clamped as a duration is.
 pub fn parse_work(text: &str, options: &Options) -> Result<i64, ModelError> {
     let t = text.trim();
     let bare = !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '.');
-    let read = if bare { parse_amount(&format!("{t}h"), options, false) } else { parse_amount(t, options, false) };
-    read.map(|(m, _)| m).map_err(|_| {
+    let read = if bare { parse_amount(&format!("{t}{}", options.work_unit.suffix()), options, false) } else { parse_amount(t, options, false) };
+    read.filter(|(_, u)| !u.is_elapsed() && !u.is_percent()).map(|(m, _)| m).ok_or_else(|| {
         ModelError::Invalid(format!("not an amount of work: {:?} (use hours, such as 20 or 7.5, or a unit: 30m, 4h, 2d, 1w)", short(text)))
     })
 }
 
-/// Parses a lag such as `+2`, `-1d`, `+4h`, `+1.5d` or `+30m` (a bare number is days; the sign is
-/// optional), into signed working minutes and the unit typed. Elapsed and percent lags are refused.
+/// Parses a lag such as `+2`, `-1d`, `+4h`, `+1.5d` or `+30m` (a bare number as in [`parse_duration`]; the sign is
+/// optional), into signed minutes and the unit typed; a percent lag (`+50%`) into tenths of a percent.
 pub fn parse_lag(text: &str, options: &Options) -> Result<(i64, DurationUnit), ModelError> {
-    parse_amount(text, options, true).map_err(|r| {
-        let why = match r {
-            Refusal::Elapsed => "elapsed lags aren't supported yet; use m, h, d, w or mo",
-            Refusal::Percent => "percent lags aren't supported yet; use m, h, d, w or mo",
-            Refusal::Junk => "a lag is a number with m, h, d, w or mo, such as +2, -1d, +4h or +1.5d",
-        };
+    parse_amount(text, options, true).ok_or_else(|| {
+        let why = "a lag is a number with m, h, d, w, mo or %, such as +2, -1d, +4h, +2ed (elapsed) or +50% of the predecessor's duration";
         ModelError::Invalid(format!("not a lag: {:?} ({why})", short(text)))
     })
 }
@@ -167,9 +306,9 @@ fn short(text: &str) -> String {
 }
 
 /// A duration as the Duration column shows it: in the unit it was typed in, to at most two
-/// decimals, with its unit (`4h`, `1.5d`, `2w`).
+/// decimals, with the project's label for it (`4h`, `1.5d`, `2w`, or `2 wks`).
 pub fn duration_text(minutes: i64, unit: DurationUnit, options: &Options) -> String {
-    format!("{}{}", days_text(minutes, options.minutes_in(unit)), unit.suffix())
+    options.labels.text(&days_text(minutes, options.minutes_in(unit)), unit)
 }
 
 /// A lag as the Predecessors column shows it: signed, in its unit, days without a suffix (`+2`,
@@ -180,8 +319,11 @@ pub fn lag_text(minutes: i64, unit: DurationUnit, options: &Options) -> String {
     }
     let n = days_text(minutes, options.minutes_in(unit));
     let sign = if n.starts_with('-') { "" } else { "+" };
-    let suffix = if unit.is_days() { "" } else { unit.suffix() };
-    format!("{sign}{n}{suffix}")
+    // A bare number is only days where durations are entered in them.
+    if unit.is_days() && options.duration_unit.is_days() && options.labels.is_short() {
+        return format!("{sign}{n}");
+    }
+    options.labels.text(&format!("{sign}{n}"), unit)
 }
 
 #[cfg(test)]
@@ -195,9 +337,71 @@ mod tests {
         days_per_month: 20,
         task_type: crate::TaskType::FixedUnits,
         effort_driven: false,
+        manual: false,
+        estimated: false,
         units_format: crate::UnitsFormat::Percentage,
+        duration_unit: DurationUnit::Days,
+        work_unit: DurationUnit::Hours,
+        labels: UnitLabels { minutes: 0, hours: 0, days: 0, weeks: 0, months: 0, space: false },
+        earned_baseline: 0,
+        earned_physical: false,
+        critical_slack: 0,
+        multiple_critical: false,
+        soft_constraints: false,
+        autolink: false,
+        new_on_today: false,
+        standard_rate: 0,
+        overtime_rate: 0,
+        fixed_cost_accrual: crate::AccrueAt::Prorated,
+        status_moves: crate::StatusMoves { completed_back: false, remaining_back: false, remaining_forward: false, completed_forward: false },
+        whole_in_progress: false,
+        actual_costs: crate::ActualCosts { by_hand: false, spread_cost: false, spread_percent: false },
+        periods: crate::Periods { week_start: 0, fiscal_month: 1, fiscal_by_start: false },
     };
     use DurationUnit::*;
+
+    #[test]
+    fn a_bare_number_is_in_the_unit_the_project_enters() {
+        let o = Options { duration_unit: DurationUnit::Hours, work_unit: DurationUnit::Days, ..O };
+        assert_eq!(parse_duration("3", &o).unwrap(), (180, DurationUnit::Hours));
+        assert_eq!(parse_duration("3d", &o).unwrap(), (1_440, DurationUnit::Days));
+        assert_eq!((parse_work("2", &o).unwrap(), parse_work("2h", &o).unwrap()), (960, 120));
+        // A lag reads back as it is written, whatever is entered.
+        for (options, days, hours) in [(O, "+2", "+2h"), (o, "+2d", "+2h")] {
+            for (text, unit) in [(days, DurationUnit::Days), (hours, DurationUnit::Hours)] {
+                let (m, u) = parse_lag(text, &options).unwrap();
+                assert_eq!((u, lag_text(m, u, &options).as_str()), (unit, text));
+            }
+        }
+        assert_eq!(DurationUnit::from_entry_name(" weeks").unwrap().entry_name(), "Weeks");
+        assert!(DurationUnit::from_entry_name("elapsed days").is_err());
+        assert!(Options { work_unit: DurationUnit::ElapsedDays, ..O }.check().is_err());
+    }
+
+    /// Every label of every unit reads back as the amount it shows, one or many.
+    #[test]
+    fn units_are_labelled_as_the_project_says() {
+        let long = UnitLabels { minutes: 1, hours: 1, days: 2, weeks: 1, months: 1, space: true };
+        let o = Options { labels: long, ..O };
+        let shown = |m, u| duration_text(m, u, &o);
+        assert_eq!([shown(2_400, Hours), shown(480, Days), shown(720, Days), shown(0, Days)], ["40 hrs", "1 day", "1.5 days", "0 days"]);
+        assert_eq!([shown(2_880, ElapsedDays), lag_text(-480, Days, &o), lag_text(500, Percent, &o)], ["2 edays", "-1 day", "+50%"]);
+        for i in 0..3 {
+            for space in [false, true] {
+                let o = Options { labels: UnitLabels { minutes: i, hours: i, days: i, weeks: i, months: i, space }, ..O };
+                for (unit, _) in DurationUnit::ENTRY {
+                    for (n, unit) in [(1, unit), (3, unit), (2, unit.elapsed())] {
+                        let m = n * o.minutes_in(unit);
+                        assert_eq!(parse_duration(&duration_text(m, unit, &o), &o).unwrap(), (m, unit));
+                        assert_eq!(parse_lag(&lag_text(-m, unit, &o), &o).unwrap(), (-m, unit));
+                    }
+                }
+            }
+        }
+        let odd = Options { labels: UnitLabels { hours: 9, ..long }, ..O };
+        assert!(odd.check().is_err());
+        assert_eq!(duration_text(120, Hours, &odd), "2 hs", "a bad file is still shown");
+    }
 
     #[test]
     fn units_become_working_minutes() {
@@ -254,12 +458,20 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_and_percent_are_refused_clearly() {
-        for s in ["3ed", "1ew", "2emo", "4eh", "1em", "2 edays"] {
-            assert!(parse_duration(s, &O).unwrap_err().to_string().contains("elapsed durations aren't supported yet"), "{s}");
-            assert!(parse_lag(s, &O).unwrap_err().to_string().contains("elapsed lags aren't supported yet"), "{s}");
+    fn elapsed_and_percent_amounts() {
+        for (s, m, u) in
+            [("3ed", 3 * 1_440, ElapsedDays), ("1 ew", 10_080, ElapsedWeeks), ("2emo", 60 * 1_440, ElapsedMonths), ("4ehrs", 240, ElapsedHours)]
+        {
+            assert_eq!(parse_duration(s, &O).unwrap(), (m, u), "{s}");
+            assert_eq!(parse_lag(s, &O).unwrap(), (m, u), "{s}");
+            assert!(parse_work(s, &O).is_err() && parse_working_duration(s, &O).is_err(), "{s}");
         }
-        assert!(parse_lag("+50%", &O).unwrap_err().to_string().contains("percent lags aren't supported yet"));
+        assert_eq!(duration_text(4_320, ElapsedDays, &O), "3ed");
+        assert_eq!((parse_lag("-12.5%", &O).unwrap(), lag_text(-125, Percent, &O)), ((-125, Percent), "-12.5%".to_owned()));
+        assert!(parse_duration("50%", &O).is_err() && parse_work("50%", &O).is_err());
+        for s in ["e", "3e", "3eed", "3e e d"] {
+            assert!(parse_duration(s, &O).is_err(), "{s}");
+        }
     }
 
     #[test]

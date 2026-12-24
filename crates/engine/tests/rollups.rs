@@ -36,7 +36,7 @@ fn amounts(s: &Session, id: u32) -> Amounts {
 }
 
 fn assignment(s: &Session, task: u32, resource: u32) -> Amounts {
-    s.schedule.as_ref().unwrap().assignment_amounts[&(TaskId(task), ResourceId(resource))]
+    s.schedule.as_ref().unwrap().assignment_amounts.get(&(TaskId(task), ResourceId(resource))).copied().unwrap()
 }
 
 /// (work, actual work, remaining work, cost, actual cost, remaining cost).
@@ -79,10 +79,10 @@ fn before_progress_everything_remains() {
     let s = plan();
     // A: 32h × £40.01 + £10 = £1,290.32; 3 tons × £50 + £5 = £155; £333.33; £100 fixed.
     assert_eq!(six(amounts(&s, 2)), (32 * 60, 0, 32 * 60, 187_865, 0, 187_865));
-    assert_eq!(s.project.cost_by_task()[&TaskId(2)], 187_865, "the same cost as the Cost column");
+    assert_eq!(s.project.cost_by_task(None)[&TaskId(2)], 187_865, "the same cost as the Cost column");
     let t = s.schedule.as_ref().unwrap().totals;
     assert_eq!(six(t), (88 * 60, 0, 88 * 60, 380_897, 0, 380_897));
-    assert_eq!(t.cost, s.project.total_cost());
+    assert_eq!(t.cost, s.project.total_cost(None));
     assert_eq!(dates(&s, 1).percent_complete, 0);
 }
 

@@ -3,10 +3,10 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::ModelError;
+use crate::{CustomField, ModelError};
 
 /// A task sheet column that can be hidden. ID and Task Name always show, so they are not here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Hash)]
 pub enum Column {
     Duration,
     Work,
@@ -21,11 +21,13 @@ pub enum Column {
     EffortDriven,
     Priority,
     LevelingDelay,
+    Wbs,
+    Custom(CustomField),
 }
 
 impl Column {
-    /// Every column, left to right as a new project shows them.
-    pub const ALL: [Column; 13] = [
+    /// Every column but the custom fields, left to right as a new project shows them.
+    pub const ALL: [Column; 14] = [
         Column::Duration,
         Column::Work,
         Column::Start,
@@ -39,9 +41,10 @@ impl Column {
         Column::EffortDriven,
         Column::Priority,
         Column::LevelingDelay,
+        Column::Wbs,
     ];
 
-    /// The columns a new project shows: all but the levelling ones (Priority, Leveling Delay),
+    /// The columns a new project shows: all but Priority, Leveling Delay and WBS,
     /// which Microsoft Project's Entry table doesn't show either.
     pub const DEFAULT: [Column; 11] = [
         Column::Duration,
@@ -73,13 +76,16 @@ impl Column {
             Column::EffortDriven => "Effort Driven",
             Column::Priority => "Priority",
             Column::LevelingDelay => "Leveling Delay",
+            Column::Wbs => "WBS",
+            Column::Custom(f) => f.name(),
         }
     }
 
     /// From its heading, any case.
     pub fn from_name(text: &str) -> Option<Column> {
         let t = text.trim();
-        Column::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(t))
+        let built_in = Column::ALL.into_iter().find(|c| c.name().eq_ignore_ascii_case(t));
+        built_in.or_else(|| CustomField::from_name(t).map(Column::Custom))
     }
 }
 
@@ -135,7 +141,7 @@ impl Columns {
             let c = Column::from_name(n).ok_or_else(|| {
                 let n: String = n.chars().take(30).collect();
                 let all: Vec<&str> = Column::ALL.iter().map(|c| c.name()).collect();
-                ModelError::Invalid(format!("`{n}` is not a column; expected one of {}", all.join(", ")))
+                ModelError::Invalid(format!("`{n}` is not a column; expected one of {}, or a custom field such as Text1", all.join(", ")))
             })?;
             list.push(c);
         }
@@ -154,7 +160,7 @@ impl Columns {
         *self == Columns::default()
     }
 
-    /// Every column, in the usual order.
+    /// Every column but the custom fields, in the usual order.
     pub fn all() -> Columns {
         Columns(Column::ALL.to_vec())
     }
@@ -164,7 +170,9 @@ impl Columns {
     pub fn with(&self, c: Column, show: bool) -> Columns {
         let mut list = self.0.clone();
         list.retain(|x| *x != c);
-        if show {
+        if show && matches!(c, Column::Custom(_)) {
+            list.push(c);
+        } else if show {
             let before: Vec<Column> = Column::ALL.iter().copied().take_while(|x| *x != c).collect();
             let at = list.iter().rposition(|x| before.contains(x)).map_or(0, |i| i.saturating_add(1));
             list.insert(at.min(list.len()), c);
@@ -196,5 +204,9 @@ mod tests {
         assert_eq!(hidden.with(Column::Start, true).with(Column::Duration, true), all);
         let none = Columns::new([]);
         assert_eq!(none.with(Column::Cost, true).shown(), &[Column::Cost]);
+        // A custom field goes last.
+        let text = Column::from_name("text3").unwrap();
+        let with = all.with(text, true);
+        assert_eq!((with.shown().last(), text.name()), (Some(&text), "Text3"));
     }
 }

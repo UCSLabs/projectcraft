@@ -24,8 +24,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Calendar, DEFAULT_WORKING_TIMES, Date, ExceptionFile, MAX_EXCEPTIONS, ModelError, Moment, Project, ResourceId, ResourceType, WorkingTime,
-    check_working_times, own_times,
+    Calendar, CalendarException, DEFAULT_WORKING_TIMES, Date, ExceptionFile, MAX_EXCEPTIONS, ModelError, Moment, Project, ResourceId, ResourceType,
+    Rules, WorkWeek, WorkingTime, calendar_rules, check_working_times, own_times,
 };
 
 /// A work resource's working time where it differs from the project calendar.
@@ -39,16 +39,22 @@ pub struct ResourceCalendar {
     /// Each weekday's own working times, Monday first: `None` follows the project calendar, an
     /// empty list makes the day non-working.
     pub week: [Option<Vec<WorkingTime>>; 7],
-    /// Days of its own: their working times, none for a day off (leave).
+    /// Days of its own: their working times, none for a day off (leave). The days its [`Rules`]
+    /// decide are here too.
     pub exceptions: BTreeMap<Date, Vec<WorkingTime>>,
+    rules: Rules,
 }
 
 #[derive(Serialize, Deserialize)]
-struct ResourceCalendarFile {
+pub(crate) struct ResourceCalendarFile {
     #[serde(default, skip_serializing_if = "follows_the_project")]
     week: [Option<Vec<WorkingTime>>; 7],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     exceptions: Vec<ExceptionFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    rules: Vec<CalendarException>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    work_weeks: Vec<WorkWeek>,
 }
 
 fn follows_the_project(week: &[Option<Vec<WorkingTime>>; 7]) -> bool {
@@ -78,22 +84,64 @@ impl TryFrom<ResourceCalendarFile> for ResourceCalendar {
             };
             exceptions.insert(e.date, times);
         }
-        Ok(ResourceCalendar { week: f.week, exceptions })
+        let mut c = ResourceCalendar::new(f.week, exceptions);
+        c.set_rules(f.rules, f.work_weeks, None)?;
+        Ok(c)
     }
 }
 
 impl From<ResourceCalendar> for ResourceCalendarFile {
     fn from(c: ResourceCalendar) -> ResourceCalendarFile {
-        let exceptions =
-            c.exceptions.into_iter().map(|(date, times)| ExceptionFile { date, working: !times.is_empty(), times: own_times(times) }).collect();
-        ResourceCalendarFile { week: c.week, exceptions }
+        let ResourceCalendar { week, exceptions, rules } = c;
+        let exceptions = exceptions
+            .into_iter()
+            .filter(|(d, _)| rules.source(*d).is_none())
+            .map(|(date, times)| ExceptionFile { date, working: !times.is_empty(), times: own_times(times) })
+            .collect();
+        ResourceCalendarFile { week, exceptions, rules: rules.exceptions().to_vec(), work_weeks: rules.work_weeks().to_vec() }
+    }
+}
+
+impl calendar_rules::Days for ResourceCalendar {
+    fn has(&self, d: Date) -> bool {
+        self.exceptions.contains_key(&d)
+    }
+
+    fn count(&self) -> usize {
+        self.exceptions.len()
+    }
+
+    fn put(&mut self, d: Date, times: &[WorkingTime]) {
+        self.exceptions.insert(d, times.to_vec());
+    }
+
+    fn take(&mut self, d: Date) {
+        self.exceptions.remove(&d);
     }
 }
 
 impl ResourceCalendar {
+    calendar_rules::rule_edits!();
+
+    /// A calendar with these weekdays and single days of its own, and no rules.
+    pub fn new(week: [Option<Vec<WorkingTime>>; 7], exceptions: BTreeMap<Date, Vec<WorkingTime>>) -> ResourceCalendar {
+        ResourceCalendar { week, exceptions, rules: Rules::default() }
+    }
+
+    /// Makes `date` a single day of its own with these times (none: a day off).
+    pub fn set_day(&mut self, date: Date, times: Vec<WorkingTime>) -> Result<(), ModelError> {
+        check_working_times(&times)?;
+        if self.exceptions.len() >= MAX_EXCEPTIONS && !self.exceptions.contains_key(&date) {
+            return Err(ModelError::Invalid(format!("a calendar holds at most {MAX_EXCEPTIONS} exceptions")));
+        }
+        self.exceptions.insert(date, times);
+        self.rules.release(date);
+        Ok(())
+    }
+
     /// Nothing of its own: the project calendar as it is.
     pub fn is_empty(&self) -> bool {
-        follows_the_project(&self.week) && self.exceptions.is_empty()
+        follows_the_project(&self.week) && self.exceptions.is_empty() && self.rules.is_empty()
     }
 
     /// Weekday `i`'s working times: its own, or the project calendar's (`base`).
@@ -104,14 +152,19 @@ impl ResourceCalendar {
         }
     }
 
-    /// The working times on `d`: its own exception that day, else the project calendar's
-    /// exception, else its weekday's.
+    /// The working times on `d`: its own exception that day (or work week), else the base
+    /// calendar's exception, else its own weekday, else the base's work week or weekday.
     pub fn times_on<'a>(&'a self, base: &'a Calendar, d: Date) -> &'a [WorkingTime] {
         match self.exceptions.get(&d) {
             Some(t) => t,
-            None if base.exceptions.contains_key(&d) => base.times_on(d),
+            None if base.exceptions.contains_key(&d) && !(base.in_work_week(d) && self.has_weekday(d)) => base.times_on(d),
             None => self.weekday_times(base, usize::from(d.weekday())),
         }
+    }
+
+    /// Whether `d`'s weekday has times of its own here.
+    fn has_weekday(&self, d: Date) -> bool {
+        self.week.get(usize::from(d.weekday())).is_some_and(Option::is_some)
     }
 
     /// Whether any weekday is worked.
@@ -130,7 +183,7 @@ impl ResourceCalendar {
     /// the project's exceptions, then its own weekdays. A copy of the project calendar: for one
     /// resource at a time (the scheduler never makes one).
     pub fn on(&self, base: &Calendar) -> Calendar {
-        let mut c = base.clone();
+        let mut c = Calendar { rules: Rules::default(), ..base.clone() };
         for i in 0..7 {
             if let Some(Some(t)) = self.week.get(i) {
                 let t = t.clone();
@@ -140,14 +193,11 @@ impl ResourceCalendar {
                 }
             }
         }
+        for d in base.exceptions.keys().filter(|d| base.in_work_week(**d) && self.has_weekday(**d)) {
+            calendar_rules::Days::take(&mut c, *d);
+        }
         for (d, t) in &self.exceptions {
-            let t = t.clone();
-            c.exceptions.insert(*d, !t.is_empty());
-            c.exception_times.remove(d);
-            let t = own_times(t);
-            if !t.is_empty() {
-                c.exception_times.insert(*d, t);
-            }
+            calendar_rules::Days::put(&mut c, *d, t);
         }
         c
     }
@@ -214,11 +264,11 @@ impl Project {
     /// cost resource has the project calendar.
     pub fn resource_calendar(&self, id: ResourceId) -> Result<Calendar, ModelError> {
         let r = self.resource(id)?;
-        Ok(if r.kind == ResourceType::Work { r.calendar.on(&self.calendar) } else { self.calendar.clone() })
+        Ok(if r.kind == ResourceType::Work { r.calendar.on(self.base_of(r)) } else { self.calendar.clone() })
     }
 
     /// The calendar of a work resource, to change; refused for a material or cost resource.
-    fn own_calendar(&mut self, id: ResourceId) -> Result<&mut ResourceCalendar, ModelError> {
+    pub(crate) fn own_calendar(&mut self, id: ResourceId) -> Result<&mut ResourceCalendar, ModelError> {
         let r = self.resource(id)?;
         if r.kind != ResourceType::Work {
             return Err(ModelError::Invalid(format!(
@@ -232,10 +282,14 @@ impl Project {
 
     /// Applies `edit` to a work resource's calendar, refusing a week left with no working day
     /// within the project calendar's working time.
-    fn edit_calendar(&mut self, id: ResourceId, edit: impl FnOnce(&mut ResourceCalendar) -> Result<(), ModelError>) -> Result<(), ModelError> {
+    pub(crate) fn edit_calendar(
+        &mut self,
+        id: ResourceId,
+        edit: impl FnOnce(&mut ResourceCalendar) -> Result<(), ModelError>,
+    ) -> Result<(), ModelError> {
         let mut c = self.own_calendar(id)?.clone();
         edit(&mut c)?;
-        if !c.works_a_weekday(&self.calendar) {
+        if !c.works_a_weekday(self.base_of(self.resource(id)?)) {
             return Err(ModelError::Invalid(NO_WORKING_WEEKDAY.into()));
         }
         *self.own_calendar(id)? = c;
@@ -246,9 +300,9 @@ impl Project {
     /// days off and the project's together), naming the first: for a project-calendar edit, so a
     /// resource is never left with no working time.
     pub fn check_resource_weeks(&self) -> Result<(), ModelError> {
-        match self.resources.iter().find(|r| r.kind == ResourceType::Work && !r.calendar.is_empty() && !r.calendar.works_a_weekday(&self.calendar)) {
+        match self.resources.iter().find(|r| r.kind == ResourceType::Work && !r.calendar.works_a_weekday(self.base_of(r))) {
             Some(r) => Err(ModelError::Invalid(format!(
-                "{} would have no working weekday: none of their own, and none left on the project calendar",
+                "{} would have no working weekday: none of their own, and none left on the calendar they are based on",
                 r.name
             ))),
             None => Ok(()),
@@ -260,7 +314,7 @@ impl Project {
     pub fn resources_on_the_project_calendar(&self) -> Vec<&str> {
         self.resources
             .iter()
-            .filter(|r| r.kind == ResourceType::Work && !r.calendar.is_empty() && !r.calendar.works_a_weekday(&self.calendar))
+            .filter(|r| r.kind == ResourceType::Work && !r.calendar.works_a_weekday(self.base_of(r)))
             .map(|r| r.name.as_str())
             .collect()
     }
@@ -268,11 +322,13 @@ impl Project {
     /// Sets which weekdays a work resource works (Monday first). A weekday made to match the
     /// project calendar follows it again; one it stops working has none; one it starts working
     /// that the project doesn't work gets the default times. The others are left as they are.
+    ///
+    /// "The project calendar" here is the base calendar the resource's is based on.
     pub fn set_resource_working(&mut self, id: ResourceId, working: [bool; 7]) -> Result<(), ModelError> {
-        let base = self.calendar.working;
+        let base = self.base_of(self.resource(id)?).working;
         let now: Vec<bool> = {
             let r = self.resource(id)?;
-            (0..7).map(|i| !r.calendar.weekday_times(&self.calendar, i).is_empty()).collect()
+            (0..7).map(|i| !r.calendar.weekday_times(self.base_of(r), i).is_empty()).collect()
         };
         self.edit_calendar(id, |c| {
             for (i, own) in c.week.iter_mut().enumerate() {
@@ -305,19 +361,18 @@ impl Project {
     /// day off (leave). Replaces any it already had on that day.
     pub fn set_resource_exception(&mut self, id: ResourceId, date: Date, times: Vec<WorkingTime>) -> Result<(), ModelError> {
         check_working_times(&times)?;
-        self.edit_calendar(id, |c| {
-            if c.exceptions.len() >= MAX_EXCEPTIONS && !c.exceptions.contains_key(&date) {
-                return Err(ModelError::Invalid(format!("a calendar holds at most {MAX_EXCEPTIONS} exceptions")));
-            }
-            c.exceptions.insert(date, times);
-            Ok(())
-        })
+        self.edit_calendar(id, |c| c.set_day(date, times))
     }
 
     /// Removes a work resource's own exception on `date`: the day follows the project calendar.
     pub fn remove_resource_exception(&mut self, id: ResourceId, date: Date) -> Result<(), ModelError> {
         self.edit_calendar(id, |c| {
-            c.exceptions.remove(&date).map(|_| ()).ok_or_else(|| ModelError::Invalid(format!("there is no exception on {date}")))
+            c.rules.refuse_removing(date)?;
+            c.exceptions.remove(&date).map(|_| ()).ok_or_else(|| ModelError::Invalid(format!("there is no exception on {date}")))?;
+            let mut rules = std::mem::take(&mut c.rules);
+            let done = rules.restore(c, date);
+            c.rules = rules;
+            done
         })
     }
 }

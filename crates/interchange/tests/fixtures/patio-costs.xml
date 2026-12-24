@@ -101,7 +101,7 @@
       <Finish>2026-03-04T17:00:00</Finish>
       <Duration>PT24H0M0S</Duration>
       <DurationFormat>7</DurationFormat>
-      <FixedCost>120.25</FixedCost>
+      <FixedCost>12025</FixedCost>
       <FixedCostAccrual>3</FixedCostAccrual>
     </Task>
     <Task>
@@ -170,11 +170,11 @@
       <StandardRateFormat>2</StandardRateFormat>
       <OvertimeRate>63.555</OvertimeRate>
       <OvertimeRateFormat>2</OvertimeRateFormat>
-      <CostPerUse>15</CostPerUse>
+      <CostPerUse>1500</CostPerUse>
       <CalendarUID>2</CalendarUID>
       <IsCostResource>0</IsCostResource>
       <Rates>
-        <Rate><RatesFrom>1984-01-01T00:00:00</RatesFrom><RatesTo>2049-12-31T23:59:00</RatesTo><RateTable>0</RateTable><StandardRate>42.37</StandardRate><StandardRateFormat>2</StandardRateFormat><OvertimeRate>63.555</OvertimeRate><OvertimeRateFormat>2</OvertimeRateFormat><CostPerUse>15</CostPerUse></Rate>
+        <Rate><RatesFrom>1984-01-01T00:00:00</RatesFrom><RatesTo>2049-12-31T23:59:00</RatesTo><RateTable>0</RateTable><StandardRate>42.37</StandardRate><StandardRateFormat>2</StandardRateFormat><OvertimeRate>63.555</OvertimeRate><OvertimeRateFormat>2</OvertimeRateFormat><CostPerUse>1500</CostPerUse></Rate>
         <Rate><RatesFrom>1984-01-01T00:00:00</RatesFrom><RatesTo>2049-12-31T23:59:00</RatesTo><RateTable>1</RateTable><StandardRate>55</StandardRate><StandardRateFormat>2</StandardRateFormat><OvertimeRate>0</OvertimeRate><OvertimeRateFormat>2</OvertimeRateFormat><CostPerUse>0</CostPerUse></Rate>
         <Rate><RatesFrom>1984-01-01T00:00:00</RatesFrom><RatesTo>2049-12-31T23:59:00</RatesTo><RateTable>2</RateTable><StandardRate>0</StandardRate><StandardRateFormat>2</StandardRateFormat><OvertimeRate>0</OvertimeRate><OvertimeRateFormat>2</OvertimeRateFormat><CostPerUse>0</CostPerUse></Rate>
       </Rates>
@@ -218,7 +218,7 @@
       <ResourceUID>1</ResourceUID>
       <Units>1</Units>
       <Work>PT24H0M0S</Work>
-      <WorkContour>6</WorkContour>
+      <WorkContour>8</WorkContour>
       <CostRateTable>0</CostRateTable>
     </Assignment>
     <Assignment>
@@ -240,7 +240,7 @@
       <UID>4</UID>
       <TaskUID>3</TaskUID>
       <ResourceUID>3</ResourceUID>
-      <Cost>185.99</Cost>
+      <Cost>18599</Cost>
     </Assignment>
     <Assignment>
       <UID>5</UID>

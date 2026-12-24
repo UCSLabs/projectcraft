@@ -7,8 +7,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::interchange::{self, Format, ImportReport, MAX_IMPORT_BYTES};
+use crate::interchange::{self, Format, MAX_IMPORT_BYTES, Report};
 use crate::{CmdError, Session};
+
+/// The name of the file at `path`.
+fn own_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
 
 impl Session {
     /// A new session holding `bytes` imported as `format`, scheduled by ProjectCraft, with its report.
@@ -24,7 +29,7 @@ impl Session {
 
     /// Imports the file at `path` into a new session. Without a `format`, the file's content
     /// says which, else its name: `.xml` is Microsoft Project XML (so its own errors show), `.csv`
-    /// is CSV. A CSV has no project name: the file's is used.
+    /// is CSV, `.mpp` a Microsoft Project file. A CSV has no project name: the file's is used.
     pub fn import_file(path: &Path, format: Option<Format>) -> Result<Session, CmdError> {
         let io = |e: io::Error| CmdError::Io(format!("{}: {e}", path.display()));
         let mut bytes = Vec::new();
@@ -32,13 +37,20 @@ impl Session {
         let by_name = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
             Some("xml") => Some(Format::Mspdi),
             Some("csv") => Some(Format::Csv),
+            Some("txt") => Some(Format::Txt),
+            // A template is a Microsoft Project file by another name.
+            Some("mpp" | "mpt") => Some(Format::Mpp),
+            Some("xlsx" | "xlsm") => Some(Format::Xlsx),
             _ => None,
         };
         let format = format.or_else(|| interchange::detect(&bytes)).or(by_name).ok_or_else(|| {
-            CmdError::Io(format!("{}: not a file ProjectCraft can import (it imports Microsoft Project XML and CSV)", path.display()))
+            CmdError::Io(format!(
+                "{}: not a file ProjectCraft can import (it imports Microsoft Project files and XML, Excel workbooks, CSV and text)",
+                path.display()
+            ))
         })?;
         let mut s = Session::import(format, &bytes).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))?;
-        if format == Format::Csv
+        if matches!(format, Format::Csv | Format::Txt | Format::Xlsx)
             && let Some(stem) = path
                 .file_stem()
                 .map(|n| n.to_string_lossy().chars().filter(|c| !c.is_control()).collect::<String>().trim().to_owned())
@@ -49,8 +61,112 @@ impl Session {
         Ok(s)
     }
 
+    /// Opens the file at `path`, a project or one to import, whichever it is.
+    pub fn open_any(path: &Path) -> Result<Session, CmdError> {
+        let own = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(crate::file::EXTENSION));
+        if own { Session::open(path) } else { Session::import_file(path, None) }
+    }
+
+    /// `project.takeResources`: one undo step; the pool's file is only read.
+    pub(crate) fn take_resources_command(&mut self, params: &Value) -> Result<(), CmdError> {
+        let pool = Session::open_any(Path::new(crate::str_param(params, "path")?))?.project;
+        let plan_wins = params.get("planWins").and_then(Value::as_bool).unwrap_or(false);
+        self.apply("project.takeResources", |p| {
+            p.take_resources(&pool, plan_wins)?;
+            // Held to what a file is, or the plan saved with it wouldn't open.
+            crate::file::validate(p)
+        })
+    }
+
+    /// `project.countPlan`: the work the plan at `path` gives this one's resources, one undo step.
+    pub(crate) fn count_plan_command(&mut self, params: &Value) -> Result<(), CmdError> {
+        let path = Path::new(crate::str_param(params, "path")?);
+        let other = Session::open_any(path)?;
+        let usage = other.usage().map_err(|e| CmdError::Params(e.to_string()))?;
+        let s = other.schedule.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.apply("project.countPlan", |p| Ok(p.count_plan(&name, &other.project, s, usage)?))
+    }
+
+    /// How the tasks here of the plan at `path` are there now ([`Project::external_changes`]).
+    pub fn external_changes(&mut self, path: &Path) -> Result<Vec<crate::model::ExternalChange>, CmdError> {
+        let other = Session::open_any(path)?;
+        self.found(path);
+        let s = other.schedule.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
+        Ok(self.project.external_changes(&own_name(path), &other.project, s)?)
+    }
+
+    /// `task.linkExternal`, `project.updateExternal` and `project.showFollowers`, one undo step; the other plan is only read.
+    pub(crate) fn external_command(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
+        let path = Path::new(crate::str_param(params, "path")?);
+        let other = Session::open_any(path)?;
+        let s = other.schedule.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
+        let name = own_name(path);
+        let here = self.schedule.clone();
+        self.found(path);
+        let drop = params.get("dropChanges").and_then(Value::as_bool).unwrap_or(false);
+        if id == "project.updateExternal" && !drop && self.project.inserted_plan(&name).is_some_and(|(_, held)| held.is_some()) {
+            return Err(CmdError::Params(format!("{name} was changed here and not saved to its file: save it there, or say to drop the changes")));
+        }
+        self.apply_to(id, None, |p| {
+            if id == "project.showFollowers" {
+                let here = here.as_ref().map_err(|e| CmdError::Params(e.to_string()))?;
+                return Ok(p.show_followers((crate::str_param(params, "name")?, here), &name, (&other.project, s))?);
+            }
+            if id == "project.insertProject" {
+                let before = match params.get("before") {
+                    None => None,
+                    Some(b) => {
+                        let n = b.as_u64().and_then(|n| u32::try_from(n).ok());
+                        Some(crate::model::TaskId(n.ok_or_else(|| CmdError::Params("before is a Unique ID".into()))?))
+                    }
+                };
+                p.insert_project(&name, (&other.project, s), before)?;
+                // Inside another inserted plan, or too much for a file.
+                return match p.bad_external().is_empty() {
+                    true => Ok(()),
+                    false => Err(CmdError::Params("a project can't go inside an inserted one".into())),
+                };
+            }
+            if id == "project.updateExternal" {
+                return Ok(p.update_external(&name, &other.project, s)?);
+            }
+            let theirs = params.get("predecessor").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+            let theirs = crate::model::TaskId(theirs.ok_or_else(|| CmdError::Params("predecessor is a Unique ID".into()))?);
+            use crate::model::LinkKind;
+            let kind = match params.get("type").and_then(Value::as_str) {
+                Some("SS") => LinkKind::SS,
+                Some("FF") => LinkKind::FF,
+                Some("SF") => LinkKind::SF,
+                _ => LinkKind::FS,
+            };
+            let (lag, unit) = match params.get("lag").and_then(Value::as_str).map(str::trim).filter(|l| !l.is_empty()) {
+                Some(l) => crate::model::parse_lag(l, &p.options)?,
+                None => (0, crate::model::DurationUnit::Days),
+            };
+            Ok(p.link_external(&name, (&other.project, s), theirs, crate::id_param(params)?, (kind, lag, unit))?)
+        })
+    }
+
+    /// `file.compare`: how the open plan differs from the one at `path`.
+    pub(crate) fn compare_command(&mut self, params: &Value) -> Result<(), CmdError> {
+        let old = Session::open_any(Path::new(crate::str_param(params, "path")?))?;
+        self.comparison = Some(self.differences_from(&old));
+        Ok(())
+    }
+
+    /// How this plan differs from `old`, an earlier version of it.
+    pub fn differences_from(&self, old: &Session) -> Vec<crate::model::Difference> {
+        crate::model::compare((&old.project, old.schedule.as_ref().ok()), (&self.project, self.schedule.as_ref().ok()))
+    }
+
+    /// What the last `file.compare` found.
+    pub fn comparison(&self) -> Option<&[crate::model::Difference]> {
+        self.comparison.as_deref()
+    }
+
     /// The report of the import that made this session's project, if one did.
-    pub fn import_report(&self) -> Option<&ImportReport> {
+    pub fn import_report(&self) -> Option<&Report> {
         self.import_report.as_ref()
     }
 
@@ -153,7 +269,7 @@ mod tests {
     fn import_file_detects_mspdi_and_refuses_other_files() {
         let xml = tmp("shed-no-ext", FILE);
         assert_eq!(Session::import_file(&xml, None).unwrap().project.tasks.len(), 3);
-        let other = tmp("notes.txt", "hello");
+        let other = tmp("notes.doc", "hello");
         assert!(Session::import_file(&other, None).err().unwrap().to_string().contains("not a file ProjectCraft can import"));
         // A .xml that isn't MSPDI says why.
         let html = tmp("page.xml", "<html/>");

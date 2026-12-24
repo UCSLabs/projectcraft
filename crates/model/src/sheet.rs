@@ -19,6 +19,14 @@ pub struct SheetText<'a> {
     /// A summary's Work ([`Project::work_by_task`]).
     work: BTreeMap<TaskId, i64>,
     costs: BTreeMap<TaskId, i64>,
+    /// The WBS codes, worked out when first shown.
+    wbs: std::cell::OnceCell<Vec<String>>,
+    /// The custom fields formulas and roll-ups work out, if the schedule doesn't have them.
+    fields: std::cell::OnceCell<crate::ShownFields>,
+    /// The date earned value is worked out to when the project has no status date.
+    today: Option<Date>,
+    inactive: std::cell::OnceCell<Vec<bool>>,
+    earned: std::cell::OnceCell<(BTreeMap<TaskId, crate::EarnedValue>, crate::EarnedValue)>,
 }
 
 impl<'a> SheetText<'a> {
@@ -29,7 +37,99 @@ impl<'a> SheetText<'a> {
         for a in &project.assignments {
             assignments.entry(a.task).or_default().push(a);
         }
-        SheetText { project, schedule, outline: Outline::of(project), rows, assignments, work: project.work_by_task(), costs: project.cost_by_task() }
+        SheetText {
+            project,
+            schedule,
+            outline: Outline::of(project),
+            rows,
+            assignments,
+            work: project.work_by_task(),
+            costs: project.cost_by_task(schedule),
+            wbs: std::cell::OnceCell::new(),
+            fields: std::cell::OnceCell::new(),
+            inactive: std::cell::OnceCell::new(),
+            today: None,
+            earned: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// Works earned value out to `today` when the project has no status date.
+    #[must_use]
+    pub fn as_of(mut self, today: Option<Date>) -> Self {
+        self.today = today;
+        self
+    }
+
+    fn earned_values(&self) -> Option<&(BTreeMap<TaskId, crate::EarnedValue>, crate::EarnedValue)> {
+        let (s, date) = (self.schedule?, self.project.status_date.or(self.today)?);
+        Some(self.earned.get_or_init(|| self.project.earned_value(s, date)))
+    }
+
+    /// An Earned Value cell of a row (0-based), or of the whole project; empty without a schedule
+    /// or a date to work it out to.
+    pub fn earned_cell(&self, row: Option<usize>, column: crate::EarnedColumn) -> String {
+        let value = self.earned_values().and_then(|(tasks, total)| match row {
+            Some(row) => tasks.get(&self.project.tasks.get(row)?.id),
+            None => Some(total),
+        });
+        value.map_or_else(String::new, |v| column.text(v, &self.project.currency))
+    }
+
+    pub(crate) fn project(&self) -> &Project {
+        self.project
+    }
+
+    pub(crate) fn dates(&self, id: TaskId) -> Option<&crate::TaskDates> {
+        self.schedule.and_then(|s| s.tasks.get(&id))
+    }
+
+    /// The project summary task's dates.
+    pub(crate) fn whole(&self) -> Option<&crate::TaskDates> {
+        self.schedule.and_then(|s| s.project.as_ref())
+    }
+
+    pub(crate) fn is_inactive(&self, row: usize) -> bool {
+        self.inactive.get_or_init(|| self.project.inactive_rows()).get(row).copied().unwrap_or(false)
+    }
+
+    /// A row's work, a summary's with its subtasks'.
+    pub(crate) fn work_minutes(&self, row: usize) -> i64 {
+        let Some(t) = self.project.tasks.get(row) else { return 0 };
+        if self.is_summary(row) { self.work.get(&t.id).copied().unwrap_or(0) } else { self.own_work(t) }
+    }
+
+    pub(crate) fn cost_minor(&self, row: usize) -> i64 {
+        self.project.tasks.get(row).and_then(|t| self.costs.get(&t.id)).copied().unwrap_or(0)
+    }
+
+    /// [`SheetText::new`] with the custom fields already worked out.
+    pub(crate) fn with_fields(project: &'a Project, schedule: Option<&'a Schedule>, fields: crate::ShownFields) -> Self {
+        SheetText { fields: std::cell::OnceCell::from(fields), ..SheetText::new(project, schedule) }
+    }
+
+    pub(crate) fn into_fields(self) -> crate::ShownFields {
+        self.fields.into_inner().unwrap_or_default()
+    }
+
+    /// The mark beside a row's value in a custom field.
+    pub fn mark(&self, row: usize, f: crate::CustomField) -> Option<(crate::Mark, crate::MarkColour)> {
+        self.fields().marks.get(&(row, f)).copied()
+    }
+
+    fn fields(&self) -> &crate::ShownFields {
+        let ready = self.fields.get().or_else(|| self.schedule.and_then(|s| s.fields.as_ref()));
+        ready.unwrap_or_else(|| self.fields.get_or_init(|| self.project.shown_fields(self.schedule)))
+    }
+
+    /// The day it is, as the program was told.
+    pub(crate) fn today(&self) -> Option<Date> {
+        self.today.or(self.schedule?.today)
+    }
+
+    /// A row's custom field as shown: a formula or a roll-up may work it out.
+    pub(crate) fn custom(&self, row: usize, f: crate::CustomField) -> Option<&crate::FieldValue> {
+        let own = &self.project.tasks.get(row)?.details.custom;
+        self.fields().rows.get(&row).unwrap_or(own).get(&f)
     }
 
     /// Rows in the sheet.
@@ -62,6 +162,7 @@ impl<'a> SheetText<'a> {
         match column {
             Column::Cost => false,
             Column::Duration | Column::Work | Column::Type | Column::EffortDriven | Column::LevelingDelay => !self.is_summary(row),
+            Column::Custom(f) => self.project.formula(f).is_none() && (!self.is_summary(row) || self.project.rollup(f).is_none()),
             _ => true,
         }
     }
@@ -76,9 +177,8 @@ impl<'a> SheetText<'a> {
         match column {
             // A summary's duration is rolled up, and shown in days.
             Column::Duration if summary => duration_text(t.duration, DurationUnit::Days, &p.options),
-            Column::Duration => duration_text(t.duration, t.duration_unit, &p.options),
-            Column::Work if summary => work_text(self.work.get(&t.id).copied().unwrap_or(0), p),
-            Column::Work => work_text(self.own_work(t), p),
+            Column::Duration => duration_text(t.duration, t.duration_unit, &p.options) + if t.estimated { "?" } else { "" },
+            Column::Work => work_text(self.work_minutes(row), p),
             Column::Start => date(dates.map(|d| d.start)),
             Column::Finish => date(dates.map(|d| d.finish)),
             Column::Predecessors => p.preds_text_by(&t.preds, |id| self.rows.get(&id).copied()),
@@ -93,6 +193,13 @@ impl<'a> SheetText<'a> {
             Column::Priority => t.priority.to_string(),
             Column::LevelingDelay if summary => String::new(),
             Column::LevelingDelay => duration_text(t.leveling_delay, DurationUnit::Days, &p.options),
+            Column::Wbs => self.wbs.get_or_init(|| p.wbs_codes()).get(row).cloned().unwrap_or_default(),
+            Column::Custom(f) => match self.custom(row, f) {
+                Some(v) => p.field_text(v),
+                None if self.fields().errors.contains(&(row, f)) => crate::FORMULA_ERROR.to_owned(),
+                None if f.kind() == crate::FieldKind::Flag => yes_no(false).to_owned(),
+                None => String::new(),
+            },
         }
     }
 
@@ -103,9 +210,9 @@ impl<'a> SheetText<'a> {
     }
 }
 
-/// Work as the Work column shows it: hours (`16h`).
+/// Work as the Work column shows it: hours (`16h`), or the unit work is entered in.
 pub fn work_text(minutes: i64, project: &Project) -> String {
-    duration_text(minutes, DurationUnit::Hours, &project.options)
+    duration_text(minutes, project.options.work_unit, &project.options)
 }
 
 /// The Effort Driven column's text.
@@ -174,7 +281,7 @@ mod tests {
         assert_eq!(sheet.cell(0, Column::Type), "Fixed Duration");
         assert_eq!(sheet.cell(0, Column::EffortDriven), "No");
         assert_eq!(sheet.cell(0, Column::LevelingDelay), "");
-        assert_eq!(sheet.cell(0, Column::Cost), p.currency.format(p.cost_by_task()[&p.tasks[0].id]));
+        assert_eq!(sheet.cell(0, Column::Cost), p.currency.format(p.cost_by_task(None)[&p.tasks[0].id]));
         assert!(!sheet.editable(0, Column::Duration) && sheet.editable(1, Column::Duration) && !sheet.editable(1, Column::Cost));
         assert_eq!(sheet.cell(9, Column::Duration), "", "past the last row");
     }

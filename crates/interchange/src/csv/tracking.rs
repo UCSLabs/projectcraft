@@ -161,7 +161,7 @@ pub(super) fn apply(p: &mut Project, rows: &[Row]) -> Vec<ReportLine> {
     }
     let progress_notes = progress::apply(p, &progress, &given);
     let work = p.work_by_task();
-    let cost = p.cost_by_task();
+    let cost = p.cost_by_task(None);
     for (i, (t, r)) in p.tasks.iter_mut().zip(rows).enumerate() {
         let mut n = 0u32;
         match r.get(Field::Milestone).map(yes_no) {

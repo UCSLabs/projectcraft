@@ -22,7 +22,11 @@ use crate::{CmdError, Session};
 /// The extension of a ProjectCraft project file.
 pub(crate) const EXTENSION: &str = "projectcraft";
 /// The version this build writes and the newest it reads.
-pub const FORMAT_VERSION: u64 = 3;
+pub const FORMAT_VERSION: u64 = 5;
+/// Most days the named exceptions and work weeks of all a file's calendars cover together, so a
+/// small hostile file can't fill memory. An edit that would pass it is refused ([`Session::apply`]),
+/// so every plan saved opens again; an import stops well short of it.
+pub(crate) const MAX_RULE_DAYS: u64 = 5_000_000;
 /// Largest file read, so a hostile file can't exhaust memory. ponytail: about 1,000 bytes a task at `MAX_TASKS`.
 const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -51,6 +55,7 @@ impl Session {
             )));
         }
         migrate(&mut v, version)?;
+        check_rule_days(&v)?;
         let mut p: Project = serde_json::from_value(v).map_err(|e| bad(e.to_string()))?;
         validate(&mut p)?;
         Ok(Session::new(p))
@@ -65,7 +70,9 @@ impl Session {
             return Err(CmdError::Io(format!("{}: larger than {} MB", path.display(), MAX_FILE_BYTES / 1024 / 1024)));
         }
         let text = String::from_utf8(bytes).map_err(|_| CmdError::Io(format!("{}: not a ProjectCraft project (not UTF-8 text)", path.display())))?;
-        Session::load_json(&text)
+        let mut s = Session::load_json(&text)?;
+        s.set_folder(path.parent());
+        Ok(s)
     }
 
     /// Saves atomically: the file at `path` is always the previous save or this one, never half of
@@ -80,6 +87,37 @@ impl Session {
         let text = self.save_json()?;
         replace_file(path, false, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
     }
+}
+
+/// Refuses calendars whose exceptions and work weeks cover more days together than
+/// [`MAX_RULE_DAYS`], before any is worked out. One that can't be read is left for loading to refuse.
+fn check_rule_days(v: &Value) -> Result<(), CmdError> {
+    let each = |key: &str| v.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(|x| x.get("calendar"));
+    let days: u64 = v
+        .get("calendar")
+        .into_iter()
+        .chain(each("calendars"))
+        .chain(each("resources"))
+        .flat_map(|c| {
+            let of = |key: &str| c.get(key).and_then(Value::as_array).into_iter().flatten().cloned();
+            let rules = of("rules").filter_map(|r| serde_json::from_value::<model::CalendarException>(r).ok()).map(|r| r.most_days());
+            let weeks = of("work_weeks").filter_map(|w| serde_json::from_value::<model::WorkWeek>(w).ok()).map(|w| w.most_days());
+            rules.chain(weeks).collect::<Vec<_>>()
+        })
+        .fold(0, u64::saturating_add);
+    if days > MAX_RULE_DAYS {
+        return Err(CmdError::Io(format!("not a valid ProjectCraft project: its calendars' exceptions cover more than {MAX_RULE_DAYS} days")));
+    }
+    Ok(())
+}
+
+/// The days `p`'s named exceptions and work weeks cover, counted as [`check_rule_days`] does.
+pub(crate) fn rule_days(p: &Project) -> u64 {
+    let bases = std::iter::once(&p.calendar).chain(p.calendars.iter().map(|c| &c.calendar)).map(model::Calendar::rules);
+    bases
+        .chain(p.resources.iter().map(|r| r.calendar.rules()))
+        .flat_map(|r| r.exceptions().iter().map(|e| e.most_days()).chain(r.work_weeks().iter().map(|w| w.most_days())))
+        .fold(0, u64::saturating_add)
 }
 
 /// Brings a file of an older `version` up to [`FORMAT_VERSION`], one step at a time.
@@ -99,6 +137,8 @@ fn migrate(v: &mut Value, version: u64) -> Result<(), CmdError> {
         days_to_minutes(v)?;
     }
     // 2 → 3: same fields; a version-2 file has no tracking data, so it reads with no status date.
+    // 3 → 4: same fields; a version-3 file has one base calendar and no named exceptions or work weeks.
+    // 4 → 5: same fields; a version-4 file has no notes, hyperlinks, WBS codes or estimates.
     Ok(())
 }
 
@@ -144,6 +184,15 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
     if p.calendar.exceptions.len() > model::MAX_EXCEPTIONS {
         return Err(bad(format!("more than {} calendar exceptions", model::MAX_EXCEPTIONS)));
     }
+    p.check_calendars().map_err(|e| bad(e.to_string()))?;
+    p.check_fields().map_err(|e| bad(e.to_string()))?;
+    p.check_other_plans().map_err(|e| bad(e.to_string()))?;
+    if let Some(id) = p.bad_external().first() {
+        return Err(bad(format!("task {id} can't be a task of another plan")));
+    }
+    p.page.check().map_err(|e| bad(e.to_string()))?;
+    p.page_text.check().map_err(|e| bad(e.to_string()))?;
+    p.properties.check().map_err(|e| bad(e.to_string()))?;
     let mut ids = HashSet::with_capacity(p.tasks.len());
     for t in &p.tasks {
         if t.id.0 == 0 || !ids.insert(t.id) {
@@ -151,8 +200,11 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
         }
         model::check_minutes(t.duration).map_err(|e| bad(format!("task {}: {e}", t.id)))?;
         model::check_money(t.fixed_cost).map_err(|e| bad(format!("task {}: fixed cost: {e}", t.id)))?;
+        model::check_money(t.details.actual_fixed_cost.unwrap_or(0)).map_err(|e| bad(format!("task {}: actual cost: {e}", t.id)))?;
         model::check_priority(i64::from(t.priority)).map_err(|e| bad(format!("task {}: {e}", t.id)))?;
         model::check_minutes(t.leveling_delay).map_err(|e| bad(format!("task {}: leveling delay: {e}", t.id)))?;
+        t.details.check().map_err(|e| bad(format!("task {}: {e}", t.id)))?;
+        t.check_splits().map_err(|e| bad(format!("task {}: {e}", t.id)))?;
     }
     for t in &p.tasks {
         for l in &t.preds {
@@ -393,7 +445,26 @@ mod tests {
             days_per_month: 21,
             task_type: model::TaskType::FixedDuration,
             effort_driven: true,
+            manual: true,
+            estimated: true,
             units_format: model::UnitsFormat::Decimal,
+            duration_unit: model::DurationUnit::Hours,
+            work_unit: model::DurationUnit::Weeks,
+            labels: model::UnitLabels { hours: 1, days: 2, space: true, ..Default::default() },
+            earned_baseline: 2,
+            earned_physical: true,
+            critical_slack: 3,
+            multiple_critical: true,
+            soft_constraints: true,
+            autolink: true,
+            new_on_today: true,
+            standard_rate: 1250,
+            overtime_rate: 1875,
+            fixed_cost_accrual: AccrueAt::End,
+            status_moves: model::StatusMoves { completed_back: true, remaining_back: true, remaining_forward: true, completed_forward: true },
+            whole_in_progress: true,
+            actual_costs: model::ActualCosts { by_hand: true, spread_cost: true, spread_percent: true },
+            periods: model::Periods { week_start: 6, fiscal_month: 4, fiscal_by_start: true },
         };
         p.tasks = vec![
             Task {
@@ -415,6 +486,13 @@ mod tests {
                 actual_finish: None,
                 actual_duration: 0,
                 baselines: vec![],
+                calendar: None,
+                ignore_resource_calendar: false,
+                estimated: false,
+                inactive: false,
+                manual: None,
+                splits: Vec::new(),
+                details: model::Details::default(),
             },
             // A subtask of task 2, which is a summary storing its rolled-up duration.
             Task {
@@ -454,6 +532,30 @@ mod tests {
                         cost: 0,
                     },
                 ],
+                calendar: Some(model::CalendarId(4)),
+                ignore_resource_calendar: true,
+                estimated: true,
+                inactive: false,
+                manual: None,
+                splits: Vec::new(),
+                details: model::Details {
+                    notes: "Ask first\nThen dig".into(),
+                    wbs: "CIV-2".into(),
+                    custom: custom(),
+                    earned_by: model::EarnedBy { physical: true, percent: 40 },
+                    on_timeline: true,
+                    contact: "Cy".into(),
+                    hide_bar: true,
+                    no_level_split: true,
+                    no_level_assignments: true,
+                    fixed_cost_accrual: AccrueAt::End,
+                    actual_fixed_cost: Some(5),
+                    text_colour: Some(model::MarkColour::Blue),
+                    text_font: Some(model::Font { italic: true, ..Default::default() }),
+                    bar_colour: Some(model::MarkColour::Amber),
+                    highlight: Some(model::MarkColour::Red),
+                    ..Default::default()
+                },
             },
             Task {
                 id: TaskId(5),
@@ -474,9 +576,18 @@ mod tests {
                 actual_finish: None,
                 actual_duration: 0,
                 baselines: vec![],
+                calendar: None,
+                ignore_resource_calendar: false,
+                estimated: false,
+                inactive: false,
+                manual: None,
+                splits: Vec::new(),
+                details: model::Details::default(),
             },
         ];
         p.next_id = 9;
+        p.calendar_name = "Site hours".into();
+        p.calendars = vec![model::BaseCalendar { id: model::CalendarId(4), name: "Crane".into(), calendar: model::Calendar::default(), from: None }];
         p.resources = vec![
             Resource {
                 id: ResourceId(3),
@@ -489,15 +600,29 @@ mod tests {
                 standard_rate: 4_550,
                 overtime_rate: 6_000,
                 cost_per_use: 1_000,
+                availability: vec![model::Available { from: None, to: Date::from_ymd(2026, 6, 30), units: 5_050 }],
+                rates: vec![model::RateRow { table: 1, from: None, standard_rate: 100, overtime_rate: 0, cost_per_use: 5 }],
                 accrue_at: AccrueAt::Start,
-                calendar: model::ResourceCalendar {
-                    week: [None, None, None, None, Some(vec![]), None, None],
-                    exceptions: [(Date::from_ymd(2026, 3, 10).unwrap(), vec![])].into(),
+                details: model::ResourceDetails {
+                    email: "zoe@example.org".into(),
+                    code: "C1".into(),
+                    custom: custom(),
+                    generic: true,
+                    notes: "Two\nlines".into(),
+                    no_leveling: true,
+                    ..Default::default()
                 },
+                calendar: model::ResourceCalendar::new(
+                    [None, None, None, None, Some(vec![]), None, None],
+                    [(Date::from_ymd(2026, 3, 10).unwrap(), vec![])].into(),
+                ),
+                base: Some(model::CalendarId(4)),
             },
             Resource {
                 material_label: "tons".into(),
                 accrue_at: AccrueAt::End,
+                details: Default::default(),
+                availability: Vec::new(),
                 ..Resource::new(ResourceId(1), "Concrete".into(), ResourceType::Material)
             },
             Resource::new(ResourceId(4), "Travel".into(), ResourceType::Cost),
@@ -509,7 +634,18 @@ mod tests {
             resource: ResourceId(3),
             units: model::Units::Work(5_050),
             work: 2,
-            duration: 4,
+            duration: 2,
+            rate_table: 1,
+            contour: model::Contour::Bell,
+            shape: None,
+            delay: 1,
+            leveling_delay: 1,
+            overtime: 1,
+            notes: "Two\nlines".into(),
+            hyperlink: model::Hyperlink { address: "https://example.org".into(), ..Default::default() },
+            actual_cost: Some(77),
+            actual_work: None,
+            actual_cost_days: Default::default(),
             baselines: vec![model::AssignmentBaseline {
                 slot: 3,
                 start: model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 },
@@ -520,7 +656,134 @@ mod tests {
         }];
         p.baselines_saved = [(0, Date::from_ymd(2026, 3, 1).unwrap()), (10, Date::from_ymd(2026, 3, 2).unwrap())].into();
         p.status_date = Some(Date::from_ymd(2026, 3, 20).unwrap());
+        let there = [(Date::from_ymd(2026, 3, 2).unwrap(), 480), (Date::from_ymd(2026, 3, 4).unwrap(), 90)];
+        let busy =
+            model::Busy { from: model::Moment { date: there[0].0, minute: 480 }, to: model::Moment { date: there[1].0, minute: 570 }, units: 10_000 };
+        p.other_plans = vec![model::OtherPlan {
+            name: "Shop fit.projectcraft".into(),
+            work: [(model::ResourceId(1), there.to_vec())].into(),
+            times: [(model::ResourceId(1), vec![busy])].into(),
+        }];
+        p.gantt = model::GanttFormat {
+            critical: false,
+            slack: true,
+            late: true,
+            baseline: true,
+            baseline_shown: 4,
+            slippage: true,
+            links: false,
+            text: model::BarText::Dates,
+            colours: model::BarColours { task: Some(model::MarkColour::Green), summary: Some(model::MarkColour::Blue), ..Default::default() },
+            text_colours: model::TextColours { late: Some(model::MarkColour::Amber), ..Default::default() },
+            text_fonts: model::TextFonts { late: model::Font { bold: true, underline: true, ..Default::default() }, ..Default::default() },
+            highlights: model::TextColours { summary: Some(model::MarkColour::Grey), ..Default::default() },
+            row_lines: true,
+            shade_days_off: false,
+        };
+        p.page = model::PageSetup {
+            paper: model::Paper::A3,
+            landscape: false,
+            margin: 20,
+            legend: false,
+            chart: false,
+            from: Date::from_ymd(2026, 3, 1),
+            to: Date::from_ymd(2026, 4, 1),
+            scale: 70,
+            fit: Some(3),
+        };
+        p.properties = model::Properties { author: "Ann".into(), company: "Sheds".into(), ..Default::default() };
+        p.page_text = model::PageText { header: ["Draft", "", "[View]"].map(str::to_owned), ..Default::default() };
+        p.resource_columns = [model::CustomField::all().next().unwrap()].into();
+        p.arrangement = model::Arrangement {
+            filter: model::Filter::built_in().into_iter().nth(3),
+            highlight: true,
+            without_summaries: true,
+            sort: vec![model::RowKey { field: model::RowField::Column(model::Column::Start), descending: true }],
+            flat: true,
+            group: vec![model::RowKey { field: model::RowField::Critical, descending: false }],
+            collapsed: [TaskId(2)].into(),
+        };
+        p.saved_tables = vec![model::SavedTable { name: "Money".into(), columns: vec!["Cost".into(), "Not yet known".into()] }];
+        p.save_view("Weekly", "Task Usage", "Money").unwrap();
+        p.wbs = model::WbsCodes { prefix: "P-".into(), mask: vec![model::MaskLevel::default()], unique: true };
+        p.task_fields = [
+            (model::CustomField::from_name("Text1").unwrap(), model::FieldSetup { name: "Site".into(), lookup: lookup(), ..Default::default() }),
+            (
+                model::CustomField::from_name("Cost2").unwrap(),
+                model::FieldSetup {
+                    rollup: Some(model::Rollup::Sum),
+                    formula: "[Cost] * 2".into(),
+                    indicators: vec![model::Indicator {
+                        compare: model::Compare::IsAtLeast,
+                        value: "£5.00".into(),
+                        mark: model::Mark::Flag,
+                        colour: model::MarkColour::Amber,
+                    }],
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into();
+        let field = |name: &str| model::CustomField::from_name(name).unwrap();
+        p.resource_fields = [
+            (field("Flag20"), model::FieldSetup { name: "Driver".into(), ..Default::default() }),
+            (field("Flag19"), model::FieldSetup { formula: "[Cost] > 100".into(), ..Default::default() }),
+        ]
+        .into();
         p
+    }
+
+    fn lookup() -> model::Lookup {
+        let value = model::FieldValue::Text("North".into());
+        model::Lookup { values: vec![model::LookupValue { value, description: "Yard".into(), level: 1 }], only_listed: true, ..Default::default() }
+    }
+
+    /// A custom field of each type.
+    fn custom() -> model::FieldValues {
+        use model::FieldValue as V;
+        let day = V::Date(Date::from_ymd(2026, 3, 9).unwrap());
+        let all = [
+            ("Text30", V::Text("North".into())),
+            ("Number1", V::Number(-12_500)),
+            ("Flag20", V::Yes),
+            ("Cost10", V::Cost(-5)),
+            ("Duration1", V::Duration(90, model::DurationUnit::Hours)),
+            ("Date1", day.clone()),
+            ("Start2", day.clone()),
+            ("Finish3", day),
+        ];
+        all.into_iter().map(|(n, v)| (model::CustomField::from_name(n).unwrap(), v)).collect()
+    }
+
+    #[test]
+    fn custom_fields_are_checked_on_load() {
+        let text = Session::new(full()).save_json().unwrap();
+        let file: Value = serde_json::from_str(&text).unwrap();
+        let load = |change: &dyn Fn(&mut Value)| {
+            let mut v = file.clone();
+            change(&mut v);
+            Session::load_json(&v.to_string())
+        };
+        assert!(load(&|_| ()).is_ok());
+        for (field, value) in [
+            ("Text31", json!({"text": "x"})),
+            ("Text1", json!({"text": " x"})),
+            ("Text1", json!({"text": ""})),
+            ("Text1", json!({"text": "x".repeat(256)})),
+            ("Text1", json!({"number": 1})),
+            ("Number1", json!({"number": i64::MIN})),
+            ("Cost1", json!({"cost": i64::MAX})),
+            ("Duration1", json!({"duration": [-1, "d"]})),
+            ("Duration1", json!({"duration": [1, "%"]})),
+        ] {
+            assert!(load(&|v| v["tasks"][0]["details"]["custom"] = json!({field: value})).is_err(), "{field} {value}");
+            assert!(load(&|v| v["resources"][0]["details"]["custom"] = json!({field: value})).is_err(), "{field} {value}");
+        }
+        for names in
+            [json!({"Text1": {"name": "Text2"}}), json!({"Text1": {"name": "A"}, "Text2": {"name": "a"}}), json!({"Text1": {"name": "x\ny"}})]
+        {
+            assert!(load(&|v| v["resource_fields"] = names.clone()).is_err(), "{names}");
+        }
     }
 
     #[test]
@@ -549,8 +812,8 @@ mod tests {
     /// status date and saves as version 3; a project without a status date writes none; a
     /// version-3 file reads its status date back; a bad one is refused.
     #[test]
-    fn a_version_2_file_opens_unchanged_and_saves_as_version_3() {
-        assert_eq!(FORMAT_VERSION, 3);
+    fn a_version_2_file_opens_unchanged_and_saves_as_the_newest() {
+        assert_eq!(FORMAT_VERSION, 5);
         let v2 = json!({"name": "Old", "start": "2026-01-05", "format_version": 2,
             "tasks": [{"id": 1, "name": "A", "duration": 960}, {"id": 2, "name": "B", "duration": 480, "preds": [{"pred": 1, "kind": "FS", "lag": 480}]}],
             "next_id": 3});
@@ -565,7 +828,7 @@ mod tests {
         assert_eq!((sch.tasks[&TaskId(2)].start, sch.tasks[&TaskId(2)].finish), (d("2026-01-08"), d("2026-01-08")));
         let text = s.save_json().unwrap();
         let saved = serde_json::from_str::<Value>(&text).unwrap();
-        assert_eq!(saved["format_version"], json!(3));
+        assert_eq!(saved["format_version"], json!(5));
         assert!(saved.get("status_date").is_none(), "no status date, none written");
         assert_eq!(Session::load_json(&text).unwrap().project, s.project);
 
@@ -733,7 +996,8 @@ mod tests {
         assert_eq!(v["calendar"]["times"][4], json!([{"from": 450, "to": 930}]));
         assert_eq!(
             v["options"],
-            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "units_format": "Decimal"})
+            json!({"minutes_per_day": 450, "minutes_per_week": 2250, "days_per_month": 21, "task_type": "FixedDuration", "effort_driven": true, "estimated": true, "manual": true, "units_format": "Decimal", "duration_unit": "h", "work_unit": "w", "labels": {"minutes": 0, "hours": 1, "days": 2, "weeks": 0, "months": 0, "space": true}, "earned_baseline": 2, "earned_physical": true, "critical_slack": 3, "multiple_critical": true, "soft_constraints": true, "autolink": true, "new_on_today": true, "standard_rate": 1250, "overtime_rate": 1875, "fixed_cost_accrual": "End", "status_moves": {"completed_back": true, "remaining_back": true, "remaining_forward": true, "completed_forward": true}, "whole_in_progress": true, "actual_costs": {"by_hand": true, "spread_cost": true, "spread_percent": true},
+                "periods": {"week_start": 6, "fiscal_month": 4, "fiscal_by_start": true}})
         );
         // The task-type options are written only when they differ from Project's defaults.
         let plain = serde_json::from_str::<Value>(&Session::new(Project::new("x", Date::EPOCH)).save_json().unwrap()).unwrap();
@@ -1050,5 +1314,118 @@ mod tests {
             let at = text.char_indices().map(|(i, _)| i).nth(cut).unwrap_or(text.len());
             let _ = Session::load_json(&format!("{}{junk}{}", &text[..at], &text[at..]));
         }
+    }
+
+    #[test]
+    fn a_small_file_whose_calendars_cover_too_many_days_is_refused() {
+        let mut p = Project::new("x", Date::EPOCH);
+        let (start, finish) = model::rule_dates();
+        p.calendar
+            .add_rule(model::CalendarException {
+                name: "Always".into(),
+                start,
+                finish,
+                occurrences: None,
+                recurrence: Default::default(),
+                times: vec![],
+            })
+            .unwrap();
+        let text = Session::new(p.clone()).save_json().unwrap();
+        assert_eq!(Session::load_json(&text).unwrap().project, p, "one is fine");
+        let mut v = serde_json::from_str::<Value>(&text).unwrap();
+        let rule = v["calendar"]["rules"][0].clone();
+        v["resources"] = (1..=100).map(|i| json!({"id": i, "name": format!("R{i}"), "calendar": {"rules": [rule]}})).collect();
+        let e = Session::load_json(&v.to_string()).err().unwrap().to_string();
+        assert!(e.contains("cover more than"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod rule_day_tests {
+    use serde_json::json;
+
+    /// The project summary task: first start to last finish, the totals, and % complete by
+    /// duration; an inactive task counts for nothing.
+    #[test]
+    fn the_whole_project_as_one_task() {
+        let mut s = crate::Session::new(crate::model::Project::new("Fair", "2026-01-05".parse().unwrap()));
+        assert!(s.schedule.as_ref().unwrap().project.is_none(), "no tasks");
+        for (name, days) in [("Book", 1), ("Build", 3), ("Later", 20)] {
+            s.run("task.add", &json!({"name": name, "duration": days})).unwrap();
+        }
+        s.run("task.setPredecessors", &json!({"id": 2, "text": "1"})).unwrap();
+        s.run("task.setFixedCost", &json!({"id": 1, "amount": 2500})).unwrap();
+        s.run("task.setActive", &json!({"ids": [3], "active": false})).unwrap();
+        s.run("task.setProgress", &json!({"id": 1, "percent": 100})).unwrap();
+        let d = s.schedule.as_ref().unwrap().project.unwrap();
+        assert_eq!((d.start.to_string(), d.finish.to_string()), ("2026-01-05".into(), "2026-01-08".into()));
+        assert_eq!((d.actual_duration, d.remaining_duration, d.percent_complete, d.amounts.cost), (480, 3 * 480, 25, 2500));
+    }
+
+    #[test]
+    fn an_inactive_resource_keeps_its_work_and_takes_no_more() {
+        let mut s = crate::sample();
+        s.run(
+            "resource.set",
+            &json!({"id": 1, "inactive": true, "email": " priya@example.org ", "booking": "Proposed", "notes": "Part time\r\nfrom May"}),
+        )
+        .unwrap();
+        let d = &s.project.resources[0].details;
+        assert_eq!((d.email.as_str(), d.proposed, d.notes.as_str()), ("priya@example.org", true, "Part time\nfrom May"));
+        assert!(s.project.assignments.iter().any(|a| a.resource.0 == 1), "its work stays");
+        assert!(s.run("assignment.add", &json!({"task": 4, "resource": 1})).is_err());
+        // A material has no email; too long a note is refused whole.
+        assert!(s.run("resource.set", &json!({"id": 4, "email": "x"})).is_err());
+        let before = s.project.clone();
+        assert!(s.run("resource.set", &json!({"id": 2, "code": "x", "notes": "x".repeat(32_001)})).is_err());
+        assert_eq!(s.project, before);
+    }
+
+    /// The option marks a new task's duration until one is typed.
+    #[test]
+    fn new_tasks_can_have_estimated_durations() {
+        let mut s = crate::Session::new(crate::model::Project::new("Fair", "2026-01-05".parse().unwrap()));
+        s.run("project.setOptions", &json!({"newTasksEstimated": true})).unwrap();
+        for v in [json!({}), json!({"duration": 2}), json!({"duration": "2d?"})] {
+            s.run("task.add", &v).unwrap();
+        }
+        assert_eq!(s.project.tasks.iter().map(|t| t.estimated).collect::<Vec<_>>(), [true, false, true]);
+    }
+
+    /// A split task that gains subtasks takes their duration: its splits go, or the file its plan
+    /// saves to would be refused.
+    #[test]
+    fn a_split_task_made_a_summary_opens_again() {
+        let mut s = crate::sample();
+        s.run("task.split", &json!({"id": 4, "stop": "2026-11-12", "resume": "2026-11-13"})).unwrap();
+        assert_eq!(s.project.tasks[3].splits.len(), 1);
+        assert_eq!(crate::Session::load_json(&s.save_json().unwrap()).unwrap().project, s.project);
+        s.run("task.indent", &json!({"ids": [5]})).unwrap();
+        assert!(s.project.tasks[3].splits.is_empty());
+        assert_eq!(crate::Session::load_json(&s.save_json().unwrap()).unwrap().project, s.project);
+    }
+
+    /// Every plan the commands can make opens again: past the days a file may hold, the edit is
+    /// refused and changes nothing.
+    #[test]
+    fn an_edit_past_the_files_rule_days_is_refused() {
+        let mut s = crate::sample();
+        // 166 years of days: about 60,000 each.
+        for name in ["B", "C", "D"] {
+            s.run("calendar.add", &json!({"name": name})).unwrap();
+        }
+        // 20 on each of the four calendars, then one at a time.
+        let long = |n: usize| json!({"name": format!("Long {n}"), "date": "1984-01-01", "finish": "2149-12-31", "working": true});
+        s.run("calendar.addException", &long(0)).unwrap();
+        let rule = s.project.calendar.rules().exceptions()[0].clone();
+        s.project.calendar.set_rules(vec![rule; 20], vec![], None).unwrap();
+        let full = s.project.calendar.clone();
+        s.project.calendars.iter_mut().for_each(|c| c.calendar = full.clone());
+        let refused = (80..100).find(|&n| s.run("calendar.addException", &long(n)).is_err()).unwrap();
+        assert_eq!(refused, 82, "5,000,000 days at 60,631 each");
+        let before = s.project.clone();
+        assert!(s.run("calendar.addException", &long(refused)).unwrap_err().to_string().contains("5000000 days"));
+        assert_eq!(s.project, before);
+        assert_eq!(crate::Session::load_json(&s.save_json().unwrap()).unwrap().project, before);
     }
 }

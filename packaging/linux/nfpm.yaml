@@ -18,8 +18,9 @@ homepage: https://github.com/UCSLabs/projectcraft
 license: MIT OR Apache-2.0
 description: |-
   Open-source, native project scheduling: tasks, links, working calendars, the critical
-  path, a Gantt Chart, resources, costs, baselines and tracking. Imports and exports
-  Microsoft Project XML and CSV. Includes projectcraft-cli, a headless scheduler and
+  path, a Gantt Chart, resources, costs, baselines and tracking. Opens Microsoft
+  Project files (.mpp), and imports and exports Microsoft Project XML, Excel workbooks,
+  CSV and text. Includes projectcraft-cli, a headless scheduler and
   command runner.
 
 # The binaries link only glibc and libgcc_s directly. Windowing (X11/Wayland, xkbcommon) and the

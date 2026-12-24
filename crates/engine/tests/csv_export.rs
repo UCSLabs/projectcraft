@@ -31,7 +31,7 @@ const ROUND_TRIP: [Column; 9] = [
 
 /// What the import of an exported sheet says, and nothing else: the columns it works out itself,
 /// the project's start and the currency.
-const EXPECTED_LINES: [&str; 6] = ["Project start", "Currency", "Work column", "Start column", "Finish column", "Cost column"];
+const EXPECTED_LINES: [&str; 7] = ["Project start", "Currency", "Work column", "Start column", "Finish column", "Cost column", "WBS column"];
 
 /// `p` with names that a spreadsheet would run as formulas, some already starting with an
 /// apostrophe, on some tasks and resources.
@@ -62,7 +62,7 @@ fn sheet(p: &Project, columns: &[Column]) -> String {
             t.duration = 0;
         }
     }
-    interchange::export(Format::Csv, &p, None).unwrap()
+    interchange::export(Format::Csv, &p, None).unwrap().text()
 }
 
 /// `p` with each lag too small to show (`+0w`, 7 minutes in weeks) at none: the cell reads back
@@ -78,6 +78,14 @@ fn lags_as_shown(mut p: Project) -> Project {
     p
 }
 
+/// `p` with durations entered in the unit they are in `like`, which a CSV doesn't say: it decides how
+/// a lag in days is written.
+fn entered_as(like: &Project, p: &Project) -> Project {
+    let mut p = p.clone();
+    p.options.duration_unit = like.options.duration_unit;
+    p
+}
+
 fn round_trip(p0: &Project) -> Result<(), TestCaseError> {
     let mut p0 = lags_as_shown(p0.clone());
     p0.columns = Columns::all();
@@ -88,7 +96,7 @@ fn round_trip(p0: &Project) -> Result<(), TestCaseError> {
     // A task without a name is said to have none.
     let expected = |f: &str| EXPECTED_LINES.contains(&f) || (f == "Task Name" && p0.tasks.iter().any(|t| t.name.is_empty()));
     prop_assert!(report.lines.iter().all(|l| expected(&l.feature)), "{}\n{x0}", report.text());
-    let (a, b) = (sheet(&p0, &ROUND_TRIP), sheet(&s1.project, &ROUND_TRIP));
+    let (a, b) = (sheet(&p0, &ROUND_TRIP), sheet(&entered_as(&p0, &s1.project), &ROUND_TRIP));
     prop_assert!(a == b, "export → import → export gives the same cells; first difference: {}", first_line_difference(&b, &a));
     // Exported again with every column, the imported plan imports as itself, but for its
     // summaries' rolled-up durations.
@@ -114,7 +122,7 @@ fn tracked_sheet(p: &Project, amounts: bool) -> String {
     if amounts {
         columns.extend([PercentComplete, ActualDuration, RemainingDuration].map(SheetColumn::Tracking));
     }
-    interchange::export_csv(p, None, &columns)
+    interchange::export_csv(p, None, &columns).text()
 }
 
 /// The first line two files differ on.
@@ -141,7 +149,7 @@ proptest! {
         let p0 = lags_as_shown(generated(seed).project);
         let x0 = tracked_sheet(&p0, true);
         let back = interchange::import(Format::Csv, x0.as_bytes()).unwrap();
-        let (a, b) = (tracked_sheet(&p0, false), tracked_sheet(&back.project, false));
+        let (a, b) = (tracked_sheet(&p0, false), tracked_sheet(&entered_as(&p0, &back.project), false));
         prop_assert!(a == b, "first difference: {}\n{}", first_line_difference(&b, &a), back.report.text());
         let x1 = tracked_sheet(&back.project, true);
         let again = interchange::import(Format::Csv, x1.as_bytes()).unwrap();
@@ -203,7 +211,7 @@ fn dates_come_back_when_nothing_but_links_and_durations_sets_them() {
 fn sheet_with_dates(s: &Session, columns: &[Column]) -> String {
     let mut p = s.project.clone();
     p.columns = Columns::new(columns.iter().copied());
-    interchange::export(Format::Csv, &p, s.schedule.as_ref().ok()).unwrap()
+    interchange::export(Format::Csv, &p, s.schedule.as_ref().ok()).unwrap().text()
 }
 
 /// `file.export` with a `table` writes that table's columns; a table is for CSV only.

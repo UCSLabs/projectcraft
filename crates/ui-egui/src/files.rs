@@ -20,7 +20,7 @@ pub const MAX_RECENT: usize = 10;
 /// The extension of a ProjectCraft project.
 pub const EXTENSION: &str = "projectcraft";
 /// The extensions of Microsoft Project XML and CSV, which Open imports.
-pub const IMPORT_EXTENSIONS: &[&str] = &["xml", "csv"];
+pub const IMPORT_EXTENSIONS: &[&str] = &["xml", "csv", "txt", "mpp", "mpt", "xlsx", "xlsm"];
 
 /// Whether Open imports `path` (Microsoft Project XML or CSV) rather than opening it as a project.
 pub fn is_import(path: &Path) -> bool {
@@ -32,6 +32,24 @@ pub fn is_import(path: &Path) -> bool {
 pub enum FileRequest {
     Open,
     SaveAs,
+    /// File › New from Existing: a plan or a template to start a new one from.
+    NewFrom,
+    /// File › Open in New Window.
+    NewWindow,
+    /// Project › Compare: an earlier version, only read.
+    Compare,
+    /// Resource › Take from a Pool: a plan whose resources to take, only read.
+    Pool,
+    /// Resource › Count Another Plan's Work: a plan sharing resources with this one, only read.
+    OtherPlan,
+    /// Project › Link to Another Plan's Task: the plan it is in, only read.
+    LinkTo,
+    /// Project › Links Between Projects: a plan to check the links against, only read.
+    CheckLinks,
+    /// The same: a plan with tasks that follow this one's, only read.
+    Followers,
+    /// Project › Insert Project: the plan to insert, only read.
+    Insert,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
 }
@@ -43,6 +61,11 @@ pub(crate) enum Then {
     Close,
     /// Open this file, or ask which with the Open dialog.
     Open(Option<PathBuf>),
+    /// Start an empty project, or one from the file picked.
+    New,
+    NewFrom,
+    /// Start one from the template at this place in the list.
+    Template(usize),
 }
 
 /// `path` moved to the front of `list`, without duplicates, at most [`MAX_RECENT`] long.
@@ -115,16 +138,67 @@ impl App {
             }
             (FileRequest::SaveAs, Some(p)) => {
                 let p = with_extension(p);
+                let held = match self.hold(&p) {
+                    Ok(held) => held,
+                    Err(why) => {
+                        self.after_save = None;
+                        self.status = i18n::fmt(tl!("Couldn't save: {error}"), &[("error", &why)]);
+                        return;
+                    }
+                };
                 if self.save_to(&p) {
+                    self.held = Some(held);
                     self.path = Some(p);
                     if let Some(then) = self.after_save.take() {
                         self.proceed(then);
                     }
                 }
             }
+            (FileRequest::NewFrom, Some(p)) => self.new_from(&p),
+            (FileRequest::NewWindow, Some(p)) => self.open_in_new_window(&p),
+            (FileRequest::Compare, Some(p)) => self.compare_with(&p),
+            (FileRequest::Pool, Some(p)) => self.take_from_pool(&p),
+            (FileRequest::OtherPlan, Some(p)) => self.count_plan(&p),
+            (FileRequest::LinkTo, Some(p)) => self.link_to_plan(&p),
+            (FileRequest::CheckLinks, Some(p)) => self.check_links_with(&p),
+            (FileRequest::Insert, Some(p)) => self.insert_project(&p),
+            (FileRequest::Followers, Some(p)) => self.show_followers(&p),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,
         }
+    }
+
+    /// Takes a pool's resources; those both have become the pool's.
+    fn take_from_pool(&mut self, path: &Path) {
+        let file = crate::import_report::file_name(path);
+        self.status = if self.run("project.takeResources", serde_json::json!({"path": path.display().to_string()})) {
+            i18n::fmt(tl!("Resources taken from {file}"), &[("file", &file)])
+        } else {
+            i18n::fmt(tl!("Couldn't take the resources: {error}"), &[("error", &self.status)])
+        };
+    }
+
+    /// Whether `path` is the open plan's own file, which the status bar then says.
+    pub(crate) fn is_open_plan(&mut self, path: &Path) -> bool {
+        let real = |p: &Path| p.canonicalize().ok();
+        let own = self.path.as_deref().and_then(real).is_some_and(|own| real(path) == Some(own));
+        if own {
+            self.status = tl!("That is the open plan: choose another").to_owned();
+        }
+        own
+    }
+
+    /// Counts the work another plan gives this one's resources, as it is now.
+    fn count_plan(&mut self, path: &Path) {
+        if self.is_open_plan(path) {
+            return;
+        }
+        let file = crate::import_report::file_name(path);
+        self.status = if self.run("project.countPlan", serde_json::json!({"path": path.display().to_string()})) {
+            i18n::fmt(tl!("The work in {file} is counted, as it is now"), &[("file", &file)])
+        } else {
+            i18n::fmt(tl!("Couldn't count the work: {error}"), &[("error", &self.status)])
+        };
     }
 
     /// The name File › Export suggests: the project's file name (or name) with the format's
@@ -135,20 +209,77 @@ impl App {
         format!("{stem}.{}", format.extension())
     }
 
+    /// Opens `session` in place of the one open; what was copied can be pasted into it.
+    fn replace_session(&mut self, mut session: Session) {
+        session.take_clipboard(&mut self.session);
+        // A table of the other plan's own.
+        if matches!(self.table, crate::tracking::Table::Own(_)) {
+            self.table = Default::default();
+        }
+        self.session = session;
+    }
+
+    /// What `file.export` is given: a workbook and a PDF have the table shown.
+    pub(crate) fn export_params(&self, format: Format, path: &Path) -> serde_json::Value {
+        let mut params = serde_json::json!({"format": format.code(), "path": path.display().to_string()});
+        if let (Format::Xlsx | Format::Pdf, Some(o)) = (format, params.as_object_mut()) {
+            o.insert("table".into(), self.table.title(&self.session.project).into());
+            if format == Format::Pdf {
+                o.insert("print".into(), self.printout.name().into());
+                let figures: Vec<&str> = self.usage_figures.iter().map(|f| f.name()).collect();
+                o.insert("figures".into(), figures.join(", ").into());
+                o.insert("dates".into(), self.dates.0.key().into());
+                if let Some(id) = self.path_of() {
+                    let parts = projectcraft_engine::model::TaskPath::PARTS.into_iter().zip(self.task_path).filter(|(_, on)| *on);
+                    o.insert("pathOf".into(), id.0.into());
+                    o.insert("pathShows".into(), parts.map(|(name, _)| name).collect::<Vec<_>>().join(", ").into());
+                }
+            }
+        }
+        params
+    }
+
     /// Writes a copy of the project to `path` in `format` through `file.export`: a name without
-    /// an extension gets the format's. The project, its file and its undo history are unchanged;
-    /// the project's own file is never written.
+    /// an extension gets the format's. The export check runs first: an export that would lose
+    /// something opens the Export Report to ask (Save Anyway or Cancel). The project, its file and
+    /// its undo history are unchanged; the project's own file is never written.
     fn export_to(&mut self, format: Format, path: PathBuf) {
         let path = if path.extension().is_some() { path } else { path.with_extension(format.extension()) };
         if self.path.as_deref() == Some(path.as_path()) {
             self.status = i18n::fmt(tl!("Couldn't export: {path} is the project's own file"), &[("path", &path.display().to_string())]);
             return;
         }
-        let shown = path.display().to_string();
-        if self.run("file.export", serde_json::json!({"format": format.code(), "path": shown})) {
-            self.status = i18n::fmt(tl!("Exported a copy as {format}: {path}"), &[("format", format.name()), ("path", &shown)]);
-        } else {
+        if !self.run("file.exportCheck", self.export_params(format, &path)) {
             self.status = i18n::fmt(tl!("Couldn't export: {error}"), &[("error", &self.status)]);
+            return;
+        }
+        match self.session.export_report().filter(|r| r.has_loss()).cloned() {
+            Some(report) => {
+                let file = crate::import_report::file_name(&path);
+                self.report_dialog =
+                    Some(crate::import_report::ReportDialog { file, report, kind: crate::import_report::ReportKind::Confirm(format, path) });
+            }
+            None => self.write_export(format, path),
+        }
+    }
+
+    /// Writes the export through `file.export`; when its report lists changes, the status line
+    /// says how many and opens the report.
+    pub(crate) fn write_export(&mut self, format: Format, path: PathBuf) {
+        let shown = path.display().to_string();
+        if !self.run("file.export", self.export_params(format, &path)) {
+            self.status = i18n::fmt(tl!("Couldn't export: {error}"), &[("error", &self.status)]);
+            return;
+        }
+        self.status = i18n::fmt(tl!("Exported a copy as {format}: {path}"), &[("format", format.name()), ("path", &shown)]);
+        self.last_export = None;
+        if let Some(report) = self.session.export_report().filter(|r| !r.lines.is_empty()).cloned() {
+            let n = report.lines.len();
+            let changes = if n == 1 { tl!("1 change").to_owned() } else { i18n::fmt(tl!("{n} changes"), &[("n", &n.to_string())]) };
+            self.status = format!("{} · {changes}", self.status);
+            let file = crate::import_report::file_name(&path);
+            self.last_export =
+                Some((self.status.clone(), crate::import_report::ReportDialog { file, report, kind: crate::import_report::ReportKind::Exported }));
         }
     }
 
@@ -160,18 +291,26 @@ impl App {
             self.import_path(path);
             return;
         }
+        let held = match self.hold(path) {
+            Ok(held) => held,
+            Err(why) => {
+                self.status = i18n::fmt(tl!("Couldn't open: {error}"), &[("error", &why)]);
+                return;
+            }
+        };
         match Session::open(path) {
             Ok(session) => {
+                self.held = Some(held);
                 // The project being left was saved or its changes dropped: its recovery copy goes.
                 self.drop_recovery();
                 self.saved = session.project.clone();
-                self.session = session;
+                self.replace_session(session);
                 self.path = Some(path.to_path_buf());
                 self.editing = None;
                 self.sel = Selection::default();
                 self.resources = crate::resource_sheet::ResourceSheet::default();
                 self.unsaved_import = false;
-                self.import_report = None;
+                self.report_dialog = None;
                 self.status = i18n::fmt(tl!("Opened {path}"), &[("path", &path.display().to_string())]);
                 if let Some(notice) = crate::calendar_notice(&self.session.project) {
                     self.status = format!("{} · {notice}", self.status);
@@ -191,6 +330,43 @@ impl App {
         }
     }
 
+    /// `session` in place of the project open, as one with no file yet.
+    pub(crate) fn start_new(&mut self, session: Session) {
+        // The project being left was saved or its changes dropped: its recovery copy goes.
+        self.drop_recovery();
+        self.saved = session.project.clone();
+        self.replace_session(session);
+        self.path = None;
+        self.held = None;
+        self.unsaved_import = false;
+        self.report_dialog = None;
+        self.editing = None;
+        self.sel = Selection::default();
+        self.resources = crate::resource_sheet::ResourceSheet::default();
+    }
+
+    /// A new project from the one at `path`: its tasks, resources and settings, with none of its
+    /// progress or baselines, starting today. The file is only read.
+    pub(crate) fn new_from(&mut self, path: &Path) {
+        let date = self.today;
+        let made = Session::open_any(path).and_then(|mut s| {
+            let from_finish = s.project.finish;
+            let date = from_finish.or(date).unwrap_or(s.project.start);
+            s.run("project.startOver", &serde_json::json!({"date": date.to_string()}))?;
+            Ok(Session::new(s.project))
+        });
+        match made {
+            Ok(session) => {
+                self.start_new(session);
+                // Worth keeping, though nothing in it has been changed yet.
+                self.unsaved_import = true;
+                let file = crate::import_report::file_name(path);
+                self.status = i18n::fmt(tl!("Started a new project from {file}; Save keeps it"), &[("file", &file)]);
+            }
+            Err(e) => self.status = i18n::fmt(tl!("Couldn't open: {error}"), &[("error", &e.to_string())]),
+        }
+    }
+
     /// Imports `path` (Microsoft Project XML or CSV) as a new, untitled project in place of the current
     /// one, scheduled by ProjectCraft, and shows the import report. The file itself is never
     /// written: Save asks for a `.projectcraft` name. One that can't be imported leaves the current
@@ -200,9 +376,14 @@ impl App {
             Ok(session) => {
                 self.drop_recovery();
                 self.saved = session.project.clone();
-                self.import_report = session.import_report().cloned().map(|r| (crate::import_report::file_name(path), r));
-                self.session = session;
+                self.report_dialog = session.import_report().cloned().map(|report| crate::import_report::ReportDialog {
+                    file: crate::import_report::file_name(path),
+                    report,
+                    kind: crate::import_report::ReportKind::Imported,
+                });
+                self.replace_session(session);
                 self.path = None;
+                self.held = None;
                 self.unsaved_import = true;
                 self.editing = None;
                 self.sel = Selection::default();
@@ -250,6 +431,7 @@ impl App {
             Ok(()) => {
                 self.status = i18n::fmt(tl!("Saved {path}"), &[("path", &path.display().to_string())]);
                 self.sweep_temps(path);
+                self.offer_inserted();
                 true
             }
             Err(e) => {
@@ -284,6 +466,13 @@ impl App {
             Then::Close => self.closing = true,
             Then::Open(Some(p)) => self.open_path(&p),
             Then::Open(None) => self.file_request = Some(FileRequest::Open),
+            Then::NewFrom => self.file_request = Some(FileRequest::NewFrom),
+            Then::Template(i) => self.new_from_template(i),
+            Then::New => {
+                let start = self.today.unwrap_or(self.session.project.start);
+                self.start_new(Session::new(projectcraft_engine::model::Project::new(tl!("New project"), start)));
+                self.status = tl!("Started a new project").to_owned();
+            }
         }
     }
 
@@ -364,9 +553,20 @@ impl App {
         }
     }
 
-    /// The File menu: Open, Open Recent, Save, Save As.
+    /// The File menu: New, Open, Open Recent, Save, Save As.
     pub(crate) fn file_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button(tl!("File"), |ui| {
+            if ui.add(egui::Button::new(tl!("New")).shortcut_text(ui.ctx().format_shortcut(&NEW))).clicked() {
+                self.request(Then::New);
+            }
+            if ui.button(tl!("New from a Template…")).on_hover_text(tl!("Plans to start from, and those opened lately")).clicked() {
+                self.start.open = true;
+                ui.close();
+            }
+            let why = tl!("A new project with another's tasks and resources, or a template's: no progress, starting today");
+            if ui.button(tl!("New from Existing…")).on_hover_text(why).clicked() {
+                self.request(Then::NewFrom);
+            }
             if ui.add(egui::Button::new(tl!("Open…")).shortcut_text(ui.ctx().format_shortcut(&OPEN))).clicked() {
                 self.request(Then::Open(None));
             }
@@ -384,6 +584,15 @@ impl App {
                     }
                 });
             });
+            if self.windows {
+                let why = tl!("Another plan beside this one");
+                if ui.add(egui::Button::new(tl!("New Window")).shortcut_text(ui.ctx().format_shortcut(&NEW_WINDOW))).on_hover_text(why).clicked() {
+                    self.window_request = Some(None);
+                }
+                if ui.button(tl!("Open in New Window…")).clicked() {
+                    self.file_request = Some(FileRequest::NewWindow);
+                }
+            }
             ui.separator();
             if ui.add(egui::Button::new(tl!("Save")).shortcut_text(ui.ctx().format_shortcut(&SAVE))).clicked() {
                 self.save();
@@ -392,21 +601,46 @@ impl App {
                 self.file_request = Some(FileRequest::SaveAs);
             }
             ui.menu_button(tl!("Export"), |ui| {
-                for format in Format::EXPORTS {
+                // An `.mpp` joins the menu once Microsoft Project is known to open one.
+                for format in Format::EXPORTS.into_iter().filter(|f| *f != Format::Mpp) {
                     let label = i18n::fmt(tl!("{format}…"), &[("format", format.name())]);
                     if ui.button(label).on_hover_text(tl!("Write a copy for another program; the project stays as it is")).clicked() {
+                        self.printout = self.view_printout();
                         self.file_request = Some(FileRequest::Export(format));
                     }
                 }
             });
+            if ui.add(egui::Button::new(tl!("Print…")).shortcut_text(ui.ctx().format_shortcut(&PRINT))).clicked() {
+                self.open_print(self.view_printout());
+            }
+            ui.menu_button(tl!("Dates Shown As"), |ui| self.dates_menu(ui))
+                .response
+                .on_hover_text(tl!("For every plan opened here; files are the same whatever this is"));
             self.autosave_toggle(ui);
         });
     }
 
-    /// Ctrl+O, Ctrl+S, Ctrl+Shift+S (Cmd on macOS). Ignored while the prompt is open.
+    /// Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S (Cmd on macOS). Ignored while the prompt is open.
     pub(crate) fn file_keys(&mut self, ctx: &egui::Context) {
-        if self.prompt.is_some() || self.recovery_offered() || self.browser.is_some() || self.import_report.is_some() {
+        if self.start.open
+            || self.external.is_some()
+            || self.prompt.is_some()
+            || self.recovery_offered()
+            || self.browser.is_some()
+            || self.report_dialog.is_some()
+            || self.print_dialog.is_some()
+        {
             return;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&PRINT)) {
+            self.open_print(self.view_printout());
+        }
+        // First: Ctrl+N would match Ctrl+Shift+N too.
+        if self.windows && ctx.input_mut(|i| i.consume_shortcut(&NEW_WINDOW)) {
+            self.window_request = Some(None);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&NEW)) {
+            self.request(Then::New);
         }
         // Save As first: Ctrl+S would match Ctrl+Shift+S too.
         let (open, save_as, save) = ctx.input_mut(|i| (i.consume_shortcut(&OPEN), i.consume_shortcut(&SAVE_AS), i.consume_shortcut(&SAVE)));
@@ -427,7 +661,10 @@ enum Answer {
     Cancel,
 }
 
+const NEW_WINDOW: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::N);
+const NEW: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
 const OPEN: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+const PRINT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::P);
 const SAVE: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
 const SAVE_AS: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::S);
 
@@ -465,6 +702,32 @@ mod tests {
     /// File › Export › Microsoft Project XML… asks for a name, then writes a copy: the project,
     /// its file and its undo history stay as they are, and the project's own file is never
     /// written.
+    #[test]
+    fn a_new_project_is_empty_or_has_another_s_plan_without_its_history() {
+        let dir = std::env::temp_dir().join(format!("projectcraft-new-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Fair.projectcraft");
+        let mut s = projectcraft_engine::sample();
+        s.run("baseline.set", &serde_json::json!({"slot": 0})).unwrap();
+        s.run("task.setProgress", &serde_json::json!({"id": 1, "percent": 50})).unwrap();
+        s.save_to(&file).unwrap();
+        let mut a = App::new(projectcraft_engine::sample(), Some(dir.join("other.projectcraft")));
+        a.today = "2027-01-04".parse().ok();
+        a.request(Then::NewFrom);
+        assert_eq!(a.take_file_request(), Some(FileRequest::NewFrom));
+        a.file_picked(FileRequest::NewFrom, Some(file.clone()));
+        let p = &a.session.project;
+        assert_eq!((p.tasks.len(), p.start.to_string(), a.path.clone(), a.is_dirty()), (8, "2027-01-04".into(), None, true));
+        assert!(p.tasks.iter().all(|t| t.actual_start.is_none() && t.baselines.is_empty()));
+        assert!(!a.session.can_undo());
+        // Unsaved, so New asks first.
+        a.request(Then::New);
+        assert_eq!(a.prompt.take(), Some(Then::New));
+        a.proceed(Then::New);
+        assert!(a.session.project.tasks.is_empty() && !a.is_dirty() && a.session.project.start.to_string() == "2027-01-04");
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn file_export_writes_a_copy_and_never_the_project() {
         use egui_kittest::kittest::Queryable;
@@ -526,6 +789,11 @@ mod tests {
         assert_eq!(h.state_mut().take_file_request(), Some(FileRequest::Export(Format::Csv)));
         assert_eq!(h.state().export_name(Format::Csv), "Office move.csv");
         h.state_mut().file_picked(FileRequest::Export(Format::Csv), Some(d.join("Office move")));
+        // Hidden columns are a loss: the export asks first.
+        h.run_steps(3);
+        assert!(!d.join("Office move.csv").exists());
+        h.get_by_label("Save Anyway").click();
+        h.run_steps(3);
         let text = std::fs::read_to_string(d.join("Office move.csv")).unwrap();
         assert!(h.state().status().starts_with("Exported a copy as CSV"), "{}", h.state().status());
         let mut lines = text.trim_start_matches('\u{FEFF}').split("\r\n");

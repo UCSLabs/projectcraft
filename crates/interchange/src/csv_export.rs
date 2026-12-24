@@ -26,22 +26,19 @@
 
 use std::borrow::Cow;
 
-use crate::model::{Column, DurationUnit, Outline, Project, Schedule, SheetText, duration_text};
-use crate::table::{SheetColumn, Table, TrackingColumn};
+use crate::model::{Column, DateFormat, DurationUnit, FieldKind, Outline, Project, Schedule, SheetText, duration_text};
+use crate::table::{SheetColumn, TrackingColumn};
 
 /// The byte order mark the file starts with.
 const BOM: char = '\u{FEFF}';
 /// What a spreadsheet takes for the start of a formula.
 const FORMULA_START: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
 
-pub(crate) fn export(p: &Project, schedule: Option<&Schedule>) -> String {
-    export_columns(p, schedule, &Table::Entry.columns(p))
-}
-
 /// The sheet as a CSV of `columns` after ID and Task Name.
-pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> String {
-    let sheet = SheetText::new(p, schedule);
-    let tracking = Tracking { p, schedule, outline: Outline::of(p) };
+pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn], sep: char) -> String {
+    let p = &*p.with_short_labels();
+    let cells_of = Cells::new(p, schedule);
+    let sheet = &cells_of.sheet;
     let outline = (0..sheet.len()).any(|row| sheet.level(row) > 1);
     let mut out = String::new();
     out.push(BOM);
@@ -50,24 +47,86 @@ pub(crate) fn export_columns(p: &Project, schedule: Option<&Schedule>, columns: 
     if outline {
         headings.push("Outline Level");
     }
-    record(&mut out, headings.into_iter().map(Cow::Borrowed));
+    record(&mut out, sep, headings.into_iter().map(Cow::Borrowed));
     for row in 0..sheet.len() {
         let mut cells: Vec<Cow<str>> = Vec::with_capacity(columns.len() + 3);
         cells.push(Cow::Owned(row.saturating_add(1).to_string()));
         cells.push(guard(sheet.name(row).to_owned()));
         for &c in columns {
-            cells.push(match c {
-                SheetColumn::Entry(Column::ResourceNames) => guard(sheet.cell(row, Column::ResourceNames)),
-                SheetColumn::Entry(c) => Cow::Owned(sheet.cell(row, c)),
-                SheetColumn::Tracking(c) => Cow::Owned(tracking.cell(row, c)),
-            });
+            let text = cells_of.text(row, c);
+            cells.push(if free_text(c) { guard(text) } else { Cow::Owned(text) });
         }
         if outline {
             cells.push(Cow::Owned(sheet.level(row).to_string()));
         }
-        record(&mut out, cells.into_iter());
+        record(&mut out, sep, cells.into_iter());
     }
     out
+}
+
+/// Whether a column holds the owner's own text, which a spreadsheet mustn't take for a formula.
+pub(crate) fn free_text(c: SheetColumn) -> bool {
+    match c {
+        SheetColumn::Entry(Column::ResourceNames | Column::Wbs) => true,
+        SheetColumn::Entry(Column::Custom(f)) => matches!(f.kind(), FieldKind::Text | FieldKind::OutlineCode),
+        _ => false,
+    }
+}
+
+/// Every column's cells, as the sheet shows them.
+pub(crate) struct Cells<'a> {
+    pub sheet: SheetText<'a>,
+    /// How its dates are written.
+    pub dates: DateFormat,
+    tracking: Tracking<'a>,
+}
+
+impl<'a> Cells<'a> {
+    pub fn new(p: &'a Project, schedule: Option<&'a Schedule>) -> Cells<'a> {
+        Cells { dates: DateFormat::Iso, sheet: SheetText::new(p, schedule), tracking: Tracking { p, schedule, outline: Outline::of(p) } }
+    }
+
+    /// [`Cells::new`], for people to read: dates as `dates` shows them.
+    pub fn dated(p: &'a Project, schedule: Option<&'a Schedule>, dates: DateFormat) -> Cells<'a> {
+        Cells { dates, ..Cells::new(p, schedule) }
+    }
+
+    /// A cell of a row (0-based).
+    pub fn text(&self, row: usize, c: SheetColumn) -> String {
+        let text = match c {
+            SheetColumn::Entry(c) => self.sheet.cell(row, c),
+            SheetColumn::Tracking(TrackingColumn::Earned(c)) => self.sheet.earned_cell(Some(row), c),
+            SheetColumn::Tracking(TrackingColumn::Figure(f)) => self.sheet.figure(Some(row), f),
+            SheetColumn::Tracking(c) => self.tracking.cell(row, c),
+        };
+        if c.is_date() { self.dates.restyle(text) } else { text }
+    }
+
+    /// A cell of the whole project's own row; empty where a project has no such value.
+    pub fn project_text(&self, c: SheetColumn) -> String {
+        let p = self.tracking.p;
+        let Some(d) = self.tracking.schedule.and_then(|s| s.project.as_ref()) else { return String::new() };
+        let span = |m: i64, unit| duration_text(m, unit, &p.options);
+        let day = |m: Option<crate::model::Moment>| m.map_or_else(|| "NA".to_owned(), |m| m.date.to_string());
+        let text = match c {
+            SheetColumn::Entry(Column::Duration) => span(d.actual_duration.saturating_add(d.remaining_duration), DurationUnit::Days),
+            SheetColumn::Entry(Column::Start) => d.start.to_string(),
+            SheetColumn::Entry(Column::Finish) => d.finish.to_string(),
+            SheetColumn::Entry(Column::Work) => span(d.amounts.work, p.options.work_unit),
+            SheetColumn::Entry(Column::Cost) => p.currency.format(d.amounts.cost),
+            SheetColumn::Tracking(TrackingColumn::ActualStart) => day(d.actual_start),
+            SheetColumn::Tracking(TrackingColumn::ActualFinish) => day(d.actual_finish),
+            SheetColumn::Tracking(TrackingColumn::PercentComplete) => format!("{}%", d.percent_complete),
+            SheetColumn::Tracking(TrackingColumn::ActualDuration) => span(d.actual_duration, DurationUnit::Days),
+            SheetColumn::Tracking(TrackingColumn::RemainingDuration) => span(d.remaining_duration, DurationUnit::Days),
+            SheetColumn::Tracking(TrackingColumn::ActualCost) => p.currency.format(d.amounts.actual_cost),
+            SheetColumn::Tracking(TrackingColumn::ActualWork) => span(d.amounts.actual_work, p.options.work_unit),
+            SheetColumn::Tracking(TrackingColumn::Earned(c)) => self.sheet.earned_cell(None, c),
+            SheetColumn::Tracking(TrackingColumn::Figure(f)) => self.sheet.figure(None, f),
+            _ => String::new(),
+        };
+        if c.is_date() { self.dates.restyle(text) } else { text }
+    }
 }
 
 /// The Tracking and Variance columns' cells.
@@ -97,14 +156,16 @@ impl Tracking<'_> {
             TrackingColumn::ActualDuration => span(Some(d.map_or(t.actual_duration, |d| d.actual_duration)), unit),
             TrackingColumn::RemainingDuration => span(Some(d.map_or_else(|| t.remaining_duration(), |d| d.remaining_duration)), unit),
             TrackingColumn::ActualCost => money(d.map(|d| d.amounts.actual_cost)),
-            TrackingColumn::ActualWork => span(d.map(|d| d.amounts.actual_work), DurationUnit::Hours),
+            TrackingColumn::ActualWork => span(d.map(|d| d.amounts.actual_work), p.options.work_unit),
             TrackingColumn::BaselineStart => date(baseline.map(|b| b.start)),
             TrackingColumn::BaselineFinish => date(baseline.map(|b| b.finish)),
             TrackingColumn::StartVariance => span(variance.map(|v| v.start), DurationUnit::Days),
             TrackingColumn::FinishVariance => span(variance.map(|v| v.finish), DurationUnit::Days),
             TrackingColumn::DurationVariance => span(variance.map(|v| v.duration), unit),
-            TrackingColumn::WorkVariance => span(variance.map(|v| v.work), DurationUnit::Hours),
+            TrackingColumn::WorkVariance => span(variance.map(|v| v.work), p.options.work_unit),
             TrackingColumn::CostVariance => money(variance.map(|v| v.cost)),
+            // The sheet's own.
+            TrackingColumn::Earned(_) | TrackingColumn::Figure(_) => String::new(),
             TrackingColumn::Milestone => {
                 let shown = d.map_or_else(|| !summary && t.milestone.unwrap_or(t.duration == 0), |d| d.milestone);
                 if shown { "Yes" } else { "No" }.to_owned()
@@ -114,10 +175,10 @@ impl Tracking<'_> {
 }
 
 /// One record: the cells, quoted where they need it, separated by commas, ending with CRLF.
-fn record<'a>(out: &mut String, cells: impl Iterator<Item = Cow<'a, str>>) {
+fn record<'a>(out: &mut String, sep: char, cells: impl Iterator<Item = Cow<'a, str>>) {
     for (i, cell) in cells.enumerate() {
         if i > 0 {
-            out.push(',');
+            out.push(sep);
         }
         quote_into(out, &cell);
     }
@@ -128,7 +189,7 @@ fn record<'a>(out: &mut String, cells: impl Iterator<Item = Cow<'a, str>>) {
 /// one, for spreadsheets set to semicolons), a quote or a line break, or has spaces at its ends.
 fn quote_into(out: &mut String, cell: &str) {
     let edge = |c: Option<char>| c.is_some_and(char::is_whitespace);
-    if cell.contains([',', ';', '"', '\n', '\r']) || edge(cell.chars().next()) || edge(cell.chars().next_back()) {
+    if cell.contains([',', ';', '\t', '"', '\n', '\r']) || edge(cell.chars().next()) || edge(cell.chars().next_back()) {
         out.push('"');
         out.push_str(&cell.replace('"', "\"\""));
         out.push('"');
@@ -144,7 +205,7 @@ pub(crate) fn formula_like(text: &str) -> bool {
 }
 
 /// The owner's text with an apostrophe in front when it starts like a formula.
-fn guard(text: String) -> Cow<'static, str> {
+pub(crate) fn guard(text: String) -> Cow<'static, str> {
     if formula_like(&text) { Cow::Owned(format!("'{text}")) } else { Cow::Owned(text) }
 }
 
@@ -160,6 +221,22 @@ pub(crate) fn unguard(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every field that holds free text is guarded, not only names.
+    #[test]
+    fn custom_text_and_outline_codes_are_guarded() {
+        use crate::model::{CustomField, FieldValue};
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let id = p.add_task("Dig", 480).unwrap();
+        for name in ["Text1", "Outline Code1"] {
+            let f = CustomField::from_name(name).unwrap();
+            p.set_task_field(id, f, Some(FieldValue::Text("=1+1".into()))).unwrap();
+            let csv = export_columns(&p, None, &[SheetColumn::Entry(Column::Custom(f))], ',');
+            assert!(csv.contains("Dig,'=1+1"), "{name}: {csv}");
+        }
+        p.set_wbs(id, "=2+2").unwrap();
+        assert!(export_columns(&p, None, &[SheetColumn::Entry(Column::Wbs)], ',').contains("Dig,'=2+2"));
+    }
 
     fn quoted(cell: &str) -> String {
         let mut out = String::new();

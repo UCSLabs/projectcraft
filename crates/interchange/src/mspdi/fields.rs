@@ -19,7 +19,9 @@
 //! Every file is hostile: an unknown code, a missing or unreadable date, and a date further than
 //! [`MAX_DAYS`] days from the project start are each a report line, never an error.
 
-use crate::model::{Calendar, Constraint, Date, MAX_DAYS, MAX_MONEY, Options, Task, TaskType};
+use std::collections::BTreeSet;
+
+use crate::model::{Calendar, Constraint, Date, MAX_DAYS, MAX_MONEY, Moment, Options, Task, TaskType};
 use crate::{Outcome, ReportLine};
 
 use super::number::{self, Read};
@@ -37,7 +39,10 @@ pub(super) struct TaskFields {
     stop: Option<String>,
     resume: Option<String>,
     fixed_cost: Option<String>,
-    fixed_cost_accrual: Option<String>,
+    /// Whether it is another plan's.
+    pub(super) external: bool,
+    /// [`Note`] bits of those not held.
+    unheld: u32,
 }
 
 /// Longest text kept of a field; a date or a code is far shorter.
@@ -60,10 +65,16 @@ impl TaskFields {
             "Stop" => self.stop = kept(text),
             "Resume" => self.resume = kept(text),
             "FixedCost" => self.fixed_cost = kept(text),
-            "FixedCostAccrual" => self.fixed_cost_accrual = kept(text),
+            "ExternalTask" => self.external = truthy(text),
             _ => return false,
         }
         true
+    }
+
+    /// When the work done stopped and what is left resumes, if that is later.
+    pub(super) fn pause(&self) -> Option<(Moment, Moment)> {
+        let at = |t: &Option<String>| t.as_deref().and_then(super::tracking::moment);
+        Some((at(&self.stop)?, at(&self.resume)?)).filter(|(stop, resume)| stop < resume)
     }
 }
 
@@ -79,14 +90,12 @@ enum Note {
     FarDeadline,
     UnknownTaskType,
     FixedWorkEffortDriven,
-    Split,
     FixedCost,
     FixedCostRounded,
-    FixedCostAccrual,
 }
 
 impl Note {
-    const ALL: [Note; 12] = [
+    const ALL: [Note; 10] = [
         Note::UnknownConstraint,
         Note::NoConstraintDate,
         Note::FarConstraintDate,
@@ -95,10 +104,8 @@ impl Note {
         Note::FarDeadline,
         Note::UnknownTaskType,
         Note::FixedWorkEffortDriven,
-        Note::Split,
         Note::FixedCost,
         Note::FixedCostRounded,
-        Note::FixedCostAccrual,
     ];
 
     fn bit(self) -> u32 {
@@ -125,20 +132,12 @@ impl Note {
             Note::FarDeadline => (Converted, "Deadline", "more than 100,000 days from the project start; moved to 100,000 days from it"),
             Note::UnknownTaskType => (Converted, "Task type", "the task type code isn't one of Project's (0 to 2); Fixed Units used"),
             Note::FixedWorkEffortDriven => (Converted, "Effort-driven", "a Fixed Work task is always effort-driven; made effort-driven"),
-            Note::Split => {
-                (Dropped, "Split (Stop, Resume)", "work stops on one date and resumes on a later one; ProjectCraft schedules each task in one piece")
-            }
             Note::FixedCost => {
                 (Converted, "Fixed cost", "negative, unreadable or larger than ProjectCraft holds; 0 or the largest amount (ten billion) used")
             }
             Note::FixedCostRounded => {
                 (Converted, "Amounts finer than the currency", "rounded half to even to the currency's smallest unit (the penny for pounds)")
             }
-            Note::FixedCostAccrual => (
-                Dropped,
-                "Fixed cost accrual",
-                "accrued at the start or end; ProjectCraft accrues a fixed cost with the share of the task done (prorated) and keeps the fixed cost",
-            ),
         }
     }
 }
@@ -246,14 +245,8 @@ pub(super) fn apply(f: &TaskFields, t: &mut Task, start: Date, digits: u32, cale
         }
         t.effort_driven = true;
     }
-    if let (Some(stop), Some(resume)) = (f.stop.as_deref(), f.resume.as_deref())
-        && let (Some(s), Some(r)) = (date_of(stop), date_of(resume))
-        && r > s
-    {
-        note(Note::Split);
-    }
     if let Some(text) = f.fixed_cost.as_deref() {
-        let (minor, read) = number::within(text, digits, MAX_MONEY, 0);
+        let (minor, read) = number::cost_within(text, digits, MAX_MONEY);
         match read {
             Read::Exact => {}
             Read::Rounded => note(Note::FixedCostRounded),
@@ -261,12 +254,7 @@ pub(super) fn apply(f: &TaskFields, t: &mut Task, start: Date, digits: u32, cale
         }
         t.fixed_cost = minor;
     }
-    // 1 start, 2 end, 3 prorated (Project's default); only of a task with a fixed cost.
-    let has_cost = f.fixed_cost.as_deref().and_then(|t| number::scaled(t, digits)).is_some_and(|(v, _)| v != 0);
-    if has_cost && f.fixed_cost_accrual.as_deref().map(int).is_some_and(|a| matches!(a, Some(1 | 2))) {
-        note(Note::FixedCostAccrual);
-    }
-    notes
+    notes | f.unheld
 }
 
 /// One line per note, naming the first few tasks that have it.
@@ -288,6 +276,40 @@ pub(super) fn lines(tasks: &[Task], notes: &[u32]) -> Vec<ReportLine> {
 pub(super) struct ProjectDefaults {
     task_type: Option<String>,
     effort_driven: Option<bool>,
+    manual: bool,
+    estimated: bool,
+    earned_baseline: u8,
+    earned_physical: bool,
+    critical_slack: u32,
+    multiple_critical: bool,
+    soft_constraints: bool,
+    autolink: bool,
+    new_on_today: bool,
+    standard_rate: Option<String>,
+    overtime_rate: Option<String>,
+    fixed_cost_accrual: Option<i64>,
+    status_moves: crate::model::StatusMoves,
+    whole_in_progress: bool,
+    actual_costs: crate::model::ActualCosts,
+    periods: crate::model::Periods,
+    /// Places in [`UNHELD`] of those the file has.
+    unheld: BTreeSet<usize>,
+}
+
+/// Settings ProjectCraft doesn't hold: the element, the text Project writes when nothing was
+/// chosen, and the line's feature and why.
+const UNHELD: [(&str, &str, &str, &str); 2] = [
+    ("TaskUpdatesResource", "1", "Options for entering progress", "in ProjectCraft a task's progress is always its assignments' too"),
+    ("AdminProject", "0", "Administrative project", "ProjectCraft has no such kind of plan"),
+];
+
+/// Project's code for when a cost is spent: 1 start, 2 end, else prorated.
+pub(super) fn accrual(code: Option<i64>) -> crate::model::AccrueAt {
+    match code {
+        Some(1) => crate::model::AccrueAt::Start,
+        Some(2) => crate::model::AccrueAt::End,
+        _ => crate::model::AccrueAt::Prorated,
+    }
 }
 
 impl ProjectDefaults {
@@ -295,14 +317,60 @@ impl ProjectDefaults {
     pub(super) fn read(&mut self, name: &str, text: &str) -> bool {
         match name {
             "DefaultTaskType" => self.task_type = kept(text),
+            "BaselineForEarnedValue" => {
+                self.earned_baseline = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| *n < crate::model::BASELINE_SLOTS).unwrap_or(0);
+            }
+            "MultipleCriticalPaths" => self.multiple_critical = matches!(text.trim(), "1" | "true"),
+            "HonorConstraints" => self.soft_constraints = matches!(text.trim(), "0" | "false"),
+            "Autolink" => self.autolink = matches!(text.trim(), "1" | "true"),
+            "DefaultStandardRate" => self.standard_rate = kept(text),
+            "DefaultOvertimeRate" => self.overtime_rate = kept(text),
+            "DefaultFixedCostAccrual" => self.fixed_cost_accrual = int(text),
+            "MoveCompletedEndsBack" => self.status_moves.completed_back = truthy(text),
+            "MoveRemainingStartsBack" => self.status_moves.remaining_back = truthy(text),
+            "MoveRemainingStartsForward" => self.status_moves.remaining_forward = truthy(text),
+            "MoveCompletedEndsForward" => self.status_moves.completed_forward = truthy(text),
+            "SplitsInProgressTasks" => self.whole_in_progress = matches!(text.trim(), "0" | "false"),
+            "EditableActualCosts" => self.actual_costs.by_hand = truthy(text),
+            "SpreadActualCost" => self.actual_costs.spread_cost = truthy(text),
+            "SpreadPercentComplete" => self.actual_costs.spread_percent = truthy(text),
+            "NewTaskStartDate" => self.new_on_today = int(text) == Some(1),
+            "FYStartDate" => {
+                let month = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| (1..=12).contains(n));
+                self.periods.fiscal_month = month.unwrap_or(1);
+            }
+            "FiscalYearStart" => self.periods.fiscal_by_start = matches!(text.trim(), "1" | "true"),
+            // 0 Sunday to 6 Saturday; here from Monday.
+            "WeekStartDay" => {
+                let day = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| *n < 7);
+                self.periods.week_start = day.map_or(0, |n| (n + 6) % 7);
+            }
+            "CriticalSlackLimit" => {
+                self.critical_slack = int(text).and_then(|n| u32::try_from(n).ok()).unwrap_or(0).min(crate::model::MAX_CRITICAL_SLACK);
+            }
+            "DefaultTaskEVMethod" => self.earned_physical = int(text) == Some(1),
+            "NewTasksEstimated" => self.estimated = truthy(text),
+            "NewTasksAreManual" => self.manual = truthy(text),
             "NewTasksEffortDriven" => self.effort_driven = Some(truthy(text)),
-            _ => return false,
+            _ => {
+                let Some(i) = UNHELD.iter().position(|u| u.0 == name) else { return false };
+                let (text, usual) = (text.trim(), UNHELD.get(i).map_or("", |u| u.1));
+                // A flag may be written as a word, and a number with decimals.
+                let same = text.is_empty()
+                    || text == usual
+                    || (matches!(usual, "0" | "1") && text.parse::<f64>().is_ok_and(|v| Ok(v) == usual.parse()))
+                    || (usual == "0" && text == "false")
+                    || (usual == "1" && text == "true");
+                if !same {
+                    self.unheld.insert(i);
+                }
+            }
         }
         true
     }
 
     /// Sets the type new tasks get and whether they are effort-driven.
-    pub(super) fn apply(&self, o: &mut Options, lines: &mut Vec<ReportLine>) {
+    pub(super) fn apply(&self, o: &mut Options, digits: u32, lines: &mut Vec<ReportLine>) {
         o.task_type = match self.task_type.as_deref().map(int) {
             None | Some(Some(0)) => TaskType::FixedUnits,
             Some(Some(1)) => TaskType::FixedDuration,
@@ -317,6 +385,38 @@ impl ProjectDefaults {
                 TaskType::FixedUnits
             }
         };
+        for (_, _, feature, why) in self.unheld.iter().filter_map(|i| UNHELD.get(*i)) {
+            if !lines.iter().any(|l| l.feature == *feature) {
+                lines.push(line(Outcome::Dropped, feature, "Project", why));
+            }
+        }
+        o.manual = self.manual;
+        o.estimated = self.estimated;
+        o.earned_baseline = self.earned_baseline;
+        o.earned_physical = self.earned_physical;
+        o.critical_slack = self.critical_slack;
+        o.multiple_critical = self.multiple_critical;
+        (o.soft_constraints, o.autolink, o.new_on_today) = (self.soft_constraints, self.autolink, self.new_on_today);
+        o.periods = self.periods;
+        (o.status_moves, o.whole_in_progress) = (self.status_moves, self.whole_in_progress);
+        o.actual_costs = self.actual_costs;
+        o.fixed_cost_accrual = accrual(self.fixed_cost_accrual);
+        let mut changed = false;
+        let mut rate = |text: &Option<String>| {
+            let Some(text) = text else { return 0 };
+            let (minor, read) = number::within(text, digits, MAX_MONEY, 0);
+            changed |= read != Read::Exact;
+            minor
+        };
+        (o.standard_rate, o.overtime_rate) = (rate(&self.standard_rate), rate(&self.overtime_rate));
+        if changed {
+            lines.push(line(
+                Outcome::Converted,
+                "Default rates",
+                "Project",
+                "rounded to the currency's decimal places, or put in ProjectCraft's range",
+            ));
+        }
         o.effort_driven = self.effort_driven.unwrap_or(false);
     }
 }

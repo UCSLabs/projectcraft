@@ -263,17 +263,23 @@ fn hostile_constraints_deadlines_and_types_are_reported_never_an_error() {
 }
 
 #[test]
-fn a_manual_task_becomes_auto_scheduled_reported() {
+fn a_manual_task_keeps_its_dates() {
     let i = mspdi(&plan(&[
         (1, "Lay the patio", 16, ""),
         (2, "Fit the gate", 16, "<Manual>1</Manual><Start>2026-03-20T08:00:00</Start><Finish>2026-03-23T17:00:00</Finish>"),
     ]));
+    let s = model::schedule(&i.project).unwrap();
+    assert_eq!((s.tasks[&TaskId(2)].start, s.tasks[&TaskId(2)].finish), (d(2026, 3, 20), d(2026, 3, 23)));
+    // `ManualStart` and `ManualFinish` win; dates out of order are dropped, reported.
+    let i = mspdi(&plan(&[
+        (1, "Lay the patio", 16, "<Manual>1</Manual><Start>2026-03-20T08:00:00</Start><ManualStart>2026-03-10T08:00:00</ManualStart>"),
+        (2, "Fit the gate", 16, "<Manual>1</Manual><Start>2026-03-20T08:00:00</Start><Finish>2026-03-19T17:00:00</Finish>"),
+    ]));
     let l = find(&i, "Manually scheduled");
     assert_eq!((l.outcome, l.place.as_str()), (Outcome::Converted, "ID 2 Fit the gate"));
-    assert!(l.why.contains("auto-scheduled"), "{}", l.why);
-    // Its dates come from the scheduler, not the file's manual ones.
     let s = model::schedule(&i.project).unwrap();
-    assert_eq!((s.tasks[&TaskId(2)].start, s.tasks[&TaskId(2)].finish), (d(2026, 3, 2), d(2026, 3, 3)));
+    assert_eq!((s.tasks[&TaskId(1)].start, s.tasks[&TaskId(1)].finish), (d(2026, 3, 10), d(2026, 3, 11)));
+    assert_eq!(s.tasks[&TaskId(2)].start, d(2026, 3, 2));
 }
 
 /// The one line `inside` a task makes, and that the task is still imported.
@@ -288,8 +294,15 @@ fn dropped(inside: &str, feature: &str) -> ReportLine {
 }
 
 #[test]
-fn physical_percent_complete_is_dropped_reported() {
-    dropped("<PhysicalPercentComplete>10</PhysicalPercentComplete>", "Physical % complete");
+fn earned_value_settings_are_imported() {
+    let head = "<BaselineForEarnedValue>3</BaselineForEarnedValue><DefaultTaskEVMethod>1</DefaultTaskEVMethod>";
+    let by = |percent: &str, method: u8| {
+        format!("<PhysicalPercentComplete>{percent}</PhysicalPercentComplete><EarnedValueMethod>{method}</EarnedValueMethod>")
+    };
+    let i = mspdi(&plan_with(head, &[(1, "A", 8, &by("10", 1)), (2, "B", 8, &by("999", 0))]));
+    assert_eq!((i.project.options.earned_baseline, i.project.options.earned_physical), (3, true));
+    let of = |row: usize| i.project.tasks[row].details.earned_by;
+    assert_eq!((of(0), of(1)), (model::EarnedBy { physical: true, percent: 10 }, model::EarnedBy { physical: false, percent: 100 }));
     // Zero actuals, as Project writes for a task not started, aren't progress.
     let i = mspdi(&plan(&[(
         1,
@@ -302,18 +315,61 @@ fn physical_percent_complete_is_dropped_reported() {
 }
 
 #[test]
-fn notes_are_dropped_reported() {
-    dropped("<Notes>Ask Priya about the hinges</Notes>", "Notes");
+fn notes_hyperlinks_wbs_and_estimates_are_imported() {
+    let i = mspdi(&plan(&[
+        (1, "Lay the patio", 16, "<WBS>1</WBS><DurationFormat>39</DurationFormat>"),
+        (
+            2,
+            "Fit the gate",
+            16,
+            "<WBS>G.2</WBS><Notes>Ask Priya\nabout the hinges</Notes><Hyperlink>Gate catalogue</Hyperlink>\
+<HyperlinkAddress>https://example.org/gates</HyperlinkAddress><HyperlinkSubAddress>oak</HyperlinkSubAddress>",
+        ),
+    ]));
+    assert!(others(&i).is_empty(), "{:#?}", others(&i));
+    let [patio, gate] = &i.project.tasks[..] else { panic!() };
+    assert!(patio.estimated && !gate.estimated);
+    assert!(patio.details.is_empty(), "the outline number is no code of its own");
+    let d = &gate.details;
+    assert_eq!((d.wbs.as_str(), d.notes.as_str()), ("G.2", "Ask Priya\nabout the hinges"));
+    assert_eq!(d.hyperlink.url().as_deref(), Some("https://example.org/gates#oak"));
 }
 
 #[test]
-fn hyperlinks_are_dropped_reported() {
-    dropped("<Hyperlink>Gate catalogue</Hyperlink><HyperlinkAddress>https://example.org/gates</HyperlinkAddress>", "Hyperlink");
+fn custom_fields_are_imported() {
+    let v = |id: u32, value: &str| format!("<ExtendedAttribute><FieldID>{id}</FieldID><Value>{value}</Value></ExtendedAttribute>");
+    // Text1, Number1, Cost1 (hundredths), Flag1, Flag2 (No), Duration1 and Finish1.
+    let all = [
+        v(188_743_731, "Garden"),
+        v(188_743_767, "101.5"),
+        v(188_743_786, "1001"),
+        v(188_743_752, "1"),
+        v(188_743_753, "0"),
+        v(188_743_783, "PT12H0M0S"),
+        v(188_743_733, "2026-03-09T17:00:00"),
+    ];
+    let i = mspdi(&plan(&[(1, "Dig", 8, &all.concat())]));
+    let p = &i.project;
+    let shown: Vec<String> = p.tasks[0].details.custom.iter().map(|(f, v)| format!("{f}={}", p.field_text(v))).collect();
+    assert_eq!(shown, ["Text1=Garden", "Number1=101.5", "Flag1=Yes", "Cost1=£10.01", "Duration1=1.5d", "Finish1=2026-03-09"]);
+    assert!(others(&i).is_empty(), "{:#?}", others(&i));
 }
 
+/// What doesn't fit is brought within the field or left out, and the report says so: a long text, a
+/// number too fine or too large, an unreadable date, and an enterprise field.
 #[test]
-fn custom_fields_are_dropped_reported() {
-    dropped("<ExtendedAttribute><FieldID>188743731</FieldID><Value>Garden</Value></ExtendedAttribute>", "Custom fields");
+fn custom_values_that_do_not_fit_are_reported() {
+    for (id, value, kept) in [
+        (188_743_731, "x".repeat(300), Some("x".repeat(255))),
+        (188_743_767, "1.23456".into(), Some("1.2346".into())),
+        (188_743_767, "1e300".into(), Some("1000000000000".into())),
+        (188_743_945, "soon".into(), None),
+        (188_744_339, "1".into(), None),
+    ] {
+        let i = mspdi(&plan(&[(1, "Dig", 8, &format!("<ExtendedAttribute><FieldID>{id}</FieldID><Value>{value}</Value></ExtendedAttribute>"))]));
+        assert_eq!(find(&i, "Custom fields").outcome, Outcome::Dropped);
+        assert_eq!(i.project.tasks[0].details.custom.values().next().map(|v| i.project.field_text(v)), kept);
+    }
 }
 
 #[test]
@@ -343,8 +399,12 @@ fn priority_and_leveling_delay_are_imported() {
 }
 
 #[test]
-fn splits_are_dropped_reported() {
-    dropped("<Stop>2026-03-02T17:00:00</Stop><Resume>2026-03-05T08:00:00</Resume><ResumeValid>1</ResumeValid>", "Split (Stop, Resume)");
+fn a_task_under_way_keeps_its_break() {
+    let paused =
+        "<Start>2026-03-02T08:00:00</Start><Finish>2026-03-05T17:00:00</Finish><Stop>2026-03-02T17:00:00</Stop><Resume>2026-03-05T08:00:00</Resume>";
+    let i = mspdi(&plan(&[(1, "Fit the gate", 16, paused)]));
+    assert_eq!(i.project.tasks[0].splits, [projectcraft_model::Split::new(480, 960)]);
+    assert!(others(&i).is_empty());
     // Stopping and resuming at the same moment is no split.
     let same = "<Stop>2026-03-02T17:00:00</Stop><Resume>2026-03-02T17:00:00</Resume>";
     assert!(others(&mspdi(&plan(&[(1, "Fit the gate", 16, same)]))).is_empty());
@@ -404,4 +464,94 @@ fn a_constraint_time_of_day_that_moves_the_task_is_reported() {
     assert_eq!(i.project.tasks[0].constraint, Constraint::StartNoEarlierThan(d(2026, 3, 4)), "the day is kept");
     let s = model::schedule(&i.project).unwrap();
     assert_eq!((s.tasks[&TaskId(1)].start, s.tasks[&TaskId(1)].finish), (d(2026, 3, 4), d(2026, 3, 4)));
+}
+
+/// An outline code's table as Project writes it: the tree, its restrictions, and each task's code by
+/// the listed value it names. A ring of parents and a value listed twice are left out, reported.
+#[test]
+fn outline_codes_come_in_with_their_table() {
+    let row = |id: u32, parent: u32, v: &str| {
+        format!(
+            "<Value><ValueID>{id}</ValueID><FieldGUID>AA-{id}</FieldGUID><ParentValueID>{parent}</ParentValueID><Type>21</Type><Value>{v}</Value><Description>About {v}</Description></Value>"
+        )
+    };
+    let head = |rows: &str| {
+        format!(
+            "<OutlineCodes><OutlineCode><Guid>AB-1</Guid><Enterprise>0</Enterprise><LeafOnly>1</LeafOnly><OnlyTableValuesAllowed>1</OnlyTableValuesAllowed>\
+<Masks><Mask><Level>1</Level><Type>1</Type><Length>0</Length><Separator>-</Separator></Mask></Masks><Values>{rows}</Values></OutlineCode></OutlineCodes>\
+<ExtendedAttributes><ExtendedAttribute><FieldID>188744096</FieldID><FieldName>Outline Code1</FieldName><Alias>Region</Alias><Ltuid>ab-1</Ltuid></ExtendedAttribute></ExtendedAttributes>"
+        )
+    };
+    // The child comes before its parent in the file.
+    let rows = [row(2, 1, "UK"), row(1, 0, "EMEA"), row(4, 0, "APAC"), row(3, 1, "DE")].concat();
+    let by_guid = "<ExtendedAttribute><FieldID>188744096</FieldID><Value>UK</Value><ValueGUID>aa-2</ValueGUID></ExtendedAttribute>";
+    let old = "<OutlineCode><FieldID>188744096</FieldID><ValueID>3</ValueID></OutlineCode>";
+    let unlisted = "<ExtendedAttribute><FieldID>188744096</FieldID><Value>LATAM-BR</Value></ExtendedAttribute>";
+    let tasks = [(1, "A", 8, by_guid), (2, "B", 8, old), (3, "C", 8, unlisted)];
+    let i = mspdi(&plan_with(&head(&rows), &tasks));
+    let p = &i.project;
+    let shown: Vec<String> = p.tasks.iter().map(|t| t.details.custom.values().map(|v| p.field_text(v)).collect()).collect();
+    assert_eq!(shown, ["EMEA-UK", "EMEA-DE", "LATAM-BR"]);
+    let field = model::CustomField::from_name("Outline Code1").unwrap();
+    let l = p.lookup(model::FieldTable::Task, field).unwrap();
+    let all: Vec<String> = l.whole(field).iter().map(|v| p.field_text(v)).collect();
+    assert_eq!(all, ["EMEA", "EMEA-UK", "EMEA-DE", "APAC", "LATAM", "LATAM-BR"]);
+    assert!(l.only_listed && l.leaf_only && l.values[1].description == "About UK");
+    assert!(others(&i).is_empty(), "{:#?}", others(&i));
+
+    let ring = [row(1, 2, "A"), row(2, 1, "B"), row(3, 0, "C"), row(4, 0, "C")].concat();
+    let i = mspdi(&plan_with(&head(&ring), &[(1, "A", 8, "")]));
+    assert_eq!(i.project.lookup(model::FieldTable::Task, field).unwrap().values.len(), 1);
+    assert_eq!(find(&i, "Lookup tables").outcome, Outcome::Dropped);
+}
+
+/// A summary's roll-up is worked out again, not taken from the file; one the field can't have is reported.
+#[test]
+fn roll_ups_come_in_as_roll_ups() {
+    let field = |id: u32, rollup: u32, calculation: u32| {
+        format!(
+            "<ExtendedAttribute><FieldID>{id}</FieldID><RollupType>{rollup}</RollupType><CalculationType>{calculation}</CalculationType></ExtendedAttribute>"
+        )
+    };
+    // Number1 the sum, Number2 with none, Text1 with a sum it can't have.
+    let head =
+        ["<ExtendedAttributes>", &field(188_743_767, 3, 1), &field(188_743_768, 3, 0), &field(188_743_731, 3, 1), "</ExtendedAttributes>"].concat();
+    let value = |v: &str| format!("<ExtendedAttribute><FieldID>188743767</FieldID><Value>{v}</Value></ExtendedAttribute>");
+    let text = plan_with(&head, &[(1, "Build", 8, &value("99")), (2, "Walls", 8, &value("2")), (3, "Roof", 8, &value("3.5"))]);
+    let text = text.replacen("<OutlineLevel>1", "<OutlineLevel>0", 1).replace("<OutlineLevel>1", "<OutlineLevel>2").replacen(
+        "<OutlineLevel>0",
+        "<OutlineLevel>1",
+        1,
+    );
+    let i = mspdi(&text);
+    let n = model::CustomField::from_name("Number1").unwrap();
+    assert_eq!(i.project.rollup(n), Some(model::Rollup::Sum));
+    assert_eq!(i.project.task_fields.len(), 1);
+    assert_eq!(i.project.field_text(&i.project.shown_fields(None).rows[&0][&n]), "5.5");
+    assert_eq!(find(&i, "Roll-ups").outcome, Outcome::Dropped);
+}
+
+/// A formula comes in as one, its file's values left behind; one that can't be read leaves them, and says so.
+#[test]
+fn formulas_come_in_as_formulas() {
+    let field =
+        |id: u32, name: &str, more: &str| format!("<ExtendedAttribute><FieldID>{id}</FieldID><Alias>{name}</Alias>{more}</ExtendedAttribute>");
+    let head = [
+        "<ExtendedAttributes>",
+        &field(188_743_731, "Label", "<CalculationType>2</CalculationType><Formula>&quot;Days: &quot; &amp; [Days Long]</Formula>"),
+        &field(188_743_767, "Days Long", "<Formula>[Duration] / [Minutes Per Day]</Formula>"),
+        &field(188_743_768, "Odd", "<Formula>Rnd() * 2</Formula>"),
+        "</ExtendedAttributes>",
+    ]
+    .concat();
+    let value = |id: u32, v: &str| format!("<ExtendedAttribute><FieldID>{id}</FieldID><Value>{v}</Value></ExtendedAttribute>");
+    let i = mspdi(&plan_with(&head, &[(1, "Build", 16, &[value(188_743_767, "99"), value(188_743_768, "7")].concat())]));
+    let f = |n: &str| model::CustomField::from_name(n).unwrap();
+    assert_eq!(i.project.formula(f("Text1")), Some("\"Days: \" & [Number1]"));
+    assert_eq!(i.project.formula(f("Number2")), None);
+    let shown = &i.project.shown_fields(None).rows[&0];
+    let text = |n: &str| i.project.field_text(&shown[&f(n)]);
+    assert_eq!([text("Text1"), text("Number1"), text("Number2")], ["Days: 2", "2", "7"]);
+    assert!(!i.project.tasks[0].details.custom.contains_key(&f("Number1")));
+    assert_eq!(find(&i, "Formulas").outcome, Outcome::Converted);
 }

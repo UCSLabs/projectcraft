@@ -1,5 +1,5 @@
-//! ProjectCraft desktop app. `projectcraft [file.projectcraft | plan.xml | plan.csv] [--sample]`;
-//! a `.xml` (Microsoft Project XML) or `.csv` is imported as a new, untitled project.
+//! ProjectCraft desktop app. `projectcraft [file.projectcraft | plan.mpp | plan.xml | plan.csv] [--sample]`;
+//! any file but a `.projectcraft` is imported as a new, untitled project.
 //! `--version` prints the version (a released Windows build has no console to print it on:
 //! `projectcraft-cli --version` does).
 // A released build opens no console window beside its own.
@@ -36,11 +36,22 @@ impl eframe::App for Shell {
         {
             self.dialogs.show(request, &self.app, frame, ui.ctx());
         }
+        if let Some(path) = self.app.take_window_request()
+            && let Err(e) = another(path.as_deref())
+        {
+            eprintln!("couldn't start another window: {e}");
+        }
         if let Some(recent) = self.app.take_recent_changed() {
             settings::save_recent(recent);
         }
         if let Some(on) = self.app.take_autosave_changed() {
             settings::save_autosave(on);
+        }
+        if let Some(on) = self.app.take_start_screen_changed() {
+            settings::save_start_screen(on);
+        }
+        if let Some(format) = self.app.take_date_format_changed() {
+            settings::save_date_format(format);
         }
     }
 
@@ -78,7 +89,13 @@ fn main() {
     let mut app = App::new(session, if sample { None } else { path.clone() });
     // For the Status Date picker and when a baseline is saved; the project never reads the clock.
     app.today = Some(today());
+    app.windows = true;
     app.recent = settings::load_recent();
+    app.show_start_screen(settings::load_start_screen());
+    app.show_dates_as(settings::load_date_format());
+    if sample || path.is_some() || import.is_some() {
+        app.close_start_screen();
+    }
     // `--sample` keeps nothing: no autosave, no recovery copy.
     if !sample {
         app.keep_recovery(settings::recovery_dir(), settings::load_autosave());
@@ -121,6 +138,13 @@ fn refuse(why: &str) -> ! {
     #[cfg(windows)]
     rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("ProjectCraft").set_description(why).show();
     std::process::exit(1);
+}
+
+/// The program again, in a window of its own, with the plan at `path` or a new one.
+fn another(path: Option<&std::path::Path>) -> std::io::Result<()> {
+    let mut child = std::process::Command::new(std::env::current_exe()?).args(path).stdin(std::process::Stdio::null()).spawn()?;
+    // Waited for, so that it doesn't linger once it closes; it runs on when this one closes first.
+    std::thread::Builder::new().name("window".into()).spawn(move || child.wait()).map(|_| ())
 }
 
 fn today() -> projectcraft_engine::time::Date {
