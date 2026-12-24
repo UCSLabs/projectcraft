@@ -68,6 +68,7 @@ mod macos {
     //! `terminate:` and the app menu. All safe objc2 and muda calls.
 
     use std::cell::RefCell;
+    use std::sync::Arc;
 
     use dispatch2::DispatchQueue;
     use eframe::egui::Context;
@@ -114,9 +115,9 @@ mod macos {
         menu.append(&app_menu)?;
         menu.init_for_nsapp();
         let ctx = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             super::on_menu_event(&ctx, event.id.as_ref());
-        }));
+        })));
         MENU.set(Some(menu));
         Ok(())
     }

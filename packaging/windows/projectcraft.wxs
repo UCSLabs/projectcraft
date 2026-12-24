@@ -95,6 +95,9 @@
       <Component Id="ProjectcraftAttribution">
         <File Id="Attribution" Source="$(var.BinDir)\ATTRIBUTION.md" KeyPath="yes" />
       </Component>
+      <Component Id="ProjectcraftFontLicences">
+        <File Id="FontLicences" Source="$(var.BinDir)\LICENSE-FONTS" KeyPath="yes" />
+      </Component>
     </ComponentGroup>
   </Fragment>
 </Wix>
