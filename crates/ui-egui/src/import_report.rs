@@ -31,24 +31,28 @@ impl App {
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::unique("import-report")).show(ctx, |ui| {
             ui.set_width(760.0);
-            ui.heading(tl!("Import Report"));
-            ui.label(i18n::fmt(
-                tl!("{file}: {tasks} tasks imported as a new, untitled project. ProjectCraft worked out every date; none were taken from the file."),
+            i18n::heading(ui, "Import Report");
+            let intro = i18n::fmt_logical(
+                tl_logical!(
+                    "{file}: {tasks} tasks imported as a new, untitled project. ProjectCraft worked out every date; none were taken from the file."
+                ),
                 &[("file", file), ("tasks", &report.tasks.to_string())],
-            ));
+            );
+            i18n::wrapped_label(ui, &intro, |r| r);
             ui.add_space(6.0);
             if report.lines.is_empty() {
-                ui.label(tl!("Everything in the file was imported."));
+                i18n::wrapped_label(ui, tl_logical!("Everything in the file was imported."), |r| r);
             } else {
-                ui.label(
-                    RichText::new(tl!("Parts of the file converted, dropped or not imported yet, and tasks whose dates differ from the file's:"))
-                        .color(t.text_dim),
+                i18n::wrapped_label(
+                    ui,
+                    tl_logical!("Parts of the file converted, dropped or not imported yet, and tasks whose dates differ from the file's:"),
+                    |r| r.color(t.text_dim),
                 );
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
                     egui::Grid::new("import-report-lines").striped(true).num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
-                        for h in [tl!("Result"), tl!("Feature"), tl!("Where"), tl!("Why")] {
-                            ui.label(RichText::new(h).strong());
+                        for h in ["Result", "Feature", "Where", "Why"] {
+                            i18n::rich_label(ui, h, |r| r.strong());
                         }
                         ui.end_row();
                         for l in &report.lines {
@@ -58,7 +62,7 @@ impl App {
                                 Outcome::NotYetImported => t.text_dim,
                                 Outcome::DatesDiffer => t.accent_text,
                             };
-                            ui.label(RichText::new(tl!(l.outcome.label())).color(colour));
+                            i18n::rich_label(ui, l.outcome.label(), |r| r.color(colour));
                             ui.label(l.feature.as_str());
                             ui.scope(|ui| {
                                 ui.set_max_width(WHERE_W);
@@ -75,10 +79,10 @@ impl App {
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(tl!("Copy Report")).on_hover_text(tl!("Copy the report as text")).clicked() {
+                if i18n::button(ui, "Copy Report").on_hover_text(tl!("Copy the report as text")).clicked() {
                     ui.ctx().copy_text(report.text());
                 }
-                if ui.button(tl!("Close")).clicked() {
+                if i18n::button(ui, "Close").clicked() {
                     close = true;
                 }
             });

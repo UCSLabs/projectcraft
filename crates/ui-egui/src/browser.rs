@@ -283,26 +283,35 @@ impl App {
 
 /// The browser's contents; `Some` once it closes (`Some(None)`: cancelled).
 fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>> {
-    ui.heading(match b.request {
-        FileRequest::Open => tl!("Open").to_owned(),
-        FileRequest::SaveAs => tl!("Save As").to_owned(),
-        FileRequest::Export(f) => i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]),
-    });
+    match b.request {
+        FileRequest::Open => {
+            i18n::heading(ui, "Open");
+        }
+        FileRequest::SaveAs => {
+            i18n::heading(ui, "Save As");
+        }
+        FileRequest::Export(f) => {
+            let visual = i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]);
+            let logical = i18n::fmt_logical(tl_logical!("Export as {format}"), &[("format", f.name())]);
+            i18n::heading_text(ui, &visual, &logical);
+        }
+    }
     if b.unavailable {
-        ui.label(
-            RichText::new(tl!(
+        crate::i18n::wrapped_label(
+            ui,
+            tl_logical!(
                 "The system file dialog isn't available, so ProjectCraft shows its own. To get the system dialog, install a file chooser portal (such as xdg-desktop-portal-gtk) or zenity."
-            ))
-            .color(t.text_dim),
+            ),
+            |r| r.color(t.text_dim),
         );
     }
     ui.add_space(6.0);
     let mut location_done = false;
     ui.horizontal(|ui| {
-        if ui.add_enabled(b.dir.parent().is_some(), egui::Button::new(tl!("Up"))).on_hover_text(tl!("Up one level")).clicked() {
+        if i18n::add_button(ui, b.dir.parent().is_some(), "Up", None).on_hover_text(tl!("Up one level")).clicked() {
             b.up();
         }
-        if ui.button(tl!("Home")).on_hover_text(tl!("Home folder")).clicked()
+        if i18n::button(ui, "Home").on_hover_text(tl!("Home folder")).clicked()
             && let Some(h) = home()
         {
             b.navigate(h);
@@ -379,7 +388,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
     }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        let label = ui.label(tl!("File name:"));
+        let label = i18n::label(ui, "File name:");
         let r = ui.add(egui::TextEdit::singleline(&mut b.name).desired_width(f32::INFINITY)).labelled_by(label.id);
         if b.focus_name {
             r.request_focus();
@@ -392,24 +401,24 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
     });
     let kinds = match b.request {
         FileRequest::Open => {
-            tl!("ProjectCraft projects (*.projectcraft), and Microsoft Project XML (*.xml) and CSV (*.csv), imported as a new project")
+            tl_logical!("ProjectCraft projects (*.projectcraft), and Microsoft Project XML (*.xml) and CSV (*.csv), imported as a new project")
         }
-        FileRequest::SaveAs => tl!("ProjectCraft projects (*.projectcraft)"),
-        FileRequest::Export(Format::Mspdi) => tl!("Microsoft Project XML (*.xml): a copy; the project stays as it is"),
-        FileRequest::Export(Format::Csv) => tl!("CSV (*.csv): a copy; the project stays as it is"),
+        FileRequest::SaveAs => tl_logical!("ProjectCraft projects (*.projectcraft)"),
+        FileRequest::Export(Format::Mspdi) => tl_logical!("Microsoft Project XML (*.xml): a copy; the project stays as it is"),
+        FileRequest::Export(Format::Csv) => tl_logical!("CSV (*.csv): a copy; the project stays as it is"),
     };
-    ui.label(RichText::new(kinds).color(t.text_dim));
+    crate::i18n::wrapped_label(ui, kinds, |r| r.color(t.text_dim));
     ui.add_space(8.0);
     let mut cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let enter = !location_done && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        cancel |= ui.button(tl!("Cancel")).clicked();
-        let ok = match b.request {
-            FileRequest::Open => tl!("Open"),
-            FileRequest::SaveAs => tl!("Save"),
-            FileRequest::Export(_) => tl!("Export"),
+        cancel |= i18n::button(ui, "Cancel").clicked();
+        let r = match b.request {
+            FileRequest::Open => i18n::primary_button(ui, "Open", t),
+            FileRequest::SaveAs => i18n::primary_button(ui, "Save", t),
+            FileRequest::Export(_) => i18n::primary_button(ui, "Export", t),
         };
-        pick |= ui.add(egui::Button::new(RichText::new(ok).color(t.surface)).fill(t.accent)).clicked() || enter;
+        pick |= r.clicked() || enter;
     });
     if cancel {
         return Some(None);

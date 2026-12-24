@@ -5,7 +5,6 @@
 //! one `project.setOptions` command, so it is one undo step; a value that doesn't parse or is out
 //! of range says why and changes nothing. A new typed option is a new row in [`ROWS`].
 
-use egui::RichText;
 use projectcraft_engine::model::{Project, TaskType, UnitsFormat};
 use serde_json::{Map, Value, json};
 
@@ -151,30 +150,31 @@ impl App {
         let (mut apply, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("project_options")).show(ctx, |ui| {
             ui.set_width(400.0);
-            ui.heading(tl!("Project Options"));
-            ui.label(
-                RichText::new(tl!("Converting durations between hours, days, weeks and months; the currency of every amount; how units show"))
-                    .color(t.text_dim),
+            crate::i18n::heading(ui, "Project Options");
+            crate::i18n::wrapped_label(
+                ui,
+                tl_logical!("Converting durations between hours, days, weeks and months; the currency of every amount; how units show"),
+                |r| r.color(t.text_dim),
             );
             ui.add_space(10.0);
             egui::Grid::new("project_options_rows").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
                 for (row, text) in ROWS.iter().zip(form.texts.iter_mut()) {
-                    let label = ui.label(tl!(row.label));
+                    let label = crate::i18n::label(ui, row.label);
                     ui.add(egui::TextEdit::singleline(text).desired_width(72.0)).labelled_by(label.id);
-                    ui.label(RichText::new(tl!(row.unit)).color(t.text_dim));
+                    crate::i18n::rich_label(ui, row.unit, |r| r.color(t.text_dim));
                     ui.end_row();
                 }
             });
             ui.add_space(10.0);
-            ui.label(RichText::new(tl!("New tasks")).strong());
+            crate::i18n::rich_label(ui, "New tasks", |r| r.strong());
             ui.add_space(4.0);
             egui::Grid::new("project_options_schedule").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                let label = ui.label(tl!("Default task type"));
+                let label = crate::i18n::label(ui, "Default task type");
                 egui::ComboBox::from_id_salt("default_task_type")
                     .selected_text(tl!(form.task_type.name()))
                     .show_ui(ui, |ui| {
                         for ty in TaskType::ALL {
-                            ui.selectable_value(&mut form.task_type, ty, tl!(ty.name()));
+                            crate::i18n::selectable_value(ui, &mut form.task_type, ty, ty.name());
                         }
                     })
                     .response
@@ -184,21 +184,21 @@ impl App {
             // A Fixed Work task is always effort-driven.
             let fixed_work = form.task_type == TaskType::FixedWork;
             let mut on = form.effort_driven || fixed_work;
-            ui.add_enabled(!fixed_work, egui::Checkbox::new(&mut on, tl!("New tasks are effort driven")))
+            crate::i18n::enabled_checkbox(ui, !fixed_work, &mut on, "New tasks are effort driven")
                 .on_disabled_hover_text(tl!("Fixed Work tasks are always effort driven"));
             if !fixed_work {
                 form.effort_driven = on;
             }
             ui.add_space(10.0);
-            ui.label(RichText::new(tl!("Assignment units")).strong());
+            crate::i18n::rich_label(ui, "Assignment units", |r| r.strong());
             ui.add_space(4.0);
             egui::Grid::new("project_options_units").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                let label = ui.label(tl!("Show assignment units as a"));
+                let label = crate::i18n::label(ui, "Show assignment units as a");
                 egui::ComboBox::from_id_salt("units_format")
                     .selected_text(tl!(form.units_format.name()))
                     .show_ui(ui, |ui| {
                         for f in UnitsFormat::ALL {
-                            ui.selectable_value(&mut form.units_format, f, tl!(f.name()));
+                            crate::i18n::selectable_value(ui, &mut form.units_format, f, f.name());
                         }
                     })
                     .response
@@ -206,18 +206,18 @@ impl App {
                 ui.end_row();
             });
             let example = match form.units_format {
-                UnitsFormat::Percentage => tl!("Half time shows as 50%, full time as 100%."),
-                UnitsFormat::Decimal => tl!("Half time shows as 0.5, full time as 1. Typing 50% still works."),
+                UnitsFormat::Percentage => tl_logical!("Half time shows as 50%, full time as 100%."),
+                UnitsFormat::Decimal => tl_logical!("Half time shows as 0.5, full time as 1. Typing 50% still works."),
             };
-            ui.label(RichText::new(example).color(t.text_dim));
+            crate::i18n::wrapped_label(ui, example, |r| r.color(t.text_dim));
             if !error.is_empty() {
                 ui.add_space(6.0);
-                ui.label(RichText::new(error.as_str()).color(t.warning));
+                crate::i18n::wrapped_label(ui, crate::i18n::logical_of(error.as_str()), |r| r.color(t.warning));
             }
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                cancel = ui.button(tl!("Cancel")).clicked();
-                apply = ui.button(tl!("Apply")).clicked();
+                cancel = crate::i18n::button(ui, "Cancel").clicked();
+                apply = crate::i18n::button(ui, "Apply").clicked();
             });
         });
         let mut close = cancel || modal.should_close();

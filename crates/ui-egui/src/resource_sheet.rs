@@ -4,7 +4,7 @@
 //! above, Delete deletes the selected ones (asking first when they have assignments). Every
 //! change is a `resource.*` command.
 
-use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
+use egui::{Key, Modifiers, Sense, Stroke, Vec2};
 use projectcraft_engine::model::{
     self, AccrueAt, Project, Resource, ResourceId, ResourceType, material_rate_text, parse_material_rate, parse_units_as, units_text_as,
 };
@@ -197,12 +197,12 @@ impl App {
         let tasks: std::collections::BTreeSet<_> = p.assignments.iter().filter(|a| ids.contains(&a.resource)).map(|a| a.task).collect();
         let count = tasks.len().to_string();
         let text = match ids.len() {
-            1 => crate::i18n::fmt(
-                tl!("{name} is assigned to {count} task(s). Deleting it removes those assignments."),
+            1 => crate::i18n::fmt_logical(
+                tl_logical!("{name} is assigned to {count} task(s). Deleting it removes those assignments."),
                 &[("name", &first.name), ("count", &count)],
             ),
-            n => crate::i18n::fmt(
-                tl!("The {n} resources selected are assigned to {count} task(s). Deleting them removes those assignments."),
+            n => crate::i18n::fmt_logical(
+                tl_logical!("The {n} resources selected are assigned to {count} task(s). Deleting them removes those assignments."),
                 &[("n", &n.to_string()), ("count", &count)],
             ),
         };
@@ -210,14 +210,14 @@ impl App {
         let (mut delete, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("delete_resource")).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.heading(tl!("Delete Resource"));
+            crate::i18n::heading(ui, "Delete Resource");
             ui.add_space(6.0);
-            ui.label(text);
-            ui.label(RichText::new(tl!("You can undo this.")).color(t.text_dim));
+            crate::i18n::wrapped_label(ui, &text, |r| r);
+            crate::i18n::rich_label(ui, "You can undo this.", |r| r.color(t.text_dim));
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                cancel = ui.button(tl!("Cancel")).clicked();
-                delete = ui.button(tl!("Delete")).clicked();
+                cancel = crate::i18n::button(ui, "Cancel").clicked();
+                delete = crate::i18n::button(ui, "Delete").clicked();
             });
         });
         if delete {
@@ -258,18 +258,18 @@ impl App {
         let (mut change, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("retype_resource")).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.heading(tl!("Change Resource Type"));
+            crate::i18n::heading(ui, "Change Resource Type");
             ui.add_space(6.0);
-            let text = crate::i18n::fmt(
-                tl!("{name} is assigned to {count} task(s). Making it a {type} resource removes those assignments."),
-                &[("name", &r.name), ("count", &count.to_string()), ("type", tl!(&new))],
+            let text = crate::i18n::fmt_logical(
+                tl_logical!("{name} is assigned to {count} task(s). Making it a {type} resource removes those assignments."),
+                &[("name", &r.name), ("count", &count.to_string()), ("type", tl_logical!(&new))],
             );
-            ui.label(text);
-            ui.label(RichText::new(tl!("You can undo this.")).color(t.text_dim));
+            crate::i18n::wrapped_label(ui, &text, |r| r);
+            crate::i18n::rich_label(ui, "You can undo this.", |r| r.color(t.text_dim));
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                cancel = ui.button(tl!("Cancel")).clicked();
-                change = ui.button(tl!("Change Type")).clicked();
+                cancel = crate::i18n::button(ui, "Cancel").clicked();
+                change = crate::i18n::button(ui, "Change Type").clicked();
             });
         });
         if change {
@@ -284,7 +284,7 @@ impl App {
         let t = Tokens::get(ui.ctx());
         if order.is_empty() {
             ui.add_space(12.0);
-            ui.label(RichText::new(tl!("No resources yet. Press Insert or New Resource to add one.")).color(t.text_dim));
+            crate::i18n::rich_label(ui, "No resources yet. Press Insert or New Resource to add one.", |r| r.color(t.text_dim));
             return;
         }
         let mut edits: Vec<(ResourceId, RField, String)> = Vec::new();
@@ -298,12 +298,12 @@ impl App {
             _ => None,
         };
         egui::Grid::new("resource_sheet").with_row_color(row_colour).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {
-            ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
+            crate::i18n::sized_label(ui, [ID_W, ROW_H], "ID", |r| r.strong());
             // Each heading sits over its column's text: amounts on the right.
             for (_, heading, width, right) in COLUMNS {
                 let text = tl!(heading);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tl_logical!(heading)));
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let colour = ui.visuals().strong_text_color();
                 let painter = ui.painter().with_clip_rect(rect);

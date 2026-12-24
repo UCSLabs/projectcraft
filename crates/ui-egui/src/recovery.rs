@@ -223,18 +223,19 @@ impl App {
         let mut restore = None;
         egui::Modal::new(egui::Id::unique("recovery-copy")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading(tl!("Recover unsaved changes?"));
-            ui.label(i18n::fmt(
-                tl!("ProjectCraft closed before changes to {name} were saved. A recovery copy of them was kept."),
+            i18n::heading(ui, "Recover unsaved changes?");
+            let notice = i18n::fmt_logical(
+                tl_logical!("ProjectCraft closed before changes to {name} were saved. A recovery copy of them was kept."),
                 &[("name", &name)],
-            ));
-            ui.label(tl!("Restore opens them as unsaved changes. Discard deletes the recovery copy."));
+            );
+            i18n::wrapped_label(ui, &notice, |r| r);
+            i18n::wrapped_label(ui, tl_logical!("Restore opens them as unsaved changes. Discard deletes the recovery copy."), |r| r);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(tl!("Restore")).clicked() {
+                if i18n::button(ui, "Restore").clicked() {
                     restore = Some(true);
                 }
-                if ui.button(tl!("Discard")).clicked() {
+                if i18n::button(ui, "Discard").clicked() {
                     restore = Some(false);
                 }
             });
@@ -254,7 +255,8 @@ impl App {
             return;
         };
         ui.separator();
-        if ui.checkbox(&mut k.autosave, tl!("Autosave")).on_hover_text(tl!("Save the file every 2 minutes while it has unsaved changes")).changed() {
+        if i18n::checkbox(ui, &mut k.autosave, "Autosave").on_hover_text(tl!("Save the file every 2 minutes while it has unsaved changes")).changed()
+        {
             k.autosave_changed = true;
             k.autosave_from = None;
         }

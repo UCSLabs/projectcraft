@@ -134,10 +134,16 @@ fn typed_percent(text: &str) -> Option<i64> {
 /// Typed Milestone text: yes, no or auto (or the start of one), any case.
 fn typed_mark(text: &str) -> Option<&'static str> {
     let t = text.trim().to_lowercase();
-    if !t.is_empty() && "auto".starts_with(&t) {
+    if !t.is_empty() && ("auto".starts_with(&t) || t == "אוטומטי") {
         return Some("auto");
     }
     typed_yes_no(&t).map(|on| if on { "yes" } else { "no" })
+}
+
+/// Typed date text meaning "not set": empty, NA, or NA as the sheet shows it in the interface
+/// language (the cell's own text is what an edit starts from).
+fn not_set(text: &str) -> bool {
+    text.is_empty() || text.eq_ignore_ascii_case("NA") || i18n::logical_of(text) == tl_logical!("NA")
 }
 
 /// The command typing `text` into a tracking cell runs, or what to tell the owner instead.
@@ -154,11 +160,11 @@ fn typed(field: Field, id: TaskId, text: &str) -> Result<(&'static str, serde_js
             return Ok(("task.setMilestone", json!({"id": id.0, "value": value})));
         }
         // No actual start: no progress, as % complete 0.
-        Field::ActualStart if text.is_empty() || text.eq_ignore_ascii_case("NA") => {
+        Field::ActualStart if not_set(text) => {
             return Ok(("task.setProgress", json!({"id": id.0, "percent": 0})));
         }
         Field::ActualStart => "actualStart",
-        Field::ActualFinish if text.is_empty() || text.eq_ignore_ascii_case("NA") => {
+        Field::ActualFinish if not_set(text) => {
             return Err(tl!("To take the actual finish away, type a % complete below 100."));
         }
         Field::ActualFinish => "actualFinish",
@@ -248,58 +254,60 @@ impl App {
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("task_information")).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.heading(tl!("Task Information"));
+            i18n::heading(ui, "Task Information");
             ui.label(RichText::new(name.as_str()).strong());
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut form.advanced, false, tl!("General"));
-                ui.selectable_value(&mut form.advanced, true, tl!("Advanced"));
+                i18n::selectable_value(ui, &mut form.advanced, false, "General");
+                i18n::selectable_value(ui, &mut form.advanced, true, "Advanced");
             });
             ui.separator();
             if form.advanced {
-                ui.label(tl!("Milestone"));
+                i18n::label(ui, "Milestone");
                 ui.add_enabled_ui(!summary, |ui| {
                     for (value, now, label) in [
                         ("auto", mark.is_none(), "Automatic: a milestone when its duration is 0"),
                         ("yes", mark == Some(true), "Yes: shown as a milestone whatever its duration"),
                         ("no", mark == Some(false), "No: shown as a task, even with no duration"),
                     ] {
-                        if ui.radio(now, tl!(label)).clicked() && !now {
+                        if i18n::radio(ui, now, label).clicked() && !now {
                             chosen = Some(value);
                         }
                     }
                 });
                 if summary {
-                    ui.label(RichText::new(tl!("A summary task is never a milestone")).color(t.text_dim));
+                    i18n::rich_label(ui, "A summary task is never a milestone", |r| r.color(t.text_dim));
                 }
             } else {
                 egui::Grid::new("task_information_general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                     for ((_, label), (_, text)) in GENERAL.iter().zip(form.general.iter_mut()) {
-                        let l = ui.label(tl!(label));
+                        let l = i18n::label(ui, label);
                         match text {
                             Some(text) => {
                                 ui.add(egui::TextEdit::singleline(text).desired_width(220.0)).labelled_by(l.id);
                             }
                             None => {
-                                ui.label(RichText::new(tl!("Rolled up from its subtasks")).color(t.text_dim));
+                                i18n::rich_label(ui, "Rolled up from its subtasks", |r| r.color(t.text_dim));
                             }
                         }
                         ui.end_row();
                     }
                     for (label, text) in &dates {
-                        let l = ui.label(tl!(label));
+                        let l = i18n::label(ui, label);
                         ui.label(text.as_str()).labelled_by(l.id);
                         ui.end_row();
                     }
                 });
-                ui.label(RichText::new(tl!("Dates come from the schedule: set them with links, constraints or actual dates")).color(t.text_dim));
+                i18n::wrapped_label(ui, tl_logical!("Dates come from the schedule: set them with links, constraints or actual dates"), |r| {
+                    r.color(t.text_dim)
+                });
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ok = ui.button(tl!("OK")).clicked();
-                cancel = ui.button(tl!("Cancel")).clicked();
+                ok = i18n::button(ui, "OK").clicked();
+                cancel = i18n::button(ui, "Cancel").clicked();
             });
             if !self.status.is_empty() {
-                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+                i18n::wrapped_label(ui, i18n::logical_of(self.status.as_str()), |r| r.color(t.warning));
             }
         });
         if let Some(value) = chosen {
@@ -358,27 +366,28 @@ pub(crate) fn from_picker(d: jiff::civil::Date) -> Option<Date> {
     Date::from_ymd(d.year().into(), u32::try_from(d.month()).ok()?, u32::try_from(d.day()).ok()?)
 }
 
-/// A baseline slot's name: Baseline, Baseline 1 … Baseline 10.
+/// A baseline slot's name in logical text order: Baseline, Baseline 1 … Baseline 10.
 fn slot_name(slot: u8) -> String {
-    if slot == 0 { tl!("Baseline").to_owned() } else { i18n::fmt(tl!("Baseline {n}"), &[("n", &slot.to_string())]) }
+    if slot == 0 { tl_logical!("Baseline").to_owned() } else { i18n::fmt_logical(tl_logical!("Baseline {n}"), &[("n", &slot.to_string())]) }
 }
 
-/// A slot as the picker lists it: its name and when it was saved, or that it is empty.
+/// A slot as the picker lists it, in logical text order: its name and when it was saved, or that
+/// it is empty.
 fn slot_text(p: &Project, slot: u8) -> String {
     let name = slot_name(slot);
     match p.baselines_saved.get(&slot) {
-        Some(d) => i18n::fmt(tl!("{name} (last saved {date})"), &[("name", &name), ("date", &d.to_string())]),
-        None if p.baseline_used(slot, None) => i18n::fmt(tl!("{name} (saved)"), &[("name", &name)]),
-        None => i18n::fmt(tl!("{name} (not set)"), &[("name", &name)]),
+        Some(d) => i18n::fmt_logical(tl_logical!("{name} (last saved {date})"), &[("name", &name), ("date", &d.to_string())]),
+        None if p.baseline_used(slot, None) => i18n::fmt_logical(tl_logical!("{name} (saved)"), &[("name", &name)]),
+        None => i18n::fmt_logical(tl_logical!("{name} (not set)"), &[("name", &name)]),
     }
 }
 
 /// "Entire project" or "Selected tasks", the second only with a selection.
 fn scope_radios(ui: &mut egui::Ui, selected: &mut bool, any: bool) {
-    if ui.radio(!*selected, tl!("Entire project")).clicked() {
+    if i18n::radio(ui, !*selected, "Entire project").clicked() {
         *selected = false;
     }
-    if ui.add_enabled(any, egui::RadioButton::new(*selected, tl!("Selected tasks"))).clicked() {
+    if i18n::add_radio(ui, any, *selected, "Selected tasks").clicked() {
         *selected = true;
     }
 }
@@ -430,34 +439,48 @@ impl App {
             ui.set_width(340.0);
             let p = &self.session.project;
             if form.confirm {
-                ui.heading(tl!("Set Baseline"));
-                let msg = i18n::fmt(tl!("{slot} is already saved. Overwrite it with the current schedule?"), &[("slot", &slot_name(form.slot))]);
-                ui.label(msg);
+                i18n::heading(ui, "Set Baseline");
+                let msg = i18n::fmt_logical(
+                    tl_logical!("{slot} is already saved. Overwrite it with the current schedule?"),
+                    &[("slot", &slot_name(form.slot))],
+                );
+                i18n::wrapped_label(ui, &msg, |r| r);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ok = ui.button(tl!("Overwrite")).clicked();
-                    cancel = ui.button(tl!("Cancel")).clicked();
+                    ok = i18n::button(ui, "Overwrite").clicked();
+                    cancel = i18n::button(ui, "Cancel").clicked();
                 });
                 return;
             }
-            ui.heading(if form.clear { tl!("Clear Baseline") } else { tl!("Set Baseline") });
+            if form.clear {
+                i18n::heading(ui, "Clear Baseline");
+            } else {
+                i18n::heading(ui, "Set Baseline");
+            }
             ui.add_space(4.0);
-            let combo = egui::ComboBox::from_id_salt("baseline_slot").selected_text(slot_text(p, form.slot)).width(300.0).show_ui(ui, |ui| {
+            let shown = i18n::visual(&slot_text(p, form.slot));
+            let combo = egui::ComboBox::from_id_salt("baseline_slot").selected_text(shown).width(300.0).show_ui(ui, |ui| {
                 for slot in 0..projectcraft_engine::model::BASELINE_SLOTS {
-                    ui.selectable_value(&mut form.slot, slot, slot_text(p, slot));
+                    let text = slot_text(p, slot);
+                    let r = ui.selectable_value(&mut form.slot, slot, i18n::visual(&text));
+                    i18n::a11y_label_selected(r, egui::Role::Button, form.slot == slot, &text);
                 }
             });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, tl!("Baseline slot")));
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, tl_logical!("Baseline slot")));
             ui.add_space(4.0);
-            ui.label(if form.clear { tl!("Clear for") } else { tl!("Save for") });
+            if form.clear {
+                i18n::label(ui, "Clear for");
+            } else {
+                i18n::label(ui, "Save for");
+            }
             scope_radios(ui, &mut form.selected, any);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ok = ui.button(tl!("OK")).clicked();
-                cancel = ui.button(tl!("Cancel")).clicked();
+                ok = i18n::button(ui, "OK").clicked();
+                cancel = i18n::button(ui, "Cancel").clicked();
             });
             if !self.status.is_empty() {
-                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+                i18n::wrapped_label(ui, i18n::logical_of(self.status.as_str()), |r| r.color(t.warning));
             }
         });
         if cancel || modal.should_close() {
@@ -500,30 +523,31 @@ impl App {
         let (mut ok, mut cancel, mut set_date) = (false, false, false);
         let modal = egui::Modal::new(egui::Id::unique("update_project")).show(ctx, |ui| {
             ui.set_width(340.0);
-            ui.heading(tl!("Update Project"));
+            i18n::heading(ui, "Update Project");
             ui.add_space(4.0);
             match status {
                 Some(d) => {
-                    ui.label(i18n::fmt(tl!("Update work as complete through {date}, the status date."), &[("date", &d.to_string())]));
-                    ui.label(RichText::new(tl!("Progress already entered is never lowered.")).color(t.text_dim));
+                    let msg = i18n::fmt_logical(tl_logical!("Update work as complete through {date}, the status date."), &[("date", &d.to_string())]);
+                    i18n::wrapped_label(ui, &msg, |r| r);
+                    i18n::wrapped_label(ui, tl_logical!("Progress already entered is never lowered."), |r| r.color(t.text_dim));
                     ui.add_space(4.0);
                     scope_radios(ui, &mut form.selected, any);
                 }
                 None => {
-                    ui.label(tl!("There is no status date to update the project to. Set one first."));
+                    i18n::wrapped_label(ui, tl_logical!("There is no status date to update the project to. Set one first."), |r| r);
                 }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if status.is_some() {
-                    ok = ui.button(tl!("OK")).clicked();
+                    ok = i18n::button(ui, "OK").clicked();
                 } else {
-                    set_date = ui.button(tl!("Status Date…")).clicked();
+                    set_date = i18n::button(ui, "Status Date…").clicked();
                 }
-                cancel = ui.button(tl!("Cancel")).clicked();
+                cancel = i18n::button(ui, "Cancel").clicked();
             });
             if !self.status.is_empty() {
-                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+                i18n::wrapped_label(ui, i18n::logical_of(self.status.as_str()), |r| r.color(t.warning));
             }
         });
         if set_date {
@@ -554,11 +578,11 @@ impl App {
         let (mut ok, mut none, mut cancel) = (false, false, false);
         let modal = egui::Modal::new(egui::Id::unique("status_date")).show(ctx, |ui| {
             ui.set_width(300.0);
-            ui.heading(tl!("Status Date"));
-            ui.label(RichText::new(tl!("The date progress is reported as of; saved with the project")).color(t.text_dim));
+            i18n::heading(ui, "Status Date");
+            i18n::wrapped_label(ui, tl_logical!("The date progress is reported as of; saved with the project"), |r| r.color(t.text_dim));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let label = ui.label(tl!("Status date"));
+                let label = i18n::label(ui, "Status date");
                 let picker = egui_extras::DatePickerButton::new(&mut form.date)
                     .id_salt("status_date_picker")
                     .calendar_week(false)
@@ -566,19 +590,19 @@ impl App {
                     .format("%Y-%m-%d");
                 ui.add(picker).labelled_by(label.id);
                 if let Some(d) = today
-                    && ui.button(tl!("Today")).clicked()
+                    && i18n::button(ui, "Today").clicked()
                 {
                     form.date = to_picker(d);
                 }
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ok = ui.button(tl!("OK")).clicked();
-                none = ui.button(tl!("No Status Date")).clicked();
-                cancel = ui.button(tl!("Cancel")).clicked();
+                ok = i18n::button(ui, "OK").clicked();
+                none = i18n::button(ui, "No Status Date").clicked();
+                cancel = i18n::button(ui, "Cancel").clicked();
             });
             if !self.status.is_empty() {
-                ui.label(RichText::new(self.status.as_str()).color(t.warning));
+                i18n::wrapped_label(ui, i18n::logical_of(self.status.as_str()), |r| r.color(t.warning));
             }
         });
         if cancel || modal.should_close() {
@@ -621,6 +645,8 @@ mod tests {
         assert_eq!(typed(Field::Milestone, id, "y").unwrap(), ("task.setMilestone", json!({"id": 3, "value": "yes"})));
         assert_eq!(typed(Field::Milestone, id, "No").unwrap().1["value"], "no");
         assert_eq!(typed(Field::Milestone, id, "AUTO").unwrap().1["value"], "auto");
+        assert_eq!(typed(Field::Milestone, id, "אוטומטי").unwrap().1["value"], "auto");
+        assert_eq!(typed(Field::Milestone, id, "כן").unwrap().1["value"], "yes");
         assert!(typed(Field::Milestone, id, "maybe").is_err());
     }
 }
