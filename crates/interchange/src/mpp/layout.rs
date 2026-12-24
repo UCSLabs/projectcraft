@@ -80,8 +80,10 @@ enum When {
     Always,
     /// Only for an empty record.
     Empty,
+    /// For none.
+    Never,
 }
-use When::{Always, Empty, First, Second};
+use When::{Always, Empty, First, Never, Second};
 
 /// A flag: its field, its kind and attributes in the list, and its number among the flags.
 struct Flag {
@@ -100,7 +102,13 @@ const fn flag(field: u32, kind: u32, attributes: u32, number: u32, when: When) -
     Flag { field, kind, attributes, number, when }
 }
 
-const TASK_FLAGS: [Flag; 38] = {
+/// A flag nothing of ours is said in. Project closes when another plan links to a file whose lists
+/// leave these out.
+const fn off(field: u32, attributes: u32, number: u32) -> Flag {
+    flag(field, IF, attributes, number, Never)
+}
+
+const TASK_FLAGS: [Flag; 66] = {
     const fn custom(i: usize) -> Flag {
         let (field, byte, bit) = super::xml_out::FLAGS[i];
         flag(field, CUSTOM, 0xA8, i as u32 + 1, First(byte, bit))
@@ -148,10 +156,38 @@ const TASK_FLAGS: [Flag; 38] = {
         flag(0x4FF, UNLESS, 0x28, 0, Second(0x08, 6)),
         flag(0x500, IF, 0x28, 1, Second(0x08, 7)),
         flag(0x580, UNLESS, 0x28, 5, Always),
+        flag(0x1C5, IF, 0x1028, 23, Always),
+        off(0x22, 0x1028, 2),
+        off(0x47, 0x28, 9),
+        off(0x52, 0x28, 26),
+        off(0x62, 0x20, 19),
+        off(0x81, 0x20, 5),
+        off(0x83, 0x20, 6),
+        off(0x85, 0x1028, 3),
+        off(0x9E, 0x1028, 7),
+        off(0xC2, 0x1028, 11),
+        off(0xC7, 0x20, 22),
+        off(0xCC, 0x28, 6),
+        off(0xD3, 0x28, 19),
+        off(0xD4, 0x1028, 20),
+        off(0xDE, 0x1028, 12),
+        off(0xDF, 0x1028, 13),
+        off(0xE7, 0x1020, 23),
+        off(0xF6, 0x28, 24),
+        off(0xF7, 0x1028, 18),
+        off(0x178, 0x1022, 1),
+        off(0x17A, 0x1022, 26),
+        off(0x17B, 0x1022, 29),
+        off(0x17D, 0x1022, 17),
+        off(0x17E, 0x1022, 21),
+        off(0x182, 0x1022, 10),
+        off(0x184, 0x1022, 29),
+        off(0x1B4, 0x20, 31),
+        off(0x1C7, 0x1028, 8),
     ]
 };
 
-const RESOURCE_FLAGS: [Flag; 28] = {
+const RESOURCE_FLAGS: [Flag; 38] = {
     const fn custom(i: usize) -> Flag {
         let (field, byte, bit) = super::xml_out::RESOURCE_FLAGS[i];
         flag(
@@ -198,6 +234,16 @@ const RESOURCE_FLAGS: [Flag; 28] = {
         flag(0x2F0, IF, 0x28, 24, Second(0x08, 6)),
         flag(0x2AE, CUSTOM, 0x80EA, 0, Second(0x23, 7)),
         flag(0x2B8, CUSTOM, 0xA8, 0, Second(0x31, 7)),
+        flag(0x153, UNLESS, 0x1028, 22, Never),
+        off(0x19, 0x20, 2),
+        off(0x22, 0x20, 19),
+        off(0x52, 0x1028, 3),
+        off(0x54, 0x20, 16),
+        off(0x5D, 0x1028, 4),
+        off(0x95, 0x1020, 17),
+        off(0x9E, 0x1028, 18),
+        off(0x13B, 0x1028, 5),
+        off(0x151, 0x1028, 21),
     ]
 };
 
@@ -317,7 +363,7 @@ const LAYOUTS: [Layout; 5] = [
         fixed: &[(0x06, Long), (0x07, Long), (0x09, Long)],
         second: &[(0x1B, Guid), (0x1C, Guid), (0x1D, Guid)],
         // Whether it is a base calendar.
-        flags: &[flag(0x00, IF, 0x20, 0, First(0x08, 0)), flag(0x0B, IF, 0x1020, 0, Empty)],
+        flags: &[flag(0x00, IF, 0x20, 0, First(0x08, 0)), flag(0x0B, IF, 0x1020, 0, Empty), off(0x17, 0x1028, 1), off(0x19, 0x20, 2)],
         empty_at: 4,
         second_from: 0x19,
     },
@@ -367,6 +413,17 @@ const LAYOUTS: [Layout; 5] = [
             flag(0x284, IF, 0x1028, 16, Second(0x08, 4)),
             flag(0x283, IF, 0x1028, 3, Always),
             flag(0x298, UNLESS, 0x1020, 18, Always),
+            off(0x46, 0x20, 23),
+            off(0x48, 0x28, 4),
+            off(0x49, 0x28, 5),
+            off(0x4B, 0x28, 26),
+            off(0x4C, 0x1028, 7),
+            off(0x4E, 0x1028, 8),
+            off(0x84, 0x20, 19),
+            off(0x8D, 0x1028, 18),
+            off(0x109, 0x1028, 31),
+            off(0x115, 0x1028, 6),
+            off(0x11D, 0x1028, 12),
         ],
         empty_at: 1,
         second_from: 0x11F,
@@ -378,7 +435,7 @@ const LAYOUTS: [Layout; 5] = [
         prefix: 0x0E40_0000,
         fixed: &[(0x00, Long), (0x02, Long), (0x05, Long), (0x07, Short), (0x09, Long), (0x0A, Short)],
         second: &[(0x15, Guid), (0x16, Guid), (0x17, Guid)],
-        flags: &[flag(0x10, UNLESS, 0x1020, 0, Empty)],
+        flags: &[flag(0x10, UNLESS, 0x1020, 0, Empty), off(0x08, 0x20, 1)],
         empty_at: 1,
         second_from: 0x15,
     },
@@ -490,6 +547,7 @@ impl List {
                 let on = match bit {
                     Bit::Flag(Empty) => empty,
                     _ if empty => false,
+                    Bit::Flag(Never) => false,
                     Bit::Fixed | Bit::Flag(Always) => true,
                     Bit::Flag(First(byte, bit)) => super::bin::bit(first, *byte, *bit),
                     Bit::Flag(Second(byte, bit)) => super::bin::bit(second, *byte, *bit),
@@ -654,7 +712,7 @@ pub(super) fn place_flags(name: &str, props: &HashMap<u32, Vec<u8>>, rows: &mut 
             let (half, byte, bit) = match f.when {
                 First(byte, bit) => (0, byte, bit),
                 Second(byte, bit) => (1, byte, bit),
-                Always | Empty => continue,
+                Always | Empty | Never => continue,
             };
             if is(*i)
                 && let Some(b) = placed.get_mut(half).and_then(|m| m.get_mut(byte))
@@ -751,6 +809,20 @@ mod tests {
         let size = |r: &[(u32, Kind)]| r.iter().map(|(_, k)| k.size()).sum::<u32>();
         let sizes: Vec<(u32, u32)> = LAYOUTS.iter().map(|l| (size(l.fixed), size(l.second))).collect();
         assert_eq!(sizes, [(202, 64), (172, 40), (12, 48), (110, 48), (20, 48)]);
+    }
+
+    /// Without any of these Microsoft Project closes when a plan links to the file.
+    #[test]
+    fn the_lists_have_the_flags_a_linked_plan_needs() {
+        for (name, field) in [("TBkndCons", 0x0E40_0008), ("TBkndCal", 0x0D40_0017), ("TBkndCal", 0x0D40_0019), ("TBkndTask", 0x0B40_01C5)] {
+            let list = List::of(name, &BTreeSet::new()).unwrap();
+            assert_eq!(list.0.iter().flatten().filter(|(row, _)| row[3] == field).count(), 1, "{name} {field:x}");
+        }
+        // No field twice.
+        for l in &LAYOUTS {
+            let fields: Vec<u32> = List::of(l.name, &BTreeSet::new()).unwrap().0.iter().flatten().map(|(row, _)| row[3]).collect();
+            assert_eq!(fields.iter().collect::<BTreeSet<_>>().len(), fields.len(), "{}", l.name);
+        }
     }
 
     #[test]
