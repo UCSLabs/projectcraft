@@ -9,7 +9,7 @@ ProjectCraft is a project scheduling program for Windows, macOS, Linux and FreeB
 | macOS 11 or later | `macos-universal.dmg` |
 | Debian, Ubuntu, Mint | `.deb` |
 | Fedora, openSUSE | `.rpm` |
-| Any Linux | `.AppImage` or `.flatpak` |
+| Other Linux | `.flatpak`; or `.AppImage`, which needs glibc 2.35 or later (2022) |
 | FreeBSD | `freebsd-x86_64.tar.gz` |
 
 `SHA256SUMS.txt` has every file's checksum, and `gh attestation verify <file> -R UCSLabs/projectcraft` says which build made it.

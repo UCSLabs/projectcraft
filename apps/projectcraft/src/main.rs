@@ -1,6 +1,7 @@
 //! ProjectCraft desktop app. `projectcraft [file.projectcraft | plan.xml | plan.csv] [--sample]`;
 //! a `.xml` (Microsoft Project XML) or `.csv` is imported as a new, untitled project.
-//! `--version` prints the version.
+//! `--version` prints the version (a released Windows build has no console to print it on:
+//! `projectcraft-cli --version` does).
 // A released build opens no console window beside its own.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
@@ -51,11 +52,11 @@ impl eframe::App for Shell {
     }
 }
 
-fn main() -> eframe::Result {
+fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
         println!("projectcraft {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
+        return;
     }
     let path = args.iter().find(|a| !a.starts_with("--")).map(std::path::PathBuf::from);
     let sample = args.iter().any(|a| a == "--sample");
@@ -92,7 +93,7 @@ fn main() -> eframe::Result {
             refuse(&format!("{}: {}", p.display(), app.status()));
         }
     }
-    eframe::run_native(
+    let ran = eframe::run_native(
         "ProjectCraft",
         eframe::NativeOptions {
             // The name the desktop finds the program's entry and icon by (packaging/linux/).
@@ -107,10 +108,13 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now() }))
         }),
-    )
+    );
+    if let Err(e) = ran {
+        refuse(&format!("ProjectCraft can't open its window: {e}"));
+    }
 }
 
-/// Says why the file can't be opened, and ends the program. A released Windows build has no
+/// Says why the file or the window can't be opened, and ends the program. A released Windows build has no
 /// console to say it on, so there it is a message box.
 fn refuse(why: &str) -> ! {
     eprintln!("{why}");

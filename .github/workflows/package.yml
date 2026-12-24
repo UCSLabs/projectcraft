@@ -186,7 +186,8 @@ jobs:
         run: bash packaging/ci/handoff.sh check prebuilt "build-windows-$ARCH=$DIGEST"
       # WiX 5.0.2 and its two extensions are NuGet packages. Each is downloaded by exact version
       # and checked against the SHA-256 pinned here before anything is installed; the tool is
-      # installed from the checked file. (None of the three has dependencies.)
+      # and its extensions are installed from the checked files alone: the NuGet.config beside them
+      # names no other source. (None of the three has dependencies.)
       - name: Install WiX and its dialog and shell extensions
         shell: pwsh
         run: |
@@ -204,7 +205,9 @@ jobs:
             $got = (Get-FileHash -Algorithm SHA256 -Path $file).Hash.ToLowerInvariant()
             if ($got -ne $pins[$id]) { throw "$id $env:WIX_VERSION does not match its pinned sha256 (got $got)" }
           }
-          dotnet tool install --global wix --version $env:WIX_VERSION --add-source $dir
+          Set-Content -Path (Join-Path $dir 'NuGet.config') -Value '<configuration><packageSources><clear /><add key="checked" value="." /></packageSources></configuration>'
+          Set-Location $dir
+          dotnet tool install --global wix --version $env:WIX_VERSION
           if ($LASTEXITCODE -ne 0) { throw 'dotnet tool install wix failed' }
           wix extension add -g "WixToolset.UI.wixext/$env:WIX_VERSION" "WixToolset.Util.wixext/$env:WIX_VERSION"
           if ($LASTEXITCODE -ne 0) { throw 'wix extension add failed' }

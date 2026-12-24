@@ -53,6 +53,8 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
+      # What was checked and built: the draft is made only while the tag is still on it.
+      commit: ${{ steps.v.outputs.commit }}
       # `true` only for a release run that passed every check here; written by the last step.
       release: ${{ steps.v.outputs.release }}
     steps:
@@ -110,7 +112,7 @@ jobs:
             release=true
           fi
           case "$VERSION" in *-*) pre=true ;; *) pre=false ;; esac
-          { echo "version=$VERSION"; echo "prerelease=$pre"; echo "release=$release"; } >>"$GITHUB_OUTPUT"
+          { echo "version=$VERSION"; echo "prerelease=$pre"; echo "release=$release"; echo "commit=$(git rev-parse HEAD)"; } >>"$GITHUB_OUTPUT"
 
   dry-run:
     name: Package (dry run, unsigned)
@@ -157,7 +159,10 @@ jobs:
             "release-freebsd-x86_64?=$FREEBSD_X86_64"
       - name: Checksums
         working-directory: artifacts
-        run: sha256sum -- * | tee SHA256SUMS.txt
+        # The names are read before the list is made, so it never lists itself.
+        run: |
+          files=(*)
+          sha256sum -- "${files[@]}" | tee SHA256SUMS.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dry-run-sums
@@ -235,7 +240,10 @@ jobs:
             "release-freebsd-x86_64?=$FREEBSD_X86_64"
       - name: Checksums
         working-directory: artifacts
-        run: sha256sum -- * | tee SHA256SUMS.txt
+        # The names are read before the list is made, so it never lists itself.
+        run: |
+          files=(*)
+          sha256sum -- "${files[@]}" | tee SHA256SUMS.txt
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -249,12 +257,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
           PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          COMMIT: ${{ needs.version.outputs.commit }}
         run: |
           set -euo pipefail
           tag="v$VERSION"
           found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | \"\(.id) draft=\(.draft)\"")"
           if [ -n "$found" ]; then
             echo "::error::$tag has a release already ($found): delete it by hand if it is a draft, or make a new version"
+            exit 1
+          fi
+          # The tag may have been moved while this run waited for its approval.
+          now="$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)"
+          if [ -z "$COMMIT" ] || [ "$now" != "$COMMIT" ]; then
+            echo "::error::$tag is on $now, but these files were made from $COMMIT: nothing was drafted"
             exit 1
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --prerelease="$PRERELEASE" \
