@@ -366,14 +366,11 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         lines.push(line(Outcome::Dropped, "Can't be leveled", &place, "not written; Microsoft Project XML keeps it"));
         p.to_mut().resources.iter_mut().for_each(|r| r.details.no_leveling = false);
     }
-    let kept: Vec<String> = p.resources.iter().filter(|r| r.details.budget_amount > 0).map(|r| r.name.clone()).collect();
-    if !kept.is_empty() {
-        let place = crate::mspdi::named_list(kept.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), kept.len(), "more resource");
-        lines.push(line(Outcome::Dropped, "Budget work and cost", &place, "not written; Microsoft Project XML keeps it"));
-        for r in &mut p.to_mut().resources {
-            r.details.budget_amount = 0;
-            r.details.budget_days.clear();
-        }
+    let by_day: Vec<String> = p.resources.iter().filter(|r| !r.details.budget_days.is_empty()).map(|r| r.name.clone()).collect();
+    if !by_day.is_empty() {
+        let place = crate::mspdi::named_list(by_day.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), by_day.len(), "more resource");
+        lines.push(line(Outcome::Dropped, "Budgets by day", &place, "only the whole budget is written, which is spread evenly over the project"));
+        p.to_mut().resources.iter_mut().for_each(|r| r.details.budget_days.clear());
     }
     // lean: where the file keeps an assignment's hyperlink isn't known.
     let linked = p.assignments.iter().filter(|a| !a.hyperlink.is_empty()).map(|a| a.task).collect::<std::collections::BTreeSet<_>>();
@@ -586,7 +583,9 @@ fn unused_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
 fn midnights(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
     let ends = |m: &Moment| m.minute >= crate::model::MINUTES_IN_DAY;
     let any = |t: &Task| t.actual_start.iter().chain(&t.actual_finish).any(ends) || t.baselines.iter().any(|b| ends(&b.start) || ends(&b.finish));
-    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| any(t)).map(|(i, _)| i).collect();
+    let late = |a: &&crate::model::Assignment| a.baselines.iter().any(|b| ends(&b.start) || ends(&b.finish));
+    let on: std::collections::BTreeSet<_> = p.assignments.iter().filter(late).map(|a| a.task).collect();
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| any(t) || on.contains(&t.id)).map(|(i, _)| i).collect();
     if rows.is_empty() {
         return;
     }
@@ -603,12 +602,17 @@ fn midnights(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>)
             *m = Moment { date, minute: 0 };
         }
     };
-    for t in &mut p.to_mut().tasks {
+    let all = p.to_mut();
+    for t in &mut all.tasks {
         t.actual_start.iter_mut().chain(&mut t.actual_finish).for_each(next);
         for b in &mut t.baselines {
             next(&mut b.start);
             next(&mut b.finish);
         }
+    }
+    for b in all.assignments.iter_mut().flat_map(|a| &mut a.baselines) {
+        next(&mut b.start);
+        next(&mut b.finish);
     }
 }
 
@@ -621,18 +625,18 @@ pub(crate) fn check_mpp(p: &Project, file: &[u8]) -> Vec<ReportLine> {
         "experimental: check its dates and costs in Microsoft Project, and keep a Microsoft Project XML copy too",
     )];
     let mut p = std::borrow::Cow::Borrowed(p);
-    let held = p.assignments.iter().filter(|a| !a.baselines.is_empty()).count();
+    let held = p.assignments.iter().filter(|a| a.baselines.iter().any(|b| b.slot > 1)).count();
     if held > 0 {
         lines.push(line(
             Outcome::Dropped,
             "Assignment baselines",
             &plural(held, "assignment"),
-            "where a Microsoft Project file keeps their dates isn't known; the tasks' baselines are written",
+            "in Baseline 2 to 10 not written; the tasks' are, and the assignments' in Baseline and Baseline 1",
         ));
-        p.to_mut().assignments.iter_mut().for_each(|a| a.baselines.clear());
+        p.to_mut().assignments.iter_mut().for_each(|a| a.baselines.retain(|b| b.slot <= 1));
     }
     // The project's own row is one Project needs and ProjectCraft works out.
-    let known = ["Project summary task", "Assignment baselines"];
+    let known = ["Project summary task"];
     lines.extend(check_as(Format::Mpp, &p, file).into_iter().filter(|l| !known.contains(&l.feature.as_str())));
     lines
 }

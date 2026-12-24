@@ -16,6 +16,10 @@ const RESOURCE: u32 = 0x0C40_0000;
 const CALENDAR: u32 = 0x0D40_0000;
 const ASSIGNMENT: u32 = 0x0F40_0000;
 
+/// An assignment's work, cost, start and finish in Baseline and Baseline 1.
+/// lean: the others' aren't known; Project numbers them as it does a task's, perhaps.
+pub(super) const ASSIGNMENT_BASELINES: [[u32; 4]; 2] = [[0x10, 0x20, 0x92, 0x93], [0x121, 0x122, 0x127, 0x128]];
+
 /// Where a version keeps a task's fields in its fixed record; `None` where it isn't known.
 struct TaskLayout {
     size: usize,
@@ -1198,11 +1202,18 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         let even = timephased.is_some_and(is_even);
         let typed = timephased.is_some_and(|b| is_typed(b, durations.get(&task)));
         o.el("WorkContour", if typed { 8 } else { contour % 8 });
-        let base = |field: u32| s.assignments.var(uid, ASSIGNMENT | field).and_then(|v| f64_at(v, 0)).filter(|&v| v != 0.0);
-        let (work, cost) = (base(0x10), base(0x20));
-        if work.is_some() || cost.is_some() {
+        let amount = |field: u32| s.assignments.var(uid, ASSIGNMENT | field).and_then(|v| f64_at(v, 0)).filter(|&v| v != 0.0);
+        for (number, [work, cost, start, finish]) in (0..).zip(ASSIGNMENT_BASELINES) {
+            let date = |field: u32| s.assignments.var(uid, ASSIGNMENT | field).and_then(|v| stamp_at(v, 0));
+            let (work, cost, start, finish) = (amount(work), amount(cost), date(start), date(finish));
+            // One of nothing at all but its dates is one still, of a cost with none.
+            if work.is_none() && cost.is_none() && start.is_none() {
+                continue;
+            }
             o.open("Baseline");
-            o.el("Number", 0);
+            o.el("Number", number);
+            o.stamp("Start", start);
+            o.stamp("Finish", finish);
             if let Some(w) = work {
                 o.el("Work", pt_work(w));
             }
@@ -1210,6 +1221,12 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
                 o.el("Cost", money(c));
             }
             o.close("Baseline");
+        }
+        if let Some(w) = amount(0x29D) {
+            o.el("BudgetWork", pt_work(w));
+        }
+        if let Some(c) = amount(0x29E) {
+            o.el("BudgetCost", money(c));
         }
         // The assignment's day-by-day work: ProjectCraft works it out itself, so only that the
         // file has it is said (the import report lists it as dropped).

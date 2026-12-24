@@ -315,15 +315,16 @@ pub(super) fn props(entries: &[(u32, bool, Vec<u8>)]) -> Vec<u8> {
 pub(crate) fn write(mspdi: &str, length: i64, uneven: &Uneven, stops: &Stops) -> Result<Vec<u8>, ExportError> {
     let mut tree = Tree::default();
     xml::walk(mspdi, &mut tree).map_err(|e| ExportError::Mpp(e.to_string()))?;
-    let root = tree.0.pop().unwrap_or_default();
+    let mut root = tree.0.pop().unwrap_or_default();
+    let budgets = take_budgets(&mut root);
     let mut dates = Dates::default();
     let mut out = Vec::new();
     let calendars = calendar_uids(&root);
-    tasks(&root, length, uneven, stops, &mut dates, &mut out);
+    tasks(&root, length, (uneven, &budgets), stops, &mut dates, &mut out);
     links(&root).streams("TBkndCons", &mut out);
-    resources(&root, &calendars, &mut dates).streams("TBkndRsc", &mut out);
+    resources(&root, &calendars, &budgets, &mut dates).streams("TBkndRsc", &mut out);
     definitions_of(&root, RESOURCE, "TBkndRsc", &mut out);
-    assignments(&root, uneven, stops, &mut dates).streams("TBkndAssn", &mut out);
+    assignments(&root, (uneven, &budgets), stops, &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
     let codes = codes(&root, &mut out);
@@ -447,6 +448,30 @@ fn work_by_task(root: &Node, tasks: &[&Node]) -> Vec<(f64, f64)> {
     out
 }
 
+/// By the resource's Unique ID, the budget work and cost on the project as a whole.
+type Budgets = BTreeMap<u32, (f64, f64)>;
+
+/// Takes the project's own row, there for the budgets on it, out of the tasks, and those of the
+/// assignments: a `.mpp` has the row in any case.
+fn take_budgets(root: &mut Node) -> Budgets {
+    let mut out = Budgets::new();
+    for list in &mut root.children {
+        let own = |n: &Node, key: &str| n.text(key) == Some("0");
+        match list.name.as_str() {
+            "Tasks" => list.children.retain(|t| !own(t, "UID")),
+            "Assignments" => list.children.retain(|a| {
+                let mine = own(a, "TaskUID");
+                if let Some(resource) = a.num("ResourceUID").filter(|_| mine) {
+                    out.insert(resource, (a.work("BudgetWork"), a.float("BudgetCost")));
+                }
+                !mine
+            }),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// By Unique ID, the tasks whose work stops and goes on again, that of all the resources on it; with
 /// the tenths of a minute their duration counts that Project's doesn't: days one resource, the only
 /// one, was typed no work on.
@@ -464,7 +489,7 @@ fn split_tasks(root: &Node, uneven: &Uneven) -> HashMap<u32, u32> {
     out.into_iter().filter_map(|(task, idle)| Some((task, idle?))).collect()
 }
 
-fn tasks(root: &Node, length: i64, uneven: &Uneven, stops: &Stops, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
+fn tasks(root: &Node, length: i64, (uneven, budgets): (&Uneven, &Budgets), stops: &Stops, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) {
     let mut table = Table::new(Shape { second: 64, placeholders: 3, uid_at: 4 });
     let tasks: Vec<&Node> = root.list("Tasks", "Task").collect();
     let work = work_by_task(root, &tasks);
@@ -494,6 +519,12 @@ fn tasks(root: &Node, length: i64, uneven: &Uneven, stops: &Stops, dates: &mut D
     r.meta.bit((0x10, 4), !worked.is_empty());
     finish_task(&mut table, r, 0, 0, None, None, true, None, [NA; 3]);
     table.text(0, TASK | 0x0E, root.text("Title"));
+    if !budgets.is_empty() {
+        let sum = budgets.values().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        for (field, v) in [(0x493, sum.0), (0x494, sum.1)] {
+            table.var.push((0, TASK | field, v.to_le_bytes().to_vec()));
+        }
+    }
 
     let mut open: Vec<(u32, u32)> = Vec::new();
     for (t, w) in tasks.iter().zip(&work) {
@@ -928,7 +959,7 @@ fn calendar_uids(root: &Node) -> BTreeMap<u32, u32> {
         .collect()
 }
 
-fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> Table {
+fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, budgets: &Budgets, dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { second: 40, placeholders: 3, uid_at: 0 });
     let listed = listed_values(root);
     let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
@@ -971,6 +1002,10 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, dates: &mut Dates) -> 
             r.fixed.f64(0x52, cost);
         }
         r.meta2.bit((0x08, 6), n.yes("IsBudget"));
+        if let Some((work, cost)) = budgets.get(&uid) {
+            let (field, v) = if cost_resource { (0x2F2, cost) } else { (0x2F1, work) };
+            table.var.push((uid, RESOURCE | field, v.to_le_bytes().to_vec()));
+        }
         r.meta2.bit((0x23, 7), n.yes("IsGeneric"));
         r.meta2.bit((0x31, 7), n.yes("IsInactive"));
         r.second.put(0, &guid(RESOURCE, uid));
@@ -1187,7 +1222,7 @@ fn worked_tasks(root: &Node) -> HashSet<u32> {
     assigned.filter_map(|a| a.num("TaskUID")).collect()
 }
 
-fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -> Table {
+fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), stops: &Stops, dates: &mut Dates) -> Table {
     let mut table = Table::new(Shape { second: 48, placeholders: 0, uid_at: 0 });
     let by_uid: HashMap<&str, &Node> = root.list("Tasks", "Task").filter_map(|t| Some((t.text("UID")?, t))).collect();
     let material: HashSet<&str> = root.list("Resources", "Resource").filter(|r| r.text("Type") == Some("0")).filter_map(|r| r.text("UID")).collect();
@@ -1275,10 +1310,14 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
             r.second.put(0x20, &guid(RESOURCE, resource));
         }
         table.rows.push(r);
-        // Baseline's work and cost; where the file keeps its dates, and Baseline 1–10, isn't known.
-        if let Some(b) = a.all("Baseline").find(|b| b.text("Number") == Some("0")) {
-            table.var.push((uid, ASSIGNMENT | 0x10, b.work("Work").to_le_bytes().to_vec()));
-            table.var.push((uid, ASSIGNMENT | 0x20, b.float("Cost").to_le_bytes().to_vec()));
+        for b in a.all("Baseline") {
+            let Some([work, cost, start, finish]) = b.num::<usize>("Number").and_then(|n| super::xml_out::ASSIGNMENT_BASELINES.get(n)) else {
+                continue;
+            };
+            table.var.push((uid, ASSIGNMENT | work, b.work("Work").to_le_bytes().to_vec()));
+            table.var.push((uid, ASSIGNMENT | cost, b.float("Cost").to_le_bytes().to_vec()));
+            table.var.push((uid, ASSIGNMENT | start, dates.stamp(b.text("Start")).to_vec()));
+            table.var.push((uid, ASSIGNMENT | finish, dates.stamp(b.text("Finish")).to_vec()));
         }
         table.var.push((uid, ASSIGNMENT | 0x31, blob));
         if done > 0.0 {
@@ -1301,6 +1340,28 @@ fn assignments(root: &Node, uneven: &Uneven, stops: &Stops, dates: &mut Dates) -
     }
     for t in root.list("Tasks", "Task").filter(|t| !t.yes("Summary") && t.text("UID").is_some_and(|u| !assigned.contains(u))) {
         add(&mut table, t, UNASSIGNED, &empty, false);
+    }
+    // On the project itself: no work or cost but the budget's.
+    for (resource, (work, cost)) in budgets {
+        uid += 1;
+        let mut r = table.row(110);
+        r.fixed.put(0, &u32s(&[uid, 0, *resource]));
+        r.fixed.f64(0x0C, 10_000.0);
+        let start = dates.stamp(root.text("StartDate"));
+        for (at, v) in [(0x34, start), (0x38, start), (0x3C, NA)] {
+            r.fixed.put(at, &v);
+        }
+        r.fixed.u16(0x5C, 7);
+        r.fixed.put(0x68, &NA);
+        r.meta2.bit((0x09, 3), true);
+        r.second.put(0, &guid(ASSIGNMENT, uid));
+        r.second.put(0x10, &guid(TASK, 0));
+        r.second.put(0x20, &guid(RESOURCE, *resource));
+        table.rows.push(r);
+        table.var.push((uid, ASSIGNMENT | 0x31, even(0.0, 0.0, 0.0, false)));
+        table.var.push((uid, ASSIGNMENT | 0x299, vec![0; 16]));
+        let (field, v) = if *cost > 0.0 { (0x29E, cost) } else { (0x29D, work) };
+        table.var.push((uid, ASSIGNMENT | field, v.to_le_bytes().to_vec()));
     }
     table
 }

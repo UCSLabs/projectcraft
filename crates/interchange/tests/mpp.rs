@@ -516,14 +516,9 @@ fn losses(p: &model::Project) -> Vec<String> {
 #[test]
 fn an_exported_mpp_imports_as_the_same_project() {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    for (name, want) in [
-        ("garden-studio.xml", vec![]),
-        ("patio-costs.xml", vec![]),
-        ("parity/village-hall-kitchen.xml", vec![]),
-        ("parity/garden-drainage.xml", vec!["Dropped Assignment baselines"]),
-    ] {
+    for name in ["garden-studio.xml", "patio-costs.xml", "parity/village-hall-kitchen.xml", "parity/garden-drainage.xml"] {
         let p = import(Format::Mspdi, &std::fs::read(dir.join(name)).unwrap()).unwrap().project;
-        assert_eq!(losses(&p), want, "{name}");
+        assert_eq!(losses(&p), Vec::<String>::new(), "{name}");
     }
     let empty = model::Project { tasks: vec![], assignments: vec![], ..import(Format::Mpp, &container("   114", &plan())).unwrap().project };
     assert_eq!(losses(&empty), Vec::<String>::new());
@@ -564,10 +559,21 @@ fn a_plan_s_and_a_task_s_details_survive_an_mpp() {
     p.resources[0].details.no_leveling = true;
     assert_eq!(losses(&p), ["Dropped Can't be leveled"]);
     p.resources[0].details.no_leveling = false;
-    let id = p.add_resource(Some("Travel budget"), model::ResourceType::Cost, None).unwrap();
-    p.set_resource(id, &[model::ResourceField::Budget(true), model::ResourceField::BudgetAmount("500".into())]).unwrap();
-    assert_eq!(losses(&p), ["Dropped Budget work and cost"]);
-    p.resources.pop();
+    let before = p.resources.len();
+    for (name, kind, amount) in [
+        ("Travel budget", model::ResourceType::Cost, "500"),
+        ("Labour budget", model::ResourceType::Work, "100h"),
+        ("Gravel budget", model::ResourceType::Material, "12.5"),
+    ] {
+        let id = p.add_resource(Some(name), kind, None).unwrap();
+        p.set_resource(id, &[model::ResourceField::Budget(true), model::ResourceField::BudgetAmount(amount.into())]).unwrap();
+    }
+    assert_eq!(losses(&p), Vec::<String>::new());
+    let back = import(Format::Mpp, &export(Format::Mpp, &p, model::schedule(&p).ok().as_ref()).unwrap().bytes).unwrap().project;
+    let held = |p: &model::Project| p.resources[before..].iter().map(|r| (r.details.budget, r.details.budget_amount)).collect::<Vec<_>>();
+    assert!(held(&p).iter().all(|b| b.0 && b.1 > 0));
+    assert_eq!(held(&back), held(&p));
+    p.resources.truncate(before);
     let a = &mut p.assignments[0];
     a.hyperlink.address = "https://example.org".into();
     assert_eq!(losses(&p), ["Dropped Assignment hyperlinks"]);
