@@ -1244,9 +1244,41 @@ fn worked_so_far(done: f64, pieces: &[(i64, f64)], typed: bool) -> Vec<u8> {
     [b.0, rows, ends(at).to_le_bytes().to_vec()].concat()
 }
 
+/// What an assignment cost by day, as typed: a row a stretch, from when it starts, with the cost up
+/// to its end, and whether it is a gap.
+fn costs_by_day(a: &Node) -> Option<Vec<u8>> {
+    let moment = |t: &Node, name: &str| t.text(name).map(tenths_from).filter(|m| *m > 0);
+    let typed = a.all("TimephasedData").filter(|t| t.text("Type") == Some("6"));
+    let days: Vec<(u32, u32, f64)> = typed.filter_map(|t| Some((moment(t, "Start")?, moment(t, "Finish")?, t.float("Value")))).collect();
+    let (mut rows, mut so_far) = (Vec::new(), 0.0);
+    for (i, (from, to, cost)) in days.iter().enumerate() {
+        so_far += cost;
+        rows.push((*from, 0, so_far));
+        if days.get(i + 1).is_none_or(|next| next.0 > *to) {
+            rows.push((*to, 1, so_far));
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+    let mut b = u16::try_from(rows.len() + 1).unwrap_or(0).to_le_bytes().to_vec();
+    b.extend([4, 0]);
+    b.extend(u32s(&[0x10, 0, 0, 1, 0]));
+    b.extend(NO_AMOUNT);
+    for (at, gap, cost) in rows {
+        b.extend(u32s(&[at, gap, 0]));
+        b.extend(f64::to_le_bytes(cost));
+    }
+    b.extend(LIST_END.to_le_bytes());
+    Some(b)
+}
+
 /// How the cost of a cost resource is spread, as Project keeps one typed on the assignment: with
 /// anything in the first of its rows, it takes the cost for none.
-const TYPED_COST: [u32; 15] = [0x0004_0001, 0x10, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 0x340A_75F7];
+const TYPED_COST: [u32; 15] = [0x0004_0001, 0x10, 0, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, LIST_END];
+/// What ends such a list, and an amount in it that there is none of.
+const LIST_END: u32 = 0x340A_75F7;
+const NO_AMOUNT: [u8; 8] = [0x8D, 0xED, 0xB5, 0xA0, 0xF7, 0xC6, 0xB0, 0xBE];
 
 /// The tasks work resources, materials and costs are assigned to, by Unique ID.
 fn worked_tasks(root: &Node) -> HashSet<u32> {
@@ -1316,6 +1348,8 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
         }
         r.fixed.u32(0x60, if late.is_some() { 0x1000 } else { 0 } | if extra > 0.0 { 4 } else { 0 });
         r.meta.bit((0x0A, 3), done > 0.0);
+        let by_day = costs_by_day(a);
+        r.meta.bit((0x0A, 4), by_day.is_some());
         r.meta2.bit((0x09, 3), !nobody);
         r.meta2.bit((0x08, 4), cost_resource);
         let spread = key.and_then(|k| uneven.get(&k));
@@ -1383,6 +1417,9 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
             let whole = [(length, 100.0)];
             let pieces = spread.map(|s| &*s.done).filter(|d| !d.is_empty()).unwrap_or(&whole);
             table.var.push((uid, ASSIGNMENT | 0x32, worked_so_far(done, pieces, spread.is_some_and(|s| s.contour == TYPED))));
+        }
+        if let Some(b) = by_day {
+            table.var.push((uid, ASSIGNMENT | 0x90, b));
         }
         if cost_resource {
             table.var.push((uid, ASSIGNMENT | 0x28C, u32s(&TYPED_COST)));

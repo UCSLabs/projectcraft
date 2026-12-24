@@ -1222,6 +1222,9 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
             }
             o.close("Baseline");
         }
+        if s.version == Version::Mpp14 {
+            costs_by_day(o, s.assignments.var(uid, ASSIGNMENT | 0x90).unwrap_or_default());
+        }
         if let Some(w) = amount(0x29D) {
             o.el("BudgetWork", pt_work(w));
         }
@@ -1400,6 +1403,33 @@ pub(super) fn splits(s: &Storage, typed: &BTreeMap<(i64, i64), Vec<(i64, i64)>>)
     }
     out.retain(|task, _| !own.contains(task));
     out
+}
+
+/// What an assignment cost by day, as typed: rows of when a stretch starts and the cost up to its end.
+fn costs_by_day(o: &mut Out, b: &[u8]) {
+    let rows = b.get(0x20..).unwrap_or_default().as_chunks::<20>().0;
+    let count = usize::from(u16_at(b, 0).unwrap_or(0)).saturating_sub(1);
+    let rows: Vec<(Option<Stamp>, f64)> =
+        rows.iter().take(count).map(|r| (u32_at(r, 0).and_then(stamp32), f64_at(r, 12).filter(|c| c.is_finite()).unwrap_or(0.0))).collect();
+    let mut before = 0.0;
+    for (i, (from, upto)) in rows.iter().enumerate() {
+        let cost = upto - before;
+        before = *upto;
+        let (Some(from), Some(mut to)) = (*from, rows.get(i + 1).and_then(|r| r.0)) else { continue };
+        if cost.abs() < 0.005 {
+            continue;
+        }
+        // Up to midnight is that day still.
+        if to.time == 0 && from.day.checked_add(1) == Some(to.day) {
+            to = Stamp { day: from.day, time: 14_390 };
+        }
+        o.open("TimephasedData");
+        o.el("Type", 6);
+        o.stamp("Start", Some(from));
+        o.stamp("Finish", Some(to));
+        o.el("Value", money(cost));
+        o.close("TimephasedData");
+    }
 }
 
 /// The working minutes and the work in them of a blob's stretches, one after the other.

@@ -107,6 +107,22 @@ fn days_typed_are_kept() {
     }
 }
 
+/// What was spent as typed by day comes back on each day, with a day between that cost nothing.
+#[test]
+fn costs_by_day_are_kept() {
+    let mut s = projectcraft_engine::sample();
+    s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": 100})).unwrap();
+    for (date, cost) in [("2026-11-09", 200), ("2026-11-10", 0), ("2026-11-11", 500)] {
+        s.run("assignment.setDayActualCost", &serde_json::json!({"task": 5, "resource": 2, "date": date, "cost": cost})).unwrap();
+    }
+    let typed =
+        |s: &projectcraft_engine::Session| s.project.assignments.iter().map(|a| (a.actual_cost, a.actual_cost_days.clone())).collect::<Vec<_>>();
+    assert!(typed(&s).iter().any(|(_, days)| days.len() > 1));
+    let e = s.exported(Format::Mpp, None).unwrap();
+    assert!(!e.report.text().contains("by day") && e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", e.report.text());
+    assert_eq!(typed(&projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap()), typed(&s));
+}
+
 /// So does the work done as typed by day, on each day.
 #[test]
 fn work_done_by_day_is_kept() {
