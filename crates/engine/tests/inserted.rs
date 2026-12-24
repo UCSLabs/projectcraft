@@ -78,7 +78,10 @@ fn an_inserted_plan_without_its_tasks_is_filled_from_its_file() {
     assert_eq!(t.details.external, Some(External::new("C:\\plans\\Move.mpp", None, true)));
     assert_eq!(back.project.inserted_dates(top).start, Some(dates.start_at));
     let e = back.exported(Format::Mpp, None).unwrap();
-    assert!(e.report.text().contains("Inserted projects") && e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport));
+    assert!(!e.report.text().contains("Inserted projects") && e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport));
+    // A `.mpp` has it as the XML does.
+    let mpp = Session::import(Format::Mpp, &e.bytes).unwrap();
+    assert_eq!(mpp.project.tasks, back.project.tasks);
     back.project.update_external("Move.mpp", &other.project, other.schedule.as_ref().unwrap()).unwrap();
     assert_eq!((back.project.tasks.len(), back.project.task(top).unwrap().manual), (2 + other.project.tasks.len(), None));
     assert!(back.project.bad_external().is_empty());

@@ -238,13 +238,14 @@ fn contoured(t: &Task, a: &crate::model::Assignment, under_way: bool) -> Spread 
 /// `.mpp` are left out.
 pub(crate) fn another_plans(p: &Project) -> crate::mpp::Linked {
     let mut out = crate::mpp::Linked::default();
+    let path_of = |x: &crate::model::External| match x.plan.rsplit_once('.') {
+        Some((stem, kind)) if !kind.contains(['/', '\\']) && !kind.eq_ignore_ascii_case("mpp") => format!("{stem}.mpp"),
+        Some(_) => x.plan.clone(),
+        None => format!("{}.mpp", x.plan),
+    };
     for t in p.tasks.iter().filter(|t| !t.is_inserted()) {
         let Some(x) = &t.details.external else { continue };
-        let path = match x.plan.rsplit_once('.') {
-            Some((stem, kind)) if !kind.contains(['/', '\\']) && !kind.eq_ignore_ascii_case("mpp") => format!("{stem}.mpp"),
-            Some(_) => x.plan.clone(),
-            None => format!("{}.mpp", x.plan),
-        };
+        let path = path_of(x);
         let Some(theirs) = x.task.map(|id| id.0).filter(|id| (1..crate::mpp::THEIRS).contains(id)) else { continue };
         let known = out.plans.iter().position(|plan| *plan == path);
         if known.is_none() && out.plans.len() >= crate::mpp::MAX_PLANS {
@@ -256,6 +257,12 @@ pub(crate) fn another_plans(p: &Project) -> crate::mpp::Linked {
         }
         out.tasks.insert(t.id.0, (plan, theirs));
         out.before.extend(t.preds.iter().map(|l| l.pred.0));
+    }
+    // A plan inserted here whose tasks aren't: each has a place of its own, after those linked to.
+    for (t, x) in p.tasks.iter().filter(|t| t.is_inserted_project() && t.manual.is_some()).filter_map(|t| Some((t, t.details.external.as_ref()?))) {
+        let Some(plan) = u32::try_from(out.plans.len()).ok().filter(|_| out.plans.len() < crate::mpp::MAX_PLANS) else { break };
+        out.plans.push(path_of(x));
+        out.inserted.insert(t.id.0, plan);
     }
     out
 }
@@ -517,14 +524,15 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
     }
     saved_days(&mut p, &mut lines);
     custom_fields(&mut p, &mut lines);
-    let bare: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| t.is_inserted_project() && t.manual.is_some()).map(|(i, _)| i).collect();
+    let crate::mpp::Linked { tasks: linked, inserted, .. } = another_plans(&p);
+    let bare = p.tasks.iter().enumerate().filter(|(_, t)| t.is_inserted_project() && t.manual.is_some() && !inserted.contains_key(&t.id.0));
+    let bare: Vec<usize> = bare.map(|(i, _)| i).collect();
     if !bare.is_empty() {
-        let why = "written as an ordinary task at the same dates; Microsoft Project XML keeps it";
+        let why = "written as an ordinary task at the same dates, past the 100 plans a file has room for; Microsoft Project XML keeps it";
         lines.push(line(Outcome::Dropped, "Inserted projects", &rows_named(&p.tasks, &bare), why));
         let all = &mut p.to_mut().tasks;
         bare.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.details.external = None));
     }
-    let linked = another_plans(&p).tasks;
     let others = p.tasks.iter().enumerate().filter(|(_, t)| t.is_external() && !t.is_inserted() && !linked.contains_key(&t.id.0));
     let others: Vec<usize> = others.map(|(i, _)| i).collect();
     if !others.is_empty() {

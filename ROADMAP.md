@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M113: what a task without resources cost by day, in a `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M114: inserted projects, in a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -285,7 +285,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A link to one task of another plan written to a `.mpp` (M88)
 - [x] Links to any number of tasks of several plans in a `.mpp`, both ways (M100)
 - [x] Inserted projects read from a `.mpp` and Microsoft Project XML as links, filled when the links are updated (M100)
-- [ ] Inserted projects written to a `.mpp`
+- [x] Inserted projects written to a `.mpp`: one whose tasks aren't here as the link to its file, one with its tasks as this plan's own (M114)
 
 ## M38 — A start screen
 - [x] The program opens on a start screen: a blank project, one from another plan, a template or a recent file; it can be turned off
@@ -643,6 +643,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M111: summary tasks can have graphical indicators of their own, or none, set in the dialog and kept both ways in a `.mpp` |
 | 2026-12-24 | M112: a budget as each baseline saved it is kept both ways in a `.mpp`, one of money with its days |
 | 2026-12-24 | M113: actual costs typed by day on a task without resources or a fixed cost are kept both ways in a `.mpp` |
+| 2026-12-24 | M114: a row that is a plan inserted from its own file, without its tasks here, is written to a `.mpp` as that link, beside links to tasks of other plans |
 
 ## Revision history
 | Date | Change | Summary |
@@ -849,3 +850,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M111: summary tasks can have marks of their own |
 | 2026-12-24 | patch | M112: budgets saved by baselines, in a `.mpp` |
 | 2026-12-24 | patch | M113: what a task without resources cost by day, in a `.mpp` |
+| 2026-12-24 | patch | M114: inserted projects, in a `.mpp` |

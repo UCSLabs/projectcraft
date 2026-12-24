@@ -349,13 +349,18 @@ pub(crate) fn write(
     links(&root).streams("TBkndCons", &mut out);
     resources(&root, &calendars, (&budgets, saved), &mut dates).streams("TBkndRsc", &mut out);
     definitions_of(&root, RESOURCE, "TBkndRsc", &fields.ids, &mut out);
-    assignments(&root, (uneven, &budgets, saved), (stops, own), own_costs, &mut dates).streams("TBkndAssn", &mut out);
+    assignments(&root, (uneven, &budgets, saved), (stops, own), (own_costs, linked), &mut dates).streams("TBkndAssn", &mut out);
     calendar_table(&root, &calendars, &mut dates).streams("TBkndCal", &mut out);
     let mut settings = project(&root, &mut dates);
     if !linked.plans.is_empty() {
         let table = linked.table().ok_or_else(|| ExportError::Mpp("links to more tasks of other plans than a file holds".into()))?;
-        let count = u32::try_from(linked.plans.len()).unwrap_or(0);
-        for entry in [(0x0240_00A2, false, table), (0x0240_00A4, true, u32s(&[count]))] {
+        let count = |n: usize| u32s(&[u32::try_from(n).unwrap_or(0)]);
+        let inserted = linked.inserted.len();
+        for entry in [
+            (0x0240_0084, true, count(inserted)),
+            (0x0240_00A2, false, table),
+            (0x0240_00A4, true, count(linked.plans.len().saturating_sub(inserted))),
+        ] {
             let at = settings.iter().position(|e| e.0 > entry.0).unwrap_or(settings.len());
             settings.insert(at, entry);
         }
@@ -503,6 +508,8 @@ pub(crate) struct Linked {
     pub tasks: BTreeMap<u32, (u32, u32)>,
     /// The tasks here they follow.
     pub before: HashSet<u32>,
+    /// By Unique ID, the rows that are plans inserted here without their tasks, and which each is.
+    pub inserted: BTreeMap<u32, u32>,
 }
 
 /// Unique IDs there have room for this many; the plan's number is above them, from 2.
@@ -517,10 +524,12 @@ impl Linked {
         let mut data = vec![(0u32, u32s(&[u32::try_from(self.plans.len()).ok()?]))];
         for (n, path) in (0u32..).zip(&self.plans) {
             let tasks: Vec<u32> = self.tasks.iter().filter(|(_, (plan, _))| *plan == n).map(|(uid, _)| *uid).collect();
+            let row = self.inserted.iter().find(|(_, plan)| **plan == n).map(|(uid, _)| *uid);
             let at = n * 0x40;
+            let (kind, rows) = row.map_or((0x0008_0008, (at + 0x18, u32s(&tasks))), |uid| (0x0001_0001, (at + 0x10, u32s(&[uid, 0]))));
             data.extend([
-                (at + 0x08, [vec![0; 16], u32s(&[0x0008_0008])].concat()),
-                (at + 0x18, u32s(&tasks)),
+                (at + 0x08, [vec![0; 16], u32s(&[kind])].concat()),
+                rows,
                 (at + 0x20, moniker(0, path, true)),
                 (at + 0x38, moniker(1, crate::model::file_name(path), false)),
             ]);
@@ -693,6 +702,7 @@ fn tasks(
         let mut r = table.row(202);
         // Another plan's task has work, or Project would take it for a milestone; none here has it.
         let theirs = linked.tasks.get(&uid);
+        let inserted = linked.inserted.get(&uid);
         let w = &theirs.map_or(*w, |_| (f64::from(t.tenths("Duration").unwrap_or(0)) * 100.0, 0.0));
         r.meta.bit((0x0F, 6), theirs.is_some());
         amounts(&mut r.fixed, *w, (t.cost(), t.float("ActualCost")), t.float("FixedCost"));
@@ -753,15 +763,33 @@ fn tasks(
             r.fixed.f64(0x9A, t.float("FixedCost"));
         }
         r.meta.bit((0x10, 4), worked.contains(&uid) || above.contains(&uid));
+        if let Some(plan) = inserted {
+            // A summary, of tasks that are in its own file.
+            for flag in [(0x0C, 2), (0x0C, 3), (0x0D, 2), (0x0F, 1), (0x10, 4), (0x11, 0), (0x12, 5)] {
+                r.meta.bit(flag, true);
+            }
+            let [start, finish] = ends;
+            let nothing = [NO_AMOUNT.as_slice(), NO_AMOUNT.as_slice(), &[0; 8]].concat();
+            for (field, v) in [
+                (0x7C, u32s(&[4800, 7, 0])),
+                (0x175, nothing),
+                (0x188, start.to_vec()),
+                (0x189, finish.to_vec()),
+                (0x1CA, u32s(&[(plan + 2) * THEIRS])),
+            ] {
+                table.var.push((uid, TASK | field, v));
+            }
+        }
         // Work under way stops, and resumes, where what is done of it ends; a summary at its start.
         let [begun, _] = actual;
         let stop = match stops.get(&uid) {
+            _ if inserted.is_some() => [NA, NA, dates.stamp(t.text("Start"))],
             _ if begun == NA => [NA; 3],
             Some((stop, resume)) if !t.yes("Summary") => [dates.stamp(Some(&date_time(*resume))), dates.stamp(Some(&date_time(*stop))), begun],
             _ => [begun, begun, if t.yes("Summary") { NA } else { begun }],
         };
         let calendar = t.num::<u32>("CalendarUID");
-        let manual = (t.yes("Manual") && theirs.is_none()).then(|| {
+        let manual = (t.yes("Manual") && theirs.is_none() && inserted.is_none()).then(|| {
             let length = t.tenths("ManualDuration").map_or(NA, u32::to_le_bytes);
             [dates.stamp(t.text("ManualStart")), dates.stamp(t.text("ManualFinish")), length]
         });
@@ -787,7 +815,11 @@ fn tasks(
         table.text(uid, TASK | 0x0E, t.text("Name"));
         // By a definition a code is its own part, and Project puts it together; else it is whole.
         let part = t.text("WBSLevel");
-        table.text(uid, if part.is_some() { super::lists::WBS_PART } else { TASK | 0x10 }, part.or_else(|| t.text("WBS")));
+        table.text(
+            uid,
+            if part.is_some() { super::lists::WBS_PART } else { TASK | 0x10 },
+            part.or_else(|| t.text("WBS").filter(|_| inserted.is_none())),
+        );
         if let Some(notes) = t.text("Notes") {
             table.var.push((uid, TASK | 0x0F, rtf(notes)));
         }
@@ -1535,7 +1567,7 @@ fn assignments(
     root: &Node,
     (uneven, budgets, saved): (&Uneven, &Budgets, &SavedBudgets),
     (stops, own): (&Stops, &OwnDates),
-    own_costs: &OwnCosts,
+    (own_costs, linked): (&OwnCosts, &Linked),
     dates: &mut Dates,
 ) -> Table {
     let mut table = Table::new(Shape { second: 48, placeholders: 0, uid_at: 0 });
@@ -1709,7 +1741,8 @@ fn assignments(
         let resource = a.num("ResourceUID").unwrap_or(UNASSIGNED);
         add(&mut table, task, resource, a, a.text("ResourceUID").is_some_and(|r| material.contains(r)));
     }
-    for t in root.list("Tasks", "Task").filter(|t| !t.yes("Summary") && t.text("UID").is_some_and(|u| !assigned.contains(u))) {
+    let inserted = |t: &Node| t.num("UID").is_some_and(|u: u32| linked.inserted.contains_key(&u));
+    for t in root.list("Tasks", "Task").filter(|t| !t.yes("Summary") && !inserted(t) && t.text("UID").is_some_and(|u| !assigned.contains(u))) {
         add(&mut table, t, UNASSIGNED, &empty, false);
     }
     // On the project itself: no work or cost but the budget's.

@@ -236,6 +236,14 @@ fn a_link_to_another_plan_is_kept() {
         let link = (LinkKind::FS, 0, DurationUnit::Days);
         s.project.link_external(plan, (&other.project, other.schedule.as_ref().unwrap()), TaskId(5), TaskId(7), link).unwrap();
     }
+    // Plans inserted without their tasks go beside them, one of them linked to as well.
+    let dates = other.schedule.as_ref().unwrap().tasks[&TaskId(2)];
+    for plan in ["C:\\plans\\Fit-out.projectcraft", "E:\\Garden.mpp"] {
+        let id = s.project.add_task("Inserted", 3 * 480).unwrap();
+        let t = s.project.task_mut(id).unwrap();
+        t.details.external = Some(projectcraft_engine::model::External::new(plan, None, true));
+        t.manual = Some(projectcraft_engine::model::Manual { start: Some(dates.start_at), finish: Some(dates.finish_at) });
+    }
     let s = projectcraft_engine::Session::new(s.project);
     let e = s.exported(Format::Mpp, None).unwrap();
     assert!(
@@ -247,7 +255,11 @@ fn a_link_to_another_plan_is_kept() {
     let mut found: Vec<_> = back.tasks.iter().filter_map(|t| t.details.external.as_ref()).map(|x| (x.plan.as_str(), x.task.map(|t| t.0))).collect();
     found.sort();
     let fit = "C:\\plans\\Fit-out.mpp";
-    assert_eq!(found, [(fit, Some(1)), (fit, Some(2)), ("Car park.mpp", Some(5)), ("D:\\Annexe.mpp", Some(5))]);
+    let garden = "E:\\Garden.mpp";
+    assert_eq!(found, [(fit, None), (fit, Some(1)), (fit, Some(2)), ("Car park.mpp", Some(5)), ("D:\\Annexe.mpp", Some(5)), (garden, None)]);
+    let inserted: Vec<_> = back.tasks.iter().filter(|t| t.is_inserted_project()).map(|t| (t.name.as_str(), t.manual)).collect();
+    let dates = projectcraft_engine::model::Manual { start: Some(dates.start_at), finish: Some(dates.finish_at) };
+    assert_eq!(inserted, [("Inserted", Some(dates)); 2]);
 }
 
 /// One who starts a day late on a split task: the break is where it is on the task, though a file
