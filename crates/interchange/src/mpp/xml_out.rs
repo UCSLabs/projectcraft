@@ -670,7 +670,15 @@ pub(super) fn custom_value(kind: FieldKind, v: &[u8], picks: &super::lists::Pick
     // Chosen from the field's list: it names the row, which has it.
     let v = match super::lists::picked(v, picks) {
         // A row of another kind of list isn't the field's.
-        Some(row) if super::lists::listable(kind) && (kind != FieldKind::Number || row.len() == 8) && (kind != FieldKind::Date || row.len() == 4) => {
+        Some(row)
+            if match kind {
+                FieldKind::Number | FieldKind::Cost => row.len() == 8,
+                FieldKind::Date | FieldKind::Start | FieldKind::Finish => row.len() == 4,
+                FieldKind::Duration => row.len() == 6,
+                FieldKind::Text | FieldKind::OutlineCode => true,
+                FieldKind::Flag => false,
+            } =>
+        {
             row
         }
         Some(_) => return None,

@@ -637,11 +637,14 @@ fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
 fn mask(w: &mut Writer, name: &'static str, level: usize, m: &crate::model::MaskLevel, kind: FieldKind) {
     w.open(name);
     w.field("Level", level);
-    // As Microsoft Project writes a list of numbers and of dates.
+    // As Microsoft Project writes a list of each kind.
     let of = match kind {
+        FieldKind::Date | FieldKind::Start => 4,
+        FieldKind::Cost => 5,
+        FieldKind::Duration => 6,
         FieldKind::Number => 7,
-        FieldKind::Date => 4,
-        _ => m.kind as u8,
+        FieldKind::Finish => 9,
+        FieldKind::Text | FieldKind::OutlineCode | FieldKind::Flag => m.kind as u8,
     };
     w.field("Type", of);
     w.field("Length", m.length);
@@ -722,8 +725,12 @@ fn tables(w: &mut Writer, p: &Project) {
             };
             w.field("Type", code);
             let value = custom::value_text(p, field, &v.value, |d| day_bounds(p, d));
-            // Microsoft Project has a listed date as the number it is in its own files.
-            let number = (field.kind() == FieldKind::Date).then_some(&value).and_then(|v| crate::mpp::date_number(v));
+            // Microsoft Project has a listed date or duration as the number it is in its own files.
+            let number = match &v.value {
+                FieldValue::Date(_) => crate::mpp::date_number(&value).map(i64::from),
+                FieldValue::Duration(minutes, _) => Some(minutes.saturating_mul(10)),
+                _ => None,
+            };
             w.field("Value", number.map_or_else(|| text(&value).to_string(), |n| n.to_string()));
             if !v.description.is_empty() {
                 w.field("Description", text(&v.description));

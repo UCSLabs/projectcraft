@@ -1060,11 +1060,16 @@ fn codes(root: &Node, dates: &mut Dates, out: &mut Vec<(String, Vec<u8>)>) -> Ve
         if let Some(n) = n {
             table.text(id, CODE | 0x08, n.text("Description"));
             match n.text("Value").filter(|_| kind != 21) {
-                // As its field's own values are: a number, or a date.
+                // As its field's own values are.
                 Some(v) => {
-                    // A date is that number already, unless it is outside Project's bounds.
-                    let mut date = || v.parse::<u32>().map_or_else(|_| dates.stamp(Some(v)), u32::to_le_bytes).to_vec();
-                    table.var.push((id, CODE | 0x16, if kind == 4 { date() } else { n.float("Value").to_le_bytes().to_vec() }))
+                    let value = match kind {
+                        // A date is that number already, unless it is outside Project's bounds.
+                        4 | 27 => v.parse::<u32>().map_or_else(|_| dates.stamp(Some(v)), u32::to_le_bytes).to_vec(),
+                        // lean: shown in days, as the XML says no unit.
+                        6 => [&v.parse::<u32>().unwrap_or(0).to_le_bytes()[..], &[7, 0]].concat(),
+                        _ => n.float("Value").to_le_bytes().to_vec(),
+                    };
+                    table.var.push((id, CODE | 0x16, value));
                 }
                 None => table.text(id, CODE | 0x16, n.text("Value")),
             }

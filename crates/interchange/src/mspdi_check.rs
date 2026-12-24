@@ -387,46 +387,30 @@ fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
 }
 
 /// Outline codes go into an `.mpp` with the values listed for them.
-/// lean: a separator of more than one character has no room there, and the lists of other fields
-/// aren't written.
+/// lean: a separator of more than one character has no room there.
 fn code_lists(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
     use crate::model::{FieldKind, FieldSetup, FieldTable, MaskLevel};
     let one = |m: &MaskLevel| m.separator.encode_utf16().count() == 1;
-    let (mut lists, mut long) = (false, Vec::new());
+    let mut long = Vec::new();
     for (table, fields) in [(FieldTable::Task, &p.task_fields), (FieldTable::Resource, &p.resource_fields)] {
-        for (f, FieldSetup { lookup, .. }) in fields.iter().filter(|(_, s)| !s.lookup.is_empty()) {
-            if !crate::mpp::listable(f.kind()) {
-                lists = true;
-            } else if f.kind() == FieldKind::OutlineCode && !lookup.mask.iter().all(one) {
-                long.push((table, *f));
-            }
-        }
+        let codes = fields.iter().filter(|(f, s)| f.kind() == FieldKind::OutlineCode && !s.lookup.mask.iter().all(one));
+        long.extend(codes.map(|(f, _)| (table, *f)));
     }
-    if lists {
-        lines.push(line(
-            Outcome::Dropped,
-            "Lookup tables",
-            "Project",
-            "written for text, number, date and outline code fields only, but the values chosen are; Microsoft Project XML keeps them",
-        ));
-    }
-    if !long.is_empty() {
-        lines.push(line(
-            Outcome::Dropped,
-            "Outline codes",
-            "Project",
-            "not written where levels are parted by more than one character; Microsoft Project XML keeps them",
-        ));
-    }
-    if !lists && long.is_empty() {
+    if long.is_empty() {
         return;
     }
+    lines.push(line(
+        Outcome::Dropped,
+        "Outline codes",
+        "Project",
+        "not written where levels are parted by more than one character; Microsoft Project XML keeps them",
+    ));
     let all = p.to_mut();
     all.tasks.iter_mut().for_each(|t| t.details.custom.retain(|f, _| !long.contains(&(FieldTable::Task, *f))));
     all.resources.iter_mut().for_each(|r| r.details.custom.retain(|f, _| !long.contains(&(FieldTable::Resource, *f))));
     for (table, fields) in [(FieldTable::Task, &mut all.task_fields), (FieldTable::Resource, &mut all.resource_fields)] {
         for (f, FieldSetup { lookup, .. }) in fields.iter_mut() {
-            if !crate::mpp::listable(f.kind()) || long.contains(&(table, *f)) {
+            if long.contains(&(table, *f)) {
                 *lookup = Default::default();
             }
         }

@@ -745,7 +745,7 @@ fn outline_codes_survive_an_mpp() {
     assert!(losses(&p).contains(&"Dropped Outline codes".to_owned()));
     let cost = LookupValue { value: V::Cost(1_250), ..v(1, "", "") };
     p.set_lookup(FieldTable::Task, CustomField::from_name("Cost5").unwrap(), Lookup { values: vec![cost], ..Default::default() }).unwrap();
-    assert!(losses(&p).contains(&"Dropped Lookup tables".to_owned()));
+    assert_eq!(losses(&p).iter().filter(|l| l.contains("Lookup tables")).count(), 0);
 }
 
 /// Records name each other by GUID as well as by Unique ID: Microsoft Project opened a file without

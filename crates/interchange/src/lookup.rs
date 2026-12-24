@@ -132,9 +132,16 @@ impl FileTable {
             // Under a value that was left out: left out too.
             let above = usize::from(level).saturating_sub(1);
             let mut own = r.value.clone();
-            // Microsoft Project writes a listed date as the number it is in its own files.
-            if let Some(d) = own.value.parse::<u32>().ok().filter(|_| field.kind() == FieldKind::Date).and_then(crate::mpp::date_of) {
-                own.value = d;
+            // Microsoft Project writes a listed date or duration as the number it is in its own files.
+            let number = own.value.parse::<u32>().ok();
+            let told = number.and_then(|n| match field.kind() {
+                FieldKind::Date | FieldKind::Start | FieldKind::Finish => crate::mpp::date_of(n),
+                // Tenths of a minute.
+                FieldKind::Duration => Some(format!("PT{}M{}S", n / 10, n % 10 * 6)),
+                _ => None,
+            });
+            if let Some(told) = told {
+                own.value = told;
             }
             let (value, fits) = own.value_of(p, field);
             whole &= fits;

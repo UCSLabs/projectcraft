@@ -213,12 +213,6 @@ fn chosen(t: &Table, uid: u32, code: u32) -> Option<Guid> {
     guid_at(v, 6)
 }
 
-/// Kinds of field whose list is known both ways: its values are kept as the field's own are.
-/// lean: the others', once a file of Project's own shows them.
-pub(crate) fn listable(kind: FieldKind) -> bool {
-    matches!(kind, FieldKind::Text | FieldKind::Number | FieldKind::Date | FieldKind::OutlineCode)
-}
-
 /// By GUID, the rows of every list, each as its field's values are kept.
 pub(super) type Picks<'a> = HashMap<Guid, &'a [u8]>;
 
@@ -243,7 +237,7 @@ fn claimed(s: &Storage, values: &[Value]) -> Vec<(u32, Guid)> {
         let defined: HashMap<u32, Guid> = defined(t).into_iter().collect();
         // Another field's list is told by its definition alone.
         let texts = CustomField::all()
-            .filter(|f| f.kind() != FieldKind::OutlineCode && listable(f.kind()))
+            .filter(|f| !matches!(f.kind(), FieldKind::OutlineCode | FieldKind::Flag))
             .filter_map(|f| u32::try_from(field_id(table, f)).ok());
         out.extend(texts.filter_map(|f| Some((f, *defined.get(&f)?))));
         for code in code_fields(table) {

@@ -371,6 +371,10 @@ fn settings_of_the_project_and_its_rows_are_kept() {
         ("Task", "Text2", ["Red", "Amber"], "Amber"),
         ("Task", "Number2", ["1.5", "-2"], "-2"),
         ("Task", "Date2", ["2026-11-02", "2026-11-03"], "2026-11-03"),
+        ("Task", "Cost2", ["10", "20.5"], "20.5"),
+        ("Task", "Duration2", ["1d", "2.5d"], "2.5d"),
+        ("Task", "Start2", ["2026-11-02", "2026-11-03"], "2026-11-03"),
+        ("Task", "Finish2", ["2026-11-02", "2026-11-03"], "2026-11-03"),
         ("Resource", "Text2", ["Own", "Hired"], "Hired"),
     ] {
         let values = values.map(|v| serde_json::json!({"value": v, "description": format!("{v} it is")}));

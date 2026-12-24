@@ -127,7 +127,6 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Storage, ImportError> {
 }
 
 pub(crate) use fields::{mark_number, mark_of, of as fields_of, test_value};
-pub(crate) use lists::listable;
 
 /// A date and time as the number Microsoft Project's files keep, and its XML for a listed one; none
 /// outside its bounds.
