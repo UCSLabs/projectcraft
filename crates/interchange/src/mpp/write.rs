@@ -1213,20 +1213,24 @@ fn even(units: f64, left: f64, length: f64, under_way: bool) -> Vec<u8> {
 }
 
 /// The work done of an assignment: a row a stretch, from its start in 1/80 of a working minute, with
-/// the work done by its end and its rate. Even, but for the breaks.
-fn worked_so_far(done: f64, pieces: &[(i64, f64)]) -> Vec<u8> {
+/// the work done by its end and its rate. Even, but for the breaks, unless it was typed by day.
+fn worked_so_far(done: f64, pieces: &[(i64, f64)], typed: bool) -> Vec<u8> {
     let ends = |tenths: i64| u32::try_from(tenths.saturating_mul(8)).unwrap_or(u32::MAX);
-    let worked: i64 = pieces.iter().filter(|p| p.1 > 0.0).map(|p| p.0).sum();
-    let rate = if worked > 0 { done / worked as f64 * 100.0 } else { 0.0 };
-    let (mut at, mut so_far, mut rows) = (0i64, 0i64, Vec::<u8>::new());
-    for (length, share) in pieces {
-        let on = *share > 0.0;
-        so_far += if on { *length } else { 0 };
+    let area = |(length, share): &(i64, f64)| if *share > 0.0 { *length as f64 * if typed { *share } else { 1.0 } } else { 0.0 };
+    let worked: f64 = pieces.iter().map(area).sum();
+    // At 100% of its units, if typed.
+    let rate = if worked > 0.0 { done / worked * 100.0 } else { 0.0 };
+    let last = pieces.iter().rposition(|p| p.1 > 0.0).unwrap_or(0);
+    let most = if typed { pieces.iter().map(|p| p.1).fold(0.0, f64::max) } else { 1.0 };
+    let (mut at, mut so_far, mut rows) = (0i64, 0.0, Vec::<u8>::new());
+    for (i, piece) in pieces.iter().enumerate() {
+        let (length, share) = piece;
+        so_far += area(piece);
         let mut r = Record::new(20);
         r.u32(0, ends(at));
         // The last exactly.
-        r.f64(4, if so_far == worked { done } else { done * so_far as f64 / worked.max(1) as f64 });
-        r.f64(12, if on { rate } else { 0.0 });
+        r.f64(4, if i >= last { done } else { done * so_far / worked.max(1.0) });
+        r.f64(12, if *share > 0.0 { rate * if typed { *share } else { 1.0 } } else { 0.0 });
         rows.extend(r.0);
         at += length;
     }
@@ -1234,7 +1238,7 @@ fn worked_so_far(done: f64, pieces: &[(i64, f64)]) -> Vec<u8> {
     b.u16(0, u16::try_from(pieces.len()).unwrap_or(0));
     b.u16(2, 24);
     b.u32(4, 0x24);
-    b.f64(8, rate);
+    b.f64(8, rate * most);
     b.f64(0x10, done);
     b.u32(0x18, ends(at));
     [b.0, rows, ends(at).to_le_bytes().to_vec()].concat()
@@ -1370,8 +1374,15 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
         }
         table.var.push((uid, ASSIGNMENT | 0x31, blob));
         if done > 0.0 {
-            let whole = [(i64::from(task.tenths("ActualDuration").unwrap_or(0)), 100.0)];
-            table.var.push((uid, ASSIGNMENT | 0x32, worked_so_far(done, spread.map(|s| &*s.done).filter(|d| !d.is_empty()).unwrap_or(&whole))));
+            // A resource's own time at its units, which can be less than the task's.
+            let length = if is_material || nobody || units <= 0.0 {
+                i64::from(task.tenths("ActualDuration").unwrap_or(0))
+            } else {
+                (done / units / 100.0).round() as i64
+            };
+            let whole = [(length, 100.0)];
+            let pieces = spread.map(|s| &*s.done).filter(|d| !d.is_empty()).unwrap_or(&whole);
+            table.var.push((uid, ASSIGNMENT | 0x32, worked_so_far(done, pieces, spread.is_some_and(|s| s.contour == TYPED))));
         }
         if cost_resource {
             table.var.push((uid, ASSIGNMENT | 0x28C, u32s(&TYPED_COST)));

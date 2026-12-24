@@ -1200,7 +1200,7 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         // An even stretch with a break in it may be Contoured in the file; its break says it all.
         let contour = timephased.and_then(|b| u8_at(b, 0x1C)).unwrap_or(0);
         let even = timephased.is_some_and(is_even);
-        let typed = timephased.is_some_and(|b| is_typed(b, durations.get(&task)));
+        let typed = typed_parts(s, r, l, &durations).is_some();
         o.el("WorkContour", if typed { 8 } else { contour % 8 });
         let amount = |field: u32| s.assignments.var(uid, ASSIGNMENT | field).and_then(|v| f64_at(v, 0)).filter(|&v| v != 0.0);
         for (number, [work, cost, start, finish]) in (0..).zip(ASSIGNMENT_BASELINES) {
@@ -1402,34 +1402,74 @@ pub(super) fn splits(s: &Storage, typed: &BTreeMap<(i64, i64), Vec<(i64, i64)>>)
     out
 }
 
-/// By the task's and the resource's Unique ID, the work of each assignment not begun that was typed
-/// by day: one after the other, working minutes and the work in them, none in a gap.
+/// The working minutes and the work in them of a blob's stretches, one after the other.
+fn parts(b: &[u8], left: bool) -> Option<Vec<(i64, i64)>> {
+    // Added up before it is minutes.
+    let minutes = |work: f64| Some((work / 1_000.0).round()).filter(|w| (0.0..1e12).contains(w)).map(|w| w as i64);
+    let mut at = stretches(b, left)?;
+    if let [(whole, _)] = *at.as_slice() {
+        // An even one's row isn't counted.
+        at = vec![(0, f64_at(b, 0x10)?), (whole, 0.0)];
+    }
+    let mut before = 0i64;
+    let part = |(&(from, work), &(to, _)): (&(i64, f64), &(i64, f64))| {
+        let upto = minutes(work)?;
+        let part = ((to + 40) / 80 - (from + 40) / 80, upto.checked_sub(before)?.max(0));
+        before = upto;
+        Some(part)
+    };
+    let all = at.iter().zip(at.get(1..)?).map(part).collect::<Option<Vec<_>>>()?;
+    Some(all.into_iter().filter(|(length, _)| *length > 0).collect())
+}
+
+/// The work of an assignment typed by day, one stretch after the other: what is done of it, and
+/// then what is left. Of work begun, one with no contour that doesn't go at one rate, to the minute.
+fn typed_parts(s: &Storage, r: &Row, l: &AssignmentLayout, durations: &HashMap<u32, (i64, i64)>) -> Option<Vec<(i64, i64)>> {
+    let (uid, task) = (u32_at(&r.fixed, 0)?, u32_at(&r.fixed, 4)?);
+    let left = s.assignments.var(uid, ASSIGNMENT | 0x31)?;
+    if f64_at(&r.fixed, l.actual_work).is_none_or(|w| w <= 0.0) {
+        return is_typed(left, durations.get(&task)).then(|| parts(left, true))?;
+    }
+    if !matches!(u8_at(left, 0x1C), Some(0 | 8)) {
+        return None;
+    }
+    let mut all = parts(s.assignments.var(uid, ASSIGNMENT | 0x32)?, false)?;
+    if f64_at(&r.fixed, l.remaining_work).is_some_and(|w| w > 0.0) {
+        let mut rest = parts(left, true)?;
+        // The stretch it stopped in is one still.
+        if let (Some(last), Some(first)) = (all.last_mut(), rest.first().copied())
+            && alike(*last, (last.0.saturating_add(first.0), last.1.saturating_add(first.1)))
+        {
+            *last = (last.0.saturating_add(first.0), last.1.saturating_add(first.1));
+            rest.remove(0);
+        }
+        all.extend(rest);
+    }
+    varies(&all).then_some(all)
+}
+
+/// Whether stretches of work, `(minutes, work)`, go at more than one rate, apart from any without.
+pub(crate) fn varies(parts: &[(i64, i64)]) -> bool {
+    let worked = || parts.iter().filter(|p| p.1 > 0);
+    let whole = worked().fold((0i64, 0i64), |a, p| (a.0.saturating_add(p.0), a.1.saturating_add(p.1)));
+    !worked().all(|p| alike(*p, whole))
+}
+
+/// Whether a part of a stretch, `(minutes, work)`, goes at the rate of all of it, but for a minute
+/// of either.
+pub(crate) fn alike(part: (i64, i64), whole: (i64, i64)) -> bool {
+    let [l, w, length, work] = [part.0, part.1, whole.0, whole.1].map(i128::from);
+    (w * length - l * work).abs() <= length + work
+}
+
+/// By the task's and the resource's Unique ID, the work of each assignment that was typed by day.
 pub(super) fn shapes(s: &Storage) -> BTreeMap<(i64, i64), Vec<(i64, i64)>> {
     let l = match s.version {
         Version::Mpp14 => &ASSIGNMENT14,
         Version::Mpp12 => &ASSIGNMENT12,
     };
     let durations = durations(s, if s.version == Version::Mpp14 { &TASK14 } else { &TASK12 });
-    let shape = |r: &Row| {
-        let f = &r.fixed;
-        let (uid, task, resource) = (u32_at(f, 0)?, u32_at(f, 4)?, i32_at(f, 8)?);
-        let b = s.assignments.var(uid, ASSIGNMENT | 0x31).filter(|b| is_typed(b, durations.get(&task)))?;
-        if f64_at(f, l.actual_work).is_some_and(|w| w > 0.0) {
-            return None;
-        }
-        let at = stretches(b, true)?;
-        let mut before = 0i64;
-        let parts = at.iter().zip(at.get(1..)?).map(|(&(from, work), &(to, _))| {
-            // Added up before it is minutes.
-            let upto = (work / 1_000.0).round();
-            let upto = if (0.0..1e12).contains(&upto) { upto as i64 } else { return None };
-            let part = ((to + 40) / 80 - (from + 40) / 80, upto.checked_sub(before)?.max(0));
-            before = upto;
-            Some(part)
-        });
-        let parts = parts.collect::<Option<Vec<_>>>()?.into_iter().filter(|(length, _)| *length > 0).collect();
-        Some(((i64::from(task), i64::from(resource)), parts))
-    };
+    let shape = |r: &Row| Some(((i64::from(u32_at(&r.fixed, 4)?), i64::from(i32_at(&r.fixed, 8)?)), typed_parts(s, r, l, &durations)?));
     s.assignments.records(l.size).filter_map(shape).collect()
 }
 

@@ -62,13 +62,17 @@ pub(crate) fn check(p: &Project, text: &str) -> Vec<ReportLine> {
 }
 
 /// Whether an `.mpp` has this assignment's work as it is spread: a contour, breaks, days typed or
-/// none of them. Days typed only until work starts: what is done is the task's share of it, not
-/// those days' work, so they couldn't be told again.
+/// none of them. Days typed, with work begun or not, but not with breaks of the task's too.
 fn spread_kept(p: &Project, a: &crate::model::Assignment) -> bool {
     let whole = a.offset() == 0 && a.overtime == 0 && a.work > 0 && a.duration > 0;
     let on = |t: &Task| match t.actual_start {
         None => a.shape.as_ref().is_none_or(|s| t.splits.is_empty() && varies(s)),
-        Some(_) => a.shape.is_none() && a.actual_work.is_none() && a.duration == t.duration && done_of(t) > 0,
+        Some(_) if a.shape.is_some() => {
+            let mut settled = a.clone();
+            settled.settle_shape();
+            settled.shape.is_some_and(|s| t.splits.is_empty() && crate::mpp::varies(s.parts()))
+        }
+        Some(_) => a.actual_work.is_none() && a.duration == t.duration && done_of(t) > 0,
     };
     whole && matches!(a.units, Units::Work(u) if u > 0) && p.task(a.task).is_ok_and(on)
 }
@@ -130,7 +134,7 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
             continue;
         }
         let under_way = t.actual_start.is_some();
-        if under_way && s.and_then(|s| s.tasks.get(&a.task)).is_none_or(|d| d.complete_through.is_none()) {
+        if under_way && a.shape.is_none() && s.and_then(|s| s.tasks.get(&a.task)).is_none_or(|d| d.complete_through.is_none()) {
             continue;
         }
         let mut settled = a.clone();
@@ -140,7 +144,10 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
                 // At what share of its units each stretch is worked.
                 let full = f64::from(crate::model::FULL_TIME) * 100.0 / f64::from(units.max(1));
                 let part = |(length, work): &(i64, i64)| (length.saturating_mul(10), *work as f64 / (*length).max(1) as f64 * full);
-                Spread { contour: crate::mpp::TYPED, left: shape.parts().iter().map(part).collect(), ..Spread::default() }
+                let worked = s.and_then(|s| s.assignment_amounts.get(&(a.task, a.resource))).map_or(0, |x| x.actual_work);
+                let (done, left) = parted(shape.parts(), if under_way { worked } else { 0 });
+                let of = |parts: Vec<(i64, i64)>| parts.iter().map(part).collect();
+                Spread { contour: crate::mpp::TYPED, under_way: worked > 0, done: of(done), left: of(left) }
             }
             _ if a.shape.is_some() => continue,
             _ => contoured(t, a, under_way),
@@ -148,6 +155,40 @@ pub(crate) fn uneven(p: &Project, s: Option<&crate::model::Schedule>) -> crate::
         out.insert((a.task.0, a.resource.0), spread);
     }
     out
+}
+
+/// The stretches of an assignment's typed days, with those next to each other at one rate as one: an
+/// `.mpp` has none apart where the work done ends.
+fn joined(a: &crate::model::Assignment) -> Option<Vec<(i64, i64)>> {
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for &(length, work) in a.shape.as_ref()?.parts() {
+        match out.last_mut().filter(|l| crate::mpp::alike(**l, (l.0.saturating_add(length), l.1.saturating_add(work)))) {
+            Some(last) => *last = (last.0.saturating_add(length), last.1.saturating_add(work)),
+            None => out.push((length, work)),
+        }
+    }
+    Some(out)
+}
+
+/// Stretches of work, those in which the first `done` minutes of it are and those after.
+fn parted(parts: &[(i64, i64)], done: i64) -> (Vec<(i64, i64)>, Vec<(i64, i64)>) {
+    let (mut before, mut after, mut to_go) = (Vec::new(), Vec::new(), done.max(0));
+    for &(length, work) in parts {
+        if to_go == 0 {
+            after.push((length, work));
+        } else if to_go >= work {
+            before.push((length, work));
+            to_go -= work;
+        } else {
+            let share = crate::model::div_half_even(i128::from(length) * i128::from(to_go), i128::from(work.max(1)));
+            let share = i64::try_from(share).unwrap_or(length).clamp(1, length.max(1));
+            before.push((share, to_go));
+            // One worked within a minute has its rest in the next.
+            after.push(((length - share).max(1), work - to_go));
+            to_go = 0;
+        }
+    }
+    (before, after)
 }
 
 /// The stretches of a contoured or split assignment, those done and those left.
@@ -744,7 +785,7 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
                 }
                 evened.push(row);
             }
-        } else if a.shape == kept.shape {
+        } else if a.shape == kept.shape || joined(a) == joined(&kept) {
             a.shape.clone_from(&l.shape);
         }
     }

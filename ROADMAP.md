@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M85: overtime and assignment delays in a `.mpp` export) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-23 · **Change list:** patch (M86: work done by day in `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -294,7 +294,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Actual work typed by day (M42, M43)
 - [x] Actual costs typed by day (M49, M52)
 - [x] Typed days kept in `.mpp` until work starts, both ways (M79)
-- [ ] Typed days in `.mpp` once work has started, and together with a split of the whole task in both kinds of file
+- [x] Typed days in `.mpp` once work has started (M86)
+- [ ] Typed days together with a split of the whole task, in both kinds of file
 
 ## M41 — Usage figures on paper
 - [x] Task Usage and Resource Usage print, and save as PDF, the figures the view shows, with materials and costs listed when there is money to show
@@ -334,7 +335,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A task waiting for a late predecessor keeps its wait
 - [x] The rest of a contour is recognised when a file comes in, so nothing is said to be dropped
 - [x] A break already past, both ways (M79)
-- [ ] Work done typed by day (the export report names it)
+- [x] Work done typed by day, in `.mpp` (M86)
+- [ ] Work done typed by day, in Microsoft Project XML (the export report names it)
 - [x] Past breaks checked in Microsoft Project (M82)
 
 ## M49 — Actual costs by day
@@ -593,6 +595,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | M83: from a `.mpp` file, a task of another plan comes in as one, with its file and Unique ID, where it was taken for this plan's own and its cost counted; overtime work and an assignment's delay come in too; and an inserted project's row is reported |
 | 2026-12-24 | M84: a `.mpp` file's budgets, and its assignments' Baseline and Baseline 1 with their dates, come in and are written; budgets by day, budgets in a baseline and assignments' Baseline 2 to 10 are named in the export report |
 | 2026-12-24 | M85: a `.mpp` export keeps overtime work and assignment delays on tasks not begun, without a contour or a split (the rest are still named in the report), and gives each assignment its own finish, not its task's |
+| 2026-12-24 | M86: work done typed by day comes in from a `.mpp` file on the days it was done and is written to one, and so are typed days once work has begun; each resource's work done is written at its own pace, not its task's |
 
 ## Revision history
 | Date | Change | Summary |
@@ -771,3 +774,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-23 | patch | M83: linked plans, overtime and delays from `.mpp` |
 | 2026-12-24 | patch | M84: budgets and assignment baselines in `.mpp` |
 | 2026-12-24 | patch | M85: overtime and assignment delays in a `.mpp` export |
+| 2026-12-24 | patch | M86: work done by day in `.mpp` |

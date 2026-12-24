@@ -82,7 +82,7 @@ fn contours_and_splits_are_kept() {
     }
 }
 
-/// Work typed by day comes back as typed, until work starts: from then on the report says it is even.
+/// Work typed by day comes back as typed, whether work has begun or is done.
 #[test]
 fn days_typed_are_kept() {
     let mut s = projectcraft_engine::sample();
@@ -98,8 +98,32 @@ fn days_typed_are_kept() {
     assert_eq!(days(&back), days(&s));
     let typed = |s: &projectcraft_engine::Session| s.project.assignments.iter().map(|a| (a.shape.clone(), a.work, a.duration)).collect::<Vec<_>>();
     assert_eq!(typed(&back), typed(&s));
-    s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": 50})).unwrap();
-    assert!(s.exported(Format::Mpp, None).unwrap().report.text().contains("Work contours"));
+    for percent in [20, 50, 100] {
+        s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": percent})).unwrap();
+        let e = s.exported(Format::Mpp, None).unwrap();
+        assert!(!e.report.text().contains("ontour") && !e.report.text().contains("typed"), "{}", e.report.text());
+        let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
+        assert_eq!((typed(&back), days(&back)), (typed(&s), days(&s)), "{percent}");
+    }
+}
+
+/// So does the work done as typed by day, on each day.
+#[test]
+fn work_done_by_day_is_kept() {
+    let mut s = projectcraft_engine::sample();
+    for (date, work) in [("2026-11-09", 3), ("2026-11-10", 1)] {
+        s.run("assignment.setDayActualWork", &serde_json::json!({"task": 5, "resource": 2, "date": date, "work": work})).unwrap();
+    }
+    let e = s.exported(Format::Mpp, None).unwrap();
+    assert!(e.report.lines.iter().all(|l| l.outcome != Outcome::ChangedOnExport), "{}", e.report.text());
+    let back = projectcraft_engine::Session::import(Format::Mpp, &e.bytes).unwrap();
+    let done = |s: &projectcraft_engine::Session| {
+        let by_day = projectcraft_engine::model::day_amounts(&s.project, s.schedule.as_ref().unwrap()).unwrap();
+        by_day.assignments.into_iter().map(|(k, d)| (k, d.cost, d.actual_work)).collect::<Vec<_>>()
+    };
+    assert_eq!(done(&back), done(&s));
+    let tom = done(&s).into_iter().find(|(k, ..)| (k.0.0, k.1.0) == (5, 2)).unwrap();
+    assert_eq!(tom.2.values().copied().collect::<Vec<_>>(), [180, 60]);
 }
 
 /// A day off typed on the only resource isn't in the duration a `.mpp` has, as Microsoft Project
