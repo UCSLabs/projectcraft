@@ -187,7 +187,8 @@ pub(crate) fn settle(p: &mut Project, durations: &[i64], begun: &BTreeSet<TaskId
 
 /// Makes a day typed as none on the only resource of a task a break of the task, with the report's
 /// line: in a `.mpp` they are the same. With `split`, only of a task with a break already, which
-/// the file couldn't tell from it.
+/// the file couldn't tell from it. Not once work has begun: its share done, and what was spent by
+/// it, would change with the duration.
 pub(crate) fn days_off(p: &mut Cow<'_, Project>, split: bool) -> Option<ReportLine> {
     let mut crews: BTreeMap<TaskId, Vec<&Assignment>> = BTreeMap::new();
     p.assignments.iter().filter(|a| works(a)).for_each(|a| crews.entry(a.task).or_default().push(a));
@@ -233,12 +234,17 @@ pub(crate) fn days_off(p: &mut Cow<'_, Project>, split: bool) -> Option<ReportLi
 
 /// The plan with the breaks of split tasks in the days typed on them, and the tasks it can't be
 /// done for: their days are left as they are.
-/// lean: not once work has begun, or with a delay or overtime; those need the breaks parted at
-/// where the work done ends.
-pub(crate) fn within<'a>(mut p: Cow<'a, Project>, s: Option<&Schedule>) -> (Cow<'a, Project>, BTreeSet<TaskId>) {
+/// Those whose work has begun only where the file can have them (`begun`).
+/// lean: not with a delay or overtime, nor in a `.mpp` once work has begun; that needs the breaks
+/// parted at where the work done ends.
+pub(crate) fn within<'a>(mut p: Cow<'a, Project>, s: Option<&Schedule>, begun: bool) -> (Cow<'a, Project>, BTreeSet<TaskId>) {
     let typed: BTreeSet<TaskId> = p.assignments.iter().filter(|a| a.shape.is_some()).map(|a| a.task).collect();
-    let made: Vec<(TaskId, Option<Vec<Assignment>>)> =
-        p.tasks.iter().filter(|t| !t.splits.is_empty() && typed.contains(&t.id)).map(|t| (t.id, s.and_then(|s| with_breaks(&p, s, t)))).collect();
+    let made: Vec<(TaskId, Option<Vec<Assignment>>)> = p
+        .tasks
+        .iter()
+        .filter(|t| !t.splits.is_empty() && typed.contains(&t.id))
+        .map(|t| (t.id, s.filter(|_| begun || t.actual_start.is_none()).and_then(|s| with_breaks(&p, s, t))))
+        .collect();
     let mut left = BTreeSet::new();
     let mut of: BTreeMap<TaskId, std::vec::IntoIter<Assignment>> = BTreeMap::new();
     for (id, crew) in made {
@@ -275,11 +281,12 @@ fn on_their_hours(p: &Project, t: &Task, a: &Assignment, segments: Option<&Vec<(
 /// A task's assignments with its breaks in the days typed, if that has the same work in the same
 /// hours and tells the breaks again.
 fn with_breaks(p: &Project, s: &Schedule, t: &Task) -> Option<Vec<Assignment>> {
-    if t.actual_start.is_some() {
+    // None of one [`days_off`] made: its days are as they were. None of one done on dates typed,
+    // either, and those can't be told from here.
+    let segments = s.segments.get(&t.id);
+    if segments.is_none() && t.actual_start.is_some() {
         return None;
     }
-    // None of one [`days_off`] made: its days are as they were.
-    let segments = s.segments.get(&t.id);
     let mut crew: Vec<Assignment> = p.assignments_of(t.id).cloned().collect();
     let mut before = Vec::new();
     for a in crew.iter_mut().filter(|a| matches!(a.units, Units::Work(_))) {

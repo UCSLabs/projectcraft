@@ -422,3 +422,23 @@ fn work_done_by_day_and_an_assignments_dates_go_out() {
     assert_eq!(held(&back), held(&s));
     assert!(back.project.assignments.iter().any(|a| a.task == TaskId(1) && a.units == Units::Work(0) && a.duration == 960));
 }
+
+/// So do they once work has begun, before the break or after it, or is done.
+#[test]
+fn typed_days_on_a_split_task_under_way_come_back() {
+    let mut s = projectcraft_engine::sample();
+    // Network cabling, from Monday 9 November: a short Tuesday, and a break from Wednesday.
+    s.run("assignment.setDayWork", &serde_json::json!({"task": 5, "resource": 2, "date": "2026-11-10", "work": 1})).unwrap();
+    s.run("task.split", &serde_json::json!({"id": 5, "stop": "2026-11-11", "resume": "2026-11-13"})).unwrap();
+    let held = |s: &Session| {
+        let days = s.usage().unwrap().resources.iter().flat_map(|r| r.assignments.clone()).collect::<Vec<_>>();
+        let done = s.schedule.as_ref().unwrap().assignment_amounts.iter().map(|(k, a)| (*k, a.actual_work, a.actual_cost)).collect::<Vec<_>>();
+        (days, done, s.project.tasks[4].splits.clone(), s.project.tasks[4].actual_duration)
+    };
+    for percent in [10, 30, 70, 100] {
+        s.run("task.setProgress", &serde_json::json!({"id": 5, "percent": percent})).unwrap();
+        let e = s.exported(Format::Mspdi, None).unwrap();
+        assert!(!e.report.text().contains("typed") && !e.report.text().contains("Changed"), "{percent}: {}", e.report.text());
+        assert_eq!(held(&Session::import(Format::Mspdi, &e.bytes).unwrap()), held(&s), "{percent}");
+    }
+}

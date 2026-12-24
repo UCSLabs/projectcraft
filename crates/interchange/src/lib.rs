@@ -170,7 +170,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Mspdi => {
             let mut held = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
             let off = breaks::days_off(&mut held, true);
-            let (mut days, left) = breaks::within(std::borrow::Cow::Borrowed(&*held), schedule);
+            let (mut days, left) = breaks::within(std::borrow::Cow::Borrowed(&*held), schedule, true);
             if !left.is_empty() {
                 // Spread evenly round the break, which the check says.
                 days.to_mut().assignments.iter_mut().filter(|a| left.contains(&a.task)).for_each(|a| a.shape = None);

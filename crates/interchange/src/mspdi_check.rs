@@ -441,7 +441,7 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         all.resource_fields.retain(|_, s| *s != Default::default());
     }
     lines.extend(crate::breaks::days_off(&mut p, false));
-    let (mut p, unbroken) = crate::breaks::within(p, schedule);
+    let (mut p, unbroken) = crate::breaks::within(p, schedule, false);
     unused_fields(&mut p, &mut lines);
     midnights(&mut p, &mut lines);
     // lean: the file's place for this option isn't known.

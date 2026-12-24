@@ -1291,7 +1291,12 @@ fn assign(
             t.splits.dedup_by_key(|s| s.after);
         }
     }
-    let begun = actuals.iter().filter(|a| a.work.as_deref().and_then(duration_minutes).is_some_and(|w| w > 0)).map(|a| a.task).collect();
+    // Of a `.mpp`, whose durations leave their days off out.
+    let begun = actuals
+        .iter()
+        .filter(|a| !shapes.is_empty() && a.work.as_deref().and_then(duration_minutes).is_some_and(|w| w > 0))
+        .map(|a| a.task)
+        .collect();
     let evened = crate::breaks::settle(p, &before, &begun);
     if evened > 0 {
         let (_, feature, why) = AsgNote::Contour.line();
