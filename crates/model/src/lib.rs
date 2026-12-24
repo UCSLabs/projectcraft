@@ -36,6 +36,8 @@ mod indicator;
 mod page_setup;
 mod path;
 pub use path::{PathParts, TaskPath};
+mod per_assignment;
+pub use per_assignment::PerAssignment;
 mod pool;
 mod recurring;
 pub use clipboard::Clip;

@@ -113,8 +113,10 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 
 use crate::base_calendar::Worked;
+use crate::per_assignment::PerAssignment;
 use crate::resource_calendar::{Counted, OnProject, ResView, Work, count_to, counts_to, moment_at, moment_from, plan_time};
 use crate::row_of::RowOf;
 use crate::{Amounts, Calendar, Constraint, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Project, ResourceId, Task, TaskId, Units, Variance};
@@ -211,9 +213,9 @@ pub struct Schedule {
     /// When each work assignment of a task worked on its resources' calendars starts and
     /// finishes. Other tasks' assignments run from the task's start for their own duration on the
     /// project calendar, so they aren't listed.
-    pub assignments: BTreeMap<(TaskId, ResourceId), (Moment, Moment)>,
+    pub assignments: PerAssignment<(Moment, Moment)>,
     /// Each assignment's work and cost, done and to do.
-    pub assignment_amounts: BTreeMap<(TaskId, ResourceId), Amounts>,
+    pub assignment_amounts: PerAssignment<Amounts>,
     /// Each task's actual cost apart from its assignments' and subtasks'.
     pub own_actual_costs: BTreeMap<TaskId, i64>,
     /// And its remaining cost, the same way.
@@ -1103,8 +1105,10 @@ struct Crews<'a> {
     views: Vec<ResView<'a>>,
     /// By row: each walk's calendar (an index into `views`, `None` for the project calendar), its
     /// duration and its resource (`None` for the task itself, on the project calendar); `None`
-    /// for a task counted as plain offsets.
-    rows: Vec<Option<Vec<Crew>>>,
+    /// for a task counted as plain offsets. The walks are in `crew`, row by row: one list, as a
+    /// plan can have a million assignments, and a list for each task is a lot more memory to fill.
+    rows: Vec<Option<Range<usize>>>,
+    crew: Vec<(usize, Crew)>,
     /// What `fwd` and `back` worked out, by row and offset: the finish-type hold searches ask
     /// the same again and again. Only looked up, never iterated, so the dates stay the same.
     fwd_memo: RefCell<HashMap<(usize, i64), Option<(i64, i64)>>>,
@@ -1149,10 +1153,12 @@ impl<'a> Crews<'a> {
         done: &[bool],
     ) -> Crews<'a> {
         let n = p.tasks.len();
-        let mut rows: Vec<Option<Vec<Crew>>> = vec![None; n];
+        let mut rows: Vec<Option<Range<usize>>> = vec![None; n];
+        let mut crew: Vec<(usize, Crew)> = Vec::new();
         let mut views = Vec::new();
         if !worked.each().is_empty() {
             views = worked.each().iter().map(|c| ResView::new(base, c)).collect();
+            crew.reserve_exact(p.assignments.len());
             let index = RowOf::new(&p.tasks);
             // A task's assignments are mostly together.
             let mut last: Option<(TaskId, Option<(usize, &crate::Task)>)> = None;
@@ -1164,32 +1170,46 @@ impl<'a> Crews<'a> {
                 if tree.summary(i).is_some() {
                     continue;
                 }
-                if let Some(row) = rows.get_mut(i) {
-                    row.get_or_insert_with(Vec::new).push((
-                        worked.index(t, Some(a.resource)),
-                        t.resumes_after(a.offset().min(MAX_MINUTES)),
-                        t.with_splits(a.span().clamp(0, MAX_MINUTES)),
-                        Some(a.resource),
-                    ));
-                }
+                let (wait, span) = (t.resumes_after(a.offset().min(MAX_MINUTES)), t.with_splits(a.span().clamp(0, MAX_MINUTES)));
+                crew.push((i, (worked.index(t, Some(a.resource)), wait, span, Some(a.resource))));
             }
-            for (i, (row, t)) in rows.iter_mut().zip(&p.tasks).enumerate() {
-                if row.as_ref().is_some_and(|crew| crew.iter().all(|(c, ..)| c.is_none())) {
-                    *row = None;
-                } else if row.is_none()
+            // Each task's together, in the order they have in the plan.
+            if !crew.is_sorted_by_key(|(i, _)| *i) {
+                crew.sort_by_key(|(i, _)| *i);
+            }
+            let mut from = 0;
+            for of_row in crew.chunk_by(|a, b| a.0 == b.0) {
+                let to = from + of_row.len();
+                // All on the project calendar: plain offsets do.
+                if let Some((i, _)) = of_row.first()
+                    && of_row.iter().any(|(_, (c, ..))| c.is_some())
+                    && let Some(row) = rows.get_mut(*i)
+                {
+                    *row = Some(from..to);
+                }
+                from = to;
+            }
+            let mut has = vec![false; n];
+            for (i, _) in &crew {
+                has.get_mut(*i).into_iter().for_each(|x| *x = true);
+            }
+            for (i, ((row, t), has)) in rows.iter_mut().zip(&p.tasks).zip(has).enumerate() {
+                if !has
                     && tree.summary(i).is_none()
                     && t.duration > 0
                     && let Some(c) = worked.index(t, None)
                 {
                     // No resource works on it: the task on its own calendar.
-                    *row = Some(vec![(Some(c), 0, t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)]);
+                    crew.push((i, (Some(c), 0, t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)));
+                    *row = Some(crew.len() - 1..crew.len());
                 }
             }
         }
         if walk_all {
             for (i, t) in p.tasks.iter().enumerate() {
                 if let Some(row) = rows.get_mut(i).filter(|r| r.is_none() && tree.summary(i).is_none() && t.duration > 0) {
-                    *row = Some(vec![(None, 0, t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)]);
+                    crew.push((i, (None, 0, t.with_splits(t.duration.clamp(0, MAX_MINUTES)), None)));
+                    *row = Some(crew.len() - 1..crew.len());
                 }
             }
         }
@@ -1197,15 +1217,15 @@ impl<'a> Crews<'a> {
             *row = None;
         }
         let last = RefCell::new(rows.iter().map(|_| None).collect());
-        Crews { r: p.start, base, line, views, rows, fwd_memo: RefCell::default(), back_memo: RefCell::default(), last }
+        Crews { r: p.start, base, line, views, rows, crew, fwd_memo: RefCell::default(), back_memo: RefCell::default(), last }
     }
 
     fn has(&self, i: usize) -> bool {
         self.rows.get(i).is_some_and(Option::is_some)
     }
 
-    fn crew(&self, i: usize) -> Option<&[Crew]> {
-        self.rows.get(i)?.as_deref()
+    fn crew(&self, i: usize) -> Option<&[(usize, Crew)]> {
+        self.crew.get(self.rows.get(i)?.clone()?)
     }
 
     /// `f` on calendar `c`: a resource's view, or the project calendar.
@@ -1223,7 +1243,7 @@ impl<'a> Crews<'a> {
         let crew = self.crew(i)?;
         let Some(from) = moment_at(self.line, self.r, s, true) else { return Some(Err(None)) };
         let mut w = Walk { start: from, finish: from, each: Vec::with_capacity(crew.len()) };
-        for (k, &(c, wait, dur, r)) in crew.iter().enumerate() {
+        for (k, &(_, (c, wait, dur, r))) in crew.iter().enumerate() {
             let span = self.on(c, |cal| {
                 // One count to the day it starts from; the rest is a few days' scan.
                 let (day, at) = counts_to(cal, self.r, from);
@@ -1304,7 +1324,7 @@ impl<'a> Crews<'a> {
         let crew = self.crew(i)?;
         let to = if f > 0 { Some(moment_at(self.line, self.r, f, false)?) } else { None };
         let mut start: Option<i64> = None;
-        for &(c, _, dur, _) in crew {
+        for &(_, (c, _, dur, _)) in crew {
             let a = match to {
                 None => f.saturating_sub(dur),
                 Some(to) => self.on(c, |cal| {
@@ -1611,7 +1631,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d);
     let free = free_finishes(p, o, &tree, &index, &es, &ef, &d, &done, end, &rests);
     let mut tasks = HashMap::with_capacity(n);
-    let mut assignments = Vec::new();
+    let mut assignments = Vec::with_capacity(crews.crew.len());
     let mut segments = BTreeMap::new();
     // What counts to the project finish: every active task's.
     let counted = (0..n).filter(|&i| !tree.inactive(i)).filter_map(|i| ef.get(i).copied()).max().unwrap_or(0);
@@ -1670,7 +1690,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
             let k = t.with_splits(t.actual_duration);
             let at = |w: &dyn Work| moment_at(w, p.start, count_to(w, p.start, start_at).saturating_add(k), false);
             let m = match crews.crew(i) {
-                Some(crew) => crew.iter().filter_map(|(c, ..)| crews.on(*c, at)).max(),
+                Some(crew) => crew.iter().filter_map(|(_, (c, ..))| crews.on(*c, at)).max(),
                 None => at(&base),
             };
             m.map(|m| m.clamp(start_at, finish_at))
@@ -1763,9 +1783,8 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
         project: None,
         rolled_up,
         segments,
-        // All at once: a map built of a list in order needs no searching.
-        assignments: assignments.into_iter().collect(),
-        assignment_amounts: BTreeMap::new(),
+        assignments: assignments.into(),
+        assignment_amounts: PerAssignment::default(),
         own_actual_costs: BTreeMap::new(),
         own_remaining_costs: BTreeMap::new(),
         totals: Amounts::default(),
@@ -2580,7 +2599,7 @@ mod tests {
                     proptest::prop_assert!(cal.times_on(me.start_at.date).iter().any(|w| w.from <= me.start_at.minute && me.start_at.minute < w.to), "{} starts outside the project's time", t.name);
                 }
             }
-            for ((task, r), (a, b)) in &sch.assignments {
+            for ((task, r), (a, b)) in sch.assignments.iter() {
                 let t = sch.tasks[task];
                 proptest::prop_assert!(t.start_at <= *a && *b <= t.finish_at, "{task:?} doesn't span {r:?}");
                 let x = p.assignments_of(*task).find(|x| x.resource == *r).unwrap();

@@ -26,9 +26,7 @@
 use std::collections::BTreeMap;
 
 use crate::resource_calendar::count_to;
-use crate::{
-    AccrueAt, AssignmentWork, Outline, Project, Resource, ResourceId, Schedule, TaskId, Units, assignment_cost, assignment_work, div_half_even,
-};
+use crate::{AccrueAt, AssignmentWork, Outline, Project, Resource, Schedule, TaskId, Units, assignment_cost, assignment_work, div_half_even};
 
 /// Work and cost, done and to do. Work is a work resource's working minutes (a task's, a summary's
 /// and the project's count only work resources); a material assignment's is its quantity in
@@ -100,6 +98,10 @@ impl Share {
     fn of(&self, n: i64) -> i64 {
         if self.complete {
             return n;
+        }
+        // Most of a plan is not begun.
+        if self.done == 0 {
+            return 0;
         }
         i64::try_from(div_half_even(i128::from(n).saturating_mul(self.done), self.all)).unwrap_or(n)
     }
@@ -231,6 +233,7 @@ fn assignment_amounts(p: &Project, a: &crate::Assignment, r: &Resource, duration
         AccrueAt::Start | AccrueAt::End => 0,
         AccrueAt::Prorated => match a.units {
             Units::Cost(amount) => share.of(amount),
+            _ if actual_work == 0 => 0,
             // The actual work at its rate, rounded once, as the cost of that much work.
             // The overtime goes with the work done, whoever's share that is.
             _ => {
@@ -284,7 +287,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             *x = sum;
         }
     }
-    let resources: BTreeMap<ResourceId, &Resource> = p.resources.iter().map(|r| (r.id, r)).collect();
+    let resources = crate::row_of::RowOf::resources(&p.resources);
     let rows = crate::row_of::RowOf::new(&p.tasks);
     // Each task's own amounts: its assignments' and its fixed cost, not its subtasks'.
     let mut own: Vec<Amounts> = p
@@ -311,7 +314,7 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
     for a in &p.assignments {
         let row = last.filter(|(id, _)| *id == a.task).map_or_else(|| rows.get(a.task), |(_, row)| row);
         last = Some((a.task, row));
-        let (Some(row), Some(r)) = (row, resources.get(&a.resource)) else { continue };
+        let (Some(row), Some(r)) = (row, resources.get(a.resource).and_then(|r| p.resources.get(r))) else { continue };
         let (Some(t), Some(sh)) = (p.tasks.get(row), shares.get(row).copied()) else { continue };
         // lean: past the days usage walks, an assignment keeps the rates of its start.
         let when = if r.rates.iter().any(|x| x.table == a.rate_table) {
@@ -402,6 +405,6 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             ..first
         }
     });
-    s.assignment_amounts = by_assignment.into_iter().collect();
+    s.assignment_amounts = by_assignment.into();
     s.totals = totals;
 }

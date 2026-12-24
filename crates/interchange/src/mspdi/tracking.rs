@@ -464,7 +464,7 @@ pub(super) fn typed_costs(p: &mut Project, s: &Schedule, file: &[TaskTracking], 
         let ours = spread.as_ref().and_then(|d| d.assignments.get(key)).map(|d| &d.actual_cost);
         by_day.get(key).is_some_and(|days| ours.is_some_and(|ours| ours != days))
     };
-    for (key, x) in &s.assignment_amounts {
+    for (key, x) in s.assignment_amounts.iter() {
         let theirs = costs.get(key).copied();
         add(key.0, theirs.unwrap_or(x.actual_cost), x.actual_cost);
         let typed = theirs.filter(|c| done.contains(&key.0) && (far(*c, x.actual_cost) || days_differ(key)));

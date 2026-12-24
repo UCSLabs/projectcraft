@@ -274,7 +274,7 @@ fn days_add_up_to_the_amounts() {
         let (Ok(all), Ok(days)) = (s.schedule.as_ref(), s.day_amounts()) else { continue };
         let sum = |d: &std::collections::BTreeMap<_, i64>| d.values().sum::<i64>();
         for (key, d) in &days.assignments {
-            let a = all.assignment_amounts[key];
+            let a = all.assignment_amounts.get(key).copied().unwrap();
             assert_eq!((sum(&d.cost), sum(&d.actual_cost)), (a.cost, a.actual_cost), "seed {seed} {key:?}");
             let work =
                 matches!(s.project.assignments_of(key.0).find(|x| x.resource == key.1).unwrap().units, projectcraft_engine::model::Units::Work(_));
@@ -417,7 +417,7 @@ fn work_done_by_day_and_an_assignments_dates_go_out() {
     let held = |s: &Session| {
         let done = &s.schedule.as_ref().unwrap().assignment_amounts;
         let staff = s.project.assignments.iter().filter(|a| matches!(a.units, Units::Work(_)));
-        staff.map(|a| (a.units, a.work, a.duration, a.shape.clone(), done[&(a.task, a.resource)].actual_work)).collect::<Vec<_>>()
+        staff.map(|a| (a.units, a.work, a.duration, a.shape.clone(), done.get(&(a.task, a.resource)).unwrap().actual_work)).collect::<Vec<_>>()
     };
     assert_eq!(held(&back), held(&s));
     assert!(back.project.assignments.iter().any(|a| a.task == TaskId(1) && a.units == Units::Work(0) && a.duration == 960));

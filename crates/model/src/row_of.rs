@@ -1,37 +1,60 @@
-//! Which row each task is, by Unique ID: asked for every link and assignment, many times over.
+//! Which row each task or resource is, by Unique ID: asked for every link and assignment, many
+//! times over.
 
 use std::collections::HashMap;
+use std::marker::PhantomData;
 
-use crate::{Task, TaskId};
+use crate::{Resource, ResourceId, Task, TaskId};
 
 /// The last row with each Unique ID. IDs mostly run on from 1, so it is a list by ID; a file may
-/// have any, so one with IDs far above its number of tasks is hashed instead.
-pub(crate) struct RowOf {
+/// have any, so one with IDs far above its number of rows is hashed instead.
+pub(crate) struct RowOf<Id = TaskId> {
     /// `u32::MAX` for no row.
     listed: Vec<u32>,
-    hashed: HashMap<TaskId, usize>,
+    hashed: HashMap<u32, usize>,
+    id: PhantomData<Id>,
 }
 
 impl RowOf {
     pub fn new(tasks: &[Task]) -> RowOf {
-        let most = tasks.iter().map(|t| t.id.0).max().and_then(|id| usize::try_from(id).ok()).unwrap_or(0);
-        if most > tasks.len().saturating_mul(8).saturating_add(1_024) {
-            return RowOf { listed: Vec::new(), hashed: tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect() };
-        }
-        let mut listed = vec![u32::MAX; most + 1];
-        for (t, i) in tasks.iter().zip(0u32..) {
-            if let Some(at) = usize::try_from(t.id.0).ok().and_then(|id| listed.get_mut(id)) {
-                *at = i;
-            }
-        }
-        RowOf { listed, hashed: HashMap::new() }
+        RowOf::by(tasks.iter().map(|t| t.id.0))
     }
 
     pub fn get(&self, id: TaskId) -> Option<usize> {
+        self.row(id.0)
+    }
+}
+
+impl RowOf<ResourceId> {
+    pub fn resources(all: &[Resource]) -> RowOf<ResourceId> {
+        RowOf::by(all.iter().map(|r| r.id.0))
+    }
+
+    pub fn get(&self, id: ResourceId) -> Option<usize> {
+        self.row(id.0)
+    }
+}
+
+impl<Id> RowOf<Id> {
+    fn by(ids: impl ExactSizeIterator<Item = u32> + Clone) -> RowOf<Id> {
+        let most = ids.clone().max().and_then(|id| usize::try_from(id).ok()).unwrap_or(0);
+        if most > ids.len().saturating_mul(8).saturating_add(1_024) {
+            return RowOf { listed: Vec::new(), hashed: ids.enumerate().map(|(i, id)| (id, i)).collect(), id: PhantomData };
+        }
+        let mut listed = vec![u32::MAX; most + 1];
+        for (id, i) in ids.zip(0u32..) {
+            if let Some(at) = usize::try_from(id).ok().and_then(|id| listed.get_mut(id)) {
+                *at = i;
+            }
+        }
+        RowOf { listed, hashed: HashMap::new(), id: PhantomData }
+    }
+
+    fn row(&self, id: u32) -> Option<usize> {
         if self.listed.is_empty() {
             return self.hashed.get(&id).copied();
         }
-        let row = usize::try_from(id.0).ok().and_then(|id| self.listed.get(id))?;
+        let row = usize::try_from(id).ok().and_then(|id| self.listed.get(id))?;
         (*row != u32::MAX).then_some(*row).and_then(|row| usize::try_from(row).ok())
     }
 }

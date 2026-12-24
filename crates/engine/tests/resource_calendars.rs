@@ -50,7 +50,7 @@ fn span(s: &Session, id: u32) -> (Moment, Moment) {
 
 /// When a resource's assignment to a task starts and finishes.
 fn worked(s: &Session, id: u32, r: ResourceId) -> (Moment, Moment) {
-    s.schedule.as_ref().unwrap().assignments[&(TaskId(id), r)]
+    s.schedule.as_ref().unwrap().assignments.get(&(TaskId(id), r)).copied().unwrap()
 }
 
 /// Leave in the middle: Ann is off Tuesday and Wednesday. Her 5 days on Build take Monday,
