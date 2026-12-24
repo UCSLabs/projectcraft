@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::lists::{DEFINITION, guid_bytes};
-use super::xml_out::FLAGS;
+use super::xml_out::{FLAGS, RESOURCE_FLAGS};
 use super::{container, layout};
 use crate::custom::field_of;
 use crate::model::{FieldKind, Moment};
@@ -345,6 +345,10 @@ pub(crate) fn write(
         let at = settings.iter().position(|e| e.0 > super::lists::RULES).unwrap_or(settings.len());
         settings.insert(at, (super::lists::RULES, false, rules));
     }
+    for (key, rules) in [super::lists::WBS, super::lists::WBS_PREFIX].into_iter().zip(wbs_rules(&root).into_iter().flatten()) {
+        let at = settings.iter().position(|e| e.0 > key).unwrap_or(settings.len());
+        settings.insert(at, (key, false, rules));
+    }
     if !codes.is_empty() {
         settings.iter_mut().filter(|e| e.0 == TABLES).for_each(|e| e.2 = utf16(&format!("{TABLE_NAMES},TBkndOutlCode")));
     }
@@ -376,6 +380,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
     // Only when chosen: a file without them has Project's own defaults.
     let chosen = [
         (root.yes("Autolink"), flag(0x0240_001B, "Autolink")),
+        (root.yes("FiscalYearStart"), flag(0x0240_0041, "FiscalYearStart")),
         (root.yes("MultipleCriticalPaths"), flag(0x0240_0039, "MultipleCriticalPaths")),
         (root.text("DefaultTaskEVMethod") == Some("1"), short(0x0240_13A9, 1)),
         (root.float("DefaultStandardRate") > 0.0, rate(0x0240_001F, "DefaultStandardRate")),
@@ -389,6 +394,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
     let mut out = vec![
         date(0x0240_0002, "StartDate"),
         date(0x0240_0003, "FinishDate"),
+        short(0x0240_0004, u16::from(root.text("ScheduleFromStart") != Some("0"))),
         date(0x0240_0006, "StartDate"),
         text(0x0240_0008, root.text("Title").unwrap_or("")),
         text(0x0240_000E, calendar),
@@ -1012,20 +1018,41 @@ fn codes(root: &Node, out: &mut Vec<(String, Vec<u8>)>) -> Vec<u32> {
     fields
 }
 
-/// How each list's codes are made: a level's kind of characters, and what comes after it.
-/// lean: which characters, how many, and whether other codes are allowed aren't known; the report
-/// says so (`mspdi_check`).
+/// Each level of a code after their count: its kind of characters, how many, and what comes after it.
+fn mask_levels<'a>(masks: impl Iterator<Item = &'a Node>) -> Vec<u8> {
+    let levels: Vec<[u32; 3]> = masks
+        .map(|m| {
+            let [kind, length] = ["Type", "Length"].map(|n| m.num::<u32>(n).unwrap_or(0).min(0xFFFF));
+            [kind | length << 16, m.text("Separator").and_then(|s| s.chars().next()).map_or(0, u32::from), 0]
+        })
+        .collect();
+    [u32s(&[u32::try_from(levels.len()).unwrap_or(0)]), u32s(levels.as_flattened())].concat()
+}
+
+/// How WBS codes are made, if in a way of the project's own: the levels and marks with the prefix
+/// after them, and the prefix by itself.
+fn wbs_rules(root: &Node) -> Option<[Vec<u8>; 2]> {
+    use super::lists::{WBS_KNOWN, WBS_MADE, WBS_UNIQUE};
+    let rules = root.all("WBSMasks").next()?;
+    let marks = WBS_KNOWN | if rules.yes("GenerateCodes") { WBS_MADE } else { 0 } | if rules.yes("VerifyUniqueCodes") { WBS_UNIQUE } else { 0 };
+    let prefix = utf16(rules.text("Prefix").unwrap_or(""));
+    Some([[mask_levels(rules.list("Masks", "WBSMask")), u32s(&[marks]), prefix.clone(), vec![0; 2]].concat(), prefix])
+}
+
+/// How each list's codes are made, and which are allowed.
 fn list_rules(root: &Node) -> Option<Vec<u8>> {
+    use super::lists::{LEAF_ONLY, LISTED, ONLY_LISTED, RULED};
     let mut lists = Vec::new();
     let mut n = 1;
     for l in root.list("OutlineCodes", "OutlineCode") {
         let Some(list) = l.text("Guid").and_then(guid_bytes) else { continue };
         n += 1;
         lists.extend(list);
-        let levels: Vec<u32> = l.list("Masks", "Mask").map(|m| m.text("Separator").and_then(|s| s.chars().next()).map_or(0, u32::from)).collect();
-        lists.extend(u32s(&[u32::try_from(levels.len()).unwrap_or(0)]));
-        lists.extend(levels.iter().flat_map(|separator| u32s(&[3, *separator, 0])));
-        lists.extend([0, 1, 0, 0, 0, 0]);
+        lists.extend(mask_levels(l.list("Masks", "Mask")));
+        let only = if l.yes("OnlyTableValuesAllowed") { ONLY_LISTED | RULED } else { 0 };
+        let leaf = if l.yes("LeafOnly") { LEAF_ONLY | RULED } else { 0 };
+        lists.extend(u32s(&[LISTED | only | leaf]));
+        lists.extend([0; 2]);
     }
     (n > 1).then(|| [u32s(&[n]), lists, super::lists::NO_LIST.to_vec(), vec![0; 4]].concat())
 }
@@ -1099,10 +1126,15 @@ fn resources(root: &Node, calendars: &BTreeMap<u32, u32>, budgets: &Budgets, dat
             r.fixed.put(at, &NA);
         }
         let cost_resource = n.yes("IsCostResource");
-        for bit in [2, 4] {
-            r.meta.bit((0x0C, bit), n.yes("Type") && !cost_resource);
+        let works = n.yes("Type") && !cost_resource;
+        r.meta.bit((0x0C, 2), works && n.text("CanLevel") != Some("0"));
+        r.meta.bit((0x0C, 4), works);
+        r.meta.bit((0x0C, 6), true);
+        for a in n.all("ExtendedAttribute").filter(|a| a.text("Value") == Some("1")) {
+            if let Some((_, byte, bit)) = RESOURCE_FLAGS.iter().find(|(n, _, _)| a.num("FieldID") == Some(RESOURCE | n)) {
+                r.meta.bit((*byte, *bit), true);
+            }
         }
-        r.meta.bit((0x0C, 6), n.text("CanLevel") != Some("0"));
         r.meta2.bit((0x08, 4), cost_resource);
         if cost_resource {
             r.fixed.f64(0x52, cost);
@@ -1438,6 +1470,11 @@ fn assignments(root: &Node, (uneven, budgets): (&Uneven, &Budgets), (stops, own)
         r.meta.bit((0x0C, 2), leveling > 0);
         r.fixed.u32(0x60, if delay > 0 { 0x1000 } else { 0 } | if extra > 0.0 { 4 } else { 0 });
         r.meta.bit((0x0A, 3), done > 0.0);
+        let link = hyperlink(a);
+        r.meta.bit((0x0C, 1), link.is_some());
+        if let Some(link) = link {
+            table.var.push((uid, ASSIGNMENT | 0x96, link));
+        }
         let by_day = costs_by_day(a);
         r.meta.bit((0x0A, 4), by_day.is_some());
         r.meta2.bit((0x09, 3), !nobody);

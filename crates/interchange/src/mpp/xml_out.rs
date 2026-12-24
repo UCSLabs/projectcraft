@@ -176,7 +176,7 @@ const RESOURCE14: ResourceLayout = ResourceLayout {
     accrue_at: 0x50,
     calendar: 0x9A,
     rate_format: 0xA6,
-    work: (0x0C, 2),
+    work: (0x0C, 4),
     cost: (0x08, 4),
     generic: (0x23, 7),
     inactive: (0x31, 7),
@@ -350,8 +350,15 @@ fn project(o: &mut Out, p: &HashMap<u32, Vec<u8>>, calendar: Option<u32>) {
         o.text("Name", &title);
         o.text("Title", &title);
     }
-    o.el("ScheduleFromStart", 1);
+    let from_finish = prop_u16(p, 0x0240_0004) == Some(0);
+    o.el("ScheduleFromStart", u8::from(!from_finish));
     o.stamp("StartDate", p.get(&0x0240_0002).and_then(|v| stamp_at(v, 0)));
+    if from_finish {
+        o.stamp("FinishDate", p.get(&0x0240_0003).and_then(|v| stamp_at(v, 0)));
+    }
+    if prop_u16(p, 0x0240_0041) == Some(1) {
+        o.el("FiscalYearStart", 1);
+    }
     if let Some(c) = calendar {
         o.el("CalendarUID", c);
     }
@@ -636,6 +643,22 @@ pub(super) const FLAGS: [(u32, usize, u8); 20] = {
     while i < 20 {
         // Flag1–10 from +0x18 bit 1, Flag11–20 from +0x21 bit 1, consecutive bits.
         let (number, base) = if i < 10 { (72 + i as u32, 0x18 * 8 + 1 + i) } else { (292 + (i - 10) as u32, 0x21 * 8 + 1 + (i - 10)) };
+        out[i] = (number, base / 8, (base % 8) as u8);
+        i += 1;
+    }
+    out
+};
+
+/// A resource's, in the same way: Flag10 is before Flag1.
+pub(super) const RESOURCE_FLAGS: [(u32, usize, u8); 20] = {
+    let mut out = [(0u32, 0usize, 0u8); 20];
+    let mut i = 0;
+    while i < 20 {
+        let (number, base) = match i {
+            0..9 => (0x7F + i as u32, 0x13 * 8 + 7 + i),
+            9 => (0x7E, 0x13 * 8 + 6),
+            _ => (0xC3 + (i - 10) as u32, 0x18 * 8 + 7 + (i - 10)),
+        };
         out[i] = (number, base / 8, (base % 8) as u8);
         i += 1;
     }
@@ -1096,6 +1119,17 @@ fn resources(o: &mut Out, s: &Storage, start: Option<Stamp>) -> HashMap<u32, u8>
             o.text("Notes", &notes);
         }
         super::lists::codes(o, &s.resources, FieldTable::Resource, uid);
+        if s.version == Version::Mpp14 {
+            for (n, _, _) in RESOURCE_FLAGS.iter().filter(|(_, byte, b)| bit(&r.meta, *byte, *b)) {
+                o.open("ExtendedAttribute");
+                o.el("FieldID", RESOURCE | n);
+                o.el("Value", 1);
+                o.close("ExtendedAttribute");
+            }
+            if kind == 1 && !bit(&r.meta, 0x0C, 2) {
+                o.el("CanLevel", 0);
+            }
+        }
         if s.resources.var(uid, RESOURCE | 0x02BB).and_then(|v| u16_at(v, 0)) == Some(1) {
             o.el("BookingType", 1);
         }
@@ -1213,6 +1247,9 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         o.el("CostRateTable", u16_at(f, l.rate_table).unwrap_or(0));
         if let Some(notes) = s.assignments.var(uid, ASSIGNMENT | 0x47).map(rtf_text).filter(|t| !t.is_empty()) {
             o.text("Notes", &notes);
+        }
+        if let Some(h) = s.assignments.var(uid, ASSIGNMENT | 0x96) {
+            hyperlink(o, h);
         }
         let timephased = s.assignments.var(uid, ASSIGNMENT | 0x31);
         // An even stretch with a break in it may be Contoured in the file; its break says it all.

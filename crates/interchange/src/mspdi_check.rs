@@ -300,24 +300,18 @@ fn own_cost_days(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
 
 /// `p` as an `.mpp` can hold its calendars, with a line about what that changes: the format has
 /// no exception every few days, so each such day is written by itself.
-/// lean: where the file keeps a resource's flags, and the unit a custom duration shows in, aren't
-/// known.
+/// lean: where the file keeps the unit a custom duration shows in isn't known.
 fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
     use crate::model::{DurationUnit, FieldValue, FieldValues};
     let odd = |v: &FieldValue| matches!(v, FieldValue::Duration(_, u) if *u != DurationUnit::Days);
     let any = |on: &dyn Fn(&FieldValues) -> bool| p.tasks.iter().any(|t| on(&t.details.custom)) || p.resources.iter().any(|r| on(&r.details.custom));
     let units = any(&|c| c.values().any(odd));
-    let flags = p.resources.iter().any(|r| r.details.custom.values().any(|v| *v == FieldValue::Yes));
     if units {
         lines.push(line(Outcome::Converted, "Custom durations", "Project", "the same time, shown in days"));
     }
-    if flags {
-        lines.push(line(Outcome::Dropped, "Resource flags", "Project", "not written; Microsoft Project XML keeps them"));
-    }
     code_lists(p, lines);
-    if units || flags {
+    if units {
         let p = p.to_mut();
-        p.resources.iter_mut().for_each(|r| r.details.custom.retain(|_, v| *v != FieldValue::Yes));
         let all = p.tasks.iter_mut().map(|t| &mut t.details.custom).chain(p.resources.iter_mut().map(|r| &mut r.details.custom));
         for v in all.flat_map(|c| c.values_mut()) {
             if let FieldValue::Duration(_, u) = v {
@@ -328,33 +322,23 @@ fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
 }
 
 /// Outline codes go into an `.mpp` with the values listed for them.
-/// lean: where the file keeps the rest of a list's rules, a separator of more than one character,
-/// and the lists of other fields aren't known.
+/// lean: a separator of more than one character has no room there, and the lists of other fields
+/// aren't written.
 fn code_lists(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>) {
     use crate::model::{FieldKind, FieldSetup, FieldTable, MaskLevel};
     let one = |m: &MaskLevel| m.separator.encode_utf16().count() == 1;
-    let (mut lists, mut rules, mut long) = (false, false, Vec::new());
+    let (mut lists, mut long) = (false, Vec::new());
     for (table, fields) in [(FieldTable::Task, &p.task_fields), (FieldTable::Resource, &p.resource_fields)] {
         for (f, FieldSetup { lookup, .. }) in fields.iter().filter(|(_, s)| !s.lookup.is_empty()) {
             if f.kind() != FieldKind::OutlineCode {
                 lists = true;
-            } else if lookup.mask.iter().all(one) {
-                rules |= lookup.only_listed || lookup.leaf_only || lookup.mask.iter().any(|m| m.length > 0 || m.kind != MaskLevel::default().kind);
-            } else {
+            } else if !lookup.mask.iter().all(one) {
                 long.push((table, *f));
             }
         }
     }
     if lists {
         lines.push(line(Outcome::Dropped, "Lookup tables", "Project", "not written, but the values chosen are; Microsoft Project XML keeps them"));
-    }
-    if rules {
-        lines.push(line(
-            Outcome::Converted,
-            "Outline code rules",
-            "Project",
-            "the codes and their values are kept, but any other code is allowed too; Microsoft Project XML keeps the rules",
-        ));
     }
     if !long.is_empty() {
         lines.push(line(
@@ -364,7 +348,7 @@ fn code_lists(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>
             "not written where levels are parted by more than one character; Microsoft Project XML keeps them",
         ));
     }
-    if !lists && !rules && long.is_empty() {
+    if !lists && long.is_empty() {
         return;
     }
     let all = p.to_mut();
@@ -375,8 +359,6 @@ fn code_lists(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLine>
             if f.kind() != FieldKind::OutlineCode || long.contains(&(table, *f)) {
                 *lookup = Default::default();
             }
-            (lookup.only_listed, lookup.leaf_only) = (false, false);
-            lookup.mask.iter_mut().for_each(|m| (m.kind, m.length) = (MaskLevel::default().kind, 0));
         }
         fields.retain(|_, s| *s != Default::default());
     }
@@ -436,31 +418,11 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
     let (mut p, unbroken) = crate::breaks::within(p, schedule, false);
     unused_fields(&mut p, &mut lines);
     midnights(&mut p, &mut lines);
-    // lean: the file's place for this option isn't known.
-    if p.options.periods.fiscal_by_start {
-        let why = "that a year is named by where it starts isn't written; Microsoft Project XML keeps it";
-        lines.push(line(Outcome::Dropped, "Fiscal year", "Project", why));
-        p.to_mut().options.periods.fiscal_by_start = false;
-    }
-    // lean: the file's place for the mark isn't known.
-    let kept: Vec<String> = p.resources.iter().filter(|r| r.details.no_leveling).map(|r| r.name.clone()).collect();
-    if !kept.is_empty() {
-        let place = crate::mspdi::named_list(kept.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), kept.len(), "more resource");
-        lines.push(line(Outcome::Dropped, "Can't be leveled", &place, "not written; Microsoft Project XML keeps it"));
-        p.to_mut().resources.iter_mut().for_each(|r| r.details.no_leveling = false);
-    }
     let by_day: Vec<String> = p.resources.iter().filter(|r| !r.details.budget_days.is_empty()).map(|r| r.name.clone()).collect();
     if !by_day.is_empty() {
         let place = crate::mspdi::named_list(by_day.iter().take(crate::mspdi::NAMED_IN_LINE).cloned().collect(), by_day.len(), "more resource");
         lines.push(line(Outcome::Dropped, "Budgets by day", &place, "only the whole budget is written, which is spread evenly over the project"));
         p.to_mut().resources.iter_mut().for_each(|r| r.details.budget_days.clear());
-    }
-    // lean: where the file keeps an assignment's hyperlink isn't known.
-    let linked = p.assignments.iter().filter(|a| !a.hyperlink.is_empty()).map(|a| a.task).collect::<std::collections::BTreeSet<_>>();
-    if !linked.is_empty() {
-        let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| linked.contains(&t.id)).map(|(i, _)| i).collect();
-        lines.push(line(Outcome::Dropped, "Assignment hyperlinks", &rows_named(&p.tasks, &rows), "not written; Microsoft Project XML keeps them"));
-        p.to_mut().assignments.iter_mut().for_each(|a| a.hyperlink = Default::default());
     }
     budget_baselines(&mut p, &mut lines);
     custom_fields(&mut p, &mut lines);
@@ -471,9 +433,14 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
         let all = &mut p.to_mut().tasks;
         others.iter().for_each(|i| all.get_mut(*i).into_iter().for_each(|t| t.details.external = None));
     }
-    // lean: the file's place for the definition isn't known.
-    if !p.wbs.is_default() {
-        lines.push(line(Outcome::Dropped, "WBS code definition", "Project", "not written, but the codes are; Microsoft Project XML keeps it"));
+    // lean: the file has room for one character after each level.
+    if p.wbs.mask.iter().any(|m| m.separator.encode_utf16().count() != 1) {
+        lines.push(line(
+            Outcome::Dropped,
+            "WBS code definition",
+            "Project",
+            "not written where levels are parted by more than one character, but the codes are; Microsoft Project XML keeps it",
+        ));
         let codes = p.wbs_codes();
         let all = p.to_mut();
         all.wbs = Default::default();
@@ -580,15 +547,14 @@ pub(crate) fn for_mpp<'a>(p: &'a Project, schedule: Option<&crate::model::Schedu
             }
         }
     }
-    // lean: where the file says it is scheduled from its finish isn't known; the dates are kept.
+    // With what is left out above, one scheduled from its finish would start on another day.
     if p.finish.is_some() {
-        p.to_mut().finish = None;
-        lines.push(line(
-            Outcome::Converted,
-            "Scheduled from the finish date",
-            "Project",
-            "written as scheduled from its start, with the same dates; Microsoft Project XML keeps it",
-        ));
+        let mut again = p.clone().into_owned();
+        if again.settle_start().is_err() || again.start != p.start {
+            p.to_mut().finish = None;
+            let why = "written as scheduled from its start, with the same dates; Microsoft Project XML keeps it";
+            lines.push(line(Outcome::Converted, "Scheduled from the finish date", "Project", why));
+        }
     }
     if names.is_empty() {
         return (p, lines);

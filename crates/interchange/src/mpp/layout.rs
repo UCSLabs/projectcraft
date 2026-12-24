@@ -151,6 +151,56 @@ const TASK_FLAGS: [Flag; 38] = {
     ]
 };
 
+const RESOURCE_FLAGS: [Flag; 28] = {
+    const fn custom(i: usize) -> Flag {
+        let (field, byte, bit) = super::xml_out::RESOURCE_FLAGS[i];
+        flag(
+            field,
+            CUSTOM,
+            0xA8,
+            if i == 9 {
+                1
+            } else if i < 9 {
+                i as u32 + 2
+            } else {
+                i as u32 + 1
+            },
+            First(byte, bit),
+        )
+    }
+    [
+        flag(0x51, IF, 0x1020, 0, Empty),
+        // A work resource has both of these; and whether leveling may delay its work.
+        flag(0xA3, UNLESS, 0x28, 19, First(0x0C, 2)),
+        flag(0x12A, IF, 0x28, 15, First(0x0C, 4)),
+        flag(0x13C, IF, 0x1028, 20, First(0x0C, 6)),
+        custom(9),
+        custom(0),
+        custom(1),
+        custom(2),
+        custom(3),
+        custom(4),
+        custom(5),
+        custom(6),
+        custom(7),
+        custom(8),
+        custom(10),
+        custom(11),
+        custom(12),
+        custom(13),
+        custom(14),
+        custom(15),
+        custom(16),
+        custom(17),
+        custom(18),
+        custom(19),
+        flag(0x2DF, IF, 0x28, 23, Second(0x08, 4)),
+        flag(0x2F0, IF, 0x28, 24, Second(0x08, 6)),
+        flag(0x2AE, CUSTOM, 0x80EA, 0, Second(0x23, 7)),
+        flag(0x2B8, CUSTOM, 0xA8, 0, Second(0x31, 7)),
+    ]
+};
+
 const LAYOUTS: [Layout; 5] = [
     Layout {
         table: 1,
@@ -255,17 +305,7 @@ const LAYOUTS: [Layout; 5] = [
             (0x110, Short),
         ],
         second: &[(0x2D8, Guid), (0x2DA, Number), (0x2D9, Guid)],
-        flags: &[
-            flag(0x51, IF, 0x1020, 0, Empty),
-            // A work resource has both of these; and whether leveling may delay its work.
-            flag(0xA3, UNLESS, 0x28, 19, First(0x0C, 2)),
-            flag(0x12A, IF, 0x28, 15, First(0x0C, 4)),
-            flag(0x13C, IF, 0x1028, 20, First(0x0C, 6)),
-            flag(0x2DF, IF, 0x28, 23, Second(0x08, 4)),
-            flag(0x2F0, IF, 0x28, 24, Second(0x08, 6)),
-            flag(0x2AE, CUSTOM, 0x80EA, 0, Second(0x23, 7)),
-            flag(0x2B8, CUSTOM, 0xA8, 0, Second(0x31, 7)),
-        ],
+        flags: &RESOURCE_FLAGS,
         empty_at: 3,
         second_from: 0x155,
     },
@@ -316,6 +356,9 @@ const LAYOUTS: [Layout; 5] = [
             flag(0x54, UNLESS, 0x1020, 11, Always),
             flag(0x10D, IF, 0x1028, 10, Always),
             flag(0x118, IF, 0x1028, 12, Always),
+            // It has a hyperlink; leveling delays it.
+            flag(0x9D, IF, 0x1020, 28, First(0x0C, 1)),
+            flag(0x102, IF, 0x1028, 25, First(0x0C, 2)),
             // It is even but split; work is done; it has a resource; that is a cost resource.
             flag(0x28, IF, 0x1028, 0, First(0x0A, 2)),
             flag(0x29, IF, 0x1028, 1, First(0x0A, 3)),

@@ -276,3 +276,50 @@ fn days_typed_on_a_split_task_are_kept() {
         }
     }
 }
+
+/// What a project says of itself, its resources and assignments that isn't a figure: WBS codes and
+/// lists with their rules, a finish to work back from, a fiscal year, flags, leveling, hyperlinks.
+#[test]
+fn settings_of_the_project_and_its_rows_are_kept() {
+    use projectcraft_engine::model::FieldValue;
+    let mut s = projectcraft_engine::sample();
+    let level = |kind, length, separator| serde_json::json!({"type": kind, "length": length, "separator": separator});
+    for (id, v) in [
+        ("project.setFinish", serde_json::json!({"date": "2026-11-30"})),
+        ("project.setWbsCodes", serde_json::json!({"prefix": "OFFICE-", "mask": [level("Upper", 2, "-"), level("Numbers", 0, ".")], "unique": true})),
+        (
+            "project.setFieldList",
+            serde_json::json!({"field": "Outline Code1", "onlyListed": true, "leafOnly": true, "mask": [level("Upper", 2, "-"), level("Numbers", 0, ".")],
+                "values": [{"value": "AB"}, {"value": "1", "level": 2, "description": "First"}]}),
+        ),
+    ] {
+        s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    let p = &mut s.project;
+    p.options.periods.fiscal_month = 4;
+    p.options.periods.fiscal_by_start = true;
+    p.resources[0].details.no_leveling = true;
+    for (r, f) in [(0, 1), (0, 9), (0, 10), (1, 11), (1, 20)] {
+        let flag =
+            projectcraft_engine::model::CustomField::all().filter(|f| f.kind() == projectcraft_engine::model::FieldKind::Flag).nth(f - 1).unwrap();
+        p.resources[r].details.custom.insert(flag, FieldValue::Yes);
+    }
+    p.assignments[4].hyperlink =
+        projectcraft_engine::model::Hyperlink { text: "Plan".into(), address: "https://example.org/plan".into(), sub_address: String::new() };
+    let e = projectcraft_engine::Session::new(p.clone()).exported(Format::Mpp, None).unwrap();
+    let dropped: Vec<_> = e.report.lines.iter().filter(|l| l.outcome != projectcraft_engine::interchange::Outcome::Converted).collect();
+    assert!(dropped.is_empty(), "{dropped:?}");
+    let back = projectcraft_engine::interchange::import(Format::Mpp, &e.bytes).unwrap().project;
+    let of = |p: &projectcraft_engine::model::Project| {
+        let rows: Vec<_> = p.resources.iter().map(|r| (r.details.no_leveling, r.details.custom.clone())).collect();
+        (
+            p.finish,
+            p.wbs.clone(),
+            p.options.periods,
+            p.task_fields.clone(),
+            rows,
+            p.assignments.iter().map(|a| a.hyperlink.clone()).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(of(&back), of(p));
+}

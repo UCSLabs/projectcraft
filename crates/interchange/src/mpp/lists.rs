@@ -76,7 +76,8 @@ type Level = (u32, char, u32);
 fn levels(b: &[u8], count: usize) -> Vec<Level> {
     let level = |r: &[u8; 12]| {
         let separator = u32_at(r, 4).and_then(char::from_u32).filter(|c| !c.is_control()).unwrap_or('.');
-        (u32_at(r, 0).filter(|k| *k <= 3).unwrap_or(3), separator, u32_at(r, 8).unwrap_or(0))
+        // The lists of numbers, dates and the like have kinds of their own: any characters here.
+        (u16_at(r, 0).filter(|k| *k <= 3).unwrap_or(3).into(), separator, u16_at(r, 2).unwrap_or(0).into())
     };
     b.as_chunks::<12>().0.iter().take(count.min(MAX_LEVELS)).map(level).collect()
 }
@@ -94,17 +95,27 @@ fn write_levels(o: &mut Out, element: &str, levels: &[Level]) {
     o.close("Masks");
 }
 
+/// The project's settings with its WBS codes' levels and marks, and with their prefix.
+pub(super) const WBS: u32 = 0x0240_138B;
+pub(super) const WBS_PREFIX: u32 = 0x0240_13BE;
+/// The marks after the levels: a new task gets a code, and each must be unique. One more is always on.
+pub(super) const WBS_MADE: u32 = 1;
+pub(super) const WBS_KNOWN: u32 = 2;
+pub(super) const WBS_UNIQUE: u32 = 4;
+
 /// How WBS codes are made: the prefix, and the levels after their count.
-/// lean: whether they must be unique isn't read; one file with the default isn't enough to tell.
 pub(super) fn wbs(o: &mut Out, props: &HashMap<u32, Vec<u8>>) {
-    let prefix = props.get(&0x0240_13BE).map(|b| super::bin::utf16(b)).unwrap_or_default();
-    let mask = props.get(&0x0240_138B).map(Vec::as_slice).unwrap_or_default();
+    let prefix = props.get(&WBS_PREFIX).map(|b| super::bin::utf16(b)).unwrap_or_default();
+    let mask = props.get(&WBS).map(Vec::as_slice).unwrap_or_default();
     let count = u32_at(mask, 0).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
     let levels = levels(mask.get(4..).unwrap_or_default(), count);
     if prefix.is_empty() && levels.is_empty() {
         return;
     }
+    let marks = u32_at(mask, 4 + 12 * count.min(MAX_LEVELS)).unwrap_or(WBS_MADE);
     o.open("WBSMasks");
+    o.el("VerifyUniqueCodes", u8::from(marks & WBS_UNIQUE != 0));
+    o.el("GenerateCodes", u8::from(marks & WBS_MADE != 0));
     if !prefix.is_empty() {
         o.text("Prefix", &prefix);
     }
@@ -130,8 +141,15 @@ pub(super) fn unread(s: &Storage) -> Vec<u32> {
     entries.filter_map(kept).collect()
 }
 
-/// The levels of each list's codes.
-fn masks(s: &Storage) -> HashMap<Guid, Vec<Level>> {
+/// The marks after a list's levels: no values but those listed, and none with others under it. One
+/// more is always on, and another once there is such a rule.
+pub(super) const ONLY_LISTED: u32 = 1;
+pub(super) const RULED: u32 = 4;
+pub(super) const LEAF_ONLY: u32 = 0x10;
+pub(super) const LISTED: u32 = 0x100;
+
+/// The levels of each list's codes, and its marks.
+fn masks(s: &Storage) -> HashMap<Guid, (Vec<Level>, u32)> {
     let props = super::bin::props(&s.props);
     let mut out = HashMap::new();
     let Some(b) = props.get(&RULES) else { return out };
@@ -142,7 +160,8 @@ fn masks(s: &Storage) -> HashMap<Guid, Vec<Level>> {
         }
         // The table's own has none, and nothing after; it can be the first.
         if levels > 0 {
-            out.insert(list, self::levels(b.get(at + 20..).unwrap_or_default(), levels));
+            let marks = u32_at(b, at + 20 + 12 * levels).unwrap_or(0);
+            out.insert(list, (self::levels(b.get(at + 20..).unwrap_or_default(), levels), marks));
         }
         at += 20 + if levels > 0 { 12 * levels + 6 } else { 0 };
     }
@@ -237,7 +256,10 @@ pub(super) fn tables(o: &mut Out, s: &Storage) {
     for (field, list) in claimed {
         o.open("OutlineCode");
         o.el("FieldID", field);
-        write_levels(o, "Mask", masks.get(&list).map(Vec::as_slice).unwrap_or_default());
+        let (levels, marks) = masks.get(&list).map(|(l, m)| (l.as_slice(), *m)).unwrap_or_default();
+        o.el("LeafOnly", u8::from(marks & LEAF_ONLY != 0));
+        o.el("OnlyTableValuesAllowed", u8::from(marks & ONLY_LISTED != 0));
+        write_levels(o, "Mask", levels);
         o.open("Values");
         for v in values.iter().filter(|v| v.list == list) {
             o.open("Value");

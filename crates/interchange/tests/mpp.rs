@@ -348,7 +348,7 @@ fn plan() -> Vec<(String, Vec<u8>)> {
     put(&mut f, 0x10, &20f64.to_le_bytes());
     put(&mut f, 0x50, &3u16.to_le_bytes());
     let mut flags = vec![0u8; 29];
-    flags[4] = 0b100; // work
+    flags[4] = 0b1_0100; // work, and leveling delays it
     resources.fixed.push((f, flags, vec![1; 40]));
     resources.var.push((1, 0x0C40_0001, utf16("Ann")));
 
@@ -492,11 +492,12 @@ fn a_value_chosen_from_a_list_is_its_text() {
 fn a_wbs_definition_comes_in_and_a_formula_is_reported() {
     use model::{CodeKind, MaskLevel};
     // Numbers, a dash; then up to three capitals.
-    let levels = [u32s(&[2, 0, '-' as u32, 0, 1, '.' as u32, 3, 7]), utf16("OM-")].concat();
+    let levels = [u32s(&[2, 0, '-' as u32, 0, 1 | 3 << 16, '.' as u32, 0, 7]), utf16("OM-")].concat();
     let coded = and_setting(&and_setting(&plan(), 0x0240_138B, &levels), 0x0240_13BE, &utf16("OM-"));
     let p = import(Format::Mpp, &container("   114", &coded)).unwrap().project;
     let level = |kind, length, separator: &str| MaskLevel { kind, length, separator: separator.into() };
     assert_eq!((p.wbs.prefix.as_str(), p.wbs.mask), ("OM-", vec![level(CodeKind::Numbers, 0, "-"), level(CodeKind::Uppercase, 3, ".")]));
+    assert!(p.wbs.unique);
     // The same levels in an XML file, where Microsoft Project has them and where the schema does.
     let level = "<WBSMask><Level>1</Level><Type>1</Type><Length>3</Length><Separator>-</Separator></WBSMask>";
     for masks in [level.to_owned(), format!("<Masks>{level}</Masks>")] {
@@ -609,9 +610,11 @@ fn a_plan_s_and_a_task_s_details_survive_an_mpp() {
     let back = import(Format::Mpp, &export(Format::Mpp, &p, model::schedule(&p).ok().as_ref()).unwrap().bytes).unwrap().project;
     assert_eq!((&back.properties, &back.tasks[0].details), (&p.properties, &p.tasks[0].details));
     assert_eq!((&back.currency, back.options), (&p.currency, p.options));
-    // Where it keeps this isn't known, so it is said.
+    // One that can't be leveled is a person still: it once came in as a material.
     p.resources[0].details.no_leveling = true;
-    assert_eq!(losses(&p), ["Dropped Can't be leveled"]);
+    assert_eq!(losses(&p), Vec::<String>::new());
+    let back = import(Format::Mpp, &export(Format::Mpp, &p, None).unwrap().bytes).unwrap().project;
+    assert_eq!((back.resources[0].details.no_leveling, back.resources[0].kind), (true, model::ResourceType::Work));
     p.resources[0].details.no_leveling = false;
     let before = p.resources.len();
     for (name, kind, amount) in [
@@ -630,7 +633,7 @@ fn a_plan_s_and_a_task_s_details_survive_an_mpp() {
     p.resources.truncate(before);
     let a = &mut p.assignments[0];
     a.hyperlink.address = "https://example.org".into();
-    assert_eq!(losses(&p), ["Dropped Assignment hyperlinks"]);
+    assert_eq!(losses(&p), Vec::<String>::new());
 }
 
 #[test]
@@ -647,7 +650,7 @@ fn options_and_earned_value_settings_survive_an_mpp() {
     assert_eq!(back.tasks.iter().map(|t| t.details.earned_by).collect::<Vec<_>>(), p.tasks.iter().map(|t| t.details.earned_by).collect::<Vec<_>>());
 }
 
-/// Every custom field of a task and a resource, but a resource's flags, which the report drops.
+/// Every custom field of a task and a resource.
 #[test]
 fn custom_fields_survive_an_mpp() {
     use model::{CustomField, FieldKind, FieldTable, FieldValue as V};
@@ -668,9 +671,7 @@ fn custom_fields_survive_an_mpp() {
         if f.to_string() != "Text30" {
             p.set_task_field(task, f, Some(v.clone())).unwrap();
         }
-        if f.kind() != FieldKind::Flag {
-            p.set_resource_field(ann, f, Some(v)).unwrap();
-        }
+        p.set_resource_field(ann, f, Some(v)).unwrap();
     }
     let text1 = CustomField::from_name("Text1").unwrap();
     p.set_field_name(FieldTable::Task, text1, "Site").unwrap();
@@ -679,14 +680,9 @@ fn custom_fields_survive_an_mpp() {
     assert_eq!(back.tasks[0].details.custom, p.tasks[0].details.custom);
     assert_eq!(back.resources.last().unwrap().details.custom, p.resources.last().unwrap().details.custom);
     assert_eq!((&back.task_fields, &back.resource_fields), (&p.task_fields, &p.resource_fields));
-    // A named resource flag says some may be there, unread; a 2007 file always does for a task's.
-    let flag = CustomField::from_name("Flag1").unwrap();
-    p.set_field_name(FieldTable::Resource, flag, "Driver").unwrap();
+    // A 2007 file says some may be there, unread.
     let says = |bytes: &[u8], what: &str| import(Format::Mpp, bytes).unwrap().report.lines.iter().any(|l| l.feature == what);
-    assert!(says(&export(Format::Mpp, &p, None).unwrap().bytes, "Resource flags"));
     assert!(says(&container("   112", &plan()), "Flag fields") && !says(&container("   114", &plan()), "Flag fields"));
-    p.set_resource_field(ann, CustomField::from_name("Flag1").unwrap(), Some(V::Yes)).unwrap();
-    assert!(losses(&p).contains(&"Dropped Resource flags".to_owned()));
     p.set_rollup(CustomField::from_name("Number1").unwrap(), Some(model::Rollup::Sum)).unwrap();
     assert!(losses(&p).contains(&"Converted Roll-ups".to_owned()));
 }
@@ -734,12 +730,12 @@ fn outline_codes_survive_an_mpp() {
     cf.create_stream("/   114/TBkndTask/Var2Data").unwrap().write_all(&values).unwrap();
     let by_guid = import(Format::Mpp, &cf.into_inner().into_inner()).unwrap().project;
     assert_eq!((&by_guid.tasks, &by_guid.task_fields), (&back.tasks, &back.task_fields));
-    // What the file can't hold is said, and the codes themselves stay when they can.
+    // Its rules go too; what the file can't hold is said.
     let mut strict = p.clone();
     strict.task_fields.get_mut(&code(1)).unwrap().lookup.only_listed = true;
-    assert!(losses(&strict).contains(&"Converted Outline code rules".to_owned()));
+    assert_eq!(losses(&strict), losses(&p));
     let kept = import(Format::Mpp, &export(Format::Mpp, &strict, None).unwrap().bytes).unwrap().project;
-    assert_eq!(kept.task_fields, p.task_fields);
+    assert_eq!(kept.task_fields, strict.task_fields);
     p.task_fields.get_mut(&code(1)).unwrap().lookup.mask[0].separator = "--".into();
     assert!(losses(&p).contains(&"Dropped Outline codes".to_owned()));
     p.set_lookup(FieldTable::Task, CustomField::from_name("Text5").unwrap(), Lookup { values: vec![v(1, "Ops", "")], ..Default::default() }).unwrap();
