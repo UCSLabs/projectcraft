@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M102: overtime beside a break or a contour in a `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** patch (M103: costs of cost resources in Microsoft Project XML) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -626,6 +626,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M100: a `.mpp` keeps links to any number of tasks of several other plans. An inserted project in a Microsoft Project file comes in as one: its name and dates, and its tasks once the links are updated |
 | 2026-12-24 | M101: a cost resource is written to Microsoft Project XML as one, not as a person, and every assignment with its dates. A break in the work of a resource who starts after the task is read where Microsoft Project has it, and written to a `.mpp` too, with days typed. Checked against files saved by Microsoft Project |
 | 2026-12-24 | M102: overtime of a resource on a split or contoured task is kept in a `.mpp`, with the break and the contour |
+| 2026-12-24 | M103: Microsoft Project XML says what is left of each cost, and that a cost resource has no work: Microsoft Project took it for a day's and priced that. With M99 and M101, our XML opens in Microsoft Project with the same tasks, dates, links, units and materials |
 
 ## Revision history
 | Date | Change | Summary |
@@ -821,3 +822,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M100: links to several plans, and inserted projects read as links |
 | 2026-12-24 | patch | M101: cost resources in Microsoft Project XML, and breaks of a resource who starts late |
 | 2026-12-24 | patch | M102: overtime beside a break or a contour in a `.mpp` |
+| 2026-12-24 | patch | M103: costs of cost resources in Microsoft Project XML |

@@ -70,6 +70,10 @@ fn costs_and_materials_are_told_as_microsoft_project_tells_them() {
     };
     let travel = of("Resource", "<Name>Travel</Name>");
     assert!(travel.contains("<Type>0</Type>") && travel.contains("<IsCostResource>1</IsCostResource>"));
+    let trip = of("Assignment", "<ResourceUID>5</ResourceUID>");
+    for part in ["<Cost>15000<", "<RemainingCost>15000<", "<RemainingWork>PT0H0M0S<", "<Work>PT0H0M0S<"] {
+        assert!(trip.contains(part), "{part} in {trip}");
+    }
     let boxes = of("Assignment", "<ResourceUID>4</ResourceUID>");
     for part in ["<FixedMaterial>1<", "<RemainingWork>PT32H0M0S<", "<Units>32<", "<Work>PT32H0M0S<", "<Start>2026-11-18T08:00:00<"] {
         assert!(boxes.contains(part), "{part} in {boxes}");

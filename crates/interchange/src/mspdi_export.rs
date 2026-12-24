@@ -1119,7 +1119,8 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                 w.field("ActualWork", shown(amounts.actual_work));
             }
         }
-        w.field("Cost", cost(p.assignment_cost(a, schedule), digits));
+        let price = p.assignment_cost(a, schedule);
+        w.field("Cost", cost(price, digits));
         w.field("CostRateTable", a.rate_table);
         if a.delay != 0 {
             w.field("Delay", a.delay.saturating_mul(10));
@@ -1145,10 +1146,13 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field("OvertimeWork", self::duration(a.overtime));
             w.field("RegularWork", self::duration(a.regular_work()));
         }
+        w.field("RemainingCost", cost(price.saturating_sub(amounts.map_or(0, |x| x.actual_cost)), digits));
         if let Some(shown) = shown {
             let whole = if kind == Some(ResourceType::Work) { a.work.max(0) } else { quantity };
             // Without it Microsoft Project takes none for left, and the assignment for no work.
             w.field("RemainingWork", shown(whole.saturating_sub(amounts.map_or(0, |x| x.actual_work)).max(0)));
+        } else {
+            w.field("RemainingWork", self::duration(0));
         }
         if let Some((start, _)) = span {
             w.field("Start", date_time(start));
@@ -1167,7 +1171,8 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                 w.field("Units", decimal(quantity, 2, false));
                 w.field("Work", quantity_duration(quantity));
             }
-            Units::Cost(_) => {}
+            // Said, or Microsoft Project takes it for a day's and prices that.
+            Units::Cost(_) => w.field("Work", self::duration(0)),
         }
         for b in &a.baselines {
             w.open("Baseline");
