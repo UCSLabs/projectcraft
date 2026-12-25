@@ -253,8 +253,7 @@ pub(crate) fn room_for_overtime(p: &mut Cow<'_, Project>, s: Option<&Schedule>) 
     }
     keep_done(p, s, &tasks);
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| tasks.contains(&t.id)).map(|(i, _)| i).collect();
-    let why =
-        "a day with less work than its share of the overtime left has some of the other days' work: Microsoft Project shares that overtime evenly";
+    let why = "a day with less work than its share of the overtime left has some of the other days' work, or they are one stretch where there isn't a minute for each: Microsoft Project shares that overtime evenly. The cost can differ where a rate changes among them";
     (!rows.is_empty()).then(|| line(Outcome::Converted, "Overtime by day", &rows_named(&p.tasks, &rows), why))
 }
 

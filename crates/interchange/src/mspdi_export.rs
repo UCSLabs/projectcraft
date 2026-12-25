@@ -1337,8 +1337,8 @@ pub(crate) fn shared_out(sizes: &[i64], whole: i64) -> Vec<i64> {
     let (mut upto, mut given) = (0i128, 0i64);
     let share = |x: &i64| {
         upto += i128::from(*x);
-        let to = i64::try_from(crate::model::div_half_even(i128::from(whole) * upto, all)).unwrap_or(given);
-        let part = to - given;
+        let to = i64::try_from(crate::model::div_half_even(i128::from(whole).saturating_mul(upto), all)).unwrap_or(given);
+        let part = to.saturating_sub(given);
         given = to;
         part
     };

@@ -1261,7 +1261,8 @@ fn assign(
             }
         };
         // What is left is told without its overtime, of which each stretch has an even share.
-        let overtime_left = overtime.saturating_sub(a.overtime_done.unwrap_or(0)).max(0);
+        let overtime_done = a.overtime_done.unwrap_or(0).clamp(0, overtime);
+        let overtime_left = overtime - overtime_done;
         let all = a.worked.iter().fold(0i64, |n, x| n.saturating_add(x.2));
         if overtime_left > 0 && a.done == a.done_count && all.checked_add(overtime_left) == Some(work) {
             let left = a.worked.get_mut(a.done..).unwrap_or_default();
@@ -1272,7 +1273,7 @@ fn assign(
         }
         // Its overtime done is the same share of each stretch done, or isn't told by when.
         let past: Vec<i64> = a.worked.iter().take(a.done).map(|x| x.2).collect();
-        let shares = crate::mspdi_export::shared_out(&past, a.overtime_done.unwrap_or(0));
+        let shares = crate::mspdi_export::shared_out(&past, overtime_done);
         let due = a.worked.iter().zip(shares).filter(|x| x.1 > 0).map(|(x, more)| (x.0, x.1, more));
         let beside = !a.odd_told && (a.overtime_told.is_empty() || due.eq(a.overtime_told.iter().copied()));
         // Typed day by day: its gaps are its own, till all the task's are in.

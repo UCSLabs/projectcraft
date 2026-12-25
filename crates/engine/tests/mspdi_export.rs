@@ -544,6 +544,31 @@ fn a_thin_day_makes_room_for_overtime() {
     assert_eq!(told(&back.project, &now), told(&p, &s));
 }
 
+/// Amounts no plan can have are brought within it, and don't stop the import.
+#[test]
+fn absurd_overtime_is_read_without_a_crash() {
+    use projectcraft_engine::model::{Progress, ResourceType, schedule};
+    let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+    let t = p.add_task("Wire", 5 * 480).unwrap();
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    p.assign(t, ann, None).unwrap();
+    p.set_overtime(t, ann, 60).unwrap();
+    p.set_progress(t, &Progress { percent: Some(40), ..Default::default() }).unwrap();
+    let text = interchange::export(Format::Mspdi, &p, Some(&schedule(&p).unwrap())).unwrap().text();
+    let done = text.split("<TimephasedData>").find(|x| x.contains("<Type>2<")).unwrap().split("<Type>1<").next().unwrap();
+    let piece = format!("<TimephasedData>{done}");
+    let huge = format!("PT{}M", i64::MAX);
+    let mut hostile = text.replacen(&piece, &piece.repeat(3), 1).replace("PT16H0M0S", &huge);
+    for name in ["ActualOvertimeWork", "RemainingOvertimeWork"] {
+        let from = hostile.find(&format!("<{name}>")).unwrap() + name.len() + 2;
+        let to = from + hostile[from..].find('<').unwrap();
+        hostile.replace_range(from..to, &huge);
+    }
+    assert!(hostile.matches(&huge).count() >= 5);
+    let back = interchange::import(Format::Mspdi, hostile.as_bytes()).unwrap();
+    assert!(!back.report.lines.is_empty());
+}
+
 /// A plan's own field called as ProjectCraft's is stays the plan's, whatever else is in the file.
 #[test]
 fn a_field_called_as_ours_stays_the_plans() {
