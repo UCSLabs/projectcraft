@@ -213,7 +213,8 @@ assistant they are data, but doesn't rely on it:
   it, also those that only read. With every link followed the path must lie in the folder; a refusal
   reads the same whatever is there outside. An export or a copy takes its name first and never writes
   over a file. An inserted plan's file, which a change to its tasks reads, must lie in the folder too,
-  and is written only with `--allow save`.
+  as must one inserted in that (`Session::hold_to`), and is written only with `--allow save`. Someone
+  who can already write in the folder can swap a folder in it for a link at the moment of a write.
 - **A save is refused if the file has changed** since the server opened or last saved it. One saved by
   another program in the moment between that look and the write isn't seen; it is kept as the `.bak`.
 - **Messages are hostile input:** a line of at most 1 MiB, pages of at most 1,000 rows, and a property

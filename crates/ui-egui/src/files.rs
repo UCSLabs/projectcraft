@@ -428,7 +428,9 @@ impl App {
     /// Saves to `path`; true when it worked. Undo history is kept.
     fn save_to(&mut self, path: &Path) -> bool {
         // What is still being typed in a cell is part of it.
-        self.commit_editing();
+        if !self.settle_editing() {
+            return false;
+        }
         match self.write_file(path) {
             Ok(()) => {
                 self.status = i18n::fmt(tl!("Saved {path}"), &[("path", &path.display().to_string())]);
@@ -454,9 +456,18 @@ impl App {
         }
     }
 
+    /// Keeps what is being typed in a cell. False when that asks something first (a resource's new
+    /// type): the owner answers, and saves or closes again.
+    fn settle_editing(&mut self) -> bool {
+        self.commit_editing();
+        self.resources.retype.is_none()
+    }
+
     /// Opening another file or closing: asks first when there are unsaved changes.
     pub(crate) fn request(&mut self, then: Then) {
-        self.commit_editing();
+        if !self.settle_editing() {
+            return;
+        }
         if self.is_dirty() {
             self.prompt = Some(then);
         } else {
@@ -482,7 +493,9 @@ impl App {
     /// The window's close button: held back while there are unsaved changes, until the owner answers.
     pub(crate) fn intercept_close(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
-            if self.is_dirty() {
+            if !self.settle_editing() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else if self.is_dirty() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.prompt = Some(Then::Close);
                 // Closed while minimized: bring the window back so the prompt can be answered.
@@ -916,6 +929,11 @@ mod tests {
         app.begin_resource_edit(Some("Another".into()));
         app.request(Then::New);
         assert!(app.prompt.is_some(), "asked, as it isn't saved");
+        // A new type asks first: nothing is saved as if it had been answered.
+        app.run("assignment.add", json!({"task": task.0, "resource": 1}));
+        app.resources.field = crate::resource_sheet::RField::Type;
+        app.begin_resource_edit(Some("Material".into()));
+        assert!(!app.save() && app.resources.retype.is_some());
     }
 
     #[test]

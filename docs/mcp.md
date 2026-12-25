@@ -29,9 +29,9 @@ You decide when you start it. Nothing the assistant says, and nothing written in
 |---|---|---|
 | Read the plan | yes | |
 | Edit it, and undo | yes, in memory only | |
-| Delete tasks or resources, clear or overwrite a baseline | no | `--allow destructive` |
+| Delete tasks or resources, clear or overwrite a baseline or a budget it saved | no | `--allow destructive` |
 | Save over the plan's file | no | `--allow save` |
-| Change tasks of a plan inserted in this one | no | `--files`, with that plan's file in the folder |
+| Change tasks of a plan inserted in this one | only one already changed here and kept in this plan | `--files`, with that plan's file in the folder |
 | Save an inserted plan to its own file | no | `--files` and `--allow save` |
 | Read or write other files | no | `--files FOLDER`: only in that folder, and an export never over a file that is there |
 

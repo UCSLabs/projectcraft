@@ -27,6 +27,7 @@ pub use projectcraft_time as time;
 
 pub use export::check_export_path;
 pub use file::{FORMAT_VERSION, MAX_FILE_BYTES, TempSweep, create_private_dir_all, sweep_stale_temps, write_private};
+pub use inserted::Others;
 pub use templates::{TEMPLATES, Template};
 
 use model::{CalendarOf, Date, FieldTable, ModelError, Project, ResourceField, ResourceId, Schedule, TaskId, Usage};
@@ -109,6 +110,7 @@ pub struct Session {
     /// This plan's folder, and where the other plans looked at are, by file name ([`Session::plan_path`]).
     folder: Option<std::path::PathBuf>,
     found: std::collections::BTreeMap<String, std::path::PathBuf>,
+    others: Others,
 }
 
 /// The plan and its undo history as they were when a group of commands started
@@ -148,6 +150,7 @@ impl Session {
             redo: Vec::new(),
             today: None,
             folder: None,
+            others: Others::Any,
             found: std::collections::BTreeMap::new(),
         };
         s.reschedule();
@@ -285,7 +288,8 @@ impl Session {
     }
 
     /// What command `id` would do to this project with `params`: its registry effect, except
-    /// that setting a baseline into a slot none of its tasks holds yet is an ordinary edit.
+    /// that setting a baseline into a slot none of its tasks holds yet is an ordinary edit, and
+    /// typing over the budget a baseline saved is not.
     /// `None` for an unknown command.
     pub fn effect(&self, id: &str, params: &Value) -> Option<Effect> {
         let spec = COMMANDS.iter().find(|c| c.id == id)?;
@@ -294,6 +298,10 @@ impl Session {
             && !self.project.baseline_used(slot, tasks.as_deref())
         {
             return Some(Effect::Edit);
+        }
+        // What a baseline saved is typed over.
+        if id == "resource.setDayBudget" && params.get("baseline").is_some() {
+            return Some(Effect::Destructive);
         }
         Some(spec.effect)
     }

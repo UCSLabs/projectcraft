@@ -95,6 +95,10 @@ fn nothing_goes_past_what_the_owner_allowed() {
             }
         }
     }
+    let mut s = sample(Policy::default());
+    let budget = json!({"resource": 1, "date": "2026-11-02", "amount": "", "baseline": 0});
+    assert!(run(&mut s, "resource.setDayBudget", budget).unwrap_err().contains("--allow destructive"));
+    assert_eq!(call(&mut s, "get_resources", json!({})).unwrap()["resources"][0]["maxUnitsPercent"], 100.0);
     // Without a path a command would look where the plan itself says.
     let mut s = sample(Policy { allow: Allow::ALL.to_vec(), files });
     assert!(run(&mut s, "project.saveInserted", json!({"name": "x"})).unwrap_err().contains("path"));
@@ -185,7 +189,7 @@ fn an_inserted_plan_s_file_is_read_and_written_only_when_allowed() {
     let open =
         |files: Option<&Path>, allow| Server::new(Plan::open(&main, Policy { files: files.map(|f| FilesDir::new(f).unwrap()), allow }).unwrap());
     assert!(rename(&mut open(None, Allow::ALL.to_vec())).unwrap_err().contains("--files"));
-    assert!(rename(&mut open(Some(&folder("elsewhere")), Allow::ALL.to_vec())).unwrap_err().contains("isn't in the folder"));
+    assert!(rename(&mut open(Some(&folder("elsewhere")), Allow::ALL.to_vec())).unwrap_err().contains("isn't in a folder"));
     let held = std::fs::read(&frame).unwrap();
     let save = |s: &mut Server| run(s, "project.saveInserted", json!({"name": "Frame.projectcraft", "path": "Frame.projectcraft"}));
     let mut s = open(Some(&dir), vec![Allow::Destructive]);
@@ -196,6 +200,26 @@ fn an_inserted_plan_s_file_is_read_and_written_only_when_allowed() {
     rename(&mut s).unwrap();
     save(&mut s).unwrap();
     assert_ne!(std::fs::read(&frame).unwrap(), held);
+    // Nor through a plan inserted in the inserted one, which a link takes out of the folder.
+    #[cfg(unix)]
+    {
+        let outside = folder("inserted-outside").join("Deep.projectcraft");
+        projectcraft_engine::sample().save_to(&outside).unwrap();
+        let deep = dir.join("Deep.projectcraft");
+        std::os::unix::fs::symlink(&outside, &deep).unwrap();
+        let mut middle = projectcraft_engine::sample();
+        middle.run("project.insertProject", &json!({"path": deep})).unwrap();
+        middle.save_to(&dir.join("Middle.projectcraft")).unwrap();
+        let mut top = projectcraft_engine::sample();
+        top.run("project.insertProject", &json!({"path": dir.join("Middle.projectcraft")})).unwrap();
+        let last = top.project.tasks.last().unwrap().id.0;
+        top.save_to(&main).unwrap();
+        let rename = |s: &mut Server| run(s, "task.rename", json!({"id": last, "name": "Deepest"}));
+        assert!(rename(&mut open(Some(&dir), vec![])).unwrap_err().contains("isn't in a folder"));
+        std::fs::remove_file(&deep).unwrap();
+        std::fs::copy(&outside, &deep).unwrap();
+        rename(&mut open(Some(&dir), vec![])).unwrap();
+    }
 }
 
 proptest::proptest! {

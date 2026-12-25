@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use projectcraft_engine::model::{Outline, duration_text, preds_text};
-use projectcraft_engine::{Effect, commands};
+use projectcraft_engine::{Effect, Others, commands};
 use serde_json::{Value, json};
 
 use crate::{Allow, Plan, files};
@@ -89,7 +89,7 @@ impl Plan {
     /// whether it takes a path, whatever it does with the file.
     fn run(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         let spec = commands().iter().find(|c| c.id == id).ok_or("there is no such command: list_commands has them")?;
-        let mut params = params.clone();
+        let params = params.clone();
         let names_file = (spec.schema)().pointer("/properties/path").is_some();
         let effect = self.session.effect(id, &params).unwrap_or(spec.effect);
         // These put the plan, or another one's file, out of undo's reach.
@@ -100,29 +100,11 @@ impl Plan {
             self.may(Allow::Save, id)?;
         }
         // A task of an inserted plan is changed in a copy read from that plan's own file.
-        if let Some(path) = self.session.reads_plan(id, &params) {
-            let files = files::folder(self.policy.files.as_ref())?;
-            path.to_str()
-                .and_then(|p| files.existing(p).ok())
-                .ok_or("that task is of an inserted plan whose file isn't in the folder the owner gave")?;
-        }
-        if names_file {
-            let files = files::folder(self.policy.files.as_ref())?;
-            let given = text(&params, "path").ok_or("say which file with `path`")?.to_owned();
-            let session = &mut self.session;
-            let mut run = |path: &Path| {
-                let path = path.to_str().ok_or("the folder's name can't be used")?;
-                if let Some(all) = params.as_object_mut() {
-                    all.insert("path".into(), json!(path));
-                }
-                session.run(id, &params).map_err(|e| e.to_string())
-            };
-            if id.starts_with("file.export") { files.new_file(&given, run)? } else { run(&files.existing(&given)?)? }
-        } else if effect == Effect::File {
-            return Err(format!("{id} isn't for assistants"));
-        } else {
-            self.session.run(id, &params).map_err(|e| e.to_string())?;
-        }
+        let others = self.policy.files.as_ref().map_or(Others::None, |f| Others::In(f.root().to_path_buf()));
+        let before = self.session.hold_to(others);
+        let ran = self.run_held(id, params, effect, names_file);
+        self.session.hold_to(before);
+        ran?;
         let s = &self.session;
         let report = match id {
             "file.import" => {
@@ -141,6 +123,32 @@ impl Plan {
             Ok(finish) => json!({"done": id, "report": report, "projectFinish": finish}),
             Err(e) => json!({"done": id, "report": report, "cannotSchedule": e.to_string()}),
         })
+    }
+
+    /// Runs a command allowed so far, on a file only where files are allowed.
+    fn run_held(&mut self, id: &str, mut params: Value, effect: Effect, names_file: bool) -> Result<(), String> {
+        if names_file {
+            let files = files::folder(self.policy.files.as_ref())?;
+            let given = text(&params, "path").ok_or("say which file with `path`")?.to_owned();
+            let session = &mut self.session;
+            let mut run = |path: &Path| {
+                let path = path.to_str().ok_or("the folder's name can't be used")?;
+                if let Some(all) = params.as_object_mut() {
+                    all.insert("path".into(), json!(path));
+                }
+                session.run(id, &params).map_err(|e| e.to_string())
+            };
+            match id {
+                "file.export" => files.new_file(&given, run),
+                // It writes nothing, so it needs only a name that could be written.
+                "file.exportCheck" => run(&files.new_path(&given)?),
+                _ => run(&files.existing(&given)?),
+            }
+        } else if effect == Effect::File {
+            Err(format!("{id} isn't for assistants"))
+        } else {
+            self.session.run(id, &params).map_err(|e| e.to_string())
+        }
     }
 
     fn project(&self) -> Value {
@@ -200,7 +208,7 @@ impl Plan {
                 "name": r.name,
                 "type": r.kind.name(),
                 "group": r.group,
-                "maxUnitsPercent": r.max_units,
+                "maxUnitsPercent": f64::from(p.max_units(r)) / 100.0,
                 "standardRate": p.currency.format(r.standard_rate),
                 "overallocated": usage.map(|u| u.is_overallocated(r.id)),
             })
