@@ -25,7 +25,8 @@ one.
   where it came from (a content security policy in `index.html`), and fetches only the program. Files
   picked are held in the page's memory, saves are downloads, and the recovery copy is in the
   browser's storage, readable by whoever uses that browser profile and by other pages of the same
-  address: host it at an address of its own.
+  origin (scheme, host and port): host it over `https` at a host name of its own, not in a folder of
+  another site.
 - **No code in a plan runs.** A project file is data (JSON); there are no macros, scripts or
   embedded objects. A custom field's formula only works out a value from the task's own fields: it
   has no way to read a file, reach the network or start a program.

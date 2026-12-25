@@ -29,6 +29,9 @@ struct Shell {
     /// A file picker is open.
     picking: bool,
     answers: (Sender<Answer>, Receiver<Answer>),
+    /// A dropped file, until the person has said what becomes of the open plan. Only then does it go
+    /// to the page's files, where it may have that plan's name.
+    dropped: Option<(String, Result<Vec<u8>, String>)>,
 }
 
 /// A file has been read, or none was picked.
@@ -46,10 +49,41 @@ fn setting(key: &str) -> Option<bool> {
     Some(storage()?.get_item(key).ok()?? == "true")
 }
 
-/// A recovery copy in the browser's storage, and where.
-fn left_behind() -> Option<(String, String)> {
+/// The browser's locks: a page holds the one named as its recovery copy for as long as it is there.
+/// None where the browser has them for `https` pages only, or not at all.
+// lean: through `js_sys::Reflect`, as web-sys has the Web Locks API only behind an unstable flag.
+fn locks() -> Option<JsValue> {
+    let navigator = js_sys::Reflect::get(&web_sys::window()?.into(), &"navigator".into()).ok()?;
+    js_sys::Reflect::get(&navigator, &"locks".into()).ok().filter(|l| l.is_object())
+}
+
+fn method(of: &JsValue, name: &str) -> Option<js_sys::Function> {
+    js_sys::Reflect::get(of, &name.into()).ok()?.dyn_into().ok()
+}
+
+/// The recovery copies of pages that are still open.
+async fn in_use() -> Vec<String> {
+    let asked = locks().and_then(|l| method(&l, "query")?.call0(&l).ok()?.dyn_into::<js_sys::Promise>().ok());
+    let Some(asked) = asked else { return Vec::new() };
+    let Ok(all) = wasm_bindgen_futures::JsFuture::from(asked).await else { return Vec::new() };
+    let held = js_sys::Reflect::get(&all, &"held".into()).unwrap_or_default();
+    js_sys::Array::from(&held).iter().filter_map(|l| js_sys::Reflect::get(&l, &"name".into()).ok()?.as_string()).collect()
+}
+
+/// Says that this page is there, until it is gone.
+fn hold(key: &str) {
+    let forever = Closure::once_into_js(|_: JsValue| js_sys::Promise::new(&mut |_, _| {}));
+    if let Some(l) = locks()
+        && let Some(request) = method(&l, "request")
+    {
+        let _ = request.call2(&l, &key.into(), &forever);
+    }
+}
+
+/// A recovery copy in the browser's storage that no open page (`in_use`) writes, and where.
+fn left_behind(in_use: &[String]) -> Option<(String, String)> {
     let s = storage()?;
-    let keys = (0..s.length().ok()?).filter_map(|i| s.key(i).ok()?).filter(|k| k.starts_with(RECOVERY));
+    let keys = (0..s.length().ok()?).filter_map(|i| s.key(i).ok()?).filter(|k| k.starts_with(RECOVERY) && !in_use.contains(k));
     // The last one opened first.
     let key = keys.max()?;
     let kept = s.get_item(&key).ok()??;
@@ -101,7 +135,7 @@ fn is_recovery(path: &Path) -> bool {
 }
 
 impl Shell {
-    fn new() -> Shell {
+    fn new(in_use: &[String]) -> Shell {
         let sampled = web_sys::window().and_then(|w| w.location().search().ok()).is_some_and(|q| q.contains("sample"));
         let session = if sampled { sample() } else { Session::new(Project::new("New project", today())) };
         let mut app = App::new(session, None);
@@ -113,15 +147,14 @@ impl Shell {
             app.close_start_screen();
         } else {
             // One left by a page that was closed is offered back, and is this page's from then on.
-            // lean: another tab's still in use is offered too, and it writes a new one at its next
-            // change; Web Locks could tell them apart.
-            if let Some((key, kept)) = left_behind() {
+            if let Some((key, kept)) = left_behind(in_use) {
                 let _ = memory::put(&path_of(UNTITLED_RECOVERY), kept.into_bytes());
                 recovery = key;
             }
             app.keep_recovery(Some(PathBuf::new()), false);
         }
-        Shell { app, recovery, picking: false, answers: channel() }
+        hold(&recovery);
+        Shell { app, recovery, picking: false, answers: channel(), dropped: None }
     }
 
     /// Shows the browser's file picker; a save or an export needs none, as the browser asks or
@@ -129,6 +162,10 @@ impl Shell {
     fn ask(&mut self, request: FileRequest, ctx: &egui::Context) {
         match request {
             FileRequest::SaveAs => return self.app.file_picked(request, Some(path_of(&self.app.save_as_name()))),
+            FileRequest::Open if self.dropped.is_some() => {
+                let path = self.dropped.take().and_then(|(name, bytes)| self.put(&name, bytes));
+                return self.app.file_picked(request, path);
+            }
             FileRequest::Export(f) => return self.app.file_picked(request, Some(path_of(&self.app.export_name(f)))),
             _ => {}
         }
@@ -196,14 +233,12 @@ impl eframe::App for Shell {
             });
         }
         if let Ok(Answer { asked, file }) = self.answers.1.try_recv() {
-            let path = file.and_then(|(name, bytes)| self.put(&name, bytes));
-            match (asked, path) {
-                (Some(request), path) => {
-                    self.picking = false;
-                    self.app.file_picked(request, path);
-                }
-                (None, Some(path)) => self.app.open_dropped(path),
-                (None, None) => {}
+            if let Some(request) = asked {
+                self.picking = false;
+                let path = file.and_then(|(name, bytes)| self.put(&name, bytes));
+                self.app.file_picked(request, path);
+            } else if self.app.file_dropped() {
+                self.dropped = file;
             }
         }
         self.app.tick(Duration::from_secs_f64(ctx.input(|i| i.time).max(0.0)));
@@ -214,6 +249,9 @@ impl eframe::App for Shell {
             && let Some(request) = self.app.take_file_request()
         {
             self.ask(request, &ctx);
+        } else if !self.app.is_asking() {
+            // Cancelled.
+            self.dropped = None;
         }
         self.hand_out();
         if let Some(folded) = self.app.take_ribbon_folded_changed() {
@@ -243,7 +281,9 @@ pub fn start() {
         });
         let _ = window.add_event_listener_with_callback("beforeunload", leaving.as_ref().unchecked_ref());
         leaving.forget();
-        let started = eframe::WebRunner::new().start(canvas, eframe::WebOptions::default(), Box::new(|_| Ok(Box::new(Shell::new())))).await;
+        let in_use = in_use().await;
+        let started =
+            eframe::WebRunner::new().start(canvas, eframe::WebOptions::default(), Box::new(move |_| Ok(Box::new(Shell::new(&in_use))))).await;
         if let Some(note) = document.get_element_by_id("note") {
             match started {
                 Ok(()) => note.remove(),

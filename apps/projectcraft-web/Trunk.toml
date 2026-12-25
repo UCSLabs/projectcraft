@@ -8,6 +8,8 @@ filehash = true
 [serve]
 addresses = ["127.0.0.1"]
 port = 8773
+# Its script is inline, which the page's security policy refuses.
+no_autoreload = true
 
 [[hooks]]
 stage = "post_build"

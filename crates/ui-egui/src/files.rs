@@ -487,9 +487,20 @@ impl App {
         }
     }
 
-    /// A file dropped on the window: opened, or imported.
-    pub fn open_dropped(&mut self, path: PathBuf) {
-        self.request(Then::Open(Some(path)));
+    /// A file was dropped on the window. What becomes of this plan is asked first, as for Open; then
+    /// the shell is asked for the file ([`FileRequest::Open`]). Not while a dialog is open: what is
+    /// filled in there is about this plan. Returns whether it was taken.
+    pub fn file_dropped(&mut self) -> bool {
+        // The start screen is no such dialog: it makes way.
+        let start = std::mem::take(&mut self.start.open);
+        let free = !self.modal();
+        self.start.open = start && !free;
+        if free {
+            self.request(Then::Open(None));
+        } else {
+            self.status = tl!("Close the dialog first, then drop the file again").to_owned();
+        }
+        free
     }
 
     /// Something the shell has to tell, in the status bar.
@@ -1006,6 +1017,22 @@ mod tests {
             assert_eq!(a.session.project.tasks.len(), 1);
         }
         assert_eq!(a.recent, vec![junk], "the missing file is pruned; the unreadable one stays");
+    }
+
+    #[test]
+    fn a_dropped_file_waits_for_the_answer_and_never_comes_under_a_dialog() {
+        let mut a = app();
+        a.statistics_open = true;
+        assert!(!a.file_dropped() && a.take_file_request().is_none() && a.status.contains("dialog"));
+        a.statistics_open = false;
+        a.run("task.add", json!({"name": "Not saved"}));
+        assert!(a.file_dropped() && a.prompt.is_some() && a.take_file_request().is_none());
+        a.prompt = None;
+        assert!(!a.is_asking(), "cancelled: the shell lets the file go");
+        let mut b = app();
+        b.start.open = true;
+        assert!(b.file_dropped() && !b.start.open);
+        assert!(matches!(b.take_file_request(), Some(FileRequest::Open)));
     }
 
     #[cfg(unix)]
