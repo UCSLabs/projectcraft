@@ -27,7 +27,7 @@ pub use projectcraft_model as model;
 pub use projectcraft_time as time;
 
 pub use export::check_export_path;
-pub use file::{FORMAT_VERSION, MAX_FILE_BYTES, TempSweep, create_private_dir_all, sweep_stale_temps, write_private};
+pub use file::{FORMAT_VERSION, MAX_FILE_BYTES, TempSweep, create_private_dir_all, file_mark, is_anothers, is_xml, sweep_stale_temps, write_private};
 pub use inserted::Others;
 pub use templates::{TEMPLATES, Template};
 
@@ -97,6 +97,7 @@ pub struct Session {
     path: RefCell<Option<(TaskId, Rc<model::TaskPath>)>>,
     /// What the import that made this project converted or dropped ([`Session::import_report`]).
     import_report: Option<interchange::Report>,
+    read_mark: Option<u64>,
     /// What the last Level All did ([`Session::level_report`]).
     level_report: Option<model::LevelReport>,
     /// What the last export or export check found the file loses ([`Session::export_report`]).
@@ -143,6 +144,7 @@ impl Session {
             rows: OnceCell::new(),
             path: RefCell::new(None),
             import_report: None,
+            read_mark: None,
             level_report: None,
             export_report: None,
             comparison: None,

@@ -86,6 +86,11 @@ impl Session {
             }
         };
         check_export_path(path, format)?;
+        if format == Format::Mspdi && crate::file::holds_plan(path) {
+            return Err(CmdError::Params(
+                "`path` is a plan ProjectCraft saved, and an export would leave out what only ProjectCraft holds: use another name".into(),
+            ));
+        }
         let figures = params.get("figures").and_then(Value::as_str).unwrap_or_default();
         let figures = figures.split(',').map(str::trim).filter(|f| !f.is_empty()).map(|name| {
             let known = DayFigure::ALL.into_iter().find(|f| f.name().eq_ignore_ascii_case(name));

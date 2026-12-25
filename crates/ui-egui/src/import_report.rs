@@ -25,10 +25,14 @@ const WHY_W: f32 = 300.0;
 pub(crate) enum ReportKind {
     /// After Open imported a file.
     Imported,
+    /// After Open read a plan's own XML file that another program saved.
+    Opened,
     /// Before an export that would lose something: Save Anyway writes it to the path.
     Confirm(Format, PathBuf),
     /// A written export's report, opened from the status line.
     Exported,
+    /// The same after the plan was saved as XML.
+    Saved,
 }
 
 /// The report dialog's contents: the file's name, its report and why it shows.
@@ -42,7 +46,7 @@ pub(crate) struct ReportDialog {
 impl App {
     /// The import report that shows now, if any.
     pub fn shown_import_report(&self) -> Option<&Report> {
-        self.report_dialog.as_ref().filter(|d| d.kind == ReportKind::Imported).map(|d| &d.report)
+        self.report_dialog.as_ref().filter(|d| matches!(d.kind, ReportKind::Imported | ReportKind::Opened)).map(|d| &d.report)
     }
 
     /// The report that shows now, import or export, if any.
@@ -64,7 +68,7 @@ impl App {
         let Some(ReportDialog { file, report, kind }) = self.report_dialog.as_ref() else { return };
         let t = Tokens::get(ctx);
         let (mut close, mut save) = (false, false);
-        let imported = *kind == ReportKind::Imported;
+        let imported = matches!(kind, ReportKind::Imported | ReportKind::Opened);
         let modal = egui::Modal::new(egui::Id::unique("report-dialog")).show(ctx, |ui| {
             ui.set_width(760.0);
             ui.heading(if imported { tl!("Import Report") } else { tl!("Export Report") });
@@ -75,6 +79,12 @@ impl App {
                     ReportKind::Imported => tl!(
                         "{file}: {tasks} tasks imported as a new, untitled project. ProjectCraft worked out every date; none were taken from the file."
                     ),
+                    ReportKind::Opened => {
+                        tl!("{file}: {tasks} tasks, last saved by another program. ProjectCraft worked out every date; none were taken from the file.")
+                    }
+                    ReportKind::Saved => {
+                        tl!("{file}: saved whole. ProjectCraft opens it with nothing lost; other programs won't see all of it.")
+                    }
                     ReportKind::Confirm(..) => {
                         tl!("{file}: the {format} file won't hold everything in the project. Save it anyway, or cancel and write nothing.")
                     }
@@ -89,7 +99,7 @@ impl App {
                 let caption = if imported {
                     tl!("Parts of the file converted, dropped or not imported yet, and tasks whose dates differ from the file's:")
                 } else {
-                    tl!("What the file leaves out, or holds differently:")
+                    tl!("What the file leaves out, or holds differently, for other programs:")
                 };
                 ui.label(RichText::new(caption).color(t.text_dim));
                 ui.add_space(4.0);
@@ -161,6 +171,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use projectcraft_engine::Session;
@@ -185,43 +197,81 @@ mod tests {
         Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app)
     }
 
-    /// Open of a `.xml` imports it as a new, untitled project and shows the report; Ctrl+S then
-    /// asks for a `.projectcraft` name and never writes the `.xml`.
+    /// Open of another program's `.xml` shows the report and keeps the file as the plan's own; Save asks
+    /// once before it writes over it, and autosave never does.
     #[test]
-    fn opening_xml_imports_shows_the_report_and_save_asks_for_a_projectcraft_name() {
+    fn a_plan_opened_from_xml_is_saved_to_it_once_the_owner_says_so() {
         let d = dir("open");
         let xml = d.join("Garden studio.xml");
         std::fs::write(&xml, GARDEN).unwrap();
         let mut h = harness();
+        h.state_mut().keep_recovery(None, true);
         h.state_mut().open_path(&xml);
-        h.run_steps(3);
-        assert_eq!(h.state().session.project.name, "Garden studio");
-        assert_eq!(h.state().path, None, "an import is untitled");
-        assert!(h.state().is_dirty(), "an import is unsaved until saved as a project");
+        h.run_steps(6);
+        assert_eq!(h.state().path.as_ref(), Some(&xml));
+        assert!(!h.state().is_dirty());
         assert_eq!(h.state().recent.first(), Some(&xml));
         h.get_by_label("Import Report");
-        h.get_by_label("Start and finish");
-        // The dialog settles (wrapped text sized) over a couple of frames.
-        h.run_steps(3);
         h.get_by_label("Close").click();
         h.run_steps(3);
         assert!(h.state().shown_import_report().is_none());
-        assert!(h.query_by_label("Import Report").is_none());
 
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
-        h.run_steps(2);
-        assert_eq!(h.state_mut().take_file_request(), Some(FileRequest::SaveAs));
-        assert_eq!(h.state().save_as_name(), "Garden studio.projectcraft");
-        // Picking the .xml (or any .xml) is refused: the file is left as it was.
-        h.state_mut().file_picked(FileRequest::SaveAs, Some(xml.clone()));
-        assert!(h.state().status().contains("Microsoft Project XML"), "{}", h.state().status());
+        assert!(h.state_mut().run("task.add", serde_json::json!({"name": "Snag list"})));
+        h.state_mut().tick(Duration::ZERO);
+        h.state_mut().tick(crate::recovery::AUTOSAVE_EVERY);
         assert_eq!(std::fs::read_to_string(&xml).unwrap(), GARDEN);
-        assert_eq!(h.state().path, None);
-        h.state_mut().file_picked(FileRequest::SaveAs, Some(d.join("Garden studio")));
-        assert_eq!(h.state().path.as_deref(), Some(d.join("Garden studio.projectcraft").as_path()));
+        let save = |h: &mut Harness<'static, App>, answer: &str| {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+            h.run_steps(4);
+            assert!(h.state().is_asking());
+            h.get_by_label(answer).click();
+            h.run_steps(3);
+            assert!(h.query_by_label("Replace the file?").is_none());
+        };
+        save(&mut h, "Cancel");
+        assert_eq!(std::fs::read_to_string(&xml).unwrap(), GARDEN);
+        save(&mut h, "Replace");
         assert!(!h.state().is_dirty());
-        assert_eq!(Session::open(&d.join("Garden studio.projectcraft")).unwrap().project.tasks.len(), 8);
+        assert_eq!(std::fs::read_to_string(d.join("Garden studio.xml.bak")).unwrap(), GARDEN);
+        assert_eq!(Session::open(&xml).unwrap().project, h.state().session.project);
+
+        // From now on it is ProjectCraft's own: no question, until another program changes it again.
+        assert!(h.state_mut().run("task.add", serde_json::json!({"name": "Sweep up"})));
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        h.run_steps(3);
+        assert!(!h.state().is_dirty() && !h.state().is_asking());
+        h.state_mut().open_path(&xml);
+        assert!(h.state().shown_import_report().is_none() && h.state().session.project.tasks.last().unwrap().name == "Sweep up");
+        std::fs::write(&xml, GARDEN).unwrap();
+        assert!(h.state_mut().run("task.add", serde_json::json!({"name": "Paint"})));
+        // Closing saves too: asked, and then what was to follow does.
+        h.state_mut().prompt = Some(crate::files::Then::New);
+        h.run_steps(4);
+        h.get_all_by_label("Save").last().unwrap().click();
+        h.run_steps(4);
         assert_eq!(std::fs::read_to_string(&xml).unwrap(), GARDEN);
+        h.get_by_label("Replace").click();
+        h.run_steps(3);
+        assert_eq!(Session::open(&xml).unwrap().project.tasks.last().unwrap().name, "Paint");
+        assert_eq!(h.state().path, None, "a new plan, as asked");
+    }
+
+    /// Save As takes a `.xml` name; the status line says what other programs won't see, and lists it.
+    #[test]
+    fn save_as_xml_keeps_everything_and_says_what_others_won_t_see() {
+        let d = dir("as-xml");
+        let mut h = harness();
+        h.state_mut().session = projectcraft_engine::sample();
+        let table = serde_json::json!({"name": "Mine", "columns": ["Cost"]});
+        assert!(h.state_mut().run("view.saveTable", table), "{}", h.state().status());
+        let path = d.join("Plan.xml");
+        h.state_mut().file_picked(FileRequest::SaveAs, Some(path.clone()));
+        assert!(h.state().status().contains("other programs won't see"), "{}", h.state().status());
+        assert_eq!(h.state().path.as_ref(), Some(&path));
+        assert_eq!(Session::open(&path).unwrap().project, h.state().session.project);
+        h.state_mut().open_export_report();
+        h.run_steps(4);
+        h.get_by_label("Export Report");
     }
 
     /// Open of a `.csv` imports it the same way: a new, untitled project named after the file,
@@ -248,7 +298,7 @@ mod tests {
         assert_eq!(h.state_mut().take_file_request(), Some(FileRequest::SaveAs));
         assert_eq!(h.state().save_as_name(), "Kitchen refit.projectcraft");
         h.state_mut().file_picked(FileRequest::SaveAs, Some(csv.clone()));
-        assert!(h.state().status().contains("CSV"), "{}", h.state().status());
+        assert!(h.state().status().contains("saves .projectcraft files"), "{}", h.state().status());
         assert_eq!(std::fs::read(&csv).unwrap(), KITCHEN);
         // Without a Task Name column the import is refused and the project stays.
         let bad = d.join("bad.csv");
@@ -267,7 +317,7 @@ mod tests {
         h.state_mut().open_path(&xml);
         h.run_steps(2);
         assert_eq!(h.state().session.project.name, "Mine");
-        assert!(h.state().status().contains("Couldn't import"), "{}", h.state().status());
+        assert!(h.state().status().contains("Couldn't open"), "{}", h.state().status());
         assert!(h.state().shown_import_report().is_none());
         assert!(!h.state().is_dirty());
     }

@@ -160,11 +160,15 @@ impl App {
         let autosave_due = k.autosave && now.saturating_sub(since) >= AUTOSAVE_EVERY;
         let recovery_due =
             k.recovery_of.as_ref() != Some(&self.session.project) && k.recovery_at.is_none_or(|t| now.saturating_sub(t) >= RECOVERY_EVERY);
-        if autosave_due && let Some(path) = self.path.clone() {
+        if autosave_due {
             k.autosave_from = Some(now);
+        }
+        // Another program's XML is only written over by the owner's word.
+        if autosave_due && let Some(path) = self.path.clone().filter(|p| !self.is_anothers(p)) {
             match self.write_file(&path) {
                 Ok(()) => {
                     self.status = i18n::fmt(tl!("Autosaved {path}"), &[("path", &path.display().to_string())]);
+                    self.tell_unseen(&path);
                     self.sweep_temps(&path);
                     return;
                 }

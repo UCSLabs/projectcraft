@@ -86,7 +86,7 @@ fn main() {
     };
     let path = args.iter().find(|a| !a.starts_with("--")).map(std::path::PathBuf::from);
     let sample = args.iter().any(|a| a == "--sample");
-    // Microsoft Project XML and CSV are imported as a new, untitled project; the window opens on its report.
+    // Another program's file is imported as a new, untitled project; the window opens on its report.
     let (import, path) = match path {
         Some(p) if projectcraft_ui_egui::is_import(&p) && !sample => (Some(p), None),
         other => (None, other),

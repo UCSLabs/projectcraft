@@ -6,6 +6,9 @@
 //! counts durations and lags in working minutes; version 1 counted whole working days. Version 3
 //! carries tracking data (the status date first), so a build that reads only up to version 2
 //! refuses the file instead of dropping that data on its next save.
+//!
+//! A plan can be kept as Microsoft Project XML (`.xml`) instead: the same JSON goes in a part of its own
+//! after the XML ([`interchange::with_own_part`]), so nothing is lost.
 
 use std::collections::HashSet;
 use std::fs;
@@ -20,6 +23,7 @@ use serde_json::Value;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::atomic;
+use crate::interchange::{self, Format, MAX_IMPORT_BYTES, Report};
 use crate::model::{self, Project};
 use crate::{CmdError, Session};
 
@@ -34,14 +38,56 @@ pub(crate) const MAX_RULE_DAYS: u64 = 5_000_000;
 /// Largest file read, so a hostile file can't exhaust memory. ponytail: about 1,000 bytes a task at `MAX_TASKS`.
 pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
+/// Whether `path` is named as Microsoft Project XML, which a plan can be kept as; the backup of one too.
+pub fn is_xml(path: &Path) -> bool {
+    let bak = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bak"));
+    let path = if bak { Path::new(path.file_stem().unwrap_or_default()) } else { path };
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(Format::Mspdi.extension()))
+}
+
+/// Tells one version of the file at `path` from another; none when it can't be read.
+pub fn file_mark(path: &Path) -> Option<u64> {
+    crate::disk::read(path, MAX_FILE_BYTES).ok().map(|bytes| mark(&bytes))
+}
+
+/// [`file_mark`] of a file of these `bytes`.
+pub(crate) fn mark(bytes: &[u8]) -> u64 {
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(bytes, &mut hash);
+    std::hash::Hasher::finish(&hash)
+}
+
+/// Whether `path` is an XML file that ProjectCraft wasn't the last to save.
+pub fn is_anothers(path: &Path) -> bool {
+    is_xml(path) && crate::disk::is_file(path) && !holds_plan(path)
+}
+
+/// Whether the file at `path` is XML holding a whole plan of ProjectCraft's.
+pub(crate) fn holds_plan(path: &Path) -> bool {
+    crate::disk::read(path, MAX_IMPORT_BYTES as u64).is_ok_and(|b| matches!(interchange::own_part(&b), interchange::OwnPart::Kept(_)))
+}
+
 impl Session {
-    /// The project as `.projectcraft` JSON, with its `format_version`.
-    pub fn save_json(&self) -> Result<String, CmdError> {
+    fn json(&self) -> Result<Value, CmdError> {
         let mut v = serde_json::to_value(&self.project).map_err(|e| CmdError::Io(e.to_string()))?;
         if let Value::Object(m) = &mut v {
             m.insert("format_version".into(), FORMAT_VERSION.into());
         }
-        serde_json::to_string_pretty(&v).map_err(|e| CmdError::Io(e.to_string()))
+        Ok(v)
+    }
+
+    /// The project as Microsoft Project XML that opens here with nothing lost, and what other
+    /// programs won't see in it.
+    fn save_xml(&self) -> Result<(String, Report), CmdError> {
+        let file = interchange::export(Format::Mspdi, &self.project, self.schedule.as_ref().ok()).map_err(|e| CmdError::Io(e.to_string()))?;
+        let text = interchange::with_own_part(file.text(), &self.json()?.to_string())
+            .ok_or_else(|| CmdError::Io(format!("larger than {} MB as XML: save it as a .projectcraft file", MAX_IMPORT_BYTES / 1024 / 1024)))?;
+        Ok((text, file.report))
+    }
+
+    /// The project as `.projectcraft` JSON, with its `format_version`.
+    pub fn save_json(&self) -> Result<String, CmdError> {
+        serde_json::to_string_pretty(&self.json()?).map_err(|e| CmdError::Io(e.to_string()))
     }
 
     /// Reads `.projectcraft` JSON: refuses a newer version, migrates an older one, validates the rest.
@@ -65,8 +111,14 @@ impl Session {
         Ok(Session::new(p))
     }
 
-    /// Opens a `.projectcraft` file.
+    /// Opens a plan's own file, `.projectcraft` or Microsoft Project XML. One in XML that isn't as
+    /// ProjectCraft saved it has an import report ([`Session::import_report`]).
     pub fn open(path: &Path) -> Result<Session, CmdError> {
+        if is_xml(path) {
+            let mut s = Session::import_file(path, Some(Format::Mspdi))?;
+            s.set_folder(path.parent());
+            return Ok(s);
+        }
         let io = |e: io::Error| CmdError::Io(format!("{}: {e}", path.display()));
         let bytes = crate::disk::read(path, MAX_FILE_BYTES).map_err(io)?;
         if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -79,13 +131,21 @@ impl Session {
     }
 
     /// Saves atomically: the file at `path` is always the previous save or this one, never half of
-    /// either. The previous save is kept as `<path>.bak`.
-    pub fn save_to(&self, path: &Path) -> Result<(), CmdError> {
-        let text = self.save_json()?;
-        replace_file(path, true, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
+    /// either. The previous save is kept as `<path>.bak`. A `.xml` is written as Microsoft Project
+    /// XML, with a report of what other programs won't see in it and the [`file_mark`] of what was written.
+    pub fn save_to(&self, path: &Path) -> Result<Option<(Report, u64)>, CmdError> {
+        let (text, report) = match is_xml(path) {
+            true => self.save_xml().map(|(text, report)| {
+                let mark = mark(text.as_bytes());
+                (text, Some((report, mark)))
+            })?,
+            false => (self.save_json()?, None),
+        };
+        replace_file(path, true, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))?;
+        Ok(report)
     }
 
-    /// Saves a copy atomically, as [`Session::save_to`] but without a `.bak` (for the recovery copy).
+    /// Saves a copy atomically, always as `.projectcraft` JSON and without a `.bak` (for the recovery copy).
     pub fn save_copy_to(&self, path: &Path) -> Result<(), CmdError> {
         let text = self.save_json()?;
         replace_file(path, false, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
@@ -758,6 +818,59 @@ mod tests {
             ("Finish3", day),
         ];
         all.into_iter().map(|(n, v)| (model::CustomField::from_name(n).unwrap(), v)).collect()
+    }
+
+    /// A plan kept as Microsoft Project XML comes back exactly, what the XML can't hold included; one
+    /// another program changed is read for what it says now, and says so.
+    #[test]
+    fn a_plan_kept_as_xml_loses_nothing_until_another_program_changes_it() {
+        let dir = tmp_dir("xml");
+        let path = dir.join("Plan.XML");
+        for project in [full(), crate::sample().project] {
+            let s = Session::new(project);
+            let (report, wrote) = s.save_to(&path).unwrap().unwrap();
+            assert_eq!(file_mark(&path), Some(wrote));
+            assert_eq!(report.direction, crate::interchange::Direction::Export);
+            let back = Session::open(&path).unwrap();
+            assert_eq!(back.project, s.project);
+            assert_eq!(back.schedule, s.schedule);
+            assert!(back.import_report().is_none());
+            assert_eq!(back.read_mark(), Some(wrote));
+            assert!(!is_anothers(&path));
+            assert_eq!(Session::open_any(&path).unwrap().project, s.project);
+            // The rest of the file is what an export is, for other programs.
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.starts_with(&s.export(Format::Mspdi).unwrap()), "{}", &text[..200]);
+        }
+        // Its backup opens as it did, and an export never takes the plan out of it.
+        let backup = Session::open(&dir.join("Plan.XML.bak")).unwrap();
+        assert_eq!(backup.project, full());
+        let over = json!({"format": "mspdi", "path": path});
+        assert!(crate::sample().run("file.export", &over).unwrap_err().to_string().contains("a plan ProjectCraft saved"));
+        // Nothing past the most an import reads is let in.
+        let mut long = fs::read(&path).unwrap();
+        long.resize(MAX_IMPORT_BYTES + 1, b' ');
+        fs::write(dir.join("Long.xml"), long).unwrap();
+        assert!(Session::open(&dir.join("Long.xml")).is_err());
+        let mark = file_mark(&path);
+        let text = fs::read_to_string(&path).unwrap();
+        let name = &crate::sample().project.tasks[1].name;
+        fs::write(&path, text.replacen(name.as_str(), "Renamed elsewhere", 1)).unwrap();
+        assert_ne!(file_mark(&path), mark);
+        assert!(is_anothers(&path));
+        let back = Session::open(&path).unwrap();
+        assert_eq!(back.read_mark(), None);
+        assert_eq!(back.project.tasks[1].name, "Renamed elsewhere");
+        assert!(back.import_report().unwrap().lines[0].why.contains("another program changed"));
+        // A part that is no plan, or a newer ProjectCraft's: the XML is read.
+        let xml = &text[..text.find("<?projectcraft").unwrap()];
+        for json in ["{", "[]", "{\"format_version\": 999}"] {
+            fs::write(&path, crate::interchange::with_own_part(xml.into(), json).unwrap()).unwrap();
+            let back = Session::open(&path).unwrap();
+            assert_eq!(back.project.tasks.len(), crate::sample().project.tasks.len());
+            assert!(back.import_report().unwrap().lines[0].why.contains("couldn't be read"), "{json}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -57,7 +57,7 @@ pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str]
         | FileRequest::Followers
         | FileRequest::NewWindow
         | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "xlsx", "xlsm", "csv", "txt"],
-        FileRequest::SaveAs => &[EXTENSION],
+        FileRequest::SaveAs => &[EXTENSION, "xml"],
         FileRequest::Export(f) => match f {
             Format::Mspdi => &["xml"],
             Format::Csv => &["csv"],
@@ -433,7 +433,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
     let kinds = match b.request {
         FileRequest::Open | FileRequest::NewWindow => {
             tl!(
-                "ProjectCraft projects (*.projectcraft), and Microsoft Project files (*.mpp), Microsoft Project XML (*.xml), Excel workbooks (*.xlsx), CSV (*.csv) and text (*.txt), imported as a new project"
+                "ProjectCraft projects (*.projectcraft) and Microsoft Project XML (*.xml), and Microsoft Project files (*.mpp), Excel workbooks (*.xlsx), CSV (*.csv) and text (*.txt), imported as a new project"
             )
         }
         FileRequest::NewFrom => tl!("A plan or a template to start from, in any format ProjectCraft opens; it is only read"),
@@ -447,7 +447,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             tl!("A plan whose resources to take, in any format ProjectCraft opens; it is only read. Resources both have become the pool's")
         }
         FileRequest::Compare => tl!("An earlier version of the open plan, in any format ProjectCraft opens; it is only read"),
-        FileRequest::SaveAs => tl!("ProjectCraft projects (*.projectcraft)"),
+        FileRequest::SaveAs => tl!("ProjectCraft projects (*.projectcraft), or Microsoft Project XML for a name ending in .xml"),
         FileRequest::Export(Format::Mspdi) => tl!("Microsoft Project XML (*.xml): a copy; the project stays as it is"),
         FileRequest::Export(Format::Csv) => tl!("CSV (*.csv): a copy; the project stays as it is"),
         FileRequest::Export(Format::Txt) => tl!("Text (*.txt), tab-separated: a copy; the project stays as it is"),
@@ -535,12 +535,13 @@ mod tests {
         assert_eq!(capped.entries.len(), 2);
         assert!(capped.truncated);
         assert!(list_dir(&dir.join("missing"), 10, &[EXTENSION]).is_err(), "an unreadable folder is an error, not a panic");
-        // Open lists Microsoft Project XML too, to import; Save As only projects.
+        // Microsoft Project XML is a plan's own file too; an imported one's isn't.
+        std::fs::write(dir.join("Plan.mpp"), b"x").unwrap();
         std::fs::write(dir.join("Plan.XML"), b"x").unwrap();
         let open = list_dir(&dir, 100, listed_extensions(FileRequest::Open)).unwrap();
         assert!(open.entries.iter().any(|e| e.name == "Plan.XML"));
         let save = list_dir(&dir, 100, listed_extensions(FileRequest::SaveAs)).unwrap();
-        assert!(!save.entries.iter().any(|e| e.name == "Plan.XML"));
+        assert!(save.entries.iter().any(|e| e.name == "Plan.XML") && !save.entries.iter().any(|e| e.name == "Plan.mpp"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

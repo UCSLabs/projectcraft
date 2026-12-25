@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-24 · **Change list:** minor (M118: the ribbon) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-25 · **Change list:** minor (M124: plans kept as Microsoft Project XML) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -414,6 +414,12 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 - [x] The program in a browser, as a download to host oneself; plans stay on the person's own computer
 
+## M124 — Plans kept as Microsoft Project XML (#146)
+
+- [x] Save writes back to the `.xml` a plan was opened from, and Save As offers it; nothing is lost when ProjectCraft opens it again
+- [x] An `.xml` another program wrote or changed is written over only when the owner says so
+- [ ] Microsoft Project opens a plan saved this way (it is what an export is, with a part of ProjectCraft's own after it)
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -433,7 +439,6 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## Later
 - Milestone trend chart
 - XER (Primavera) import — moved after M4
-- M5 — Web build (`apps/projectcraft-web`)
 - Packaging and releases (as MailCraft: msi, AppImage, deb, rpm, flatpak, dmg): the workflow is in place ([`docs/releasing.md`](docs/releasing.md)); the first release is still to come
 - Gap: currency exchange. Changing a project's currency keeps each amount's number (£12.50 becomes $12.50; rounded half to even when the new currency has fewer decimal places); converting amounts at an exchange rate is not done yet
 
@@ -670,6 +675,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | Text still being typed in a cell is saved with Ctrl+S, and is asked about before another plan is opened or the window closed |
 | 2026-12-24 | M119: a window started with `--control=PORT` lets an AI assistant work on the plan open in it: changes show at once, Undo takes them back, and the owner saves. On this computer only, with a key only the owner can read (`ring`) |
 | 2026-12-25 | M120: ProjectCraft in a browser: the same window from one static folder, which each release has as a zip. Plans are picked or dropped, and saved as downloads; nothing is sent anywhere. Unsaved changes are kept in the browser and offered back (packaging/web/README.md) |
+| 2026-12-25 | M124: a plan can live as Microsoft Project XML: Open keeps the `.xml` as its file and Save writes it back, with everything the format can't hold in a part of its own that other programs skip. The status bar says what they won't see; another program's file is asked about before it is first written over (#146) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -888,3 +894,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | patch | What is being typed in a cell is saved too |
 | 2026-12-24 | minor | M119: the plan open in a window is worked on by an AI assistant |
 | 2026-12-25 | minor | M120: the browser version |
+| 2026-12-25 | minor | M124: plans kept as Microsoft Project XML; the web build off the Later list, as it is done (M120) |
