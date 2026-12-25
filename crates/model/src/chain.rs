@@ -450,7 +450,7 @@ impl Project {
             return None;
         }
         let safe = t.chain.safe.unwrap_or(t.duration).max(t.chain.focused.unwrap_or(0));
-        let focused = t.chain.focused.unwrap_or_else(|| safe.saturating_mul(i64::from(focus)).saturating_add(99) / 100);
+        let focused = t.chain.focused.unwrap_or(safe.saturating_mul(i64::from(focus)).saturating_add(99) / 100);
         Some((focused.max(1).min(safe.max(1)), safe))
     }
 
