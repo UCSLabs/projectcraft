@@ -665,7 +665,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M121: a plan with very many assignments is scheduled with about a fifth less processor time, the dates and amounts the same: people are found by a list, not a search, each assignment's dates and amounts are kept in one list in order, and work not begun is not divided up |
 | 2026-12-24 | M118: a ribbon in place of the menus and toolbar: Task, Resource, Report, Project, View and Format, each with its groups of buttons, beside the File menu. A group there is no room for opens as a menu; the ribbon folds to its tabs (Ctrl+F1 or a double click) and stays as it was left. Alt shows a letter on each tab, then on its buttons. The icons are our own, drawn in code |
 | 2026-12-24 | M122: the everyday icons are Lucide's, held in the program so that they are the same on every platform; the File menu and Undo, Redo, Open and Save have icons too. Those of scheduling stay our own |
-| 2026-12-25 | M123: Resource Names typed on a large plan take a third of the time: resources and assignments are looked up, not searched for each name. An edit to a plan asks for half as much memory in small pieces, which is slow on Windows |
+| 2026-12-25 | M123: Resource Names typed on a large plan take a third of the time: resources and assignments are looked up, not searched for each name. An edit to a plan with progress takes a fifth less time: copies of a plan share its tasks' links and baselines until one changes them |
 
 ## Revision history
 | Date | Change | Summary |

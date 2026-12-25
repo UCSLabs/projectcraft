@@ -211,7 +211,7 @@ impl Project {
             name,
             duration,
             duration_unit: self.options.duration_unit,
-            preds: Vec::new(),
+            preds: crate::Shared::default(),
             constraint: if self.finish.is_some() { Constraint::AsLateAsPossible } else { Constraint::Asap },
             outline_level,
             deadline: None,
@@ -224,7 +224,7 @@ impl Project {
             actual_start: None,
             actual_finish: None,
             actual_duration: 0,
-            baselines: Vec::new(),
+            baselines: crate::Shared::default(),
             calendar: None,
             ignore_resource_calendar: false,
             estimated: self.options.estimated,
@@ -285,7 +285,7 @@ mod tests {
         let (mut p, ids) = project(&[1, 1, 1, 1]);
         for (row, w) in ids.windows(2).enumerate() {
             let text = format!("{}{}", row + 1, if row == 1 { "FS+2d" } else { "" });
-            p.task_mut(w[1]).unwrap().preds = p.parse_preds_rows(&text).unwrap();
+            p.task_mut(w[1]).unwrap().preds = p.parse_preds_rows(&text).unwrap().into();
         }
         let preds = |p: &Project| p.tasks.iter().map(|t| p.preds_text_rows(&t.preds)).collect::<Vec<_>>();
         let plain = p.clone();
@@ -313,7 +313,7 @@ mod tests {
         let mut p = plain;
         p.options.autolink = true;
         let late = p.add_task("Late", 1).unwrap();
-        p.task_mut(late).unwrap().preds = p.parse_preds_rows("4").unwrap();
+        p.task_mut(late).unwrap().preds = p.parse_preds_rows("4").unwrap().into();
         p.move_tasks(&[late], Some(ids[1])).unwrap();
         assert_eq!(preds(&p), ["", "5", "1", "3FS+2", "4"]);
     }

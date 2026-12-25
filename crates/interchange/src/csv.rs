@@ -827,7 +827,7 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
             name,
             duration,
             duration_unit: unit,
-            preds: Vec::new(),
+            preds: Default::default(),
             constraint,
             outline_level: level,
             deadline,
@@ -840,7 +840,7 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
             actual_start: None,
             actual_finish: None,
             actual_duration: 0,
-            baselines: Vec::new(),
+            baselines: Default::default(),
             calendar: None,
             ignore_resource_calendar: false,
             estimated: r.get(Field::Duration).is_some_and(|t| model::split_estimate(t).1),
@@ -961,7 +961,7 @@ fn links(p: &mut Project, rows: &[Row], notes: &mut [u32]) {
         }
     }
     for (t, preds) in p.tasks.iter_mut().zip(all) {
-        t.preds = preds;
+        t.preds = preds.into();
     }
     for i in crate::links::drop_loops(p) {
         if let Some(x) = notes.get_mut(i) {
@@ -988,7 +988,7 @@ fn resources(p: &mut Project, rows: &[Row], notes: &mut [u32]) -> Vec<(usize, St
         own.currency = p.currency.clone();
         own.next_resource_id = p.next_resource_id;
         let id = task.id;
-        own.tasks = vec![Task { outline_level: 1, preds: Vec::new(), ..task }];
+        own.tasks = vec![Task { outline_level: 1, preds: Default::default(), ..task }];
         let mut picked = HashSet::new();
         let mut made = Vec::new();
         for (name, units) in parts_in(text) {

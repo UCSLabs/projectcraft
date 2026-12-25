@@ -1195,7 +1195,7 @@ mod tests {
     fn link(p: &mut Project, succ: TaskId, pred: TaskId) {
         let mut preds = p.task(succ).unwrap().preds.clone();
         preds.push(Link { pred, kind: LinkKind::FS, lag: 0, lag_unit: DurationUnit::Days });
-        p.set_preds(succ, preds).unwrap();
+        p.set_preds(succ, preds.to_vec()).unwrap();
     }
 
     /// A task's start and finish dates, as text.
