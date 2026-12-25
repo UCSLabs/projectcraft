@@ -1,0 +1,204 @@
+//! The tools an assistant calls: the list of commands, running one, reading the plan, saving it.
+
+use projectcraft_engine::model::{Outline, duration_text, preds_text};
+use projectcraft_engine::{Effect, commands};
+use serde_json::{Value, json};
+
+use crate::{Allow, Plan, files};
+
+/// Rows of a page: unless asked for, and at most.
+const PAGE: usize = 200;
+const MAX_PAGE: usize = 1_000;
+
+pub(crate) fn definitions() -> Value {
+    let none = json!({"type": "object", "properties": {}, "additionalProperties": false});
+    let page = json!({"type": "object", "properties": {
+        "from": {"type": "integer", "minimum": 0, "description": "rows to pass over; `next` of the last page"},
+        "count": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE, "description": "rows wanted; 200 if absent"},
+    }, "additionalProperties": false});
+    let reads = json!({"readOnlyHint": true, "openWorldHint": false});
+    json!([
+        {
+            "name": "list_commands",
+            "description": "The commands that change or read the plan: id, label, effect (read, edit, destructive, file) and params as JSON Schema. Give `find` to see only those whose id or label has it, such as `baseline`; without it only ids, labels and effects are listed.",
+            "inputSchema": {"type": "object", "properties": {"find": {"type": "string"}}, "additionalProperties": false},
+            "annotations": reads,
+        },
+        {
+            "name": "run_command",
+            "description": "Runs one command. One that fails leaves the plan as it was. edit.undo and edit.redo are commands too.",
+            "inputSchema": {"type": "object", "properties": {
+                "command": {"type": "string", "description": "its id, such as task.add"},
+                "params": {"type": "object", "description": "as its schema in list_commands says"},
+            }, "required": ["command"], "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
+        },
+        {"name": "get_project", "description": "The plan as a whole: name, dates, status date, totals.", "inputSchema": none, "annotations": reads},
+        {"name": "get_tasks", "description": "The tasks in order with their worked-out dates. `id` is the Unique ID that commands take; `row` is what the window shows as ID.", "inputSchema": page, "annotations": reads},
+        {"name": "get_resources", "description": "The resources and which of them have too much to do.", "inputSchema": page, "annotations": reads},
+        {
+            "name": "save",
+            "description": "Saves the plan to its file, if the owner allowed it; with `copy`, to a new .projectcraft file in the folder the owner gave.",
+            "inputSchema": {"type": "object", "properties": {"copy": {"type": "string"}}, "additionalProperties": false},
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
+        },
+    ])
+}
+
+fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str)
+}
+
+fn page<T>(all: &[T], args: &Value, row: impl Fn(usize, &T) -> Value, name: &str) -> Value {
+    let n = |key: &str| args.get(key).and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    let (from, count) = (n("from").unwrap_or(0), n("count").unwrap_or(PAGE).clamp(1, MAX_PAGE));
+    let rows: Vec<Value> = all.iter().enumerate().skip(from).take(count).map(|(i, x)| row(i, x)).collect();
+    let next = from.saturating_add(count);
+    json!({"total": all.len(), name: rows, "next": (next < all.len()).then_some(next)})
+}
+
+impl Plan {
+    /// The answer of tool `name`, or why there is none.
+    pub(crate) fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        match name {
+            "list_commands" => Ok(list(text(args, "find"))),
+            "run_command" => {
+                let none = json!({});
+                let params = args.get("params").filter(|p| !p.is_null()).unwrap_or(&none);
+                self.run(text(args, "command").ok_or("`command` is missing")?, params)
+            }
+            "get_project" => Ok(self.project()),
+            "get_tasks" => Ok(self.tasks(args)),
+            "get_resources" => Ok(self.resources(args)),
+            "save" => self.save(text(args, "copy")).map(|to| json!({"saved": to.display().to_string()})),
+            _ => Err("there is no such tool".into()),
+        }
+    }
+
+    /// Runs a command if the owner allows what it does. What decides is the command's own effect and
+    /// whether it takes a path, whatever it does with the file.
+    fn run(&mut self, id: &str, params: &Value) -> Result<Value, String> {
+        let spec = commands().iter().find(|c| c.id == id).ok_or("there is no such command: list_commands has them")?;
+        let mut params = params.clone();
+        let names_file = (spec.schema)().pointer("/properties/path").is_some();
+        let effect = self.session.effect(id, &params).unwrap_or(spec.effect);
+        // These put the plan, or another one's file, out of undo's reach.
+        if effect == Effect::Destructive || matches!(id, "file.import" | "project.saveInserted") {
+            self.may(Allow::Destructive, id)?;
+        }
+        if names_file {
+            let files = files::folder(self.policy.files.as_ref())?;
+            let given = text(&params, "path").ok_or("say which file with `path`")?;
+            let path = if id.starts_with("file.export") { files.new_file(given)? } else { files.existing(given)? };
+            let path = path.to_str().ok_or("the folder's name can't be used")?;
+            params = match params {
+                Value::Object(mut all) => {
+                    all.insert("path".into(), json!(path));
+                    Value::Object(all)
+                }
+                other => other,
+            };
+        } else if effect == Effect::File {
+            return Err(format!("{id} isn't for assistants"));
+        }
+        self.session.run(id, &params).map_err(|e| e.to_string())?;
+        let s = &self.session;
+        let report = match id {
+            "file.import" => {
+                // Another plan now: never saved over this one's file.
+                self.own = None;
+                s.import_report().map(|r| r.text())
+            }
+            "file.export" | "file.exportCheck" => s.export_report().map(|r| r.text()),
+            "project.level" => s.level_report().map(|r| r.text(&s.project)),
+            "file.compare" => s.comparison().map(projectcraft_engine::model::compare_text),
+            "edit.copy" | "edit.cut" => s.clipboard_text().map(str::to_owned),
+            _ => None,
+        };
+        let finish = s.schedule.as_ref().map(|d| d.finish.to_string());
+        Ok(match finish {
+            Ok(finish) => json!({"done": id, "report": report, "projectFinish": finish}),
+            Err(e) => json!({"done": id, "report": report, "cannotSchedule": e.to_string()}),
+        })
+    }
+
+    fn project(&self) -> Value {
+        let (p, s) = (&self.session.project, self.session.schedule.as_ref());
+        let money = |n| p.currency.format(n);
+        json!({
+            "name": p.name,
+            "start": p.start.to_string(),
+            "scheduledFrom": if p.finish.is_some() { "finish" } else { "start" },
+            "finish": s.ok().map(|s| s.finish.to_string()),
+            "statusDate": p.status_date.map(|d| d.to_string()),
+            "tasks": p.tasks.len(),
+            "resources": p.resources.len(),
+            "cost": money(p.total_cost(s.ok())),
+            "actualCost": s.ok().map(|s| money(s.totals.actual_cost)),
+            "cannotSchedule": s.err().map(ToString::to_string),
+            "canUndo": self.session.can_undo(),
+            "canRedo": self.session.can_redo(),
+            "file": self.own.as_ref().and_then(|o| o.path.file_name()).map(|n| n.to_string_lossy().into_owned()),
+        })
+    }
+
+    fn tasks(&self, args: &Value) -> Value {
+        let p = &self.session.project;
+        let s = self.session.schedule.as_ref().ok();
+        let outline = Outline::of(p);
+        let row = |i: usize, t: &projectcraft_engine::model::Task| {
+            let d = s.and_then(|s| s.tasks.get(&t.id));
+            let length = d.filter(|_| outline.is_summary(i)).map_or(t.duration, |d| d.actual_duration.saturating_add(d.remaining_duration));
+            json!({
+                "id": t.id.0,
+                "row": i + 1,
+                "name": t.name,
+                "level": outline.levels.get(i),
+                "summary": outline.is_summary(i),
+                "duration": duration_text(length, t.duration_unit, &p.options),
+                "start": d.map(|d| d.start.to_string()),
+                "finish": d.map(|d| d.finish.to_string()),
+                "percentComplete": d.map(|d| d.percent_complete),
+                "critical": d.map(|d| d.critical),
+                "deadlineMissed": d.map(|d| d.deadline_missed),
+                "inactive": d.map(|d| d.inactive),
+                "predecessors": preds_text(&t.preds, &p.options),
+                "resources": p.resource_names(t.id),
+                "cost": d.map(|d| p.currency.format(d.amounts.cost)),
+            })
+        };
+        page(&p.tasks, args, row, "tasks")
+    }
+
+    fn resources(&self, args: &Value) -> Value {
+        let p = &self.session.project;
+        let usage = self.session.usage().ok();
+        let row = |_: usize, r: &projectcraft_engine::model::Resource| {
+            json!({
+                "id": r.id.0,
+                "name": r.name,
+                "type": r.kind.name(),
+                "group": r.group,
+                "maxUnitsPercent": r.max_units,
+                "standardRate": p.currency.format(r.standard_rate),
+                "overallocated": usage.map(|u| u.is_overallocated(r.id)),
+            })
+        };
+        page(&p.resources, args, row, "resources")
+    }
+}
+
+fn list(find: Option<&str>) -> Value {
+    let find = find.map(str::to_lowercase).filter(|f| !f.trim().is_empty());
+    let wanted = |c: &&projectcraft_engine::CommandSpec| {
+        find.as_ref().is_none_or(|f| c.id.to_lowercase().contains(f.trim()) || c.label.to_lowercase().contains(f.trim()))
+    };
+    let each = commands().iter().filter(wanted).map(|c| {
+        let mut one = json!({"id": c.id, "label": c.label, "effect": c.effect.as_str()});
+        if let (Some(_), Some(o)) = (&find, one.as_object_mut()) {
+            o.insert("params".into(), (c.schema)());
+        }
+        one
+    });
+    json!({"commands": each.collect::<Vec<_>>()})
+}

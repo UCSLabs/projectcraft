@@ -11,4 +11,5 @@ workspace = true
 
 [dependencies]
 projectcraft-engine = { workspace = true }
+projectcraft-mcp = { workspace = true }
 serde_json = { workspace = true }

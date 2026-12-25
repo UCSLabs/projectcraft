@@ -15,6 +15,7 @@ projectcraft-time = { path = "crates/time" }
 projectcraft-model = { path = "crates/model" }
 projectcraft-interchange = { path = "crates/interchange" }
 projectcraft-engine = { path = "crates/engine" }
+projectcraft-mcp = { path = "crates/mcp" }
 projectcraft-ui-egui = { path = "crates/ui-egui" }
 
 # foundation

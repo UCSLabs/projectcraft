@@ -419,7 +419,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## Later
 - Milestone trend chart
 - XER (Primavera) import — moved after M4
-- M5 — Control channel and MCP server; web build (`apps/projectcraft-web`)
+- M5 — Control channel (MCP for the plan open in the window); web build (`apps/projectcraft-web`)
 - Packaging and releases (as MailCraft: msi, AppImage, deb, rpm, flatpak, dmg): the workflow is in place ([`docs/releasing.md`](docs/releasing.md)); the first release is still to come
 - Gap: currency exchange. Changing a project's currency keeps each amount's number (£12.50 becomes $12.50; rounded half to even when the new currency has fewer decimal places); converting amounts at an exchange rate is not done yet
 
@@ -649,6 +649,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M116: Level All takes about a tenth less processor time on large plans, with the same results. **Correction to M107:** a plan linked to one of our `.mpp` files still makes Microsoft Project close when it is opened by itself; with the plan it links to open first it works, and follows a change |
 | 2026-12-24 | Release workflow after MailCraft's: a `v*` tag builds, signs and drafts a release for Windows (msi, portable), macOS (dmg), Linux (AppImage, deb, rpm, tar.gz, flatpak) and FreeBSD; dry runs unsigned; an app icon, in the Windows program too; `--version` |
 | 2026-12-24 | M121: a plan with very many assignments is scheduled with about a fifth less processor time, the dates and amounts the same: people are found by a list, not a search, each assignment's dates and amounts are kept in one list in order, and work not begun is not divided up |
+| 2026-12-24 | M119: `projectcraft-cli mcp` lets an AI assistant read a plan and change it with the same commands as the window, over MCP. What removes work, saving and files each need the owner's leave, given when it is started; files only in one folder, and none is written over (docs/mcp.md) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -860,3 +861,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M116: Level All is quicker; M107 corrected: linked plans still close Microsoft Project |
 | 2026-12-24 | minor | Release workflow and packaging; nothing released yet |
 | 2026-12-24 | patch | M121: scheduling a plan with very many assignments is quicker |
+| 2026-12-24 | minor | M119: a plan's file is worked on by an AI assistant (MCP) |

@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-24 · **Change:** minor (inserted projects) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-24 · **Change:** minor (the MCP server) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -24,7 +24,8 @@ one.
 - **No code in a plan runs.** A project file is data (JSON); there are no macros, scripts or
   embedded objects. A custom field's formula only works out a value from the task's own fields: it
   has no way to read a file, reach the network or start a program.
-- **No listening socket.** Nothing listens on a port today (see "The control channel and MCP").
+- **No listening socket.** Nothing listens on a port today; the MCP server speaks only on
+  its standard input and output (see "The control channel and MCP").
 
 ## Adversaries and what ProjectCraft does about them
 
@@ -161,8 +162,8 @@ have produced.
 
 ### Hostile command parameters
 
-Whatever drives the commands: the command line (`projectcraft-cli run --cmd …`), and later the
-control channel and MCP, where the caller may be a script or an AI agent.
+Whatever drives the commands: the command line (`projectcraft-cli run --cmd …`) or the
+MCP server, where the caller may be a script or an AI agent.
 
 - **One door.** Every action is a command in one registry (`COMMANDS`, `crates/engine/src/lib.rs`);
   nothing edits a project any other way. `Session::run` checks the parameters against the
@@ -201,8 +202,24 @@ saving.
 
 ### The control channel and MCP
 
-ProjectCraft has neither yet; the command registry is built for them. When they arrive they follow
-MailCraft's: off unless the owner starts the app with them; listening on `127.0.0.1` only, never
+**The MCP server** (`projectcraft-cli mcp`, `crates/mcp`, [mcp.md](mcp.md)) works on one plan's file.
+The danger is an assistant steered by words in the plan that someone else wrote. The server tells the
+assistant they are data, but doesn't rely on it:
+
+- **What is allowed is settled when the owner starts it** (`Policy`), and nothing in a plan or a
+  message changes it. Looking and undoable edits always; removing work and saving over the plan's file
+  only with `--allow`.
+- **Files only in one folder** (`--files`, `files.rs`). Every command whose schema has a `path` needs
+  it, also those that only read. With every link followed the path must lie in the folder; a refusal
+  reads the same whatever is there outside; nothing is written over. A path the plan itself names is
+  never used.
+- **A save is refused if the file has changed** since the server opened or last saved it.
+- **Messages are hostile input:** a line of at most 1 MiB, pages of at most 1,000 rows, and a property
+  test that feeds arbitrary lines and arguments.
+
+What an assistant reads goes to whoever runs the assistant: that is the owner's choice.
+
+**The control channel**, to the plan open in the window, isn't there yet. It will follow MailCraft's: off unless the owner starts the app with them; listening on `127.0.0.1` only, never
 another interface; every request carrying a key of 32 random bytes from the operating system,
 kept in a key file only the owner can read and compared in constant time; and every request going
 through `Session::run` like any other command, with the same schema checks. Destructive and file
@@ -294,3 +311,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-23 | minor | Dependabot opens one grouped pull request for actions and none for crates: its alerts cover crates, not actions pinned by SHA |
 | 2026-12-24 | minor | Inserted projects changed from the plan they are in |
 | 2026-12-24 | minor | The release workflow: who can sign, and jobs that build kept apart from jobs that sign |
+| 2026-12-24 | minor | The MCP server for a plan's file |

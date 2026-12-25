@@ -34,8 +34,8 @@ Anything that breaks what ProjectCraft promises (see the threat model and the ru
 - a project file or import that makes ProjectCraft write outside the file the owner chose, or
   read or run anything else;
 - ProjectCraft reaching the network by itself (it makes no connections);
-- the control channel or the MCP server, once there, accepting a command without its key, or
-  listening anywhere but loopback;
+- the MCP server doing what its owner did not allow (`--allow`, `--files`), or the control channel,
+  once there, accepting a command without its key or listening anywhere but loopback;
 - anything in this repository's build or workflows that would let a pull request or a dependency
   reach secrets or publish a release.
 

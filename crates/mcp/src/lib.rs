@@ -1,0 +1,122 @@
+//! ProjectCraft's MCP server (Model Context Protocol, JSON-RPC 2.0, one message a line): an AI
+//! assistant works on one plan through the same commands as the window ([`Server::serve`]).
+//!
+//! It gets only what the plan's owner allowed when starting it ([`Policy`]):
+//! - looking and ordinary edits, which are undoable and stay in memory;
+//! - what removes work (deleting tasks, clearing a baseline), and saving over the plan's file, only
+//!   when named with `--allow`;
+//! - files only inside the folder given with `--files` ([`files`]), and there never one written over
+//!   by an export.
+//!
+//! The words in a plan were written by people the owner may not know. They are only ever data: what
+//! is allowed is settled at the start, and nothing read from a plan changes it.
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
+
+pub mod files;
+mod server;
+mod tools;
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+pub use files::FilesDir;
+use projectcraft_engine::Session;
+pub use server::{MAX_LINE, Server};
+
+/// What an assistant may do only when the owner said so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Allow {
+    /// Take work away: delete tasks, clear a baseline, put another plan in this one's place.
+    Destructive,
+    /// Write the plan back to its file.
+    Save,
+}
+
+impl Allow {
+    pub const ALL: [Allow; 2] = [Allow::Destructive, Allow::Save];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Allow::Destructive => "destructive",
+            Allow::Save => "save",
+        }
+    }
+}
+
+/// What the owner allows beyond looking and undoable edits.
+#[derive(Clone, Debug, Default)]
+pub struct Policy {
+    pub allow: Vec<Allow>,
+    pub files: Option<FilesDir>,
+}
+
+/// The file the plan was opened from, and what it held then or when last saved.
+struct Own {
+    path: PathBuf,
+    held: u64,
+}
+
+fn fingerprint(path: &Path) -> Result<u64, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    Ok(h.finish())
+}
+
+/// The plan an assistant works on.
+pub struct Plan {
+    pub session: Session,
+    own: Option<Own>,
+    policy: Policy,
+}
+
+impl Plan {
+    /// A plan of no file, such as the sample.
+    pub fn new(session: Session, policy: Policy) -> Plan {
+        Plan { session, own: None, policy }
+    }
+
+    /// The plan in the `.projectcraft` file `path`.
+    pub fn open(path: &Path, policy: Policy) -> Result<Plan, String> {
+        // Before it is read: a change in between is found when it is saved, not missed.
+        let held = fingerprint(path)?;
+        let session = Session::open(path).map_err(|e| e.to_string())?;
+        Ok(Plan { session, own: Some(Own { path: path.to_path_buf(), held }), policy })
+    }
+
+    fn may(&self, what: Allow, doing: &str) -> Result<(), String> {
+        if self.policy.allow.contains(&what) {
+            return Ok(());
+        }
+        let name = what.name();
+        Err(format!(
+            "{doing} is for the plan's owner to allow: they can start this server with `--allow {name}`. Ask them; don't look for another way"
+        ))
+    }
+
+    /// Saves the plan to its own file, unless that has changed since it was opened or last saved;
+    /// or, given `copy`, to a new file in the folder of files.
+    fn save(&mut self, copy: Option<&str>) -> Result<PathBuf, String> {
+        if let Some(name) = copy {
+            let to = files::folder(self.policy.files.as_ref())?.new_file(name)?;
+            if to.extension().and_then(|e| e.to_str()) != Some("projectcraft") {
+                return Err(format!("{name}: a plan is saved as a .projectcraft file; file.export writes other kinds"));
+            }
+            self.session.save_to(&to).map_err(|e| e.to_string())?;
+            return Ok(to);
+        }
+        self.may(Allow::Save, "saving over the plan's file")?;
+        let own = self.own.as_mut().ok_or("this plan has no file yet: give `copy`, the name of a new one")?;
+        if fingerprint(&own.path)? != own.held {
+            return Err(
+                "the plan's file has been changed by someone else since it was opened here: nothing was written. Save a `copy` instead".into()
+            );
+        }
+        self.session.save_to(&own.path).map_err(|e| e.to_string())?;
+        own.held = fingerprint(&own.path)?;
+        Ok(own.path.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -2646,6 +2646,7 @@ name = "projectcraft-cli"
 version = "0.0.1"
 dependencies = [
  "projectcraft-engine",
+ "projectcraft-mcp",
  "serde_json",
 ]
 
@@ -2675,6 +2676,15 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "projectcraft-mcp"
+version = "0.0.1"
+dependencies = [
+ "projectcraft-engine",
+ "proptest",
+ "serde_json",
 ]
 
 [[package]]

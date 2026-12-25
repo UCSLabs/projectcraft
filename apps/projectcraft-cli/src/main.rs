@@ -19,6 +19,8 @@ usage:
   projectcraft-cli export SOURCE --format csv OUT.csv        write the task sheet's shown columns as CSV
   projectcraft-cli export SOURCE --format mpp OUT.mpp        write a Microsoft Project file (experimental)
       [--no-loss]                                            refuse (write nothing) if the file would lose anything
+  projectcraft-cli mcp FILE|--sample [--files FOLDER] [--allow destructive|save]...
+                                                             an MCP server on stdin and stdout, for an AI assistant (docs/mcp.md)
   projectcraft-cli --version                                 print the version
 
 SOURCE is --sample, a .projectcraft FILE, or --import FILE: Microsoft Project .mpp or XML, an .xlsx or a .csv
@@ -238,8 +240,33 @@ fn run(args: Vec<String>) -> Result<(), String> {
             sayln!("Total cost {}", s.project.currency.format(s.project.total_cost(s.schedule.as_ref().ok())));
             Ok(())
         }
+        Some("mcp") => serve_mcp(args.get(1..).unwrap_or_default()),
         _ => Err(USAGE.into()),
     }
+}
+
+/// `mcp`: an AI assistant works on the plan until it closes the stream. Only its messages go to
+/// stdout.
+fn serve_mcp(args: &[String]) -> Result<(), String> {
+    use projectcraft_mcp::{Allow, FilesDir, Plan, Policy, Server};
+    let source = args.first().ok_or(USAGE)?;
+    let mut policy = Policy::default();
+    let mut rest = args.iter().skip(1);
+    while let Some(a) = rest.next() {
+        let v = rest.next().ok_or_else(|| format!("{a} needs a value"))?;
+        match a.as_str() {
+            "--files" => policy.files = Some(FilesDir::new(std::path::Path::new(v))?),
+            "--allow" => {
+                policy.allow.push(Allow::ALL.into_iter().find(|w| w.name() == v).ok_or_else(|| format!("--allow {v}: destructive or save"))?)
+            }
+            _ => return Err(format!("unknown option {a}\n\n{USAGE}")),
+        }
+    }
+    let plan = match source.as_str() {
+        "--sample" => Plan::new(projectcraft_engine::sample(), policy),
+        file => Plan::open(std::path::Path::new(file), policy)?,
+    };
+    written(Server::new(plan).serve(std::io::stdin().lock(), std::io::stdout().lock()))
 }
 
 /// `id: integer 1..4294967295, name?: string` from a params schema; `--json` gives the full schema.
