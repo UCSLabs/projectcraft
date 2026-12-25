@@ -236,7 +236,8 @@ on this computer that finds the port.
 - **The window decides.** What is allowed was said when it was started; the bridge passes messages and
   can't widen it. Each goes through `Session::run`. The assistant can neither save over the plan nor
   open another, and the status bar says when it changed something. It waits while the owner is asked
-  about a file, so that an answer doesn't lose a change made after the question.
+  about a file, so that an answer doesn't lose a change made after the question, and is refused after
+  another plan is opened until it has read that one: tasks are named by number.
 
 Once let in, messages are not encrypted: they stay on this computer. A program that runs as the owner
 can read the key, and the plan's file as well.

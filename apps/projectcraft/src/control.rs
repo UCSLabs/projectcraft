@@ -43,9 +43,9 @@ impl Control {
     /// Answers what waits, on the plan open now.
     pub fn answer(&mut self, app: &mut App) {
         for a in self.asked.try_iter() {
-            let before = app.session.project.clone();
+            let (before, which) = (app.session.project.clone(), app.plans_opened());
             // Nobody waits for the answer once the assistant has gone.
-            let _ = a.answer.send(self.server.lent(&mut app.session, &a.line));
+            let _ = a.answer.send(self.server.lent(&mut app.session, which, &a.line));
             if app.session.project != before {
                 app.assistant_changed_it();
             }

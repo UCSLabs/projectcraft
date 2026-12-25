@@ -40,7 +40,7 @@ projectcraft --control=7992 office-move.projectcraft
 }
 ```
 
-What the assistant changes shows at once, and Undo takes it back. You save the plan, and any inserted in it, in the window: the assistant can't. What it may do is said when the window is started, with `=`: `--allow=destructive`, `--files=/home/me/for-the-assistant`. A window started without `--control` can't be reached, nor can one opened from it with New Window. One assistant is served at a time, and it waits while you are asked which file to open or whether to save.
+What the assistant changes shows at once, and Undo takes it back. You save the plan, and any inserted in it, in the window: the assistant can't. What it may do is said when the window is started, with `=`: `--allow=destructive`, `--files=/home/me/for-the-assistant`. A window started without `--control` can't be reached, nor can one opened from it with New Window. One assistant is served at a time, and it waits while you are asked which file to open or whether to save. When you open another plan, it is refused until it has read that one.
 
 ## What the assistant may do
 
@@ -60,7 +60,7 @@ Give `--allow` once for each. `--files` alone lets it save a copy of the plan un
 
 A save is refused if the plan's file has been changed since the server opened it, by the window for example. Close the plan in the window first: the window doesn't see what the server saves until it opens the file again. The version saved over is kept beside it as `.bak`.
 
-Changes to a file that are not saved are lost when the assistant closes.
+On a plan's file, changes that are not saved are lost when the assistant closes. In a window they stay, unsaved, for you to keep or undo.
 
 ## Tools
 

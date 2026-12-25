@@ -232,6 +232,25 @@ fn nothing_is_saved_from_a_window_but_a_copy() {
     call(&mut s, "save", json!({"copy": "copy.projectcraft"})).unwrap();
 }
 
+/// Tasks are named by number, and another plan has the same ones.
+#[test]
+fn what_was_meant_for_one_plan_never_changes_the_next() {
+    let mut s = Server::new(Plan::in_window(Policy::default()));
+    let mut plan = projectcraft_engine::sample();
+    let mut ask = |which: u64, tool: &str, args: Value| {
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}}).to_string();
+        let answer: Value = serde_json::from_str(&s.lent(&mut plan, which, line.as_bytes())).unwrap();
+        (answer["result"]["isError"] == json!(false), plan.project.tasks[0].name.clone())
+    };
+    let rename = |name: &str| json!({"command": "task.rename", "params": {"id": 1, "name": name}});
+    assert_eq!(ask(1, "run_command", rename("A")), (true, "A".into()));
+    assert_eq!(ask(2, "run_command", rename("B")), (false, "A".into()));
+    assert_eq!(ask(2, "run_command", rename("B")), (false, "A".into()), "nor when it is said again");
+    assert!(!ask(2, "get_tasks", json!({})).0);
+    assert!(ask(2, "get_project", json!({})).0);
+    assert_eq!(ask(2, "run_command", rename("B")), (true, "B".into()));
+}
+
 proptest::proptest! {
     #[test]
     fn any_line_is_answered_or_passed_over(line in proptest::collection::vec(proptest::num::u8::ANY, 0..200), tool in "[a-z_]{0,14}", n in proptest::num::u64::ANY) {

@@ -62,6 +62,11 @@ fn page<T>(all: &[T], args: &Value, row: impl Fn(usize, &T) -> Value, name: &str
 impl Plan {
     /// The answer of tool `name`, or why there is none.
     pub(crate) fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        if name == "get_project" {
+            self.another = false;
+        } else if self.another {
+            return Err("nothing was done: the owner has opened another plan in the window since. Read it with get_project first, and its tasks: the numbers you know are of the one before".into());
+        }
         match name {
             "list_commands" => Ok(list(text(args, "find"))),
             "run_command" => {

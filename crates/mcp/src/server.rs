@@ -88,7 +88,10 @@ impl Server {
 
     /// The answer to one line about the plan of `session`, which is lent for as long as it takes.
     /// Text, empty when there is none.
-    pub fn lent(&mut self, session: &mut projectcraft_engine::Session, line: &[u8]) -> String {
+    /// `which` tells one plan opened in the window from the next: what an assistant learned of one is
+    /// never used on another, as tasks are named by number.
+    pub fn lent(&mut self, session: &mut projectcraft_engine::Session, which: u64, line: &[u8]) -> String {
+        self.plan.another |= self.plan.which.replace(which).is_some_and(|before| before != which);
         std::mem::swap(&mut self.plan.session, session);
         let answer = if too_long(line) { Some(refuse_long()) } else { self.line(line) };
         std::mem::swap(&mut self.plan.session, session);

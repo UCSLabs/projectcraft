@@ -108,7 +108,12 @@ impl App {
     /// Whether the owner is being asked which file, or what becomes of this plan: an assistant's change
     /// now could be lost by an answer given before it.
     pub fn is_asking(&self) -> bool {
-        self.prompt.is_some() || self.file_request.is_some() || self.browser.is_some()
+        self.prompt.is_some() || self.file_request.is_some() || self.browser.is_some() || self.recovery_offered()
+    }
+
+    /// Tells the plan open now from those open here before.
+    pub fn plans_opened(&self) -> u64 {
+        self.plans_opened
     }
 
     /// The dialog the UI is waiting for, if any; the shell shows it and calls [`App::file_picked`].
@@ -223,6 +228,7 @@ impl App {
             self.table = Default::default();
         }
         self.session = session;
+        self.plans_opened += 1;
     }
 
     /// What `file.export` is given: a workbook and a PDF have the table shown.

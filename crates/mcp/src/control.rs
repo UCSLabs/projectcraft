@@ -24,6 +24,9 @@ const HELLO: &str = "projectcraft-control 1";
 const LEN: usize = 32;
 /// How long the other side has to prove itself.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long a bridge let in may stop in the middle of a message, or not take an answer, before it is
+/// let go for the next.
+const STALLED: Duration = Duration::from_secs(30);
 
 type Bytes = [u8; LEN];
 
@@ -140,8 +143,13 @@ pub fn listen(port: u16, settings: &Path, wake: impl Fn() + Send + 'static) -> R
 
 fn carry(stream: &TcpStream, mut from: BufReader<TcpStream>, to: &Sender<Asked>, wake: &impl Fn()) -> Result<(), String> {
     let most = u64::try_from(MAX_LINE).unwrap_or(u64::MAX).saturating_add(1);
+    stream.set_write_timeout(Some(STALLED)).map_err(|e| e.to_string())?;
     loop {
         let mut line = Vec::new();
+        // The next message may be long in coming, but not the rest of one once it has begun.
+        stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+        from.fill_buf().map_err(|e| e.to_string())?;
+        stream.set_read_timeout(Some(STALLED)).map_err(|e| e.to_string())?;
         if from.by_ref().take(most).read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0 {
             return Ok(());
         }
@@ -211,7 +219,7 @@ mod tests {
         std::thread::spawn(move || {
             let (mut s, mut session) = (Server::new(Plan::in_window(Policy::default())), projectcraft_engine::sample());
             for a in asked {
-                let _ = a.answer.send(s.lent(&mut session, &a.line));
+                let _ = a.answer.send(s.lent(&mut session, 0, &a.line));
             }
         });
         port

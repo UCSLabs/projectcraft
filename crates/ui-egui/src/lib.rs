@@ -467,6 +467,8 @@ pub struct App {
     columns_open: bool,
     /// The project was imported and hasn't been saved as a `.projectcraft` yet.
     unsaved_import: bool,
+    /// Counts up each time another plan takes this one's place.
+    plans_opened: u64,
     /// The import report, while it shows: the imported file's name and the report.
     report_dialog: Option<import_report::ReportDialog>,
     /// The last export's report, with the status line that tells of it: opened from that line.
@@ -587,6 +589,7 @@ impl App {
             assign: None,
             columns_open: false,
             unsaved_import: false,
+            plans_opened: 0,
             report_dialog: None,
             last_export: None,
             table: tracking::Table::default(),

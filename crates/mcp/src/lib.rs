@@ -114,13 +114,17 @@ pub struct Plan {
     own: Option<Own>,
     /// The plan is open in a window: its owner saves it there.
     in_window: bool,
+    /// Which of the plans opened there was last asked about ([`Server::lent`]).
+    which: Option<u64>,
+    /// The owner has opened another since the assistant last read what it works on.
+    another: bool,
     policy: Policy,
 }
 
 impl Plan {
     /// A plan of no file, such as the sample.
     pub fn new(session: Session, policy: Policy) -> Plan {
-        Plan { session, own: None, in_window: false, policy }
+        Plan { session, own: None, in_window: false, which: None, another: false, policy }
     }
 
     /// The plan open in a window, which lends its session for each message ([`Server::lent`]).
@@ -134,7 +138,7 @@ impl Plan {
         // Before it is read: a change in between is found when it is saved, not missed.
         let held = version(path)?;
         let session = Session::open(path).map_err(|e| e.to_string())?;
-        Ok(Plan { session, own: Some(Own { path: path.to_path_buf(), held }), in_window: false, policy })
+        Ok(Plan { own: Some(Own { path: path.to_path_buf(), held }), ..Plan::new(session, policy) })
     }
 
     fn may(&self, what: Allow, doing: &str) -> Result<(), String> {
