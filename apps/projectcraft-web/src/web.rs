@@ -74,8 +74,17 @@ async fn claim(key: &str) -> bool {
             let _ = told.call1(&JsValue::NULL, &(!lock.is_null()).into());
             if lock.is_null() { JsValue::NULL } else { js_sys::Promise::new(&mut |_, _| {}).into() }
         });
-        if request.call3(&locks, &key.into(), &only_if_free, &given).is_err() {
-            let _ = answer.call1(&JsValue::NULL, &true.into());
+        // A browser that keeps nothing for the page refuses, without a word to `given`.
+        let refused = Closure::once_into_js(move |_: JsValue| {
+            let _ = answer.call1(&JsValue::NULL, &false.into());
+        });
+        match request.call3(&locks, &key.into(), &only_if_free, &given).map(|p| p.dyn_into::<js_sys::Promise>()) {
+            Ok(Ok(asked)) => {
+                let _ = method(&asked, "catch").map(|catch| catch.call1(&asked, &refused));
+            }
+            _ => {
+                let _ = refused.unchecked_into::<js_sys::Function>().call0(&JsValue::NULL);
+            }
         }
     });
     wasm_bindgen_futures::JsFuture::from(answered).await.is_ok_and(|x| x.is_truthy())
