@@ -334,6 +334,18 @@ fn a_tracked_plan_reschedules_with_its_actuals_held() {
     }
 }
 
+/// Breaks for work that waits are put in the plan itself for a while: the dates are those worked out
+/// from a copy, and the plan is as it was.
+#[test]
+fn scheduling_in_place_gives_the_same_dates_and_leaves_the_plan() {
+    let as_it_was = tracked(600, 19).project;
+    let mut own = as_it_was.clone();
+    let dated = model::schedule_own(&mut own).unwrap();
+    assert!(!dated.waits.is_empty(), "some work in progress waits");
+    assert_eq!(dated, model::schedule(&as_it_was).unwrap());
+    assert_eq!(own, as_it_was);
+}
+
 #[test]
 #[ignore = "timing; run in release by `cargo xtask perf`"]
 fn reschedule_200_tasks_under_10_ms() {
