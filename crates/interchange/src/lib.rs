@@ -201,9 +201,9 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
             let changed = by_day && made.report.lines.iter().any(|l| l.outcome == Outcome::ChangedOnExport);
             Ok(if changed { mspdi_file(project, schedule, false).0 } else { made })
         }
-        Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
-        Format::Txt => Ok(export_txt(project, schedule, &Table::Entry.columns(project))),
-        Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.columns(project)),
+        Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.file_columns(project))),
+        Format::Txt => Ok(export_txt(project, schedule, &Table::Entry.file_columns(project))),
+        Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.file_columns(project)),
         Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project), &[], model::DateFormat::Iso, None)),
         Format::Mpp => {
             let waits = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));

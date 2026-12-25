@@ -27,12 +27,12 @@ impl Session {
         match table {
             None => interchange::export(format, &self.project, schedule).map_err(|e| CmdError::Io(e.to_string())),
             Some(t) if format == Format::Xlsx => {
-                interchange::export_xlsx(&self.project, schedule, &t.columns(&self.project)).map_err(|e| CmdError::Io(e.to_string()))
+                interchange::export_xlsx(&self.project, schedule, &t.file_columns(&self.project)).map_err(|e| CmdError::Io(e.to_string()))
             }
             Some(t) if format == Format::Pdf => Ok(self.printed(Printout::Tasks, t, &[], DateFormat::Iso, None)),
-            Some(t) if format == Format::Txt => Ok(interchange::export_txt(&self.project, schedule, &t.columns(&self.project))),
+            Some(t) if format == Format::Txt => Ok(interchange::export_txt(&self.project, schedule, &t.file_columns(&self.project))),
             Some(_) if format != Format::Csv => Err(CmdError::Params("a table is chosen for a CSV, text, Excel or PDF export only".into())),
-            Some(t) => Ok(interchange::export_csv(&self.project, schedule, &t.columns(&self.project))),
+            Some(t) => Ok(interchange::export_csv(&self.project, schedule, &t.file_columns(&self.project))),
         }
     }
 
@@ -54,9 +54,9 @@ impl Session {
         Ok(e.report)
     }
 
-    /// The task sheet as a CSV of `table`'s columns (Entry: the shown columns, as [`Self::export`]).
+    /// The task sheet as a CSV of `table`'s columns (Entry as [`Self::export`]).
     pub fn export_table(&self, table: Table) -> String {
-        interchange::export_csv(&self.project, self.schedule.as_ref().ok(), &table.columns(&self.project)).text()
+        interchange::export_csv(&self.project, self.schedule.as_ref().ok(), &table.file_columns(&self.project)).text()
     }
 
     /// The report of the last `file.export` or `file.exportCheck`, until the next one.
@@ -291,7 +291,7 @@ mod tests {
         }
     }
 
-    /// The sample's task sheet as a CSV: ID, Task Name and the shown columns with their headings,
+    /// The sample's task sheet as a CSV: ID, Task Name and the usual columns with their headings,
     /// each cell as the sheet shows it; UTF-8 with a byte order mark, CRLF line ends.
     #[test]
     fn the_sample_exports_as_its_task_sheet() {

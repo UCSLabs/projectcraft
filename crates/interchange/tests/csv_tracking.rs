@@ -22,7 +22,7 @@ fn at(y: i32, m: u32, d: u32, h: u16) -> Moment {
 
 /// Every column: the Entry table's, then each tracking column once.
 fn all_columns(p: &model::Project) -> Vec<SheetColumn> {
-    let mut c = Table::Entry.columns(p);
+    let mut c = Table::Entry.file_columns(p);
     // Earned value is worked out again, never read.
     c.extend(TrackingColumn::ALL.into_iter().filter(|c| !matches!(c, TrackingColumn::Earned(_))).map(SheetColumn::Tracking));
     c
@@ -58,7 +58,7 @@ fn tables_name_their_columns_as_project_does() {
 fn the_entry_table_is_the_plain_export() {
     let i = drainage();
     let s = model::schedule(&i.project).unwrap();
-    let entry = Table::Entry.columns(&i.project);
+    let entry = Table::Entry.file_columns(&i.project);
     assert_eq!(export_csv(&i.project, Some(&s), &entry).text(), export(Format::Csv, &i.project, Some(&s)).unwrap().text());
 }
 
