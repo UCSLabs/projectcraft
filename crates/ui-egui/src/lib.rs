@@ -2429,6 +2429,25 @@ mod tests {
         h
     }
 
+    /// The sample with more columns than it opens with.
+    fn wide() -> Session {
+        use projectcraft_engine::model::{Column, Columns};
+        let mut s = projectcraft_engine::sample();
+        s.project.columns = Columns::new(Column::IN_FILES);
+        s
+    }
+
+    /// The Gantt Chart opens with room for its bars, in a small window too.
+    #[test]
+    fn the_chart_has_room_beside_the_sheet() {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 720.0))
+            .build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(projectcraft_engine::sample(), None));
+        h.run_steps(3);
+        let last = h.get_by_label("Resource Names").rect();
+        assert!(h.query_by_label("Fixed Cost").is_none() && last.max.x < 900.0, "{last:?}");
+    }
+
     fn click(h: &mut Harness<'static, App>, label: &str, mods: Modifiers) {
         h.get_by_label(label).click_modifiers(mods);
         h.run_steps(3);
@@ -3395,7 +3414,7 @@ mod tests {
 
     #[test]
     fn arrows_move_the_focus_and_shift_extends_the_selection() {
-        let mut h = sheet(projectcraft_engine::sample());
+        let mut h = sheet(wide());
         key(&mut h, Modifiers::NONE, Key::ArrowDown);
         assert_eq!(picked(&h), [1], "no focus yet: the first row");
         key(&mut h, Modifiers::NONE, Key::ArrowDown);
@@ -3419,7 +3438,7 @@ mod tests {
 
     #[test]
     fn the_deadline_column_is_reached_by_the_arrows_and_typed_into() {
-        let mut h = sheet(projectcraft_engine::sample());
+        let mut h = sheet(wide());
         click(&mut h, "Order furniture", Modifiers::NONE);
         for _ in 0..9 {
             key(&mut h, Modifiers::NONE, Key::ArrowRight);
@@ -3436,7 +3455,7 @@ mod tests {
     /// assignments' costs; the status bar shows the project total.
     #[test]
     fn fixed_cost_is_typed_and_cost_rolls_it_up() {
-        let mut h = sheet(projectcraft_engine::sample());
+        let mut h = sheet(wide());
         click(&mut h, "Furniture delivered", Modifiers::NONE);
         for _ in 0..7 {
             key(&mut h, Modifiers::NONE, Key::ArrowRight);
@@ -3471,7 +3490,7 @@ mod tests {
     #[test]
     fn type_effort_driven_and_work_are_typed_into_the_sheet() {
         use projectcraft_engine::model::TaskType;
-        let mut h = sheet(projectcraft_engine::sample());
+        let mut h = sheet(wide());
         let before = h.state().session.project.clone();
         click(&mut h, "Agree the brief", Modifiers::NONE);
         for _ in 0..12 {
@@ -3651,7 +3670,7 @@ mod tests {
     /// status line says so, and one undo takes back both. The Work column shows duration × units.
     #[test]
     fn resource_names_are_typed_and_a_new_name_is_one_undo_step() {
-        let mut h = sheet(projectcraft_engine::sample());
+        let mut h = sheet(wide());
         let before = h.state().session.project.clone();
         assert_eq!(h.state().cell_text(TaskId(2), Field::Resources).as_deref(), Some("Priya Shah[50%], Tom Okafor[50%]"));
         // Survey: 3 days, Priya at 50% and Tom at 50%: 24 hours.
@@ -3734,7 +3753,7 @@ mod tests {
     fn the_columns_dialog_hides_and_shows_columns() {
         use egui::accesskit::Role;
         use egui_kittest::kittest::NodeT;
-        let mut h = sheet(projectcraft_engine::sample());
+        let mut h = sheet(wide());
         let headings =
             |h: &Harness<'static, App>, label: &str| h.query_all_by_label(label).filter(|n| n.accesskit_node().role() != Role::CheckBox).count();
         assert_eq!(headings(&h, "Work"), 1, "every column shows at first");
@@ -3762,7 +3781,7 @@ mod tests {
         assert!(h.state().session.project.columns.contains(Column::Cost));
         assert!(!h.state().session.project.columns.contains(Column::Work));
         key(&mut h, Modifiers::COMMAND, Key::Z);
-        assert!(h.state().session.project.columns.is_default());
+        assert_eq!(h.state().session.project.columns, wide().project.columns);
         assert_eq!(headings(&h, "Work"), 1);
 
         // A focused column hidden (here by a command) leaves the focus on Task Name.

@@ -216,6 +216,15 @@ impl Table {
         Table::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(text.trim()))
     }
 
+    /// Its columns in a CSV, a text file or a workbook: those it shows, and all the usual ones
+    /// ([`Column::IN_FILES`]) of the Entry table of a plan whose columns were never changed.
+    pub fn file_columns(self, p: &Project) -> Vec<SheetColumn> {
+        if self == Table::Entry && p.columns.is_default() {
+            return Column::IN_FILES.into_iter().map(SheetColumn::Entry).collect();
+        }
+        self.columns(p)
+    }
+
     /// Its columns after ID and Task Name, left to right: Entry's are the project's shown columns.
     pub fn columns(self, p: &Project) -> Vec<SheetColumn> {
         use TrackingColumn::{

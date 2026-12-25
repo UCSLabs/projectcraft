@@ -1,5 +1,5 @@
 //! CSV export: the task sheet as a spreadsheet opens it. The heading row is `ID`, `Task Name` and
-//! a table's columns ([`Table`]): the Entry table's are the sheet's shown columns, left to right as
+//! a table's columns ([`Table`]): the Entry table's are the sheet's shown columns (all the usual ones if they were never changed), left to right as
 //! the column chooser has them; each row is a task, every cell exactly as the sheet shows it
 //! ([`SheetText`]). A plan with summary tasks gets an `Outline Level` column last, since a CSV
 //! can't indent a name.
