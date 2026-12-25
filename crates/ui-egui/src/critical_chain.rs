@@ -65,6 +65,7 @@ impl App {
 
     /// Turns the critical chain on as it was last set up, or off.
     pub(crate) fn toggle_chain(&mut self) {
+        self.commit_editing();
         let on = self.session.project.chain_plan().is_some();
         if self.run(if on { "chain.stop" } else { "chain.start" }, json!({})) {
             self.tell_chain();
@@ -76,6 +77,7 @@ impl App {
     }
 
     pub(crate) fn open_chain_options(&mut self) {
+        self.commit_editing();
         let settings = self.chain_settings();
         let minimum = duration_text(settings.minimum, DurationUnit::Days, &self.session.project.options);
         self.chain_form = Some(ChainForm { settings, minimum });
@@ -83,6 +85,7 @@ impl App {
     }
 
     pub(crate) fn open_simulation(&mut self) {
+        self.commit_editing();
         self.sim_form = Some(SimForm { settings: self.chain_settings(), running: None, outcome: None });
         self.status.clear();
     }

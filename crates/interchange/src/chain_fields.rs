@@ -183,4 +183,18 @@ mod tests {
             schedule(&back).unwrap();
         }
     }
+
+    #[test]
+    fn estimates_with_no_field_left_are_said() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let a = p.add_task("A", 960).unwrap();
+        p.set_estimates(a, Some(Some(480)), Some(Some(960))).unwrap();
+        for n in 1..=FieldKind::Duration.count() {
+            p.set_field_name(crate::model::FieldTable::Task, CustomField::new(FieldKind::Duration, n).unwrap(), &format!("D{n}")).unwrap();
+        }
+        for format in [crate::Format::Mspdi, crate::Format::Mpp] {
+            let report = crate::export(format, &p, None).unwrap().report;
+            assert!(report.lines.iter().any(|l| l.place.contains("ID 1")), "{format:?}: {}", report.text());
+        }
+    }
 }

@@ -3340,8 +3340,11 @@ mod tests {
         assert_eq!((now.chain.focused, now.chain.safe), (Some(20 * 480), Some(30 * 480)), "{}", h.state().status);
         assert_eq!(now.duration, 20 * 480, "the critical chain is on");
         h.run_steps(3);
-        click(&mut h, "Critical Chain Off", Modifiers::NONE);
+        // What is still being typed counts first.
+        h.state_mut().editing = Some((TaskId(1), Field::Name, "Agree it".into()));
+        h.state_mut().toggle_chain();
         assert_eq!(h.state().session.project.tasks.len(), before.tasks.len());
+        assert_eq!(h.state().session.project.task(TaskId(1)).unwrap().name, "Agree it");
     }
 
     #[test]
