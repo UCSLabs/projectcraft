@@ -136,7 +136,7 @@ impl Session {
         if matches!(name, "" | "." | "..") {
             return None;
         }
-        self.found.get(&name.to_lowercase()).cloned().or_else(|| Some(self.folder.as_ref()?.join(name))).filter(|p| p.is_file())
+        self.found.get(&name.to_lowercase()).cloned().or_else(|| Some(self.folder.as_ref()?.join(name))).filter(|p| crate::disk::is_file(p))
     }
 
     /// The inserted plan a resource given as a param is of, by its summary task, and its Unique ID there.

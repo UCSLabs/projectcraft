@@ -113,7 +113,7 @@ impl App {
     pub(crate) fn check_recovery(&mut self) {
         let offer = self.recovery_target(true).filter(|copy| match &self.path {
             Some(file) => is_newer(copy, file),
-            None => copy.is_file(),
+            None => projectcraft_engine::disk::is_file(copy),
         });
         if let Some(k) = &mut self.keeper {
             *k = Keeper {
@@ -134,7 +134,7 @@ impl App {
         };
         // A copy that can't be deleted is older than the saved file now, so it's never offered.
         if let Some(copy) = k.written.take() {
-            let _ = std::fs::remove_file(copy);
+            let _ = projectcraft_engine::disk::remove(&copy);
         }
         k.recovery_of = None;
         k.recovery_at = None;
@@ -200,7 +200,7 @@ impl App {
                 let _ = projectcraft_engine::sweep_stale_temps(&target);
                 k.recovery_of = Some(self.session.project.clone());
                 if let Some(old) = k.written.replace(target.clone()).filter(|old| *old != target) {
-                    let _ = std::fs::remove_file(old);
+                    let _ = projectcraft_engine::disk::remove(&old);
                 }
             }
             Err(e) => self.status = i18n::fmt(tl!("Couldn't write the recovery copy: {error}"), &[("error", &e)]),
@@ -230,7 +230,7 @@ impl App {
 
     /// Discard: the recovery copy is deleted.
     fn discard(&mut self, copy: &Path) {
-        if let Err(e) = std::fs::remove_file(copy)
+        if let Err(e) = projectcraft_engine::disk::remove(copy)
             && e.kind() != std::io::ErrorKind::NotFound
         {
             self.status = i18n::fmt(tl!("Couldn't delete the recovery copy: {error}"), &[("error", &e.to_string())]);
@@ -273,7 +273,8 @@ impl App {
 
     /// File > Autosave, when autosave and recovery are kept.
     pub(crate) fn autosave_toggle(&mut self, ui: &mut egui::Ui) {
-        let Some(k) = &mut self.keeper else {
+        // In a browser every save is a download, so only the recovery copy is kept by itself.
+        let Some(k) = self.keeper.as_mut().filter(|_| !cfg!(target_arch = "wasm32")) else {
             return;
         };
         ui.separator();

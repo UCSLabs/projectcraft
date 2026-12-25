@@ -1,8 +1,7 @@
 //! Importing other programs' files (`file.import`): always into a new session, never into the
 //! open project, with the import report kept beside it ([`Session::import_report`]).
 
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use serde_json::Value;
@@ -32,8 +31,7 @@ impl Session {
     /// is CSV, `.mpp` a Microsoft Project file. A CSV has no project name: the file's is used.
     pub fn import_file(path: &Path, format: Option<Format>) -> Result<Session, CmdError> {
         let io = |e: io::Error| CmdError::Io(format!("{}: {e}", path.display()));
-        let mut bytes = Vec::new();
-        File::open(path).and_then(|f| f.take(MAX_IMPORT_BYTES as u64 + 1).read_to_end(&mut bytes)).map_err(io)?;
+        let bytes = crate::disk::read(path, MAX_IMPORT_BYTES as u64).map_err(io)?;
         let by_name = match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
             Some("xml") => Some(Format::Mspdi),
             Some("csv") => Some(Format::Csv),

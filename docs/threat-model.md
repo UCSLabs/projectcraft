@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-24 · **Change:** minor (the MCP server) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (the browser version) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -21,6 +21,11 @@ one.
 
 - **No network.** ProjectCraft makes no connections: no update check, no telemetry, no fonts or
   pictures from the web, no cloud storage. There is no HTTP or TLS library in the dependency tree.
+- **The browser version sends nothing either.** It is a static site; its page may only connect to
+  where it came from (a content security policy in `index.html`), and fetches only the program. Files
+  picked are held in the page's memory, saves are downloads, and the recovery copy is in the
+  browser's storage, readable by whoever uses that browser profile and by other pages of the same
+  address: host it at an address of its own.
 - **No code in a plan runs.** A project file is data (JSON); there are no macros, scripts or
   embedded objects. A custom field's formula only works out a value from the task's own fields: it
   has no way to read a file, reach the network or start a program.
@@ -330,3 +335,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-24 | minor | The release workflow: who can sign, and jobs that build kept apart from jobs that sign |
 | 2026-12-24 | minor | The MCP server for a plan's file |
 | 2026-12-24 | minor | The control channel |
+| 2026-12-25 | minor | The browser version |

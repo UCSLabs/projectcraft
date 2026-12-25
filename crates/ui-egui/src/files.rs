@@ -487,6 +487,16 @@ impl App {
         }
     }
 
+    /// A file dropped on the window: opened, or imported.
+    pub fn open_dropped(&mut self, path: PathBuf) {
+        self.request(Then::Open(Some(path)));
+    }
+
+    /// Something the shell has to tell, in the status bar.
+    pub fn say(&mut self, what: String) {
+        self.status = what;
+    }
+
     fn proceed(&mut self, then: Then) {
         match then {
             Then::Close => self.closing = true,

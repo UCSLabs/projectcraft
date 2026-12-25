@@ -9,6 +9,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
 mod calendars;
+pub mod disk;
 mod export;
 mod file;
 mod import;

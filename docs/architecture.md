@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-24 · **Change:** minor (the ribbon, the MCP server)
+> **Status:** current · **Written:** 2026-12-25 · **Change:** minor (the ribbon, the MCP server, the browser app)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -12,9 +12,9 @@ ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://g
 | L4 | `projectcraft-engine` | model, time, interchange | `Session` (project, schedule, undo), `COMMANDS`, sample, JSON file, `file.import`, `file.export`, `file.exportCheck` |
 | L5 | `projectcraft-mcp` | engine | MCP server: an AI assistant works on a plan through its commands, within what the owner allowed ([mcp.md](mcp.md)) |
 | L6 | `projectcraft-ui-egui` | engine | Gantt Chart view |
-| apps | `projectcraft`, `projectcraft-cli` | any | desktop shell (eframe), command line |
+| apps | `projectcraft`, `projectcraft-cli`, `projectcraft-web` | any | desktop shell (eframe), command line, the same window in a browser |
 
-`cargo xtask layers` enforces that a crate depends only on lower layers and that nothing below L6 uses a UI toolkit. `cargo xtask wasm` checks that every crate up to L5 and `ui-egui` builds for `wasm32-unknown-unknown`.
+`cargo xtask layers` enforces that a crate depends only on lower layers and that nothing below L6 uses a UI toolkit. `cargo xtask wasm` checks that every crate up to L5, `ui-egui` and `projectcraft-web` builds for `wasm32-unknown-unknown`.
 
 ## Data flow
 1. The UI or CLI calls `Session::run(id, params)`. Each `CommandSpec` declares a params JSON Schema and an effect (`read`/`edit`/`destructive`/`file`); params are checked against the schema first, so unknown or mistyped fields are refused.
@@ -129,3 +129,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-23 | minor | Excel workbooks are read |
 | 2026-12-24 | minor | MCP server |
 | 2026-12-24 | minor | The ribbon |
+| 2026-12-25 | minor | The browser app, and the engine's files in a page's memory (`disk`) |

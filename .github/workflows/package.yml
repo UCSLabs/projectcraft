@@ -10,6 +10,7 @@ name: Package
 #   projectcraft-<ver>-macos-universal.dmg, projectcraft-cli-<ver>-macos-universal.zip
 #   projectcraft-<ver>-linux-{x86_64,aarch64}.{AppImage,AppImage.zsync,deb,rpm,tar.gz,flatpak}
 #   projectcraft-<ver>-freebsd-x86_64.tar.gz
+#   projectcraft-<ver>-web.zip
 #
 # Building and signing are separate jobs. A job that compiles (cargo, and every build script and
 # macro of every dependency) or runs what was compiled has no signing secret, no Azure sign-in, no
@@ -84,6 +85,8 @@ on:
         value: ${{ jobs.flatpak.outputs.aarch64 }}
       freebsd_x86_64:
         value: ${{ jobs.freebsd.outputs.digest }}
+      web:
+        value: ${{ jobs.web.outputs.digest }}
 
 permissions:
   contents: read
@@ -597,4 +600,50 @@ jobs:
           name: release-freebsd-x86_64
           path: dist/release/*
           if-no-files-found: warn
+          retention-days: ${{ inputs.sign && 1 || 3 }}
+
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.seal.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (no releases; pinned by hash) # zizmor: ignore[ref-version-mismatch]
+        with:
+          toolchain: 1.98.1
+          targets: wasm32-unknown-unknown
+      # wasm-bindgen must be the version in Cargo.lock: trunk runs offline below, so another one
+      # fails the build instead of being downloaded.
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: trunk@0.21.14,wasm-bindgen@0.2.130
+      # wasm-opt from binaryen version_123 (the one trunk 0.21.14 asks for), pinned and checked:
+      # https://github.com/WebAssembly/binaryen/releases/tag/version_123
+      - name: Install wasm-opt
+        run: |
+          url=https://github.com/WebAssembly/binaryen/releases/download/version_123/binaryen-version_123-x86_64-linux.tar.gz
+          curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/binaryen.tar.gz" "$url"
+          echo "e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe  $RUNNER_TEMP/binaryen.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_123/bin" >>"$GITHUB_PATH"
+      - name: Fetch the crates
+        run: cargo fetch --locked
+      - name: Build and zip
+        env:
+          TRUNK_OFFLINE: "true"
+        run: bash packaging/web/package.sh
+      - name: Hand the zip on by digest
+        id: seal
+        run: |
+          digest=$(bash packaging/ci/handoff.sh seal dist/release release-web)
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-web
+          path: dist/release/*
+          if-no-files-found: error
           retention-days: ${{ inputs.sign && 1 || 3 }}
