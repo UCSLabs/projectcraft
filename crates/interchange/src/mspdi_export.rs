@@ -326,6 +326,8 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     }
     w.flag("NewTasksAreManual", p.options.manual);
     w.field("DefaultTaskEVMethod", u8::from(p.options.earned_physical));
+    // Without this Microsoft Project works out the units, dates and days of work under way afresh.
+    w.flag("ProjectExternallyEdited", false);
     if let Some(d) = p.status_date {
         let (_, to) = day_bounds(p, d);
         w.field("StatusDate", date_time(Moment { date: d, minute: to }));
@@ -589,12 +591,13 @@ pub(crate) fn own_field(p: &Project) -> Option<CustomField> {
     texts.find(|f| !used.contains(f) && !p.task_fields.contains_key(f))
 }
 
-/// The custom fields in use or given a name, ProjectCraft's own first: an import takes the first
-/// so called, so it is also written when a field has been given its name.
+/// The custom fields in use or given a name, and ProjectCraft's own: also when a field has been
+/// given its name, or an import would take that one for it.
 fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
-    let named_so = p.task_fields.values().chain(p.resource_fields.values()).any(|s| s.name == own::ALIAS);
-    let own = own_field(p).filter(|_| named_so || own.iter().any(Option::is_some));
-    let mut rows: Vec<(FieldTable, CustomField, &str)> = own.map(|f| (FieldTable::Task, f, own::ALIAS)).into_iter().collect();
+    let named_so = p.task_fields.values().filter_map(|s| own::number(&s.name)).max();
+    let name = named_so.map_or_else(|| own::ALIAS.to_owned(), |n| format!("{} {}", own::ALIAS, n.saturating_add(1)));
+    let own = own_field(p).filter(|_| named_so.is_some() || own.iter().any(Option::is_some));
+    let mut rows: Vec<(FieldTable, CustomField, &str)> = own.map(|f| (FieldTable::Task, f, name.as_str())).into_iter().collect();
     for (table, custom) in [
         (FieldTable::Task, p.tasks.iter().map(|t| &t.details.custom).collect::<Vec<_>>()),
         (FieldTable::Resource, p.resources.iter().map(|r| &r.details.custom).collect()),
@@ -1131,8 +1134,13 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             Some(ResourceType::Material) => Some(quantity_duration),
             _ => None,
         };
+        let days = schedule.filter(|_| matches!(a.units, Units::Work(_))).and_then(|s| periods(p, s, a));
+        let extra = days.as_ref().zip(amounts).and_then(|(_, x)| overtime_done(p, a, x.actual_work));
         if let Some(amounts) = amounts {
             w.field("ActualCost", cost(amounts.actual_cost, digits));
+            if let Some((done, _)) = extra {
+                w.field("ActualOvertimeWork", self::duration(done));
+            }
             if let Some(shown) = shown {
                 w.field("ActualWork", shown(amounts.actual_work));
             }
@@ -1166,10 +1174,15 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field("RegularWork", self::duration(a.regular_work()));
         }
         w.field("RemainingCost", cost(price.saturating_sub(amounts.map_or(0, |x| x.actual_cost)), digits));
+        if let Some((_, left)) = extra {
+            w.field("RemainingOvertimeWork", self::duration(left));
+        }
         if let Some(shown) = shown {
             let whole = if kind == Some(ResourceType::Work) { a.work.max(0) } else { quantity };
             // Without it Microsoft Project takes none for left, and the assignment for no work.
-            w.field("RemainingWork", shown(whole.saturating_sub(amounts.map_or(0, |x| x.actual_work)).max(0)));
+            // Its own files have the overtime left in it, but it counts it twice when it reads them.
+            let gone = amounts.map_or(0, |x| x.actual_work).saturating_add(extra.map_or(0, |x| x.1));
+            w.field("RemainingWork", shown(whole.saturating_sub(gone).max(0)));
         } else {
             w.field("RemainingWork", self::duration(0));
         }
@@ -1206,14 +1219,22 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.close("Baseline");
         }
         if let (Units::Work(_), Some(s)) = (a.units, schedule) {
-            match periods(p, s, a) {
+            match days {
                 Some(days) => {
                     let mut done = amounts.map_or(0, |x| x.actual_work);
+                    let all = done;
                     for (from, to, work) in &days {
                         // Done, and then left.
                         let kind = if done >= *work { 2 } else { 1 };
                         done = done.saturating_sub(*work).max(0);
-                        timephased(w, kind, n.saturating_add(1), *from, *to, *work);
+                        let mut work = *work;
+                        // The overtime done is told beside all that is done; that left isn't in what is left.
+                        match extra {
+                            Some((more, _)) if kind == 2 && more > 0 && work == all => timephased(w, 3, n.saturating_add(1), *from, *to, more),
+                            Some((_, left)) if kind == 1 => work = work.saturating_sub(left).max(1),
+                            _ => {}
+                        }
+                        timephased(w, kind, n.saturating_add(1), *from, *to, work);
                     }
                 }
                 None => {
@@ -1287,11 +1308,30 @@ fn stretches(w: &mut Writer, s: &Schedule, (task, from): (crate::model::TaskId, 
     }
 }
 
-/// When the work of days typed is done, stretch by stretch, the one the done work ends in as two.
+/// How much of the overtime of one under way is done, and how much is left, where Microsoft Project
+/// has been seen to read it.
+/// lean: evenly spread and without a break; the others say the overtime alone.
+fn overtime_done(p: &Project, a: &crate::model::Assignment, done: i64) -> Option<(i64, i64)> {
+    let t = p.task(a.task).ok().filter(|t| t.actual_start.is_some() && t.splits.is_empty())?;
+    let plain = a.overtime > 0 && a.shape.is_none() && a.contour.is_flat() && t.actual_finish.is_none();
+    let part = crate::model::div_half_even(i128::from(a.overtime) * i128::from(done), i128::from(a.work.max(1)));
+    let part = i64::try_from(part).ok()?.clamp(0, a.overtime);
+    plain.then_some((part, a.overtime - part))
+}
+
+/// When the work of days typed, of a split task, or of overtime under way is done, stretch by
+/// stretch, the one the done work ends in as two. Microsoft Project works out any other's.
 fn periods(p: &Project, s: &Schedule, a: &crate::model::Assignment) -> Option<Vec<(Moment, Moment, i64)>> {
     let Units::Work(units) = a.units else { return None };
     let mut a = a.clone();
     a.settle_shape();
+    let t = p.task(a.task).ok()?;
+    let spread = a.shape.is_none();
+    let within = |x: &crate::model::Split| x.after > a.offset() && x.after < a.offset().saturating_add(a.duration);
+    if spread && t.splits.iter().all(within) && (!t.splits.is_empty() || (a.overtime > 0 && a.contour.is_flat() && t.actual_start.is_some())) {
+        a.shape = crate::mspdi_check::spread_out(t, &a, units);
+        a.duration = a.shape.as_ref()?.minutes();
+    }
     let done = s.assignment_amounts.get(&(a.task, a.resource)).map_or(0, |x| x.actual_work);
     let shape = a.shape.as_ref()?;
     let (mut parts, left) = crate::mspdi_check::parted(shape.parts(), done);
@@ -1300,7 +1340,14 @@ fn periods(p: &Project, s: &Schedule, a: &crate::model::Assignment) -> Option<Ve
     if parts.iter().map(|x| x.0).sum::<i64>() == shape.minutes() {
         a.shape = crate::model::Shape::new(parts, units).or(a.shape);
     }
-    p.shape_periods(s, &a)
+    // lean: with a break that falls elsewhere on its own hours, or outside them, it is an even share a stretch.
+    let ends = |x: &Vec<(Moment, Moment, i64)>| Some((x.first()?.0, x.last()?.1));
+    // One that isn't listed runs from its task's start.
+    let own = s.assignments.get(&(a.task, a.resource)).copied();
+    let fits = |x: &Vec<(Moment, Moment, i64)>| {
+        own.map_or_else(|| ends(x).map(|e| e.0) == s.tasks.get(&a.task).map(|d| d.start_at), |own| ends(x) == Some(own))
+    };
+    p.shape_periods(s, &a).filter(|x| !spread || fits(x))
 }
 
 /// Work of an assignment between two moments: 1 is work left, 2 work done.

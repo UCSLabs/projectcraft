@@ -127,6 +127,8 @@ struct FileAssignment {
     /// Its overtime work, and whether some is unreadable or said to be done.
     overtime: i64,
     odd_overtime: bool,
+    /// How much of it is done.
+    overtime_done: Option<i64>,
     hyperlink: crate::model::Hyperlink,
     /// It has custom fields.
     custom: bool,
@@ -465,7 +467,10 @@ fn assignment_field(a: &mut FileAssignment, name: &str, text: &str) {
         "Hyperlink" => text.clone_into(&mut a.hyperlink.text),
         "HyperlinkAddress" => text.clone_into(&mut a.hyperlink.address),
         "HyperlinkSubAddress" => text.clone_into(&mut a.hyperlink.sub_address),
-        "ActualOvertimeWork" => a.odd_overtime |= nonzero_work(),
+        "ActualOvertimeWork" => match duration_minutes(text) {
+            Some(m) => a.overtime_done = Some(m).filter(|m| *m != 0),
+            None => a.odd_overtime |= nonzero_work(),
+        },
         "ActualOvertimeCost" => a.odd_overtime |= nonzero(),
         "ActualWork" => a.actual_work = kept(text),
         "ActualCost" => a.actual_cost = kept(text),
@@ -1173,7 +1178,10 @@ fn assign(
                 };
                 // The file's work has the overtime in it; what is left is what the units and time make.
                 overtime = a.overtime.min(work.saturating_sub(1)).max(0);
-                if overtime != a.overtime {
+                // Its share of the work done is what is worked out here too.
+                let done = a.actual_work.as_deref().and_then(duration_minutes).unwrap_or(0);
+                let share = |m: i64| (i128::from(m) * i128::from(work) - i128::from(overtime) * i128::from(done)).abs() <= i128::from(work);
+                if overtime != a.overtime || a.overtime_done.is_some_and(|m| !share(m)) {
                     note(AsgNote::Overtime);
                 }
                 let work = work.saturating_sub(overtime);
@@ -1255,6 +1263,16 @@ fn assign(
         let length = shape.as_ref().map_or(length, crate::model::Shape::minutes);
         if shape.is_some() {
             a.periods.clear();
+            a.timephased = false;
+        }
+        // Told by day, but as its length and work are: nothing of it is lost.
+        let minutes = |x: &(Moment, Moment, i64)| p.minutes_for(task, res, x.0, x.1);
+        let at = |all: i64, x: &(Moment, Moment, i64)| {
+            (i128::from(x.2) * i128::from(length) - i128::from(all) * i128::from(minutes(x))).abs() <= i128::from(length)
+        };
+        // What is left can be without its overtime.
+        let even = |x: &(Moment, Moment, i64)| at(work, x) || at(work.saturating_sub(overtime), x);
+        if overtime > 0 && length > 0 && a.worked.len() <= 2 && a.worked.iter().map(minutes).sum::<i64>() == length && a.worked.iter().all(even) {
             a.timephased = false;
         }
         let rate_table = a.table.unwrap_or(0);

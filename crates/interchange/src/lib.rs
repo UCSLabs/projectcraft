@@ -166,27 +166,38 @@ impl Export {
     }
 }
 
+/// Microsoft Project XML, and whether a contour is in it as its days (`by_day`).
+fn mspdi_file(project: &Project, schedule: Option<&Schedule>, by_day: bool) -> (Export, bool) {
+    let mut held = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
+    let contours = if by_day { breaks::begun_contours(&mut held, schedule) } else { None };
+    let off = breaks::days_off(&mut held, true);
+    let (mut days, left) = breaks::within(std::borrow::Cow::Borrowed(&*held), schedule, true);
+    if !left.is_empty() {
+        // Spread evenly round the break, which the check says.
+        days.to_mut().assignments.iter_mut().filter(|a| left.contains(&a.task)).for_each(|a| a.shape = None);
+    }
+    let text = match chain_fields::shown(&days) {
+        // The fields worked out with the schedule are without them.
+        std::borrow::Cow::Owned(p) => mspdi_export::export(&p, schedule.map(|s| Schedule { fields: None, ..s.clone() }).as_ref()),
+        _ => mspdi_export::export(&days, schedule),
+    };
+    let mut lines = mspdi_check::check(&held, &text);
+    let made = contours.is_some();
+    lines.extend(contours);
+    lines.extend(off);
+    (Export::new(Format::Mspdi, project, text, lines), made)
+}
+
 /// The project as a file in `format`, with `schedule`'s computed dates (Start, Finish, slack)
 /// where there is one, and the breaks it gives tasks in progress as splits. Deterministic: the same project and schedule give the same bytes, with
 /// nothing taken from the clock. A CSV starts with a byte order mark.
 pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<Export, ExportError> {
     match format {
         Format::Mspdi => {
-            let mut held = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
-            let off = breaks::days_off(&mut held, true);
-            let (mut days, left) = breaks::within(std::borrow::Cow::Borrowed(&*held), schedule, true);
-            if !left.is_empty() {
-                // Spread evenly round the break, which the check says.
-                days.to_mut().assignments.iter_mut().filter(|a| left.contains(&a.task)).for_each(|a| a.shape = None);
-            }
-            let text = match chain_fields::shown(&days) {
-                // The fields worked out with the schedule are without them.
-                std::borrow::Cow::Owned(p) => mspdi_export::export(&p, schedule.map(|s| Schedule { fields: None, ..s.clone() }).as_ref()),
-                _ => mspdi_export::export(&days, schedule),
-            };
-            let mut lines = mspdi_check::check(&held, &text);
-            lines.extend(off);
-            Ok(Export::new(format, project, text, lines))
+            let (made, by_day) = mspdi_file(project, schedule, true);
+            // A contour that wouldn't come back as its days is written as it is.
+            let changed = by_day && made.report.lines.iter().any(|l| l.outcome == Outcome::ChangedOnExport);
+            Ok(if changed { mspdi_file(project, schedule, false).0 } else { made })
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.columns(project))),
         Format::Txt => Ok(export_txt(project, schedule, &Table::Entry.columns(project))),

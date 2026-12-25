@@ -317,8 +317,6 @@ struct FileProject {
     /// The custom field definition open, and those read.
     definition: Option<FileDefinition>,
     definitions: Vec<FileDefinition>,
-    /// ProjectCraft's own field's `FieldID` ([`own`]), when the file defines it.
-    own_field: Option<i64>,
     tables: Tables,
     /// Links kept, and links past [`mspdi_links::MAX_FILE_LINKS`], only counted.
     links: usize,
@@ -486,7 +484,6 @@ impl Visitor for FileProject {
             }
         } else if is(path, DEFINITION) {
             match self.definition.take() {
-                Some(d) if d.id.is_some() && d.alias == own::ALIAS && self.own_field.is_none() => self.own_field = d.id,
                 Some(d) if d.id.and_then(field_of).is_some() && self.definitions.len() < MAX_DEFINITIONS => self.definitions.push(d),
                 _ => self.custom_fields = self.custom_fields.saturating_add(1),
             }
@@ -848,6 +845,13 @@ impl FileProject {
     }
 
     fn into_import(mut self) -> Result<Import, ImportError> {
+        // Of several called so, ours has the highest number: Microsoft Project keeps no order of ours.
+        let called = self.definitions.iter().enumerate().filter_map(|(i, d)| {
+            let (table, field) = field_of(d.id?)?;
+            let n = own::number(&d.alias).filter(|_| table == FieldTable::Task && field.kind() == crate::model::FieldKind::Text)?;
+            Some((n, std::cmp::Reverse(i)))
+        });
+        let own_field = called.max().map(|(_, at)| at.0).and_then(|i| self.definitions.remove(i).id);
         let mut lines = Vec::new();
         let f = &self.fields;
         let name = f.title.clone().or_else(|| f.name.as_deref().map(|n| n.strip_suffix(".xml").unwrap_or(n).to_owned()));
@@ -888,7 +892,7 @@ impl FileProject {
                 self.res.alone.push((uid, vec![(start, stop), (resume, finish)]));
             }
             for v in std::mem::take(&mut t.custom) {
-                match (v.id, self.own_field) {
+                match (v.id, own_field) {
                     (Some(id), Some(own_id)) if id == own_id => {
                         let o = own::parse(&v.value);
                         for (slot, d) in &o.saved {

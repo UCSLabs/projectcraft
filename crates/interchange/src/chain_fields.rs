@@ -21,7 +21,7 @@ fn free(p: &Project, kind: FieldKind) -> Option<CustomField> {
 
 /// Which of the fields called `base` this name is: `base` itself, `base 2` and so on. The last is ours,
 /// so a plan's own field with such a name stays its own.
-fn number(name: &str, base: &str) -> Option<u32> {
+pub(crate) fn number(name: &str, base: &str) -> Option<u32> {
     let rest = name.get(..base.len()).filter(|n| n.eq_ignore_ascii_case(base)).and_then(|_| name.get(base.len()..))?;
     if rest.is_empty() { Some(1) } else { rest.strip_prefix(' ')?.parse().ok().filter(|n| *n > 1) }
 }
