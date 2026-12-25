@@ -48,10 +48,12 @@ impl Project {
     }
 
     /// Takes away what levelling added to assignments; the tasks end as early as that lets them.
-    pub(crate) fn clear_assignment_leveling(&mut self) {
+    pub(crate) fn clear_assignment_leveling(&mut self, only: &std::collections::BTreeSet<TaskId>) {
         let mut tasks = std::collections::BTreeSet::new();
         let kept: std::collections::BTreeSet<TaskId> = self.tasks.iter().filter(|t| t.priority >= crate::MAX_PRIORITY).map(|t| t.id).collect();
-        for a in self.assignments.iter_mut().filter(|a| a.leveling_delay != 0 && !kept.contains(&a.task)) {
+        for a in
+            self.assignments.iter_mut().filter(|a| a.leveling_delay != 0 && !kept.contains(&a.task) && (only.is_empty() || only.contains(&a.task)))
+        {
             a.leveling_delay = 0;
             tasks.insert(a.task);
         }

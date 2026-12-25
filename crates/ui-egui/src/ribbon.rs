@@ -453,6 +453,19 @@ impl App {
             if button(ui, icons::NEW_TASK, true, tl!("New Task"), "", None) {
                 self.run("task.add", json!({}));
             }
+            let above = self.sel.cursor.filter(|_| self.view.is_gantt());
+            if button(ui, icons::MILESTONE, true, tl!("Milestone"), tl!("A task of no duration, above the selected one"), None) {
+                let mut v = json!({"name": tl!("New milestone"), "duration": 0});
+                if let Some(id) = above {
+                    v["before"] = json!(id.0);
+                }
+                self.run("task.insert", v);
+            }
+            if button(ui, icons::SUMMARY, self.has_tasks(), tl!("Summary"), tl!("Put the selected tasks under a new summary task"), None) {
+                self.run("task.insertSummary", json!({"ids": self.ids(), "name": tl!("New summary")}));
+            }
+        });
+        ui.vertical(|ui| {
             self.recurring_item(ui);
             let tip = tl!("Show another plan's tasks in this one, above the selected task: a master project");
             if button(ui, icons::INSERT_PLAN, true, tl!("Insert Project…"), tip, None) {
@@ -514,7 +527,8 @@ impl App {
         });
     }
 
-    /// Level All delays tasks until no resource is overallocated (the status bar says what it did);
+    /// Level All delays tasks until no resource is overallocated (the status bar says what it did),
+    /// Level Selection only the selected tasks, and Level Resource for one resource;
     /// Clear Leveling takes the delays away. Each is one undo step.
     fn leveling_group(&mut self, ui: &mut Ui) {
         ui.vertical(|ui| {
@@ -525,6 +539,27 @@ impl App {
             {
                 self.next_overallocation();
             }
+        });
+        ui.vertical(|ui| {
+            let tip = tl!("Delay only the selected tasks; the others stay where they are");
+            if button(ui, icons::LEVEL_SELECTION, self.has_tasks(), tl!("Level Selection"), tip, None) {
+                self.level_only(Some(("tasks", self.ids())));
+            }
+            let work = projectcraft_engine::model::ResourceType::Work;
+            let people: Vec<(u32, String)> =
+                self.session.project.resources.iter().filter(|r| r.kind == work).map(|r| (r.id.0, r.name.clone())).collect();
+            ui.add_enabled_ui(!people.is_empty(), |ui| {
+                menu(ui, icons::LEVEL_RESOURCE, tl!("Level Resource"), |ui| {
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        for (id, name) in people {
+                            if ui.button(name).clicked() {
+                                self.level_only(Some(("resources", vec![id])));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            });
         });
         ui.vertical(|ui| {
             if button(ui, icons::OPTIONS, true, tl!("Leveling Options…"), "", None) {
@@ -687,6 +722,8 @@ impl App {
                 (View::Calendar, "Calendar", icons::MONTH),
                 (View::Network, "Network Diagram", icons::NETWORK),
                 (View::FeverChart, "Fever Chart", icons::FEVER),
+                (View::LevelingGantt, "Leveling Gantt", icons::LEVELING_GANTT),
+                (View::MultipleBaselines, "Multiple Baselines Gantt", icons::BASELINES),
             ],
         );
     }

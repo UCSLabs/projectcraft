@@ -213,6 +213,8 @@ pub struct LevelOptions {
     pub within_slack: bool,
     /// Only these resources (Level Resource); empty for all.
     pub resources: Vec<ResourceId>,
+    /// Moves only these tasks and their subtasks (Level Selection), and clears only their delays; empty for all.
+    pub tasks: Vec<TaskId>,
     /// Levels resources with the Proposed booking type too.
     pub proposed: bool,
     /// Adds to the levelling delays there are, instead of clearing them first.
@@ -605,7 +607,12 @@ impl Project {
     /// levelling made in work still to do gone. Not of a task with the highest priority, which
     /// levelling leaves alone.
     pub fn clear_leveling(&mut self) {
-        for t in self.tasks.iter_mut().filter(|t| t.priority < MAX_PRIORITY) {
+        self.clear_leveling_of(&BTreeSet::new());
+    }
+
+    /// [`Self::clear_leveling`] of these tasks; all of them if there are none.
+    fn clear_leveling_of(&mut self, only: &BTreeSet<TaskId>) {
+        for t in self.tasks.iter_mut().filter(|t| t.priority < MAX_PRIORITY && (only.is_empty() || only.contains(&t.id))) {
             t.leveling_delay = 0;
             let done = t.actual_duration;
             for s in t.splits.iter_mut().filter(|s| s.after >= done) {
@@ -613,7 +620,7 @@ impl Project {
             }
             t.splits.retain(|s| s.gap > 0);
         }
-        self.clear_assignment_leveling();
+        self.clear_assignment_leveling(only);
     }
 
     /// Level All ([`level`]).
@@ -705,8 +712,11 @@ impl Clash {
 /// overallocated on a day levelling can do something about (see the module). An error only when
 /// the plan can't be scheduled or its usage worked out; the caller keeps the project as it was.
 fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelError> {
+    // A summary's are its subtasks.
+    let under = p.subtree_rows(&crate::Outline::of(p), &options.tasks)?;
+    let only: BTreeSet<TaskId> = p.tasks.iter().zip(under).filter(|(_, u)| *u).map(|(t, _)| t.id).collect();
     if !options.keep_delays {
-        p.clear_leveling();
+        p.clear_leveling_of(&only);
     }
     let basis = options.basis;
     // Each work resource to level, with its calendar, for its room each day: levelling changes neither.
@@ -791,6 +801,7 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
             let fixed = matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_))
                 || (t.constraint == Constraint::AsLateAsPossible && p.finish.is_none());
             if t.priority >= MAX_PRIORITY
+                || !(only.is_empty() || only.contains(&id))
                 || t.duration <= 0
                 || (t.manual.is_some() && !options.manual)
                 || t.is_external()
@@ -1341,6 +1352,24 @@ mod tests {
         let r = with(&mut p, |o| o.basis = LevelBasis::Week);
         assert_eq!((r.delayed.as_slice(), r.still_over.len()), ([b].as_slice(), 0));
         assert_eq!(dates(&p, b).0, "2026-01-09");
+    }
+
+    /// Three tasks of Ann's at once: levelling the last alone leaves the first two on top of each other.
+    #[test]
+    fn level_selection_moves_only_the_tasks_chosen() {
+        let (mut p, ann) = plan();
+        let [a, b, c] = ["A", "B", "C"].map(|n| task(&mut p, n, 1, &[(ann, 100)]));
+        let r = with(&mut p, |o| o.tasks = vec![c]);
+        assert_eq!((r.delayed.as_slice(), r.still_over.is_empty()), ([c].as_slice(), false));
+        assert_eq!([a, b, c].map(|t| p.task(t).unwrap().leveling_delay > 0), [false, false, true]);
+        // And clears only theirs, a summary's being its subtasks'.
+        p.level().unwrap();
+        let had = p.task(c).unwrap().leveling_delay;
+        assert!(had > 0);
+        let sum = p.insert_summary(&[b], "S").unwrap();
+        with(&mut p, |o| o.tasks = vec![sum]);
+        assert_eq!(p.task(c).unwrap().leveling_delay, had);
+        assert!(p.level_with(&LevelOptions { tasks: vec![TaskId(999)], ..LevelOptions::default() }).is_err());
     }
 
     #[test]

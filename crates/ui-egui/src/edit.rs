@@ -32,9 +32,19 @@ impl App {
                 self.copy_rows(&ctx, false);
             }
         });
-        if button(ui, icons::FILL_DOWN, sheet && count > 1, tl!("Fill Down"), "", Some(&FILL_DOWN)) {
-            self.fill_down();
-        }
+        ui.vertical(|ui| {
+            if button(ui, icons::FILL_DOWN, sheet && count > 1, tl!("Fill Down"), "", Some(&FILL_DOWN)) {
+                self.fill(false);
+            }
+            if button(ui, icons::FILL_UP, sheet && count > 1, tl!("Fill Up"), tl!("The last selected row's cell into those above it"), None) {
+                self.fill(true);
+            }
+            let tip = tl!("Give the next task you click this one's colours and font");
+            if button(ui, icons::FORMAT_PAINTER, sheet && count > 0, tl!("Format Painter"), tip, None) {
+                self.painter = self.selected().first().copied();
+                self.status = tl!("Click the task to look the same").to_owned();
+            }
+        });
     }
 
     pub(crate) fn find_group(&mut self, ui: &mut egui::Ui) {
@@ -56,7 +66,18 @@ impl App {
                 menu(ui, icons::HIGHLIGHT, tl!("Highlight"), |ui| self.colour_menu(ui, "highlight"));
                 menu(ui, icons::BAR_COLOUR, tl!("Bar Colour"), |ui| self.colour_menu(ui, "bar"));
             });
-            menu(ui, icons::FONT, tl!("Font"), |ui| self.font_menu(ui));
+            ui.vertical(|ui| {
+                menu(ui, icons::FONT, tl!("Font"), |ui| self.font_menu(ui));
+                menu(ui, icons::CLEAR, tl!("Clear"), |ui| {
+                    for what in ["Formatting", "Notes", "Hyperlinks", "All"] {
+                        if ui.button(tl!(what)).clicked() {
+                            let ids: Vec<u32> = self.selected().iter().map(|id| id.0).collect();
+                            self.run("task.clear", json!({"ids": ids, "what": what}));
+                            ui.close();
+                        }
+                    }
+                });
+            });
         });
     }
 
@@ -149,7 +170,7 @@ impl App {
             self.paste_rows(&text);
         }
         if fill {
-            self.fill_down();
+            self.fill(false);
         }
     }
 
@@ -184,13 +205,17 @@ impl App {
         }
     }
 
-    /// The top selected row's cell into the selected rows under it: one undo step.
-    fn fill_down(&mut self) {
-        let ids = self.selected();
+    /// The top selected row's cell into the selected rows under it, or the last one's into those
+    /// above: one undo step.
+    fn fill(&mut self, up: bool) {
+        let mut ids = self.selected();
+        if up {
+            ids.reverse();
+        }
         let Some((first, rest)) = ids.split_first() else { return };
         let field = self.field;
         let Some(text) = self.cell_text(*first, field) else {
-            self.status = tl!("This cell is worked out, so it can't be filled down").to_owned();
+            self.status = tl!("This cell is worked out, so it can't be filled into others").to_owned();
             return;
         };
         self.commit_all(rest.iter().map(|id| (*id, field, text.clone())).collect());

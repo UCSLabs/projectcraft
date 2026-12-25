@@ -131,6 +131,31 @@ pub(crate) const OVERALLOCATED: Icon = Icon::Own(
     &[Block(6.5, 2.0, 9.5, 14.0)],
 );
 pub(crate) const CLEAR_LEVEL: Icon = Icon::Own(&[Line(&[(1.5, 14.5), (8.0, 14.5)]), Block(2.0, 7.0, 5.0, 14.0), Block(6.5, 3.0, 9.5, 8.5)], &CROSS);
+pub(crate) const LEVEL_SELECTION: Icon =
+    Icon::Own(&[Line(&[(1.5, 5.0), (14.5, 5.0)]), Block(2.0, 7.0, 5.0, 14.0), Block(11.0, 7.0, 14.0, 14.0)], &[Frame(6.3, 7.0, 9.7, 14.0)]);
+pub(crate) const LEVEL_RESOURCE: Icon = Icon::Own(
+    &[Ring(4.0, 5.0, 2.2), Line(&[(1.5, 13.5), (1.5, 11.0), (6.5, 11.0), (6.5, 13.5)])],
+    &[Block(9.0, 7.0, 11.0, 14.0), Block(12.5, 7.0, 14.5, 14.0)],
+);
+pub(crate) const LEVELING_GANTT: Icon = Icon::Own(
+    &[Block(6.0, 2.5, 14.5, 6.5)],
+    &[Block(1.5, 9.5, 10.0, 11.5), Line(&[(10.5, 13.8), (14.5, 13.8)]), Line(&[(12.8, 12.2), (14.5, 13.8), (12.8, 15.2)])],
+);
+pub(crate) const BASELINES: Icon =
+    Icon::Own(&[Block(1.5, 2.0, 12.0, 5.5)], &[Block(1.5, 7.5, 11.0, 9.0), Block(3.0, 10.5, 13.0, 12.0), Block(4.5, 13.5, 14.5, 15.0)]);
+pub(crate) const SUMMARY: Icon = Icon::Own(
+    &[Block(1.5, 2.5, 14.5, 4.5), Fill(&[(1.5, 4.5), (4.0, 4.5), (1.5, 7.0)]), Fill(&[(12.0, 4.5), (14.5, 4.5), (14.5, 7.0)])],
+    &[Block(3.0, 8.5, 8.0, 10.5), Block(8.0, 12.0, 13.0, 14.0)],
+);
+pub(crate) const MILESTONE: Icon = Icon::Own(&[Fill(&[(8.0, 2.0), (14.0, 8.0), (8.0, 14.0), (2.0, 8.0)])], &[]);
+pub(crate) const FILL_UP: Icon =
+    Icon::Own(&[Line(&[(8.0, 14.5), (8.0, 5.0)]), Line(&[(4.0, 9.0), (8.0, 5.0), (12.0, 9.0)])], &[Line(&[(3.0, 2.0), (13.0, 2.0)])]);
+pub(crate) const FORMAT_PAINTER: Icon =
+    Icon::Own(&[Frame(2.0, 2.0, 12.0, 6.0), Line(&[(12.0, 4.0), (14.5, 4.0), (14.5, 8.5), (8.0, 8.5), (8.0, 10.5)])], &[Block(6.8, 10.5, 9.2, 15.0)]);
+pub(crate) const CLEAR: Icon = Icon::Own(
+    &[Line(&[(2.0, 10.0), (9.0, 3.0), (14.0, 8.0), (8.0, 14.0), (6.0, 14.0), (2.0, 10.0)]), Line(&[(5.5, 6.5), (10.5, 11.5)])],
+    &[Line(&[(8.0, 14.0), (14.5, 14.0)])],
+);
 pub(crate) const CHAIN: Icon = Icon::Own(
     &[Block(1.5, 2.5, 6.0, 5.5), Block(4.0, 6.5, 9.0, 9.5)],
     &[Frame(9.5, 10.5, 14.5, 13.5), Line(&[(6.0, 4.0), (7.5, 4.0), (7.5, 6.5)]), Line(&[(9.0, 8.0), (12.0, 8.0), (12.0, 10.5)])],

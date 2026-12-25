@@ -103,6 +103,8 @@ pub struct Session {
     /// What the last `chain.simulate` found ([`Session::simulated`]).
     simulated: Option<model::Outcome>,
     buffers: OnceCell<std::collections::BTreeMap<TaskId, model::BufferStatus>>,
+    /// When each task would be without levelling, once asked for.
+    unlevelled: OnceCell<std::collections::BTreeMap<TaskId, (model::Moment, model::Moment)>>,
     /// What the last export or export check found the file loses ([`Session::export_report`]).
     export_report: Option<interchange::Report>,
     /// What the last comparison found ([`Session::comparison`]).
@@ -153,6 +155,7 @@ impl Session {
             level_report: None,
             simulated: None,
             buffers: OnceCell::new(),
+            unlevelled: OnceCell::new(),
             export_report: None,
             comparison: None,
             clipboard: None,
@@ -222,6 +225,7 @@ impl Session {
         self.day_amounts = OnceCell::new();
         self.rows = OnceCell::new();
         self.buffers = OnceCell::new();
+        self.unlevelled = OnceCell::new();
         self.path = RefCell::new(None);
     }
 
@@ -353,6 +357,19 @@ impl Session {
     /// How each of the critical chain's buffers stands, worked out once a change.
     pub fn buffers(&self) -> &std::collections::BTreeMap<TaskId, model::BufferStatus> {
         self.buffers.get_or_init(|| self.schedule.as_ref().map(|s| self.project.buffer_statuses(s)).unwrap_or_default())
+    }
+
+    /// When each task would start and finish with no levelling delays, worked out once a change;
+    /// empty when nothing is levelled.
+    pub fn unlevelled(&self) -> &std::collections::BTreeMap<TaskId, (model::Moment, model::Moment)> {
+        self.unlevelled.get_or_init(|| {
+            let mut p = self.project.clone();
+            p.clear_leveling();
+            if p == self.project {
+                return Default::default();
+            }
+            model::schedule(&p).map(|s| s.tasks.iter().map(|(id, d)| (*id, (d.start_at, d.finish_at))).collect()).unwrap_or_default()
+        })
     }
 
     /// The critical chain and its buffers in words ([`Project::chain_text`]).
@@ -1051,6 +1068,7 @@ fn level_options(v: &Value) -> Result<model::LevelOptions, CmdError> {
         to: day("finish")?,
         within_slack: on("withinSlack"),
         resources: ids.filter_map(Value::as_u64).map(|n| model::ResourceId(u32::try_from(n).unwrap_or(u32::MAX))).collect(),
+        tasks: if v.get("tasks").is_some() { ids_at(v, "tasks")? } else { Vec::new() },
         proposed: on("proposed"),
         keep_delays: on("keepDelays"),
         whole_tasks: off("individualAssignments"),
@@ -1064,6 +1082,9 @@ fn percent_param(v: &Value, k: &str) -> Result<u32, CmdError> {
     let n = v.get(k).and_then(Value::as_number).ok_or_else(|| CmdError::Params(format!("`{k}` must be a number")))?;
     Ok(model::parse_units(&n.to_string())?)
 }
+
+/// What `task.clear` clears.
+const CLEARED: [&str; 4] = ["Formatting", "Notes", "Hyperlinks", "All"];
 
 /// The fields `resource.set` was given, in the order it applies them: the type first, so the
 /// others are checked against the new type.
@@ -1482,6 +1503,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "finish": {"type": "string", "format": "date", "description": "YYYY-MM-DD: only overallocations up to this day"},
                     "withinSlack": {"type": "boolean", "description": "delay no task past its slack, so the project's finish stays"},
                     "resources": {"type": "array", "items": resource_id(" to level; all of them unless given"), "maxItems": 1000},
+                    "tasks": ids_for("the only ones to delay; all of them unless given"),
                     "proposed": {"type": "boolean", "description": "level resources with the Proposed booking type too"},
                     "keepDelays": {"type": "boolean", "description": "add to the levelling delays there are instead of clearing them first"},
                     "individualAssignments": {"type": "boolean", "description": "false to move tasks whole, not one resource's work on them"},
@@ -1529,6 +1551,20 @@ const COMMANDS: &[CommandSpec] = &[
             let (duration, unit) = duration_param(p, v, Some(1))?;
             let id = p.insert_task(opt_id_param(v, "before")?, n, duration)?;
             new_duration(p, id, unit, v)?;
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.insertSummary",
+        label: "Insert Summary",
+        effect: Effect::Edit,
+        schema: || {
+            let name = json!({"type": "string", "description": "the summary's; New summary unless given"});
+            object(json!({"ids": ids_for("to put under a new summary task, with those between them"), "name": name}), &["ids"])
+        },
+        run: |p, v| {
+            let n = v.get("name").and_then(Value::as_str).map_or_else(|| "New summary".to_owned(), name);
+            p.insert_summary(&ids_param(v)?, n)?;
             Ok(())
         },
     },
@@ -2287,6 +2323,52 @@ const COMMANDS: &[CommandSpec] = &[
                     d.text_font = Some(shown);
                 } else if v.get("font").is_some_and(Value::is_null) {
                     d.text_font = None;
+                }
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.copyFormat",
+        label: "Format Painter",
+        effect: Effect::Edit,
+        schema: || {
+            object(json!({"from": task_id(), "ids": ids_for("to look as it does: their text, what is behind it and their bars")}), &["from", "ids"])
+        },
+        run: |p, v| {
+            let from = opt_id_param(v, "from")?.ok_or_else(|| CmdError::Params("`from` is required".into()))?;
+            let of = p.task(from)?.details.clone();
+            for id in ids_param(v)? {
+                let d = &mut p.task_mut(id)?.details;
+                (d.text_colour, d.bar_colour, d.highlight, d.text_font) = (of.text_colour, of.bar_colour, of.highlight, of.text_font);
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "task.clear",
+        label: "Clear",
+        effect: Effect::Destructive,
+        schema: || {
+            let what = json!({"type": "string", "enum": CLEARED, "description": "All is the three of them; the tasks stay"});
+            object(json!({"ids": ids_for("to clear"), "what": what}), &["ids", "what"])
+        },
+        run: |p, v| {
+            let what = str_param(v, "what")?;
+            if !CLEARED.contains(&what) {
+                return Err(CmdError::Params(format!("`what` is one of {}", CLEARED.join(", "))));
+            }
+            let is = |x: &str| what == x || what == "All";
+            for id in ids_param(v)? {
+                let d = &mut p.task_mut(id)?.details;
+                if is("Formatting") {
+                    (d.text_colour, d.bar_colour, d.highlight, d.text_font) = (None, None, None, None);
+                }
+                if is("Notes") {
+                    d.notes.clear();
+                }
+                if is("Hyperlinks") {
+                    d.hyperlink = Default::default();
                 }
             }
             Ok(())
@@ -4581,6 +4663,9 @@ mod tests {
             "task.setDetails" => vec![json!({"ids": [2, 4], "contact": "Cy", "hideBar": true, "fixedCostAccrual": "End"})],
             "project.setProperties" => vec![json!({"author": "Ann", "company": "Sheds Ltd"})],
             "task.setOnTimeline" => vec![json!({"ids": [2, 4], "show": true})],
+            "task.insertSummary" => vec![json!({"ids": [2, 3]}), json!({"ids": [4], "name": "Phase"})],
+            "task.copyFormat" => vec![json!({"from": 2, "ids": [4, 5]})],
+            "task.clear" => vec![json!({"ids": [2], "what": "Notes"}), json!({"ids": [2, 4], "what": "All"})],
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
             "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],
             "resource.setBaseCalendar" => vec![json!({"id": 2, "calendar": 2})],
@@ -4591,7 +4676,9 @@ mod tests {
                 json!({"id": 1, "type": "Cost", "budget": true, "budgetAmount": "£500"}),
             ],
             "assignment.add" => vec![json!({"task": 4, "resource": 4, "units": "5 boxes"}), json!({"tasks": [4, 5], "resource": 1, "units": "50%"})],
-            "project.level" => vec![json!({}), json!({"order": "Priority, Standard", "start": "2026-11-02", "resources": [1]})],
+            "project.level" => {
+                vec![json!({}), json!({"order": "Priority, Standard", "start": "2026-11-02", "resources": [1]}), json!({"tasks": [3]})]
+            }
             "task.setField" => vec![
                 json!({"ids": [2, 5], "field": "Text1", "value": "North"}),
                 json!({"ids": [2], "field": "number20", "value": -1.25}),
@@ -4738,6 +4825,10 @@ mod tests {
         let mut s = hostile_base();
         if id == "chain.stop" {
             s.run("chain.start", &json!({})).unwrap();
+        }
+        if matches!(id, "task.clear" | "task.copyFormat") {
+            s.run("task.setNotes", &json!({"id": 2, "notes": "Ring first"})).unwrap();
+            s.run("task.setColours", &json!({"ids": [2], "colour": "Blue"})).unwrap();
         }
         s
     }

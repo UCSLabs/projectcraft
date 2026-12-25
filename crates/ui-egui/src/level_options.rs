@@ -64,18 +64,26 @@ impl LevelForm {
 impl App {
     /// Level All as the options say, with what it did in the status bar. Whether it ran.
     pub fn level_all(&mut self) -> bool {
+        self.level_only(None)
+    }
+
+    /// Level Selection or Level Resource: as Level All, with `only` these `tasks` or `resources`.
+    pub(crate) fn level_only(&mut self, only: Option<(&str, Vec<u32>)>) -> bool {
         // A resource deleted since it was chosen: all of them again.
         let gone = self.level_form.resource.is_some_and(|r| self.session.project.resource(r).is_err());
         if gone {
             self.level_form.resource = None;
         }
-        let params = match self.level_form.params() {
+        let mut params = match self.level_form.params() {
             Ok(v) => v,
             Err(e) => {
                 self.status = e;
                 return false;
             }
         };
+        if let Some((key, ids)) = only {
+            params[key] = json!(ids);
+        }
         let ran = self.run("project.level", params);
         if ran {
             self.status = self.session.level_report().map(|r| r.text(&self.session.project)).unwrap_or_default();
