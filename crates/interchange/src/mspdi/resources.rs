@@ -129,8 +129,11 @@ struct FileAssignment {
     odd_overtime: bool,
     /// How much of it is done.
     overtime_done: Option<i64>,
-    /// The days it was done, as told: the first, and how many there are.
-    overtime_told: (Option<(Moment, Moment, i64)>, usize),
+    /// When it was done, as told, and whether any of that is unreadable.
+    overtime_told: Vec<(Moment, Moment, i64)>,
+    odd_told: bool,
+    /// How many of `worked` are work done.
+    done_count: usize,
     hyperlink: crate::model::Hyperlink,
     /// It has custom fields.
     custom: bool,
@@ -335,8 +338,10 @@ impl Reader {
                 }
             }
             if let Some(a) = self.assignment.as_mut().filter(|a| a.period.kind == Some(3)) {
-                a.overtime_told.0 = a.overtime_told.0.or_else(|| Some((a.period.start?, a.period.finish?, a.period.work)));
-                a.overtime_told.1 = a.overtime_told.1.saturating_add(1);
+                match (a.period.start, a.period.finish, a.period.work) {
+                    (Some(from), Some(to), work) if a.overtime_told.len() < MAX_PERIODS => a.overtime_told.push((from, to, work)),
+                    _ => a.odd_told = true,
+                }
             }
             if let Some(a) = self.assignment.as_mut()
                 // Remaining and actual work; the rest are overtime, costs and baselines.
@@ -347,6 +352,7 @@ impl Reader {
             {
                 if a.period.kind == Some(2) {
                     a.done = a.worked.len() + 1;
+                    a.done_count += 1;
                 }
                 a.periods.push((s, f));
                 a.worked.push((s, f, work));
@@ -1254,6 +1260,21 @@ fn assign(
                 (Units::Cost(c), 0, 0)
             }
         };
+        // What is left is told without its overtime, of which each stretch has an even share.
+        let overtime_left = overtime.saturating_sub(a.overtime_done.unwrap_or(0)).max(0);
+        let all = a.worked.iter().fold(0i64, |n, x| n.saturating_add(x.2));
+        if overtime_left > 0 && a.done == a.done_count && all.checked_add(overtime_left) == Some(work) {
+            let left = a.worked.get_mut(a.done..).unwrap_or_default();
+            let minutes: Vec<i64> = left.iter().map(|x| p.minutes_for(task, res, x.0, x.1)).collect();
+            for (x, more) in left.iter_mut().zip(crate::mspdi_export::shared_out(&minutes, overtime_left)) {
+                x.2 = x.2.saturating_add(more);
+            }
+        }
+        // Its overtime done is the same share of each stretch done, or isn't told by when.
+        let past: Vec<i64> = a.worked.iter().take(a.done).map(|x| x.2).collect();
+        let shares = crate::mspdi_export::shared_out(&past, a.overtime_done.unwrap_or(0));
+        let due = a.worked.iter().zip(shares).filter(|x| x.1 > 0).map(|(x, more)| (x.0, x.1, more));
+        let beside = !a.odd_told && (a.overtime_told.is_empty() || due.eq(a.overtime_told.iter().copied()));
         // Typed day by day: its gaps are its own, till all the task's are in.
         let shape = match units {
             Units::Work(u) if a.contour == Some(8) && u > 0 => {
@@ -1269,28 +1290,15 @@ fn assign(
         let length = shape.as_ref().map_or(length, crate::model::Shape::minutes);
         if shape.is_some() {
             a.periods.clear();
-            // The overtime done each day isn't in its shape.
-            a.timephased = a.overtime_told.1 > 0;
+            // Overtime done otherwise isn't in its shape.
+            a.timephased = !beside;
         }
         // Told by day, but as its length and work are: nothing of it is lost.
         let minutes = |x: &(Moment, Moment, i64)| p.minutes_for(task, res, x.0, x.1);
         let at = |all: i64, x: &(Moment, Moment, i64)| {
             (i128::from(x.2) * i128::from(length) - i128::from(all) * i128::from(minutes(x))).abs() <= i128::from(length)
         };
-        // What is left can be without its overtime.
-        let even = |x: &(Moment, Moment, i64)| at(work, x) || at(work.saturating_sub(overtime), x);
-        // Its overtime done beside all that is done, or not told by day.
-        let beside = match a.overtime_told {
-            (Some((from, to, m)), 1) => a.overtime_done == Some(m) && a.worked.first().is_some_and(|x| (x.0, x.1) == (from, to)),
-            (_, count) => count == 0,
-        };
-        if beside
-            && overtime > 0
-            && length > 0
-            && a.worked.len() <= 2
-            && a.worked.iter().map(minutes).sum::<i64>() == length
-            && a.worked.iter().all(even)
-        {
+        if beside && overtime > 0 && length > 0 && a.worked.iter().map(minutes).sum::<i64>() == length && a.worked.iter().all(|x| at(work, x)) {
             a.timephased = false;
         }
         let rate_table = a.table.unwrap_or(0);

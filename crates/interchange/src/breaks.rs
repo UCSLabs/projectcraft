@@ -194,6 +194,97 @@ pub(crate) fn settle(p: &mut Project, durations: &[i64], begun: &BTreeSet<TaskId
     evened
 }
 
+/// The work done on these tasks is what it was: said of all a task's assignments where their days
+/// give another minute for one, as the importer takes it, else of none.
+fn keep_done(p: &mut Cow<'_, Project>, s: Option<&Schedule>, tasks: &BTreeSet<TaskId>) {
+    let Some(s) = s.filter(|_| !tasks.is_empty()) else { return };
+    let of = |a: &Assignment| tasks.contains(&a.task) && matches!(a.units, Units::Work(_));
+    p.to_mut().assignments.iter_mut().filter(|a| of(a)).for_each(|a| a.actual_work = None);
+    let Ok(now) = crate::model::schedule(p) else { return };
+    let done = |s: &Schedule, a: &Assignment| s.assignment_amounts.get(&(a.task, a.resource)).map(|x| x.actual_work);
+    let own: BTreeSet<TaskId> = p.assignments.iter().filter(|a| of(a) && done(s, a) != done(&now, a)).map(|a| a.task).collect();
+    for a in p.to_mut().assignments.iter_mut().filter(|a| of(a) && own.contains(&a.task)) {
+        a.actual_work = done(s, a);
+    }
+}
+
+/// Gives each stretch still to be worked the work for its even share of the overtime left, from the
+/// others, with the report's line: Microsoft Project can't be told of one with less.
+pub(crate) fn room_for_overtime(p: &mut Cow<'_, Project>, s: Option<&Schedule>) -> Option<ReportLine> {
+    let with_room = |a: &Assignment| {
+        let Units::Work(units) = a.units else { return None };
+        let mut a = Some(a).filter(|a| a.overtime > 0 && a.shape.is_some())?.clone();
+        a.settle_shape();
+        let done = s?.assignment_amounts.get(&(a.task, a.resource)).map_or(0, |x| x.actual_work);
+        let left = crate::mspdi_export::overtime_done(&a, done).1;
+        let (mut parts, mut after) = crate::mspdi_check::parted(a.shape.as_ref()?.parts(), done);
+        let (length, whole) = after.iter().fold((0i64, 0i64), |n, x| (n.0.saturating_add(x.0), n.1.saturating_add(x.1)));
+        // Not a minute for each: all of them are one.
+        if whole.saturating_sub(left) < i64::try_from(after.iter().filter(|x| x.1 > 0).count()).unwrap_or(i64::MAX) {
+            after = vec![(length, whole)];
+            parts.append(&mut after);
+            return Shape::new(parts, units);
+        }
+        let (minutes, work): (Vec<i64>, Vec<i64>) = after.iter().filter(|x| x.1 > 0).copied().unzip();
+        let shares = crate::mspdi_export::shared_out(&minutes, left);
+        let regular = crate::mspdi_export::without_overtime(&work, &minutes, left);
+        let made: Vec<i64> = regular.iter().zip(shares).map(|(x, more)| x + more).collect();
+        if made == work {
+            return None;
+        }
+        after.iter_mut().filter(|x| x.1 > 0).zip(made).for_each(|(x, work)| x.1 = work);
+        // The stretch the work done ends in is one again where the importer makes it one.
+        if let (Some(last), Some(first)) = (parts.last_mut().filter(|x| x.1 > 0), after.first().copied().filter(|x| x.1 > 0)) {
+            let (length, work) = (last.0.saturating_add(first.0), last.1.saturating_add(first.1));
+            if div_half_even(i128::from(length) * i128::from(last.1), i128::from(work)) == i128::from(last.0) {
+                *last = (length, work);
+                after.remove(0);
+            }
+        }
+        parts.append(&mut after);
+        Shape::new(parts, units)
+    };
+    let made: Vec<(usize, Shape)> = p.assignments.iter().enumerate().filter_map(|(i, a)| Some((i, with_room(a)?))).collect();
+    let tasks: BTreeSet<TaskId> = made.iter().filter_map(|(i, _)| p.assignments.get(*i)).map(|a| a.task).collect();
+    for (i, shape) in made {
+        if let Some(a) = p.to_mut().assignments.get_mut(i) {
+            a.shape = Some(shape);
+        }
+    }
+    keep_done(p, s, &tasks);
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| tasks.contains(&t.id)).map(|(i, _)| i).collect();
+    let why =
+        "a day with less work than its share of the overtime left has some of the other days' work: Microsoft Project shares that overtime evenly";
+    (!rows.is_empty()).then(|| line(Outcome::Converted, "Overtime by day", &rows_named(&p.tasks, &rows), why))
+}
+
+/// A shape with one part for each day.
+fn by_days(p: &Project, s: &Schedule, a: &Assignment, shape: &Shape, units: u32) -> Option<Shape> {
+    let (t, r) = (p.task(a.task).ok()?, p.resource(a.resource).ok()?);
+    let (start, finish) = p.assignment_span(s, a).ok()?;
+    let mut parts = shape.parts().iter().copied();
+    let (mut length, mut work) = parts.next()?;
+    let (mut from, mut out) = (start, Vec::new());
+    while from < finish {
+        let next = Moment { date: from.date.add_days(1)?, minute: 0 };
+        let mut left = p.minutes_for(t, r, from, next.min(finish));
+        let (day, mut did) = (left, 0i64);
+        while left > 0 {
+            if length == 0 {
+                (length, work) = parts.next()?;
+            }
+            let now = left.min(length);
+            let share = i64::try_from(i128::from(work) * i128::from(now) / i128::from(length.max(1))).ok()?;
+            (length, work, left, did) = (length - now, work - share, left - now, did + share);
+        }
+        if day > 0 {
+            out.push((day, did));
+        }
+        from = next;
+    }
+    Shape::new(out, units).filter(|x| x.minutes() == shape.minutes())
+}
+
 /// Makes the contours of tasks under way typed days, with the report's line: Microsoft Project takes
 /// the work done for evenly spread, and spreads what is left by the contour again.
 /// lean: not with overtime beside a break or a late start: the breaks would have to be parted.
@@ -205,7 +296,9 @@ pub(crate) fn begun_contours(p: &mut Cow<'_, Project>, s: Option<&Schedule>) -> 
             return None;
         }
         // Its breaks are put in with everyone's.
-        crate::mspdi_check::spread_out(&Task { splits: Vec::new(), ..t.clone() }, a, units)
+        let shape = crate::mspdi_check::spread_out(&Task { splits: Vec::new(), ..t.clone() }, a, units)?;
+        // Overtime left is told as an even share of each stretch, which a day has more often the work for.
+        if a.overtime > 0 { by_days(p, s?, a, &shape, units).or(Some(shape)) } else { Some(shape) }
     };
     let made: Vec<(usize, Shape)> = p.assignments.iter().enumerate().filter_map(|(i, a)| Some((i, shaped(a)?))).collect();
     let tasks: BTreeSet<TaskId> = made.iter().filter_map(|(i, _)| p.assignments.get(*i)).map(|a| a.task).collect();
@@ -214,13 +307,7 @@ pub(crate) fn begun_contours(p: &mut Cow<'_, Project>, s: Option<&Schedule>) -> 
             (a.contour, a.shape) = (Default::default(), Some(shape));
         }
     }
-    // The work done is what it was, where the days round to another minute.
-    if let Some((s, now)) = s.filter(|_| !tasks.is_empty()).zip(crate::model::schedule(p).ok()) {
-        let done = |s: &Schedule, a: &Assignment| s.assignment_amounts.get(&(a.task, a.resource)).map(|x| x.actual_work);
-        for a in p.to_mut().assignments.iter_mut().filter(|a| tasks.contains(&a.task) && done(s, a) != done(&now, a)) {
-            a.actual_work = done(s, a);
-        }
-    }
+    keep_done(p, s, &tasks);
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| tasks.contains(&t.id)).map(|(i, _)| i).collect();
     let why = "written as each day's work now that it has begun: Microsoft Project would spread it over the days again";
     (!rows.is_empty()).then(|| line(Outcome::Converted, "Work contour", &rows_named(&p.tasks, &rows), why))

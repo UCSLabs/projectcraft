@@ -170,6 +170,7 @@ impl Export {
 fn mspdi_file(project: &Project, schedule: Option<&Schedule>, by_day: bool) -> (Export, bool) {
     let mut held = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
     let contours = if by_day { breaks::begun_contours(&mut held, schedule) } else { None };
+    let room = breaks::room_for_overtime(&mut held, schedule);
     let off = breaks::days_off(&mut held, true);
     let (mut days, left) = breaks::within(std::borrow::Cow::Borrowed(&*held), schedule, true);
     if !left.is_empty() {
@@ -184,6 +185,7 @@ fn mspdi_file(project: &Project, schedule: Option<&Schedule>, by_day: bool) -> (
     let mut lines = mspdi_check::check(&held, &text);
     let made = contours.is_some();
     lines.extend(contours);
+    lines.extend(room);
     lines.extend(off);
     (Export::new(Format::Mspdi, project, text, lines), made)
 }
