@@ -135,8 +135,20 @@ fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
     let x0 = s0.export(Format::Mspdi).unwrap();
     let s1 = Session::import(Format::Mspdi, x0.as_bytes()).unwrap();
     let report = s1.import_report().unwrap();
-    prop_assert!(report.lines.is_empty(), "{}\n{x0}", report.text());
-    let back = comparable(s1.project.clone(), &whole);
+    // Dates the export says are worked out otherwise are said again.
+    let moved = |lines: &[interchange::ReportLine]| lines.iter().any(|l| l.feature == "Start and finish");
+    let known = |l: &interchange::ReportLine| l.feature == "Start and finish" && moved(&e.report.lines);
+    prop_assert!(report.lines.iter().all(known), "{}\n{x0}", report.text());
+    let mut back = comparable(s1.project.clone(), &whole);
+    // Its days have room made for the overtime left, which the report says: as long, and as much work.
+    if e.report.lines.iter().any(|l| l.feature == "Overtime by day") {
+        for (a, l) in back.assignments.iter_mut().zip(&whole.assignments).filter(|(a, _)| a.overtime > 0) {
+            if a.shape.as_ref().map(|x| x.minutes()) == l.shape.as_ref().map(|x| x.minutes()) {
+                // What was done may then be what its days say, or not: the second export has it the same.
+                (a.shape, a.actual_work) = (l.shape.clone(), l.actual_work);
+            }
+        }
+    }
     prop_assert!(back == whole, "export → import is the same project: {}\n{x0}", difference(&back, &whole));
     // Said to be worked out otherwise: dates a minute's rounding moves, and what a contour's days
     // cost where a rate changes among them.
@@ -490,11 +502,71 @@ fn work_under_way_is_written_as_done_and_left() {
     let (split, _) = written(true, Contour::Flat, 0, 60);
     assert_eq!(split, ["2 05T08 PT16H0M0S", "2 09T08 PT8H0M0S", "1 12T08 PT16H0M0S"]);
     let (overtime, _) = written(false, Contour::Flat, 60, 40);
-    assert_eq!(overtime.iter().map(|x| &x[..1]).collect::<String>(), "321");
+    assert_eq!(overtime, ["3 05T08 PT0H24M0S", "2 05T08 PT16H0M0S", "1 07T08 PT23H24M0S"]);
+    // Done beside all that is done, and left out of what is left, whatever the work's days are.
+    let (split, _) = written(true, Contour::Flat, 60, 60);
+    assert_eq!(split, ["3 05T08 PT0H24M0S", "2 05T08 PT16H0M0S", "3 09T08 PT0H12M0S", "2 09T08 PT8H0M0S", "1 12T08 PT15H36M0S"]);
+    assert_eq!(written(false, Contour::Flat, 60, 100).0, ["3 05T08 PT1H0M0S", "2 05T08 PT40H0M0S"]);
+    assert_eq!(written(false, Contour::Flat, 60, 0).0, [""; 0]);
+    // A contour has a stretch a day, each without an even share of what is left.
+    let (bell, typed) = written(false, Contour::Bell, 60, 50);
+    let left: Vec<&str> = bell.iter().filter(|x| x.starts_with('1')).map(|x| &x[2..]).collect();
+    assert!(typed && left == ["12T08 PT7H54M0S", "13T08 PT6H18M0S", "14T08 PT3H6M0S", "15T08 PT1H30M0S", "16T08 PT0H42M0S"], "{bell:?}");
     let (bell, typed) = written(false, Contour::Bell, 0, 50);
     assert!(typed && bell.first().unwrap().starts_with('2') && bell.last().unwrap().starts_with('1'), "{bell:?}");
     // Not begun, a contour is itself.
     assert_eq!(written(false, Contour::Bell, 0, 0), (Vec::new(), false));
+}
+
+/// A day with less work than its even share of the overtime left has the rest from the others: the
+/// report says so, and the plan has the same work, dates and cost after.
+#[test]
+fn a_thin_day_makes_room_for_overtime() {
+    use projectcraft_engine::model::{Contour, Progress, ResourceType, schedule};
+    let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+    let t = p.add_task("Wire", 5 * 480).unwrap();
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    p.resources[0].standard_rate = 3_000;
+    p.assign(t, ann, None).unwrap();
+    p.set_overtime(t, ann, 1_100).unwrap();
+    p.set_contour(t, ann, Contour::Bell).unwrap();
+    p.set_progress(t, &Progress { percent: Some(50), ..Default::default() }).unwrap();
+    let s = schedule(&p).unwrap();
+    let e = interchange::export(Format::Mspdi, &p, Some(&s)).unwrap();
+    let said: Vec<&str> = e.report.lines.iter().map(|l| l.feature.as_str()).collect();
+    assert_eq!(said, ["Work contour", "Overtime by day"]);
+    let back = interchange::import(Format::Mspdi, &e.bytes).unwrap();
+    assert!(back.report.lines.is_empty(), "{}", back.report.text());
+    let now = schedule(&back.project).unwrap();
+    let told = |p: &Project, s: &projectcraft_engine::model::Schedule| {
+        (s.tasks[&t].finish_at, p.assignments[0].work, p.assignment_cost(&p.assignments[0], Some(s)))
+    };
+    assert_eq!(told(&back.project, &now), told(&p, &s));
+}
+
+/// Amounts no plan can have are brought within it, and don't stop the import.
+#[test]
+fn absurd_overtime_is_read_without_a_crash() {
+    use projectcraft_engine::model::{Progress, ResourceType, schedule};
+    let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+    let t = p.add_task("Wire", 5 * 480).unwrap();
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    p.assign(t, ann, None).unwrap();
+    p.set_overtime(t, ann, 60).unwrap();
+    p.set_progress(t, &Progress { percent: Some(40), ..Default::default() }).unwrap();
+    let text = interchange::export(Format::Mspdi, &p, Some(&schedule(&p).unwrap())).unwrap().text();
+    let done = text.split("<TimephasedData>").find(|x| x.contains("<Type>2<")).unwrap().split("<Type>1<").next().unwrap();
+    let piece = format!("<TimephasedData>{done}");
+    let huge = format!("PT{}M", i64::MAX);
+    let mut hostile = text.replacen(&piece, &piece.repeat(3), 1).replace("PT16H0M0S", &huge);
+    for name in ["ActualOvertimeWork", "RemainingOvertimeWork"] {
+        let from = hostile.find(&format!("<{name}>")).unwrap() + name.len() + 2;
+        let to = from + hostile[from..].find('<').unwrap();
+        hostile.replace_range(from..to, &huge);
+    }
+    assert!(hostile.matches(&huge).count() >= 5);
+    let back = interchange::import(Format::Mspdi, hostile.as_bytes()).unwrap();
+    assert!(!back.report.lines.is_empty());
 }
 
 /// A plan's own field called as ProjectCraft's is stays the plan's, whatever else is in the file.

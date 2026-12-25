@@ -1135,11 +1135,17 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             _ => None,
         };
         let days = schedule.filter(|_| matches!(a.units, Units::Work(_))).and_then(|s| periods(p, s, a));
-        let extra = days.as_ref().zip(amounts).and_then(|(_, x)| overtime_done(p, a, x.actual_work));
+        // lean: of one under way whose days can't be told, the overtime alone.
+        let begun = p.task(a.task).is_ok_and(|t| t.actual_start.is_some());
+        let (overtime_done, overtime_left) = match (&days, amounts) {
+            (Some(_), Some(x)) => overtime_done(a, x.actual_work),
+            _ if begun => (0, 0),
+            _ => (0, a.overtime.max(0)),
+        };
         if let Some(amounts) = amounts {
             w.field("ActualCost", cost(amounts.actual_cost, digits));
-            if let Some((done, _)) = extra {
-                w.field("ActualOvertimeWork", self::duration(done));
+            if overtime_done > 0 {
+                w.field("ActualOvertimeWork", self::duration(overtime_done));
             }
             if let Some(shown) = shown {
                 w.field("ActualWork", shown(amounts.actual_work));
@@ -1174,14 +1180,14 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field("RegularWork", self::duration(a.regular_work()));
         }
         w.field("RemainingCost", cost(price.saturating_sub(amounts.map_or(0, |x| x.actual_cost)), digits));
-        if let Some((_, left)) = extra {
-            w.field("RemainingOvertimeWork", self::duration(left));
+        if overtime_left > 0 {
+            w.field("RemainingOvertimeWork", self::duration(overtime_left));
         }
         if let Some(shown) = shown {
             let whole = if kind == Some(ResourceType::Work) { a.work.max(0) } else { quantity };
             // Without it Microsoft Project takes none for left, and the assignment for no work.
             // Its own files have the overtime left in it, but it counts it twice when it reads them.
-            let gone = amounts.map_or(0, |x| x.actual_work).saturating_add(extra.map_or(0, |x| x.1));
+            let gone = amounts.map_or(0, |x| x.actual_work).saturating_add(overtime_left);
             w.field("RemainingWork", shown(whole.saturating_sub(gone).max(0)));
         } else {
             w.field("RemainingWork", self::duration(0));
@@ -1221,20 +1227,28 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
         if let (Units::Work(_), Some(s)) = (a.units, schedule) {
             match days {
                 Some(days) => {
+                    let uid = n.saturating_add(1);
                     let mut done = amounts.map_or(0, |x| x.actual_work);
-                    let all = done;
-                    for (from, to, work) in &days {
-                        // Done, and then left.
-                        let kind = if done >= *work { 2 } else { 1 };
-                        done = done.saturating_sub(*work).max(0);
-                        let mut work = *work;
-                        // The overtime done is told beside all that is done; that left isn't in what is left.
-                        match extra {
-                            Some((more, _)) if kind == 2 && more > 0 && work == all => timephased(w, 3, n.saturating_add(1), *from, *to, more),
-                            Some((_, left)) if kind == 1 => work = work.saturating_sub(left).max(1),
-                            _ => {}
+                    // Done, and then left.
+                    let split = days.iter().take_while(|x| {
+                        let whole = done >= x.2;
+                        done = done.saturating_sub(x.2).max(0);
+                        whole
+                    });
+                    let (past, left) = days.split_at_checked(split.count()).unwrap_or((&days, &[]));
+                    let work = |x: &[(Moment, Moment, i64)]| x.iter().map(|x| x.2).collect::<Vec<i64>>();
+                    // The overtime done is told beside all that is done; that left isn't in what is left.
+                    for ((from, to, work), more) in past.iter().zip(shared_out(&work(past), overtime_done)) {
+                        if more > 0 {
+                            timephased(w, 3, uid, *from, *to, more);
                         }
-                        timephased(w, kind, n.saturating_add(1), *from, *to, work);
+                        timephased(w, 2, uid, *from, *to, *work);
+                    }
+                    let who = p.task(a.task).ok().zip(p.resource(a.resource).ok()).filter(|_| overtime_left > 0);
+                    let minutes: Vec<i64> = left.iter().map(|x| who.map_or(0, |(t, r)| p.minutes_for(t, r, x.0, x.1))).collect();
+                    let regular = if who.is_some() { without_overtime(&work(left), &minutes, overtime_left) } else { work(left) };
+                    for ((from, to, _), work) in left.iter().zip(regular) {
+                        timephased(w, 1, uid, *from, *to, work);
                     }
                 }
                 None => {
@@ -1247,7 +1261,7 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
                         (p.minutes_for(t, r, *start, first?) == after).then_some(())
                     };
                     let from = span.map(|x| x.0).filter(|start| a.offset() > 0 && told(start).is_some());
-                    stretches(w, s, (a.task, from), n.saturating_add(1), a.work);
+                    stretches(w, s, (a.task, from), n.saturating_add(1), a.work.saturating_sub(overtime_left));
                 }
             }
         }
@@ -1308,15 +1322,50 @@ fn stretches(w: &mut Writer, s: &Schedule, (task, from): (crate::model::TaskId, 
     }
 }
 
-/// How much of the overtime of one under way is done, and how much is left, where Microsoft Project
-/// has been seen to read it.
-/// lean: evenly spread and without a break; the others say the overtime alone.
-fn overtime_done(p: &Project, a: &crate::model::Assignment, done: i64) -> Option<(i64, i64)> {
-    let t = p.task(a.task).ok().filter(|t| t.actual_start.is_some() && t.splits.is_empty())?;
-    let plain = a.overtime > 0 && a.shape.is_none() && a.contour.is_flat() && t.actual_finish.is_none();
+/// How much of its overtime is done, and how much is left: less than all the work left.
+pub(crate) fn overtime_done(a: &crate::model::Assignment, done: i64) -> (i64, i64) {
     let part = crate::model::div_half_even(i128::from(a.overtime) * i128::from(done), i128::from(a.work.max(1)));
-    let part = i64::try_from(part).ok()?.clamp(0, a.overtime);
-    plain.then_some((part, a.overtime - part))
+    let left = a.work.saturating_sub(done);
+    let least = if left > 0 { a.overtime.saturating_sub(left).saturating_add(1) } else { 0 };
+    let part = i64::try_from(part).unwrap_or(0).max(least).clamp(0, a.overtime.max(0));
+    (part, a.overtime.saturating_sub(part))
+}
+
+/// `whole` shared out by these sizes, in whole minutes.
+pub(crate) fn shared_out(sizes: &[i64], whole: i64) -> Vec<i64> {
+    let all = sizes.iter().map(|x| i128::from(*x)).sum::<i128>().max(1);
+    let (mut upto, mut given) = (0i128, 0i64);
+    let share = |x: &i64| {
+        upto += i128::from(*x);
+        let to = i64::try_from(crate::model::div_half_even(i128::from(whole).saturating_mul(upto), all)).unwrap_or(given);
+        let part = to.saturating_sub(given);
+        given = to;
+        part
+    };
+    sizes.iter().map(share).collect()
+}
+
+/// The work of stretches as long as `minutes`, without the overtime left in them. Microsoft Project
+/// shares that out evenly over the time left and adds it.
+/// One with less work than its share can't be told and keeps a minute: [`crate::breaks::room_for_overtime`]
+/// gives it the work first.
+pub(crate) fn without_overtime(work: &[i64], minutes: &[i64], left: i64) -> Vec<i64> {
+    let mut over = 0i64;
+    let mut out: Vec<i64> = work
+        .iter()
+        .zip(shared_out(minutes, left))
+        .map(|(w, x)| {
+            let kept = w.saturating_sub(x).saturating_sub(over).max(1);
+            over = over.saturating_add(x).saturating_sub(w.saturating_sub(kept));
+            kept
+        })
+        .collect();
+    for kept in out.iter_mut().rev() {
+        let more = over.clamp(0, (*kept - 1).max(0));
+        *kept -= more;
+        over -= more;
+    }
+    out
 }
 
 /// When the work of days typed, of a split task, or of overtime under way is done, stretch by
