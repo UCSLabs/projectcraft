@@ -66,7 +66,8 @@ impl eframe::App for Shell {
     /// the unsaved-changes check first, then the platform quit.
     fn logic(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
         self.app.logic(ctx);
-        if let Some(control) = &mut self.control {
+        // While the owner is asked about a file, an assistant waits.
+        if let Some(control) = self.control.as_mut().filter(|_| !self.dialogs.busy() && !self.app.is_asking()) {
             control.answer(&mut self.app);
         }
         quit::finish_frame(ctx);

@@ -228,13 +228,15 @@ on this computer that finds the port.
 
 - **Off unless the owner asks for it**, and then on `127.0.0.1` only.
 - **A key of 32 random bytes** from the operating system, new each start, in a settings file only the
-  owner can read. Each side sends a random challenge and answers the other's with an HMAC-SHA256 of
+  owner can read: made anew each time, and refused if others could read it (Windows: as the settings
+  folder, which is the owner's and administrators' unless `PROJECTCRAFT_PROFILE_DIR` says another). Each side sends a random challenge and answers the other's with an HMAC-SHA256 of
   both, compared in constant time (`ring`). So the key never crosses the connection, a program that
   takes the port first learns nothing from a bridge, and an answer is no use a second time. Whoever
   hasn't proved itself within five seconds, or speaks first as a web page does, is let go unheard.
 - **The window decides.** What is allowed was said when it was started; the bridge passes messages and
   can't widen it. Each goes through `Session::run`. The assistant can neither save over the plan nor
-  open another, and the status bar says when it changed something.
+  open another, and the status bar says when it changed something. It waits while the owner is asked
+  about a file, so that an answer doesn't lose a change made after the question.
 
 Once let in, messages are not encrypted: they stay on this computer. A program that runs as the owner
 can read the key, and the plan's file as well.

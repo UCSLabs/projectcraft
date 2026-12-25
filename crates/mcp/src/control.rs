@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ring::rand::SecureRandom;
 use ring::{hmac, rand};
@@ -63,22 +63,48 @@ fn say(mut to: &TcpStream, line: &str) -> Result<(), String> {
     writeln!(to, "{line}").map_err(|e| e.to_string())
 }
 
-/// A short line of the opening.
-fn hear(from: &mut BufReader<TcpStream>) -> Result<String, String> {
-    let mut line = String::new();
-    from.by_ref().take(200).read_line(&mut line).map_err(|_| "no answer")?;
-    Ok(line.trim_end().to_owned())
+/// A short line of the opening, all of it by `until`, however slowly it comes.
+fn hear(from: &mut BufReader<TcpStream>, until: Instant) -> Result<String, String> {
+    let mut line = Vec::new();
+    while line.last() != Some(&b'\n') && line.len() < 200 {
+        let left = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()).ok_or("no answer in time")?;
+        from.get_ref().set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
+        if from.by_ref().take(1).read_to_end(&mut line).map_err(|_| "no answer")? == 0 {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&line).trim_end().to_owned())
+}
+
+/// Writes the key where only the owner can read it, or not at all.
+fn keep_key(file: &Path, key: &Bytes) -> Result<(), String> {
+    let said = |e: std::io::Error| format!("{}: {e}", file.display());
+    // Written anew: a file someone else put there would lend it their permissions.
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(said(e)),
+        _ => {}
+    }
+    projectcraft_engine::write_private(file, hex(key).as_bytes()).map_err(said)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(file).map_err(said)?.permissions().mode() & 0o077 != 0 {
+            let _ = std::fs::remove_file(file);
+            return Err(format!("{}: others can read it, so no key is kept there", file.display()));
+        }
+    }
+    Ok(())
 }
 
 /// The window's side. `bridge` is who connects, `window` the one listening.
 fn admit(stream: &TcpStream, key: &hmac::Key) -> Result<BufReader<TcpStream>, String> {
-    stream.set_read_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
+    let until = Instant::now() + PATIENCE;
     let mut from = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-    let first = hear(&mut from)?;
+    let first = hear(&mut from, until)?;
     let theirs = first.strip_prefix(HELLO).and_then(from_hex).ok_or("not a bridge")?;
     let ours = random()?;
     say(stream, &format!("{} {}", hex(&ours), hex(hmac::sign(key, &words("window", &theirs, &ours)).as_ref())))?;
-    let proof = from_hex(&hear(&mut from)?).ok_or("no proof")?;
+    let proof = from_hex(&hear(&mut from, until)?).ok_or("no proof")?;
     hmac::verify(key, &words("bridge", &theirs, &ours), &proof).map_err(|_| "the wrong key")?;
     stream.set_read_timeout(None).map_err(|e| e.to_string())?;
     Ok(from)
@@ -99,7 +125,7 @@ pub fn listen(port: u16, settings: &Path, wake: impl Fn() + Send + 'static) -> R
     let key = random()?;
     projectcraft_engine::create_private_dir_all(settings).map_err(|e| e.to_string())?;
     let file = key_file(settings, port);
-    projectcraft_engine::write_private(&file, hex(&key).as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+    keep_key(&file, &key)?;
     let key = hmac::Key::new(hmac::HMAC_SHA256, &key);
     let (to, asked) = channel();
     let work = move || {
@@ -141,11 +167,10 @@ pub fn connect(port: u16, settings: &Path, input: impl Read + Send + 'static, mu
     std::fs::File::open(key_file(settings, port)).and_then(|f| f.take(200).read_to_string(&mut key)).map_err(gone)?;
     let key = hmac::Key::new(hmac::HMAC_SHA256, &from_hex(&key).ok_or("the window's key can't be read")?);
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).map_err(gone)?;
-    stream.set_read_timeout(Some(PATIENCE)).map_err(|e| e.to_string())?;
     let mut from = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let ours = random()?;
     say(&stream, &format!("{HELLO} {}", hex(&ours)))?;
-    let answer = hear(&mut from)?;
+    let answer = hear(&mut from, Instant::now() + PATIENCE)?;
     let (theirs, proof) = answer.split_once(' ').and_then(|(a, b)| Some((from_hex(a)?, from_hex(b)?))).ok_or("busy, or not ProjectCraft")?;
     hmac::verify(&key, &words("window", &ours, &theirs), &proof).map_err(|_| "what listens there isn't the window that wrote the key")?;
     say(&stream, &hex(hmac::sign(&key, &words("bridge", &ours, &theirs)).as_ref()))?;
@@ -219,6 +244,35 @@ mod tests {
         }
     }
 
+    /// A byte now and then doesn't hold the door for longer than anyone is given.
+    #[test]
+    fn a_slow_opening_is_cut_off() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut slow = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        std::thread::spawn(move || {
+            while slow.write_all(b"x").is_ok() {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+        });
+        let start = Instant::now();
+        assert!(hear(&mut BufReader::new(stream), start + Duration::from_millis(200)).is_err());
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_left_open_to_others_is_not_kept_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = settings("mode");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = key_file(&dir, 1);
+        std::fs::write(&file, "x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        keep_key(&file, &[1; LEN]).unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
     #[test]
     fn without_the_key_there_is_no_way_in() {
         let dir = settings("key");
@@ -243,7 +297,7 @@ mod tests {
             say(&stream, &first).unwrap();
             let mut from = BufReader::new(stream.try_clone().unwrap());
             if first.starts_with(HELLO) {
-                let theirs = hear(&mut from).unwrap();
+                let theirs = hear(&mut from, Instant::now() + PATIENCE).unwrap();
                 say(&stream, &then.unwrap_or_else(|| theirs.split(' ').next_back().unwrap().to_owned())).unwrap();
             }
             let _ = say(&stream, &ping.to_string());

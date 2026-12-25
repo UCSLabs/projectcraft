@@ -105,6 +105,12 @@ impl App {
         self.unsaved_import || self.session.project != self.saved
     }
 
+    /// Whether the owner is being asked which file, or what becomes of this plan: an assistant's change
+    /// now could be lost by an answer given before it.
+    pub fn is_asking(&self) -> bool {
+        self.prompt.is_some() || self.file_request.is_some() || self.browser.is_some()
+    }
+
     /// The dialog the UI is waiting for, if any; the shell shows it and calls [`App::file_picked`].
     pub fn take_file_request(&mut self) -> Option<FileRequest> {
         self.file_request.take()
