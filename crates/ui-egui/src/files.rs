@@ -422,8 +422,8 @@ impl App {
     /// Writes the project to `path` (atomically) and marks it clean. Undo history is kept: saving,
     /// manual or auto, never clears it. A clean save deletes the recovery copy.
     pub(crate) fn write_file(&mut self, path: &Path) -> Result<(), projectcraft_engine::CmdError> {
-        let report = self.session.save_to(path)?;
-        self.saved_xml(path, report);
+        let saved = self.session.save_to(path)?;
+        self.saved_xml(saved);
         self.saved = self.session.project.clone();
         self.unsaved_import = false;
         push_recent(&mut self.recent, path);
@@ -468,20 +468,21 @@ impl App {
             return;
         };
         let report = self.session.import_report().cloned();
-        self.xml_mark = if report.is_none() { file_mark(path) } else { None };
+        self.xml_mark = self.session.read_mark();
         let file = crate::import_report::file_name(path);
         self.report_dialog = report.map(|report| ReportDialog { file, report, kind: ReportKind::Opened });
     }
 
     /// After a save: which version of the file is ProjectCraft's, and what other programs won't see in it.
-    fn saved_xml(&mut self, path: &Path, report: Option<Report>) {
+    fn saved_xml(&mut self, saved: Option<(Report, u64)>) {
         self.last_export = None;
-        self.xml_mark = if report.is_some() { file_mark(path) } else { None };
+        let (report, mark) = saved.unzip();
+        self.xml_mark = mark;
         self.unseen = report.filter(|r| !r.lines.is_empty());
     }
 
     /// Adds to the status line how much of the plan just saved as XML other programs won't see.
-    fn tell_unseen(&mut self, path: &Path) {
+    pub(crate) fn tell_unseen(&mut self, path: &Path) {
         let Some(report) = self.unseen.take() else { return };
         let n = report.lines.len();
         let what = match n {

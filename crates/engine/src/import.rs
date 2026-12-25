@@ -49,8 +49,11 @@ impl Session {
         })?;
         // A plan ProjectCraft kept as XML is read whole, unless another program changed the file since.
         let changed = match interchange::own_part(&bytes) {
-            OwnPart::Kept(json) if format == Format::Mspdi => match Session::load_json(json) {
-                Ok(s) => return Ok(s),
+            OwnPart::Kept(json) if format == Format::Mspdi && bytes.len() <= MAX_IMPORT_BYTES => match Session::load_json(json) {
+                Ok(mut s) => {
+                    s.read_mark = Some(crate::file::mark(&bytes));
+                    return Ok(s);
+                }
                 Err(e) => Some(format!("it couldn't be read ({e}), so the plan is what the XML says")),
             },
             OwnPart::Changed if format == Format::Mspdi => {
@@ -183,6 +186,11 @@ impl Session {
     /// The report of the import that made this session's project, if one did.
     pub fn import_report(&self) -> Option<&Report> {
         self.import_report.as_ref()
+    }
+
+    /// The [`crate::file_mark`] of the XML file the plan was read whole from.
+    pub fn read_mark(&self) -> Option<u64> {
+        self.read_mark
     }
 
     /// `file.import`: the session becomes the imported file's, a new project with no undo history;

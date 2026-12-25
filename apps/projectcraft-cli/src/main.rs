@@ -148,6 +148,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
                                 "--save {v}: ProjectCraft saves .projectcraft files and Microsoft Project XML, not Microsoft Project files, workbooks or CSV"
                             ));
                         }
+                        if projectcraft_engine::is_anothers(path) {
+                            return Err(format!(
+                                "--save {v}: another program was the last to save that file, and what ProjectCraft can't read in it would go; save under another name, or delete it first"
+                            ));
+                        }
                         s.save_to(path).map_err(|e| e.to_string())?;
                         sweep(path);
                     }

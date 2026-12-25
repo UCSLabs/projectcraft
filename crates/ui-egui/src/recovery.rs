@@ -168,6 +168,7 @@ impl App {
             match self.write_file(&path) {
                 Ok(()) => {
                     self.status = i18n::fmt(tl!("Autosaved {path}"), &[("path", &path.display().to_string())]);
+                    self.tell_unseen(&path);
                     self.sweep_temps(&path);
                     return;
                 }

@@ -123,13 +123,15 @@ have produced.
   (`crates/interchange/tests/mpp.rs`).
 - **An import never touches the open project:** it makes a new, untitled one, and Save never
   writes over the imported file (it asks for a name, and refuses an `.mpp`, workbook, `.csv` or `.txt` one).
+  Save As can be told to replace an imported `.xml`; it is kept beside the new one as `.bak`.
 - **A plan kept as Microsoft Project XML** (`crates/interchange/src/own_part.rs`): after the XML the
   file holds the whole plan as a `.projectcraft` file does, read with the same checks and only while
   the XML before it is as ProjectCraft wrote it. The check tells an edited file from an unedited one; it
   isn't a signature, so a file made to deceive can show one plan here and another in other programs.
   Whoever gets such a file gets the whole plan, as with a `.projectcraft`; File › Export writes XML
   without that part. A file another program wrote or changed is written over only once the owner says so,
-  never by autosave, and stays beside it as `.bak`.
+  never by autosave or the command line, and stays beside it as `.bak` until the next save. File › Export
+  and `file.export` refuse to write over a file that holds a plan this way.
 - Tests: billion laughs and depth bombs refused fast, arbitrary bytes and damaged files never
   panic (`crates/interchange/tests/mspdi.rs`, `crates/interchange/tests/mspdi_resources.rs`,
   `crates/interchange/tests/csv.rs`), and `file.import` is in

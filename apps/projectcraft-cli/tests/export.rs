@@ -69,3 +69,16 @@ fn an_output_closed_early_is_no_crash() {
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
+
+#[test]
+fn save_leaves_another_programs_xml_alone_and_export_leaves_a_plan_kept_as_xml() {
+    let dir = tmp_dir("save-xml");
+    let path = dir.join("Plan.xml");
+    let save = || cli().args(["run", "--sample", "--save"]).arg(&path).output().unwrap().status.success();
+    let export = || cli().args(["export", "--sample", "--format", "mspdi"]).arg(&path).output().unwrap().status.success();
+    assert!(export());
+    assert!(!save(), "that file has nothing of ProjectCraft's own");
+    fs::remove_file(&path).unwrap();
+    assert!(save() && save());
+    assert!(!export(), "it would leave out what only ProjectCraft holds");
+}
