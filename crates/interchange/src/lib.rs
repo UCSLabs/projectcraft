@@ -34,6 +34,7 @@ mod mspdi;
 mod mspdi_check;
 mod mspdi_export;
 mod mspdi_links;
+mod own_part;
 pub mod page;
 pub mod pdf;
 pub mod print;
@@ -48,6 +49,7 @@ mod xlsx_import;
 mod xml;
 mod zip;
 
+pub use own_part::{OwnPart, own_part, with_own_part};
 pub use projectcraft_model as model;
 pub use report::Printout;
 pub use rows::{rows_from_text, rows_text};

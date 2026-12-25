@@ -471,6 +471,12 @@ pub struct App {
     plans_opened: u64,
     /// The import report, while it shows: the imported file's name and the report.
     report_dialog: Option<import_report::ReportDialog>,
+    /// Asking before this XML file, another program's, is written over.
+    overwrite: Option<std::path::PathBuf>,
+    /// The version of the plan's XML file that ProjectCraft last wrote, or read as its own.
+    xml_mark: Option<u64>,
+    /// What other programs won't see in the XML just saved, until the status line says so.
+    unseen: Option<projectcraft_engine::interchange::Report>,
     /// The last export's report, with the status line that tells of it: opened from that line.
     last_export: Option<(String, import_report::ReportDialog)>,
     /// The task sheet's table: view state, not saved and not undone.
@@ -551,7 +557,7 @@ impl App {
     pub fn new(session: Session, path: Option<std::path::PathBuf>) -> Self {
         let saved = session.project.clone();
         let status = calendar_notice(&session.project).unwrap_or_default();
-        App {
+        let mut app = App {
             session,
             path,
             editing: None,
@@ -591,6 +597,9 @@ impl App {
             unsaved_import: false,
             plans_opened: 0,
             report_dialog: None,
+            overwrite: None,
+            xml_mark: None,
+            unseen: None,
             last_export: None,
             table: tracking::Table::default(),
             info: None,
@@ -633,7 +642,9 @@ impl App {
             printout: Default::default(),
             team_pull: Vec2::ZERO,
             today: None,
-        }
+        };
+        app.opened_xml();
+        app
     }
 
     /// The status bar's message, if any (the last error, or what Open or Save did).
@@ -783,7 +794,7 @@ impl App {
                     ui.label(note);
                 }
                 if self.last_export.as_ref().is_some_and(|(status, _)| *status == self.status)
-                    && ui.small_button(tl!("Export Report…")).on_hover_text(tl!("What the exported file holds differently")).clicked()
+                    && ui.small_button(tl!("Export Report…")).on_hover_text(tl!("What the file holds differently")).clicked()
                 {
                     self.open_export_report();
                 }
@@ -814,6 +825,7 @@ impl App {
         self.retype_prompt(&ctx);
         self.delete_resources_prompt(&ctx);
         self.unsaved_prompt(&ctx);
+        self.overwrite_prompt(&ctx);
         self.import_report_dialog(&ctx);
         self.task_information(&ctx);
         self.baseline_dialog(&ctx);
@@ -847,6 +859,7 @@ impl App {
     /// Whether a dialog is open: the keys are its own.
     pub(crate) fn modal(&self) -> bool {
         self.prompt.is_some()
+            || self.overwrite.is_some()
             || self.working_time.is_some()
             || self.options.is_some()
             || self.assign.is_some()

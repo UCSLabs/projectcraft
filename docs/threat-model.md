@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (the browser version) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (plans kept as Microsoft Project XML) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -122,7 +122,14 @@ have produced.
   Damaged containers, damaged tables and arbitrary calendars never panic
   (`crates/interchange/tests/mpp.rs`).
 - **An import never touches the open project:** it makes a new, untitled one, and Save never
-  writes over the imported file (it asks for a `.projectcraft` name, and refuses an `.mpp`, `.xml` or `.csv` one).
+  writes over the imported file (it asks for a name, and refuses an `.mpp`, workbook, `.csv` or `.txt` one).
+- **A plan kept as Microsoft Project XML** (`crates/interchange/src/own_part.rs`): after the XML the
+  file holds the whole plan as a `.projectcraft` file does, read with the same checks and only while
+  the XML before it is as ProjectCraft wrote it. The check tells an edited file from an unedited one; it
+  isn't a signature, so a file made to deceive can show one plan here and another in other programs.
+  Whoever gets such a file gets the whole plan, as with a `.projectcraft`; File › Export writes XML
+  without that part. A file another program wrote or changed is written over only once the owner says so,
+  never by autosave, and stays beside it as `.bak`.
 - Tests: billion laughs and depth bombs refused fast, arbitrary bytes and damaged files never
   panic (`crates/interchange/tests/mspdi.rs`, `crates/interchange/tests/mspdi_resources.rs`,
   `crates/interchange/tests/csv.rs`), and `file.import` is in

@@ -24,9 +24,9 @@ usage:
   projectcraft-cli mcp --connect PORT                        the same, on the plan open in a window started with --control=PORT
   projectcraft-cli --version                                 print the version
 
-SOURCE is --sample, a .projectcraft FILE, or --import FILE: Microsoft Project .mpp or XML, an .xlsx or a .csv
+SOURCE is --sample, a .projectcraft or Microsoft Project XML FILE, or --import FILE: Microsoft Project .mpp or XML, an .xlsx or a .csv
 (Task Name column required), imported as a new project (its import report goes to stderr; --save
-writes a .projectcraft, never the import). An export's report, of what the file loses or changes,
+writes a .projectcraft or .xml plan, never the import). An export's report, of what the file loses or changes,
 goes to stderr.
 ";
 
@@ -138,14 +138,14 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     }
                     "--save" => {
                         let path = std::path::Path::new(v);
-                        // A project is never written over (or as) a Microsoft Project file, its XML or a CSV.
+                        // A project is never written over (or as) a Microsoft Project file, a workbook or a CSV.
                         if path
                             .extension()
                             .and_then(|e| e.to_str())
-                            .is_some_and(|e| ["xml", "csv", "txt", "mpp", "mpt", "xlsx", "xlsm"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+                            .is_some_and(|e| ["csv", "txt", "mpp", "mpt", "xlsx", "xlsm"].iter().any(|x| e.eq_ignore_ascii_case(x)))
                         {
                             return Err(format!(
-                                "--save {v}: ProjectCraft saves .projectcraft files, not Microsoft Project files, workbooks, XML or CSV"
+                                "--save {v}: ProjectCraft saves .projectcraft files and Microsoft Project XML, not Microsoft Project files, workbooks or CSV"
                             ));
                         }
                         s.save_to(path).map_err(|e| e.to_string())?;

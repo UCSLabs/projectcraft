@@ -1,6 +1,7 @@
-//! Open, Save, Save As, the recent-files list and the unsaved-changes prompt. Open also imports
-//! Microsoft Project XML (`.xml`) and CSV (`.csv`) as a new, untitled project, then shows the
-//! import report; Save never writes the imported file, it asks for a `.projectcraft` name.
+//! Open, Save, Save As, the recent-files list and the unsaved-changes prompt. A plan's own file is a
+//! `.projectcraft` or Microsoft Project XML (`.xml`); an XML file another program wrote is asked about
+//! before it is first written over. Open also imports Microsoft Project files, workbooks and CSV as a
+//! new, untitled project, then shows the import report; Save never writes the imported file, it asks for a name.
 //!
 //! The UI never shows a native dialog itself: it asks for one with a [`FileRequest`] that the
 //! desktop shell takes ([`App::take_file_request`]), shows with `rfd`, and answers through
@@ -10,19 +11,20 @@
 
 use std::path::{Path, PathBuf};
 
-use projectcraft_engine::Session;
-use projectcraft_engine::interchange::Format;
+use projectcraft_engine::interchange::{Format, Report};
+use projectcraft_engine::{Session, file_mark, is_xml};
 
+use crate::import_report::{ReportDialog, ReportKind};
 use crate::{App, Selection, i18n, icons};
 
 /// Longest the recent-files list gets.
 pub const MAX_RECENT: usize = 10;
 /// The extension of a ProjectCraft project.
 pub const EXTENSION: &str = "projectcraft";
-/// The extensions of Microsoft Project XML and CSV, which Open imports.
-pub const IMPORT_EXTENSIONS: &[&str] = &["xml", "csv", "txt", "mpp", "mpt", "xlsx", "xlsm"];
+/// The extensions of the files Open imports.
+pub const IMPORT_EXTENSIONS: &[&str] = &["csv", "txt", "mpp", "mpt", "xlsx", "xlsm"];
 
-/// Whether Open imports `path` (Microsoft Project XML or CSV) rather than opening it as a project.
+/// Whether Open imports `path` rather than opening it as a plan's own file.
 pub fn is_import(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMPORT_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
@@ -108,7 +110,7 @@ impl App {
     /// Whether the owner is being asked which file, or what becomes of this plan: an assistant's change
     /// now could be lost by an answer given before it.
     pub fn is_asking(&self) -> bool {
-        self.prompt.is_some() || self.file_request.is_some() || self.browser.is_some() || self.recovery_offered()
+        self.prompt.is_some() || self.overwrite.is_some() || self.file_request.is_some() || self.browser.is_some() || self.recovery_offered()
     }
 
     /// Tells the plan open now from those open here before.
@@ -140,10 +142,10 @@ impl App {
         match (request, path) {
             (FileRequest::Open, Some(p)) => self.open_path(&p),
             (FileRequest::SaveAs, Some(p)) if is_import(&p) => {
-                // Never write a project over (or as) Microsoft Project XML or CSV.
+                // Never write a project over (or as) another program's file.
                 self.after_save = None;
                 self.status = i18n::fmt(
-                    tl!("Couldn't save: {path} is a Microsoft Project XML or CSV name; ProjectCraft saves .projectcraft files"),
+                    tl!("Couldn't save: {path}: ProjectCraft saves .projectcraft files and Microsoft Project XML (.xml)"),
                     &[("path", &p.display().to_string())],
                 );
             }
@@ -295,8 +297,8 @@ impl App {
         }
     }
 
-    /// Opens `path` in place of the current project, or imports it when it is Microsoft Project
-    /// XML or CSV ([`App::import_path`]). A file that can't be read, or that a newer ProjectCraft wrote,
+    /// Opens `path` in place of the current project, or imports it when it isn't a plan's own file
+    /// ([`App::import_path`]). A file that can't be read, or that a newer ProjectCraft wrote,
     /// leaves the current project as it was and says why.
     pub fn open_path(&mut self, path: &Path) {
         if is_import(path) {
@@ -322,7 +324,7 @@ impl App {
                 self.sel = Selection::default();
                 self.resources = crate::resource_sheet::ResourceSheet::default();
                 self.unsaved_import = false;
-                self.report_dialog = None;
+                self.opened_xml();
                 self.status = i18n::fmt(tl!("Opened {path}"), &[("path", &path.display().to_string())]);
                 if let Some(notice) = crate::calendar_notice(&self.session.project) {
                     self.status = format!("{} · {notice}", self.status);
@@ -379,9 +381,9 @@ impl App {
         }
     }
 
-    /// Imports `path` (Microsoft Project XML or CSV) as a new, untitled project in place of the current
+    /// Imports `path` as a new, untitled project in place of the current
     /// one, scheduled by ProjectCraft, and shows the import report. The file itself is never
-    /// written: Save asks for a `.projectcraft` name. One that can't be imported leaves the current
+    /// written: Save asks for a name. One that can't be imported leaves the current
     /// project as it was and says why.
     pub fn import_path(&mut self, path: &Path) {
         match Session::import_file(path, None) {
@@ -420,7 +422,8 @@ impl App {
     /// Writes the project to `path` (atomically) and marks it clean. Undo history is kept: saving,
     /// manual or auto, never clears it. A clean save deletes the recovery copy.
     pub(crate) fn write_file(&mut self, path: &Path) -> Result<(), projectcraft_engine::CmdError> {
-        self.session.save_to(path)?;
+        let report = self.session.save_to(path)?;
+        self.saved_xml(path, report);
         self.saved = self.session.project.clone();
         self.unsaved_import = false;
         push_recent(&mut self.recent, path);
@@ -446,6 +449,7 @@ impl App {
         match self.write_file(path) {
             Ok(()) => {
                 self.status = i18n::fmt(tl!("Saved {path}"), &[("path", &path.display().to_string())]);
+                self.tell_unseen(path);
                 self.sweep_temps(path);
                 self.offer_inserted();
                 true
@@ -457,9 +461,95 @@ impl App {
         }
     }
 
+    /// After opening a plan's own file: the report of one in XML that is not as ProjectCraft saved it.
+    pub(crate) fn opened_xml(&mut self) {
+        let Some(path) = self.path.as_deref().filter(|p| is_xml(p)) else {
+            (self.report_dialog, self.xml_mark) = (None, None);
+            return;
+        };
+        let report = self.session.import_report().cloned();
+        self.xml_mark = if report.is_none() { file_mark(path) } else { None };
+        let file = crate::import_report::file_name(path);
+        self.report_dialog = report.map(|report| ReportDialog { file, report, kind: ReportKind::Opened });
+    }
+
+    /// After a save: which version of the file is ProjectCraft's, and what other programs won't see in it.
+    fn saved_xml(&mut self, path: &Path, report: Option<Report>) {
+        self.last_export = None;
+        self.xml_mark = if report.is_some() { file_mark(path) } else { None };
+        self.unseen = report.filter(|r| !r.lines.is_empty());
+    }
+
+    /// Adds to the status line how much of the plan just saved as XML other programs won't see.
+    fn tell_unseen(&mut self, path: &Path) {
+        let Some(report) = self.unseen.take() else { return };
+        let n = report.lines.len();
+        let what = match n {
+            1 => tl!("other programs won't see 1 thing in it").to_owned(),
+            _ => i18n::fmt(tl!("other programs won't see {n} things in it"), &[("n", &n.to_string())]),
+        };
+        self.status = format!("{} · {what}", self.status);
+        let file = crate::import_report::file_name(path);
+        self.last_export = Some((self.status.clone(), ReportDialog { file, report, kind: ReportKind::Saved }));
+    }
+
+    /// Whether `path` is XML another program wrote, or anything changed since ProjectCraft read or
+    /// wrote it: the owner is asked before it is written over.
+    pub(crate) fn is_anothers(&self, path: &Path) -> bool {
+        is_xml(path) && projectcraft_engine::disk::is_file(path) && (self.xml_mark.is_none() || file_mark(path) != self.xml_mark)
+    }
+
+    /// Asks before Save writes over another program's XML.
+    pub(crate) fn overwrite_prompt(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.overwrite.clone() else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("overwrite-xml")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.heading(tl!("Replace the file?"));
+            let file = crate::import_report::file_name(&path);
+            ui.label(i18n::fmt(
+                tl!(
+                    "{file} was last saved by another program. Saving writes it anew from this plan: anything ProjectCraft couldn't read in it goes. The file as it is now is kept beside it as {file}.bak."
+                ),
+                &[("file", &file)],
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button(tl!("Replace")).clicked() {
+                    answer = Some(Answer::Save);
+                }
+                if ui.button(tl!("Save As…")).clicked() {
+                    answer = Some(Answer::Discard);
+                }
+                if ui.button(tl!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    answer = Some(Answer::Cancel);
+                }
+            });
+        });
+        let Some(answer) = answer else { return };
+        self.overwrite = None;
+        match answer {
+            Answer::Save => {
+                if self.save_to(&path)
+                    && let Some(then) = self.after_save.take()
+                {
+                    self.proceed(then);
+                }
+                self.after_save = None;
+            }
+            // What was to follow the save still does.
+            Answer::Discard => self.file_request = Some(FileRequest::SaveAs),
+            Answer::Cancel => self.after_save = None,
+        }
+    }
+
     /// Save: to the project's file, or through Save As when it has none.
     pub(crate) fn save(&mut self) -> bool {
         match self.path.clone() {
+            Some(p) if self.is_anothers(&p) => {
+                self.overwrite = Some(p);
+                false
+            }
             Some(p) => self.save_to(&p),
             None => {
                 self.file_request = Some(FileRequest::SaveAs);
@@ -583,6 +673,8 @@ impl App {
                 if self.path.is_some() {
                     if self.save() {
                         self.proceed(then);
+                    } else if self.overwrite.is_some() {
+                        self.after_save = Some(then);
                     }
                 } else {
                     self.after_save = Some(then);
@@ -592,9 +684,14 @@ impl App {
         }
     }
 
-    /// The window title: the file's name, with a `*` while there are unsaved changes.
+    /// The window title: the file's name, and its format when it is XML, with a `*` while there are
+    /// unsaved changes.
     pub(crate) fn update_title(&mut self, ctx: &egui::Context) {
-        let name = self.path.as_deref().and_then(Path::file_name).map_or_else(|| tl!("Untitled").to_owned(), |n| n.to_string_lossy().into_owned());
+        let mut name =
+            self.path.as_deref().and_then(Path::file_name).map_or_else(|| tl!("Untitled").to_owned(), |n| n.to_string_lossy().into_owned());
+        if self.path.as_deref().is_some_and(is_xml) {
+            name = format!("{name} ({})", Format::Mspdi.name());
+        }
         let title = format!("{}{}", if self.is_dirty() { "*" } else { "" }, i18n::fmt(tl!("{name} - ProjectCraft"), &[("name", &name)]));
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -684,6 +781,7 @@ impl App {
         if self.start.open
             || self.external.is_some()
             || self.prompt.is_some()
+            || self.overwrite.is_some()
             || self.recovery_offered()
             || self.browser.is_some()
             || self.report_dialog.is_some()

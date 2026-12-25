@@ -135,6 +135,9 @@ impl Plan {
 
     /// The plan in the `.projectcraft` file `path`.
     pub fn open(path: &Path, policy: Policy) -> Result<Plan, String> {
+        if projectcraft_engine::is_xml(path) {
+            return Err(format!("{}: this server works on .projectcraft files", path.display()));
+        }
         // Before it is read: a change in between is found when it is saved, not missed.
         let held = version(path)?;
         let session = Session::open(path).map_err(|e| e.to_string())?;

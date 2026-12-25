@@ -27,7 +27,7 @@ pub use projectcraft_model as model;
 pub use projectcraft_time as time;
 
 pub use export::check_export_path;
-pub use file::{FORMAT_VERSION, MAX_FILE_BYTES, TempSweep, create_private_dir_all, sweep_stale_temps, write_private};
+pub use file::{FORMAT_VERSION, MAX_FILE_BYTES, TempSweep, create_private_dir_all, file_mark, is_xml, sweep_stale_temps, write_private};
 pub use inserted::Others;
 pub use templates::{TEMPLATES, Template};
 

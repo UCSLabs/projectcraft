@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::interchange::{self, Format, MAX_IMPORT_BYTES, Report};
+use crate::interchange::{self, Format, MAX_IMPORT_BYTES, Outcome, OwnPart, Report, ReportLine};
 use crate::{CmdError, Session};
 
 /// The name of the file at `path`.
@@ -47,7 +47,24 @@ impl Session {
                 path.display()
             ))
         })?;
+        // A plan ProjectCraft kept as XML is read whole, unless another program changed the file since.
+        let changed = match interchange::own_part(&bytes) {
+            OwnPart::Kept(json) if format == Format::Mspdi => match Session::load_json(json) {
+                Ok(s) => return Ok(s),
+                Err(e) => Some(format!("it couldn't be read ({e}), so the plan is what the XML says")),
+            },
+            OwnPart::Changed if format == Format::Mspdi => {
+                Some("another program changed the file since ProjectCraft saved it, so the plan is what the XML says now".to_owned())
+            }
+            _ => None,
+        };
         let mut s = Session::import(format, &bytes).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))?;
+        if let (Some(why), Some(report)) = (changed, &mut s.import_report) {
+            report.lines.insert(
+                0,
+                ReportLine { outcome: Outcome::Dropped, feature: "What only ProjectCraft holds".into(), place: "the project".into(), why },
+            );
+        }
         if matches!(format, Format::Csv | Format::Txt | Format::Xlsx)
             && let Some(stem) = path
                 .file_stem()
