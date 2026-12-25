@@ -240,8 +240,8 @@ pub struct Schedule {
 /// The outline as the scheduler uses it: each row's direct subtasks, its summary, and where its
 /// subtree ends.
 struct Tree {
-    /// The subtasks a summary rolls up: an active one's active ones.
-    kids: Vec<Vec<usize>>,
+    /// The subtasks a summary rolls up: an active one's active ones. `None` when that is all.
+    kids: Option<Vec<Vec<usize>>>,
     /// Every subtask.
     all: Vec<Vec<usize>>,
     /// Those that count for nothing: inactive ones, and other plans' that only follow this one's.
@@ -256,7 +256,8 @@ impl Tree {
         let all = outline.children();
         let inactive = p.aside_rows();
         let off = |i: usize| inactive.get(i).copied().unwrap_or(false);
-        let kids = all.iter().enumerate().map(|(s, ks)| ks.iter().copied().filter(|&k| !off(k) || off(s)).collect()).collect();
+        let some = |(s, ks): (usize, &Vec<usize>)| ks.iter().copied().filter(|&k| !off(k) || off(s)).collect();
+        let kids = inactive.contains(&true).then(|| all.iter().enumerate().map(some).collect());
         let mut parent = vec![None; all.len()];
         for (s, ks) in all.iter().enumerate() {
             for &k in ks {
@@ -273,7 +274,7 @@ impl Tree {
     }
 
     fn summary(&self, i: usize) -> Option<&[usize]> {
-        self.kids.get(i).map(Vec::as_slice).filter(|k| !k.is_empty())
+        self.kids.as_ref().unwrap_or(&self.all).get(i).map(Vec::as_slice).filter(|k| !k.is_empty())
     }
 
     fn parent(&self, i: usize) -> Option<usize> {
@@ -298,11 +299,12 @@ fn order_with(p: &Project, tree: &Tree) -> Result<Vec<usize>, ModelError> {
     let n = p.tasks.len();
     let index = RowOf::new(&p.tasks);
     let mut waiting = vec![0usize; 2 * n];
-    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); 2 * n];
+    // One list, and not one for each node: asked for on every edit.
+    let mut edges: Vec<(usize, usize)> = Vec::with_capacity(4 * n);
     let mut edge = |from: usize, to: usize| {
-        if let (Some(w), Some(s)) = (waiting.get_mut(to), succs.get_mut(from)) {
+        if let Some(w) = waiting.get_mut(to).filter(|_| from < 2 * n) {
             *w += 1;
-            s.push(to);
+            edges.push((from, to));
         }
     };
     for (i, t) in p.tasks.iter().enumerate() {
@@ -324,11 +326,30 @@ fn order_with(p: &Project, tree: &Tree) -> Result<Vec<usize>, ModelError> {
             }
         }
     }
+    // Put together by the node they come from, each node's in the order they were found: node `i`'s
+    // are at `first[i]..first[i + 1]`.
+    let mut first = vec![0usize; 2 * n + 1];
+    for (from, _) in &edges {
+        first.get_mut(from + 1).into_iter().for_each(|x| *x += 1);
+    }
+    let mut sum = 0;
+    for x in &mut first {
+        sum += *x;
+        *x = sum;
+    }
+    let (mut next, mut to) = (first.clone(), vec![0usize; edges.len()]);
+    for (from, x) in edges {
+        if let Some(at) = next.get_mut(from) {
+            to.get_mut(*at).into_iter().for_each(|t| *t = x);
+            *at += 1;
+        }
+    }
+    let succs = |i: usize| to.get(*first.get(i)?..*first.get(i + 1)?);
     let mut ready: Vec<usize> = (0..2 * n).filter(|&i| waiting.get(i) == Some(&0)).rev().collect();
     let mut out = Vec::with_capacity(2 * n);
     while let Some(i) = ready.pop() {
         out.push(i);
-        for &s in succs.get(i).into_iter().flatten() {
+        for &s in succs(i).into_iter().flatten() {
             if let Some(w) = waiting.get_mut(s) {
                 *w -= 1;
                 if *w == 0 {
@@ -2114,7 +2135,7 @@ mod tests {
             let mut p = Project::new("t", "2026-01-05".parse().unwrap());
             p.options.soft_constraints = soft;
             let (a, b) = (p.add_task("A", 5 * 480).unwrap(), p.add_task("B", 480).unwrap());
-            p.task_mut(b).unwrap().preds = parse_preds("1", &p.options).unwrap();
+            p.task_mut(b).unwrap().preds = parse_preds("1", &p.options).unwrap().into();
             p.task_mut(b).unwrap().constraint = constraint;
             let s = schedule(&p).unwrap();
             let (d, a) = (s.tasks[&b], s.tasks[&a]);
@@ -3003,8 +3024,8 @@ mod tests {
     fn the_rest_of_a_task_in_progress_waits_for_a_late_predecessor() {
         let mut p = Project::new("t", "2026-01-05".parse().unwrap());
         let (a, b, c) = (p.add_task("A", 4 * 480).unwrap(), p.add_task("B", 2 * 480).unwrap(), p.add_task("C", 480).unwrap());
-        p.task_mut(b).unwrap().preds = crate::parse_preds("1", &crate::Options::default()).unwrap();
-        p.task_mut(c).unwrap().preds = crate::parse_preds("2", &crate::Options::default()).unwrap();
+        p.task_mut(b).unwrap().preds = crate::parse_preds("1", &crate::Options::default()).unwrap().into();
+        p.task_mut(c).unwrap().preds = crate::parse_preds("2", &crate::Options::default()).unwrap().into();
         let start = Moment { date: "2026-01-05".parse().unwrap(), minute: 480 };
         p.set_progress(b, &crate::Progress { percent: Some(50), actual_start: Some(start), ..Default::default() }).unwrap();
         // C is begun too, a quarter done, and waits for B in its turn.
@@ -3036,8 +3057,8 @@ mod tests {
             p.add_task(name, days * 480).unwrap();
         }
         let [a, b, c] = [p.tasks[0].id, p.tasks[1].id, p.tasks[2].id];
-        p.task_mut(b).unwrap().preds = crate::parse_preds("1", &crate::Options::default()).unwrap();
-        p.task_mut(c).unwrap().preds = crate::parse_preds("2", &crate::Options::default()).unwrap();
+        p.task_mut(b).unwrap().preds = crate::parse_preds("1", &crate::Options::default()).unwrap().into();
+        p.task_mut(c).unwrap().preds = crate::parse_preds("2", &crate::Options::default()).unwrap().into();
         let start = Moment { date: "2026-01-06".parse().unwrap(), minute: 480 };
         p.set_progress(b, &crate::Progress { actual_start: Some(start), ..Default::default() }).unwrap();
         let day = |s: &Schedule, id: TaskId| (s.tasks[&id].start_at.date.to_string(), s.tasks[&id].finish_at.date.to_string());
@@ -3071,7 +3092,7 @@ mod tests {
         for (i, level) in [(1, 1), (2, 2), (3, 3), (4, 3)] {
             p.tasks[i].outline_level = level;
         }
-        p.tasks[1].preds = crate::parse_preds("1", &crate::Options::default()).unwrap();
+        p.tasks[1].preds = crate::parse_preds("1", &crate::Options::default()).unwrap().into();
         let [a, phase, b, c] = [0, 1, 3, 4].map(|i| p.tasks[i].id);
         let start = Moment { date: "2026-01-05".parse().unwrap(), minute: 480 };
         p.set_progress(b, &crate::Progress { percent: Some(50), actual_start: Some(start), ..Default::default() }).unwrap();

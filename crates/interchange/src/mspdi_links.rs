@@ -238,7 +238,7 @@ pub(crate) fn links(p: &mut Project, rows: &[FileRow], overflow: usize) -> Vec<R
         }
     }
     for (t, preds) in p.tasks.iter_mut().zip(all) {
-        t.preds = preds;
+        t.preds = preds.into();
     }
     for i in crate::links::drop_loops(p) {
         if let Some(x) = notes.get_mut(i) {

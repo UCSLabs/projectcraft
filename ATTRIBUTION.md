@@ -4,19 +4,23 @@ Every non-code asset in this repository (fonts, icons, images, example files) is
 
 **Policy (mandatory):** ProjectCraft contains **no Microsoft or other vendor's iconography, images, templates, themes, sounds, fonts or other assets**. Every asset is original work by ProjectCraft contributors or third-party material under an open licence (OSI open source, public domain / CC0, or a Creative Commons licence that allows redistribution). Screenshots of other vendors' software are never committed.
 
-Fonts that ship inside the program from a dependency, not as files in this repository:
+Fonts that ship inside the program from a dependency, not as files in this repository (their licences are in [`LICENSE-FONTS`](LICENSE-FONTS), which every package holds):
 
 | Asset | Author | Source | Licence | Notes |
 |---|---|---|---|---|
 | `egui` dependency: `epaint_default_fonts/fonts/NotoEmoji-Regular.ttf` | Google (Noto Emoji project) | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified); original https://github.com/googlefonts/noto-emoji | OFL-1.1 (`fonts/OFL.txt` in that crate) | Monochrome emoji, embedded by egui's `monochrome_emoji_fonts` feature (the date picker's calendar glyph) |
 | `egui` dependency: `epaint_default_fonts/fonts/emoji-icon-font.ttf` | John Slegers | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified); original https://github.com/jslegers/emoji-icon-font | MIT (`fonts/emoji-icon-font-mit-license.txt` in that crate: Copyright (c) 2014 John Slegers) | Monochrome icon and emoji glyphs, embedded by the same feature |
+| `egui` dependency: `epaint_default_fonts/fonts/Hack-Regular.ttf` | Source Foundry Authors; Bitstream | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified); original https://github.com/source-foundry/Hack | MIT and Bitstream Vera | The monospace font, embedded by eframe's `default_fonts` feature |
+| `egui` dependency: `epaint_default_fonts/fonts/Ubuntu-Light.ttf` | Canonical Ltd | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified); original https://design.ubuntu.com/font | UFL-1.0 | The program's text, embedded by the same feature as Hack |
+| `egui` dependency: `epaint_default_fonts/fonts/egui-icons.ttf` | John Slegers (five glyphs of emoji-icon-font, made by the egui authors) | https://github.com/emilk/egui/tree/main/crates/epaint_default_fonts (egui 0.37.0, unmodified) | MIT | Always embedded by egui; ProjectCraft shows none of its glyphs |
 
-Generated-in-code art is original and has no file to list: the Gantt bars and milestone diamonds (`crates/ui-egui/src/lib.rs`) and the sample project (`crates/engine/src/lib.rs`, `sample`).
+Generated-in-code art is original and has no file to list: the icons of scheduling (`crates/ui-egui/src/icons.rs`), the Gantt bars and milestone diamonds (`crates/ui-egui/src/lib.rs`) and the sample project (`crates/engine/src/lib.rs`, `sample`).
 
 Parity fixtures (`crates/interchange/tests/fixtures/parity/`, each with a `.expected` file of its accepted date differences) are plans with invented tasks: written by hand from Microsoft's published documentation, saved by an open-source tool (ProjectLibre, GanttProject), or made by a contributor in their own copy of Microsoft Project. Each gets a row here saying who made it, with which program, and under which licence. Never Microsoft's sample files or templates, and never a real organisation's plan.
 
 | Asset | Author | Source | Licence | Notes |
 |---|---|---|---|---|
+| `crates/ui-egui/assets/lucide-subset.ttf` | Lucide Icons and Contributors; some icons from Feather, Cole Bemis | https://lucide.dev: `font/lucide.ttf` of the npm package `lucide-static` 1.96.0 | ISC, and MIT for the icons from Feather (`LICENSE-FONTS`) | The everyday icons. Changed: only the icons used, moved to codes from U+F0000 so that they clash with no other font; the shapes are as they were |
 | `crates/engine/tests/fixtures/m1/` | ProjectCraft contributors | saved by ProjectCraft at its last M1 commit from invented plans (test fixtures) | MIT OR Apache-2.0 | invented tasks; no real organisation's plan |
 | `crates/interchange/tests/fixtures/garden-studio.xml` | ProjectCraft contributors | Hand-written for the tests from Microsoft's published MSPDI schema documentation (learn.microsoft.com/office-project/xml-data-interchange); no Microsoft file used | MIT OR Apache-2.0 | Invented plan: tasks, people and dates are made up |
 | `crates/interchange/tests/fixtures/patio-costs.xml` | ProjectCraft contributors | Hand-written for the tests from Microsoft's published MSPDI schema documentation (learn.microsoft.com/office-project/xml-data-interchange); no Microsoft file used | MIT OR Apache-2.0 | Invented plan: tasks, people, rates and dates are made up |

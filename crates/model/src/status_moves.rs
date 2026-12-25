@@ -281,7 +281,7 @@ mod tests {
         moved.status_date = Some(d("2026-01-14"));
         moved.move_to_status(&[id], false).unwrap();
         assert_eq!(rest(&moved), "2026-01-15");
-        p.task_mut(id).unwrap().preds = crate::parse_preds("1", &crate::Options::default()).unwrap();
+        p.task_mut(id).unwrap().preds = crate::parse_preds("1", &crate::Options::default()).unwrap().into();
         assert_eq!(schedule(&p).unwrap().tasks[&b].finish.to_string(), "2026-01-16");
         assert_eq!(rest(&p), "2026-01-17", "the Saturday after B's Friday");
         let at = |day: &str| Moment { date: d(day), minute: 480 };

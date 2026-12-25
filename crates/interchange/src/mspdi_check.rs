@@ -1204,7 +1204,7 @@ mod tests {
         p.options.critical_slack = 5;
         p.options.soft_constraints = true;
         let (_, b) = (p.add_task("A", 5 * 480).unwrap(), p.add_task("B", 480).unwrap());
-        p.task_mut(b).unwrap().preds = p.parse_preds_rows("1").unwrap();
+        p.task_mut(b).unwrap().preds = p.parse_preds_rows("1").unwrap().into();
         p.task_mut(b).unwrap().constraint = crate::model::Constraint::MustStartOn("2026-01-07".parse().unwrap());
         let field = crate::model::CustomField::from_name("Text1").unwrap();
         p.task_fields.entry(field).or_default().formula = "[Start] & [Critical]".into();

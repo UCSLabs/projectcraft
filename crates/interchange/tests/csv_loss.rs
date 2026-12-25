@@ -88,7 +88,7 @@ fn written_columns_report_what_they_do_not_carry_exactly() {
     let leaf = p.tasks.len() - 1;
     let day = Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 8 * 60 };
     let noon = Moment { minute: 12 * 60, ..day };
-    p.tasks[leaf].baselines = vec![Baseline { slot: 0, start: day, finish: noon, duration: 240, work: 0, cost: 0 }];
+    p.tasks[leaf].baselines = vec![Baseline { slot: 0, start: day, finish: noon, duration: 240, work: 0, cost: 0 }].into();
     p.tasks[leaf].fixed_cost = 1250;
     p.currency = Currency::new("USD", Some("US$"), None).unwrap();
     p.tasks[leaf].name = "Clear\nup".into();

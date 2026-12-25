@@ -148,8 +148,8 @@ mod tests {
             p.task_mut(*id).unwrap().outline_level = 2;
         }
         let link = |pred| Link { pred, kind: LinkKind::FS, lag: 0, lag_unit: DurationUnit::Days };
-        p.task_mut(t[2]).unwrap().preds = vec![link(t[1])];
-        p.task_mut(t[1]).unwrap().preds = vec![link(t[3])];
+        p.task_mut(t[2]).unwrap().preds = vec![link(t[1])].into();
+        p.task_mut(t[1]).unwrap().preds = vec![link(t[3])].into();
         let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
         p.assign(t[1], ann, Some(Units::Work(5_000))).unwrap();
         let s = crate::schedule(&p).unwrap();

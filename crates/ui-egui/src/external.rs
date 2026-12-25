@@ -1,4 +1,4 @@
-//! Project ▸ Link to Another Plan's Task…, and Project ▸ Links Between Projects…: the tasks of
+//! Task ▸ Link to Another Plan's Task…, and Project ▸ Links Between Projects…: the tasks of
 //! other plans here, and how they are there now, to take or leave.
 
 use std::path::{Path, PathBuf};

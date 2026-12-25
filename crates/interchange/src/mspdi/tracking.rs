@@ -340,7 +340,7 @@ pub(super) fn apply(p: &mut Project, file: &[TaskTracking], digits: u32) -> Vec<
                 _ => None,
             },
         };
-        t.baselines = task_baselines(&f.baselines, digits, n);
+        t.baselines = task_baselines(&f.baselines, digits, n).into();
         if f.overtime {
             *n |= Note::Overtime.bit();
         }

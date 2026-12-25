@@ -77,6 +77,7 @@ mod rows;
 mod saved;
 mod schedule;
 mod shape;
+mod shared;
 mod sheet;
 mod split;
 pub use split::{MAX_SPLITS, Split};
@@ -122,6 +123,7 @@ pub use resource_calendar::ResourceCalendar;
 pub use saved::{MAX_SAVED, MAX_TABLE_COLUMNS, SavedTable, SavedView};
 pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule};
 pub use shape::{MAX_STRETCHES, Shape};
+pub use shared::Shared;
 pub use sheet::{SheetText, work_text};
 pub use status_moves::StatusMoves;
 pub use task_type::{MAX_WORK, TaskType};
@@ -298,7 +300,7 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "DurationUnit::is_days")]
     pub duration_unit: DurationUnit,
     #[serde(default)]
-    pub preds: Vec<Link>,
+    pub preds: Shared<Link>,
     #[serde(default, skip_serializing_if = "Constraint::is_asap")]
     pub constraint: Constraint,
     /// Depth in the outline, 1 at the top ([`Outline`]). A file without one is level 1.
@@ -346,8 +348,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "is_no_cost")]
     pub actual_duration: i64,
     /// Its saved baselines, by slot, at most one per slot ([`Baseline`]). A file without them has none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub baselines: Vec<Baseline>,
+    #[serde(default, skip_serializing_if = "Shared::none")]
+    pub baselines: Shared<Baseline>,
     /// A base calendar of its own, as Microsoft Project's Task Calendar field: it is worked only
     /// in that calendar's time, and in its resources' too. A file without one has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -956,7 +958,7 @@ impl Project {
             check_minutes(l.lag.saturating_abs())?;
         }
         self.check_outline_links(id, &preds)?;
-        let old = std::mem::replace(&mut self.task_mut(id)?.preds, preds);
+        let old = std::mem::replace(&mut self.task_mut(id)?.preds, preds.into());
         if let Err(e) = schedule::order(self) {
             self.task_mut(id)?.preds = old;
             return Err(e);

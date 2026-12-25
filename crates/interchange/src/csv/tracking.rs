@@ -206,7 +206,7 @@ pub(super) fn apply(p: &mut Project, rows: &[Row]) -> Vec<ReportLine> {
                     work: amount(now_work, work_variance, MAX_WORK),
                     cost: amount(now_cost, cost_variance, MAX_MONEY),
                 };
-                t.baselines = vec![b];
+                t.baselines = vec![b].into();
             }
             _ => n |= Note::BadBaseline.bit(),
         }

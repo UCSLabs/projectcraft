@@ -12,7 +12,7 @@
 //! unsaved changes for the Save changes? prompt; a task's name selects its row; `"last": true`
 //! clicks the last, such as an open list's entry over a sheet showing the same text), with
 //! `"mods": "shift" | "ctrl" | "alt+shift"` held, `{"key": "ArrowDown"}` presses a key (egui's key
-//! names, same `mods`), `{"browse": "open" | "save" | "export", "dir": "/abs/dir"}` (with `"format": "csv"`
+//! names, same `mods`), `{"letters": "V"}` shows the ribbon's key letters and types one, `{"browse": "open" | "save" | "export", "dir": "/abs/dir"}` (with `"format": "csv"`
 //! for a CSV export; Microsoft Project XML otherwise) opens the built-in file
 //! browser as when no system dialog can be shown, `{"open": "/abs/file"}` opens a file as Open
 //! does (a `.xml` is imported, with its report), `{"pick": "/abs/file"}` answers the file dialog
@@ -116,6 +116,15 @@ fn run() -> Result<(), String> {
         } else if let Some(dir) = l.get("recover").and_then(Value::as_str) {
             harness.state_mut().keep_recovery(Some(dir.into()), true);
             harness.run_steps(4);
+        } else if l.get("letters").is_some() {
+            for m in [egui::Modifiers::ALT, egui::Modifiers::NONE] {
+                harness.event(egui::Event::ModifiersChanged(m));
+            }
+            harness.run_steps(3);
+            if let Some(typed) = l.get("letters").and_then(Value::as_str) {
+                harness.event(egui::Event::Text(typed.into()));
+                harness.run_steps(3);
+            }
         } else if let Some(name) = l.get("key").and_then(Value::as_str) {
             match egui::Key::from_name(name) {
                 Some(key) => harness.key_press_modifiers(mods(&l), key),

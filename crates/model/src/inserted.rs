@@ -378,7 +378,7 @@ mod tests {
                 p.insert_project(name, (q, &schedule(q).unwrap()), None).unwrap();
             }
             assert_eq!(p.tasks.iter().filter(|t| t.name == "Bolts").count(), 1, "{:?}", names(&p));
-            assert_eq!(row(&p, "Cladding").preds, fs(row(&p, "Bolts").id));
+            assert_eq!(*row(&p, "Cladding").preds, fs(row(&p, "Bolts").id));
             assert!(p.bad_external().is_empty());
             schedule(&p).unwrap();
             // Up to date with both, and still so once updated.
@@ -398,7 +398,7 @@ mod tests {
         without.delete_tasks(&[top]).unwrap();
         without.update_external("Skin.projectcraft", &skin, &schedule(&skin).unwrap()).unwrap();
         assert_eq!(names(&without), ["Skin", "Bolts", "Cladding"]);
-        assert_eq!(row(&without, "Cladding").preds, fs(row(&without, "Bolts").id));
+        assert_eq!(*row(&without, "Cladding").preds, fs(row(&without, "Bolts").id));
         // The link is taken away in Skin, and so here.
         let cladding = row(&skin, "Cladding").id;
         skin.set_preds(cladding, Vec::new()).unwrap();
@@ -433,7 +433,7 @@ mod tests {
             p.insert_project(name, (q, &schedule(q).unwrap()), None).unwrap();
         }
         assert_eq!(names(&p), ["Frame", "Works", "Steel", "Bolts", "Skin", "Before", "Bolts", "Cladding"]);
-        assert_eq!(row(&p, "Cladding").preds, fs(p.tasks[3].id));
+        assert_eq!(*row(&p, "Cladding").preds, fs(p.tasks[3].id));
         assert!(p.bad_external().is_empty());
     }
 }

@@ -19,6 +19,9 @@ updates:
         versions: [">=0.38"]
       - dependency-name: "eframe"
         versions: [">=0.38"]
+      # The date picker of egui_extras 0.37 hands over jiff 0.2 dates.
+      - dependency-name: "jiff"
+        versions: [">=1"]
     groups:
       cargo:
         patterns: ["*"]

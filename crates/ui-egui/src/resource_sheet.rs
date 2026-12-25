@@ -313,7 +313,7 @@ impl App {
         }
     }
 
-    fn begin_resource_edit(&mut self, typed: Option<String>) {
+    pub(crate) fn begin_resource_edit(&mut self, typed: Option<String>) {
         let rs = &mut self.resources;
         let Some(id) = rs.sel.cursor else { return };
         if let RField::Custom(f) = rs.field
