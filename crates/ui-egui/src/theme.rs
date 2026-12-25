@@ -67,6 +67,13 @@ pub struct Tokens {
     /// Bars after it, and those of them whose start it sets.
     pub path_after: Color32,
     pub path_driven: Color32,
+    /// The fever chart's zones and the bars of buffers in them, each with its line.
+    pub zone_green: Color32,
+    pub zone_green_line: Color32,
+    pub zone_yellow: Color32,
+    pub zone_yellow_line: Color32,
+    pub zone_red: Color32,
+    pub zone_red_line: Color32,
 }
 
 impl Tokens {
@@ -106,6 +113,12 @@ impl Tokens {
             path_driving: Color32::from_rgb(0xB8, 0x5C, 0x00),
             path_after: Color32::from_rgb(0xBD, 0xA3, 0xE3),
             path_driven: Color32::from_rgb(0x6A, 0x35, 0xB5),
+            zone_green: Color32::from_rgb(0xD5, 0xED, 0xD6),
+            zone_green_line: Color32::from_rgb(0x2E, 0x7D, 0x32),
+            zone_yellow: Color32::from_rgb(0xFB, 0xEB, 0xB0),
+            zone_yellow_line: Color32::from_rgb(0x8A, 0x61, 0x00),
+            zone_red: Color32::from_rgb(0xF8, 0xD0, 0xCE),
+            zone_red_line: Color32::from_rgb(0xC6, 0x28, 0x28),
         }
     }
 
@@ -145,6 +158,12 @@ impl Tokens {
             path_driving: Color32::from_rgb(0xFF, 0xB0, 0x47),
             path_after: Color32::from_rgb(0x74, 0x5C, 0x9E),
             path_driven: Color32::from_rgb(0xC9, 0xA4, 0xFF),
+            zone_green: Color32::from_rgb(0x1F, 0x3D, 0x24),
+            zone_green_line: Color32::from_rgb(0x6C, 0xC0, 0x70),
+            zone_yellow: Color32::from_rgb(0x4A, 0x3F, 0x10),
+            zone_yellow_line: Color32::from_rgb(0xF2, 0xC1, 0x4E),
+            zone_red: Color32::from_rgb(0x4D, 0x23, 0x23),
+            zone_red_line: Color32::from_rgb(0xFF, 0x8A, 0x8A),
         }
     }
 

@@ -989,6 +989,8 @@ impl FileProject {
         // Days read that no cost was seen to be.
         p.normalize_actual_costs();
         lines.sort_by_key(|l| l.outcome);
+        let buffers = crate::chain_fields::take(&mut p);
+        p.recover_chain(&buffers);
         Ok(Import { project: p, report: Report { direction: Direction::Import, format: Format::Mspdi, tasks: count, lines } })
     }
 
@@ -1424,6 +1426,7 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             }),
             splits: Vec::new(),
             details: std::mem::take(&mut t.details),
+            chain: Default::default(),
         };
         if let Some(text) = t.priority.as_deref() {
             match int(text).map(|p| p.clamp(0, i64::from(model::MAX_PRIORITY))) {

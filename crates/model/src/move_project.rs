@@ -55,6 +55,7 @@ impl Project {
             a.actual_cost = None;
             a.actual_cost_days.clear();
         }
+        self.stop_chain()?;
         self.resources.iter_mut().for_each(|r| r.details.budget_baselines.clear());
         self.baselines_saved.clear();
         self.other_plans.clear();

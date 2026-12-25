@@ -24,10 +24,16 @@ pub enum Figure {
     /// The same as Baseline (slot 0) saved them.
     BaselineBudgetWork,
     BaselineBudgetCost,
+    /// A buffer's, while the critical chain is on.
+    BufferSize,
+    BufferUsed,
+    BufferUsedPercent,
+    ChainComplete,
+    BufferZone,
 }
 
 impl Figure {
-    pub const ALL: [Figure; 14] = [
+    pub const ALL: [Figure; 19] = [
         Figure::LateStart,
         Figure::LateFinish,
         Figure::FreeSlack,
@@ -42,6 +48,11 @@ impl Figure {
         Figure::BudgetCost,
         Figure::BaselineBudgetWork,
         Figure::BaselineBudgetCost,
+        Figure::BufferSize,
+        Figure::BufferUsed,
+        Figure::BufferUsedPercent,
+        Figure::ChainComplete,
+        Figure::BufferZone,
     ];
 
     pub fn name(self) -> &'static str {
@@ -60,6 +71,11 @@ impl Figure {
             Figure::BudgetCost => "Budget Cost",
             Figure::BaselineBudgetWork => "Baseline Budget Work",
             Figure::BaselineBudgetCost => "Baseline Budget Cost",
+            Figure::BufferSize => "Buffer Size",
+            Figure::BufferUsed => "Buffer Used",
+            Figure::BufferUsedPercent => "Buffer Used %",
+            Figure::ChainComplete => "Chain Complete %",
+            Figure::BufferZone => "Buffer Zone",
         }
     }
 
@@ -73,6 +89,10 @@ impl Figure {
             Figure::RemainingCost => "The cost less the actual cost",
             Figure::BudgetWork | Figure::BudgetCost => "The budget resources' amounts, on the project summary row",
             Figure::BaselineBudgetWork | Figure::BaselineBudgetCost => "The budgets as the baseline of the whole project saved them",
+            Figure::BufferSize => "What the buffer was when the critical chain was turned on",
+            Figure::BufferUsed | Figure::BufferUsedPercent => "How much of the buffer its chain has used",
+            Figure::ChainComplete => "How much of the chain the buffer protects is done",
+            Figure::BufferZone => "Green, yellow or red on the fever chart: the buffer used against the chain done",
             Figure::BaselineDuration | Figure::BaselineWork | Figure::BaselineCost => {
                 "From the baseline: Project › Set Baseline… saves one; blank without it"
             }
@@ -109,6 +129,8 @@ impl SheetText<'_> {
             _ => DurationUnit::Days,
         };
         let span = |n: i64, unit| duration_text(n, unit, &p.options);
+        let buffer = || task.filter(|t| t.chain.buffer.is_some()).map(|t| t.id);
+        let stands = || self.buffer(buffer()?);
         let text = match figure {
             Figure::LateStart => d.map(|d| d.late_start.to_string()),
             Figure::LateFinish => d.map(|d| d.late_finish.to_string()),
@@ -124,6 +146,11 @@ impl SheetText<'_> {
             Figure::BudgetCost => p.budget(ResourceType::Cost).filter(|_| row.is_none()).map(|n| p.currency.format(n)),
             Figure::BaselineBudgetWork => p.baseline_budget(ResourceType::Work).filter(|_| row.is_none()).map(|n| span(n, p.options.work_unit)),
             Figure::BaselineBudgetCost => p.baseline_budget(ResourceType::Cost).filter(|_| row.is_none()).map(|n| p.currency.format(n)),
+            Figure::BufferSize => buffer().and_then(|id| p.buffer_of(id)).map(|b| span(b.size, own)),
+            Figure::BufferUsed => stands().map(|b| span(b.minutes, own)),
+            Figure::BufferUsedPercent => stands().map(|b| format!("{}%", b.used)),
+            Figure::ChainComplete => stands().map(|b| format!("{}%", b.complete)),
+            Figure::BufferZone => stands().map(|b| b.zone.name().to_owned()),
         };
         text.unwrap_or_default()
     }

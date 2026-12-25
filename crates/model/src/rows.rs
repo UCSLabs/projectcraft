@@ -236,6 +236,7 @@ impl Project {
                 earned_by: crate::EarnedBy { physical: self.options.earned_physical, percent: 0 },
                 ..crate::Details::default()
             },
+            chain: Default::default(),
         })
     }
 

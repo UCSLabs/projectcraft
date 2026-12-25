@@ -116,6 +116,10 @@ impl Project {
             if !back {
                 t.baselines.clear();
             }
+            // Only a buffer the critical chain still has.
+            if self.buffer_of(t.id).is_none() {
+                t.chain.buffer = None;
+            }
             pasted.push(t);
         }
         for a in &clip.assignments {

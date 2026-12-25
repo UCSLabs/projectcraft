@@ -131,6 +131,18 @@ pub(crate) const OVERALLOCATED: Icon = Icon::Own(
     &[Block(6.5, 2.0, 9.5, 14.0)],
 );
 pub(crate) const CLEAR_LEVEL: Icon = Icon::Own(&[Line(&[(1.5, 14.5), (8.0, 14.5)]), Block(2.0, 7.0, 5.0, 14.0), Block(6.5, 3.0, 9.5, 8.5)], &CROSS);
+pub(crate) const CHAIN: Icon = Icon::Own(
+    &[Block(1.5, 2.5, 6.0, 5.5), Block(4.0, 6.5, 9.0, 9.5)],
+    &[Frame(9.5, 10.5, 14.5, 13.5), Line(&[(6.0, 4.0), (7.5, 4.0), (7.5, 6.5)]), Line(&[(9.0, 8.0), (12.0, 8.0), (12.0, 10.5)])],
+);
+pub(crate) const FEVER: Icon = Icon::Own(
+    &[Line(&[(2.0, 1.5), (2.0, 14.0), (14.5, 14.0)]), Line(&[(2.0, 9.5), (14.5, 3.5)])],
+    &[Dot(5.0, 11.0, 1.2), Dot(8.5, 9.0, 1.2), Dot(12.0, 6.5, 1.2)],
+);
+pub(crate) const SIMULATE: Icon = Icon::Own(
+    &[Line(&[(1.5, 14.5), (14.5, 14.5)]), Block(2.0, 11.0, 4.0, 14.0), Block(12.0, 10.0, 14.0, 14.0)],
+    &[Block(4.5, 6.0, 6.5, 14.0), Block(7.0, 2.0, 9.0, 14.0), Block(9.5, 5.0, 11.5, 14.0)],
+);
 pub(crate) const BASELINE: Icon = Icon::Own(&[Block(1.5, 3.5, 12.0, 7.5)], &[Frame(3.5, 9.5, 14.5, 12.5)]);
 pub(crate) const INTERIM: Icon = Icon::Own(
     &[Block(1.5, 3.5, 12.0, 7.5)],

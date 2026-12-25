@@ -63,6 +63,8 @@ pub use rollup::Rollup;
 mod wbs;
 pub use lookup::{CodeKind, Lookup, LookupValue, MAX_CODE_LEVELS, MAX_LOOKUP, MAX_SEPARATOR, MaskLevel};
 pub use wbs::{MAX_WBS_PREFIX, WbsCodes};
+mod chain;
+mod chain_sim;
 mod move_project;
 mod outline;
 mod progress;
@@ -102,6 +104,8 @@ pub use base_calendar::{BaseCalendar, CalendarId, CalendarOf, MAX_CALENDARS, New
 pub use baseline::{AssignmentBaseline, BASELINE_SLOTS, Baseline, check_baselines};
 pub use by_day::{ByDay, DayAmounts, DayFigure, day_amounts};
 pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
+pub use chain::{Buffer, BufferKind, BufferStatus, Chain, ChainPlan, ChainSettings, Estimates, MAX_BUFFERS, Reading, Sizing, Zone};
+pub use chain_sim::{MAX_RUNS, Outcome, Simulation, Spread};
 pub use cost::{
     Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, SymbolPosition, assignment_cost, div_half_even,
 };
@@ -373,6 +377,9 @@ pub struct Task {
     /// Notes, hyperlink and WBS code. A file without them has none.
     #[serde(default, skip_serializing_if = "Details::is_empty")]
     pub details: Details,
+    /// Its focused and safe durations, or that it is a buffer. A file without them has none.
+    #[serde(default, skip_serializing_if = "Estimates::is_empty")]
+    pub chain: Estimates,
 }
 
 fn default_priority() -> u32 {
@@ -816,6 +823,9 @@ pub struct Project {
     pub task_fields: BTreeMap<CustomField, FieldSetup>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resource_fields: BTreeMap<CustomField, FieldSetup>,
+    /// Critical chain scheduling, once it has been used ([`Project::start_chain`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain: Option<Box<Chain>>,
 }
 
 fn is_first_id(n: &u32) -> bool {
@@ -855,6 +865,7 @@ impl Project {
             wbs: WbsCodes::default(),
             task_fields: BTreeMap::new(),
             resource_fields: BTreeMap::new(),
+            chain: None,
         }
     }
 

@@ -100,6 +100,9 @@ pub struct Session {
     read_mark: Option<u64>,
     /// What the last Level All did ([`Session::level_report`]).
     level_report: Option<model::LevelReport>,
+    /// What the last `chain.simulate` found ([`Session::simulated`]).
+    simulated: Option<model::Outcome>,
+    buffers: OnceCell<std::collections::BTreeMap<TaskId, model::BufferStatus>>,
     /// What the last export or export check found the file loses ([`Session::export_report`]).
     export_report: Option<interchange::Report>,
     /// What the last comparison found ([`Session::comparison`]).
@@ -132,6 +135,8 @@ fn named_tasks(params: &Value) -> Vec<TaskId> {
 
 /// ponytail: whole-project snapshots for undo; switch to edit records when projects get big.
 const UNDO_DEPTH: usize = 200;
+/// Times a critical chain's buffers are fitted to one schedule: a milestone's buffer, then those after it.
+const MOST_SETTLES: usize = 6;
 
 impl Session {
     pub fn new(project: Project) -> Self {
@@ -146,6 +151,8 @@ impl Session {
             import_report: None,
             read_mark: None,
             level_report: None,
+            simulated: None,
+            buffers: OnceCell::new(),
             export_report: None,
             comparison: None,
             clipboard: None,
@@ -170,6 +177,13 @@ impl Session {
         self.project.normalize_actual_costs();
         self.project.normalize_splits();
         self.redate();
+        // A buffer shrinks as its chain slips; that can only move what is after it.
+        for _ in 0..MOST_SETTLES {
+            if !self.schedule.as_ref().is_ok_and(|s| self.project.settle_buffers(s)) {
+                break;
+            }
+            self.redate();
+        }
         if let Ok(s) = &self.schedule {
             self.project.set_rolled_up(&s.rolled_up);
         }
@@ -207,6 +221,7 @@ impl Session {
         self.usage = OnceCell::new();
         self.day_amounts = OnceCell::new();
         self.rows = OnceCell::new();
+        self.buffers = OnceCell::new();
         self.path = RefCell::new(None);
     }
 
@@ -271,6 +286,17 @@ impl Session {
                 self.level_report = report;
                 return Ok(());
             }
+            "chain.simulate" => {
+                let settings = chain_settings(&self.project, params)?;
+                let runs = simulated_runs(&self.project, settings.runs)?;
+                let mut sim = model::Simulation::new(&self.project, &settings)?;
+                sim.run(runs);
+                if sim.done().1 {
+                    return Err(CmdError::Params("the plan can't be scheduled with other durations, so it can't be simulated".into()));
+                }
+                self.simulated = Some(sim.outcome());
+                return Ok(());
+            }
             "project.countPlan" => return self.count_plan_command(params),
             "task.linkExternal" | "project.updateExternal" | "project.showFollowers" | "project.insertProject" => {
                 return self.external_command(id, params);
@@ -317,6 +343,21 @@ impl Session {
     /// What the last Level All did ([`model::LevelReport`]), until the next one.
     pub fn level_report(&self) -> Option<&model::LevelReport> {
         self.level_report.as_ref()
+    }
+
+    /// What the last `chain.simulate` found.
+    pub fn simulated(&self) -> Option<&model::Outcome> {
+        self.simulated.as_ref()
+    }
+
+    /// How each of the critical chain's buffers stands, worked out once a change.
+    pub fn buffers(&self) -> &std::collections::BTreeMap<TaskId, model::BufferStatus> {
+        self.buffers.get_or_init(|| self.schedule.as_ref().map(|s| self.project.buffer_statuses(s)).unwrap_or_default())
+    }
+
+    /// The critical chain and its buffers in words ([`Project::chain_text`]).
+    pub fn chain_text(&self) -> String {
+        self.schedule.as_ref().map_or_else(|e| e.to_string(), |s| self.project.chain_text(s))
     }
 
     /// Runs `edit` on the project as command `id`, then reschedules: one undo step when it
@@ -933,6 +974,69 @@ fn lookup_param(p: &Project, field: model::CustomField, v: &Value) -> Result<mod
     Ok(lookup)
 }
 
+/// Where a fever chart zone begins.
+fn lines(which: &str) -> Value {
+    json!({"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 100}, "minItems": 2, "maxItems": 2, "description": format!("the percent of a buffer used where {which} begins on the fever chart: with none of the chain done, and with all of it")})
+}
+
+/// The params of a simulation.
+fn simulation() -> Value {
+    json!({
+        "runs": {"type": "integer", "minimum": 100, "maximum": model::MAX_RUNS, "description": "how many times to work the plan out"},
+        "seed": {"type": "integer", "minimum": 0, "maximum": u32::MAX, "description": "the same seed gives the same answer"},
+        "distribution": {"type": "string", "enum": model::Spread::NAMES, "description": "how a task's durations fall between focused and safe"},
+    })
+}
+
+/// The critical chain's settings: the project's own, with those given in place.
+fn chain_settings(p: &Project, v: &Value) -> Result<model::ChainSettings, CmdError> {
+    let mut s = p.chain.as_ref().map(|c| c.settings.clone()).unwrap_or_default();
+    if v.get("sizing").is_some() {
+        s.sizing = model::Sizing::from_name(str_param(v, "sizing")?)?;
+    }
+    if v.get("distribution").is_some() {
+        s.spread = model::Spread::from_name(str_param(v, "distribution")?)?;
+    }
+    for (k, to) in [("percent", &mut s.percent), ("target", &mut s.target), ("focus", &mut s.focus)] {
+        if v.get(k).is_some() {
+            *to = u8::try_from(int_param(v, k)?).map_err(|_| CmdError::Params(format!("`{k}` is a percent")))?;
+        }
+    }
+    if v.get("runs").is_some() {
+        s.runs = u32::try_from(int_param(v, "runs")?).map_err(|_| CmdError::Params("`runs` is out of range".into()))?;
+    }
+    if v.get("seed").is_some() {
+        s.seed = u64::try_from(int_param(v, "seed")?).map_err(|_| CmdError::Params("`seed` is out of range".into()))?;
+    }
+    if v.get("minimum").is_some() {
+        s.minimum = duration_at(p, v, "minimum")?.0;
+    }
+    if let Some(on) = v.get("wholeDays").and_then(Value::as_bool) {
+        s.whole_days = on;
+    }
+    if v.get("milestones").is_some() {
+        s.milestones = ids_at(v, "milestones")?.into_iter().collect();
+    }
+    for (k, to) in [("yellow", &mut s.yellow), ("red", &mut s.red)] {
+        if let Some(list) = v.get(k).and_then(Value::as_array) {
+            let two: Vec<u8> = list.iter().filter_map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok())).collect();
+            *to = two.try_into().map_err(|_| CmdError::Params(format!("`{k}` is two percents")))?;
+        }
+    }
+    s.check()?;
+    Ok(s)
+}
+
+/// `runs`, refused when a plan this size would take minutes over them.
+fn simulated_runs(p: &Project, runs: u32) -> Result<u32, CmdError> {
+    let size = p.tasks.len().saturating_add(p.assignments.len()).max(1);
+    let most = 20_000_000 / size;
+    if usize::try_from(runs).unwrap_or(usize::MAX) > most.max(100) {
+        return Err(CmdError::Params(format!("a plan this size takes at most {} runs", most.max(100))));
+    }
+    Ok(runs)
+}
+
 /// Leveling Options, those not given as Level All has them.
 fn level_options(v: &Value) -> Result<model::LevelOptions, CmdError> {
     let day = |k: &str| if v.get(k).is_some() { date_param(v, k).map(Some) } else { Ok(None) };
@@ -1174,10 +1278,12 @@ const COMMANDS: &[CommandSpec] = &[
             )
         },
         run: |p, v| {
-            p.status_date = match v.get("date") {
-                Some(_) => Some(date_param(v, "date")?),
-                None => None,
-            };
+            let day = v.get("date").map(|_| date_param(v, "date")).transpose()?;
+            if day != p.status_date {
+                // How the critical chain's buffers stood on the date it leaves.
+                p.keep_readings()?;
+            }
+            p.status_date = day;
             Ok(())
         },
     },
@@ -1574,6 +1680,70 @@ const COMMANDS: &[CommandSpec] = &[
             p.set_milestone(id_param(v)?, mark)?;
             Ok(())
         },
+    },
+    CommandSpec {
+        id: "task.setEstimates",
+        label: "Focused and Safe Durations",
+        effect: Effect::Edit,
+        schema: || {
+            let span = |what: &str| json!({"type": ["integer", "string"], "minimum": 0, "maximum": model::MAX_DAYS, "description": format!("{what}: working days as a whole number, or text such as 4h or 1.5d; empty text clears it")});
+            object(
+                json!({
+                    "id": task_id(),
+                    "focused": span("how long it takes worked on without interruption, about as likely as not"),
+                    "safe": span("how long with the usual allowance, about 90% sure; never less than focused"),
+                }),
+                &["id"],
+            )
+        },
+        run: |p, v| {
+            let one = |p: &Project, k: &str| match v.get(k) {
+                None => Ok(None),
+                Some(Value::String(t)) if t.trim().is_empty() => Ok(Some(None)),
+                Some(Value::String(t)) => Ok(Some(Some(model::parse_working_duration(t, &p.options)?.0))),
+                Some(_) => duration_at(p, v, k).map(|(n, _)| Some(Some(n))),
+            };
+            let (focused, safe) = (one(p, "focused")?, one(p, "safe")?);
+            Ok(p.set_estimates(id_param(v)?, focused, safe)?)
+        },
+    },
+    CommandSpec {
+        id: "chain.start",
+        label: "Critical Chain",
+        effect: Effect::Edit,
+        schema: || {
+            let mut own = json!({
+                "sizing": {"type": "string", "enum": model::Sizing::NAMES, "description": "how buffers are sized: half the safety taken out of the chain, the square root of the sum of its squares, a percent of the chain, or by simulation (the project buffer; the others as Root Square Error)"},
+                "percent": {"type": "integer", "minimum": 1, "maximum": 100, "description": "of the chain's length, for Percent of Chain"},
+                "target": {"type": "integer", "minimum": 50, "maximum": 99, "description": "how sure the project buffer makes the finish, for Monte Carlo"},
+                "focus": {"type": "integer", "minimum": 1, "maximum": 100, "description": "the focused duration of a task without one, as a percent of its safe one (its duration when it has neither)"},
+                "minimum": {"type": ["integer", "string"], "minimum": 0, "maximum": model::MAX_DAYS, "description": "no buffer is smaller: working days, or text such as 4h"},
+                "wholeDays": {"type": "boolean", "description": "round buffers up to whole days"},
+                "milestones": {"type": "array", "items": task_id(), "maxItems": model::MAX_BUFFERS, "description": "milestones on the critical chain to put a buffer before"},
+                "yellow": lines("yellow"),
+                "red": lines("red"),
+            });
+            if let (Some(o), Some(more)) = (own.as_object_mut(), simulation().as_object()) {
+                o.extend(more.clone());
+            }
+            object(own, &[])
+        },
+        run: |p, v| {
+            let settings = chain_settings(p, v)?;
+            if settings.sizing == model::Sizing::MonteCarlo {
+                simulated_runs(p, settings.runs)?;
+            }
+            Ok(p.start_chain(settings)?)
+        },
+    },
+    CommandSpec { id: "chain.stop", label: "Critical Chain Off", effect: Effect::Edit, schema: no_params, run: |p, _| Ok(p.stop_chain()?) },
+    CommandSpec {
+        id: "chain.simulate",
+        label: "Simulate",
+        effect: Effect::Read,
+        schema: || object(simulation(), &[]),
+        // Worked out by the session, which keeps what it found.
+        run: |_, _| Ok(()),
     },
     CommandSpec {
         id: "task.setWork",
@@ -4350,6 +4520,13 @@ mod tests {
                 json!({"id": 5, "actualStart": "2026-11-03", "actualFinish": "2026-11-05 12:00"}),
                 json!({"id": 4, "actualDuration": "1d", "remainingDuration": 2}),
             ],
+            "task.setEstimates" => vec![json!({"id": 4, "focused": "2d", "safe": 4}), json!({"id": 4, "focused": "4h"})],
+            "chain.start" => vec![
+                json!({}),
+                json!({"sizing": "Percent of Chain", "percent": 40, "wholeDays": true, "minimum": "4h", "milestones": [8], "yellow": [10, 60], "red": [40, 95]}),
+                json!({"sizing": "Monte Carlo", "runs": 100, "seed": 3, "target": 80, "focus": 60, "distribution": "Beta-PERT"}),
+            ],
+            "chain.simulate" => vec![json!({"runs": 100})],
             "task.setMilestone" => vec![json!({"id": 4, "value": "yes"}), json!({"id": 8, "value": "no"}), json!({"id": 4, "value": "no"})],
             "task.setPredecessors" => vec![json!({"id": 5, "text": "1FS+2d, 2SS-4h"})],
             "task.indent" => vec![json!({"ids": [5]})],
@@ -4556,6 +4733,32 @@ mod tests {
         })
     }
 
+    /// The plan `id` has something to do on.
+    fn ready(id: &str) -> Session {
+        let mut s = hostile_base();
+        if id == "chain.stop" {
+            s.run("chain.start", &json!({})).unwrap();
+        }
+        s
+    }
+
+    /// Every command on a plan whose critical chain is on: no panic, and what is left saves, opens
+    /// again as it was, and can be turned off.
+    #[test]
+    fn commands_and_the_critical_chain_go_together() {
+        for c in commands().iter().filter(|c| !c.id.starts_with("file.")) {
+            for valid in baselines(c) {
+                let mut s = ready("chain.stop");
+                let _ = s.run(c.id, &valid);
+                let again = Session::load_json(&s.save_json().unwrap()).unwrap_or_else(|e| panic!("{} {valid}: {e}", c.id));
+                assert!(again.project == s.project, "{} {valid} opens changed", c.id);
+                let _ = s.chain_text();
+                s.run("chain.stop", &json!({})).unwrap_or_else(|e| panic!("{} {valid}: {e}", c.id));
+                assert!(s.project.tasks.iter().all(|t| t.chain.buffer.is_none()), "{} {valid}", c.id);
+            }
+        }
+    }
+
     /// The plan, and the text of the one inserted in it.
     fn hostile_plan() -> (Project, String) {
         let mut s = sample();
@@ -4669,7 +4872,7 @@ mod tests {
     fn hostile_params_never_panic() {
         for c in commands() {
             for j in baselines(c).iter().flat_map(|valid| junk_from(&(c.schema)(), valid)) {
-                let mut s = hostile_base();
+                let mut s = ready(c.id);
                 let before = s.project.clone();
                 if s.run(c.id, &j).is_err() {
                     assert_eq!(s.project, before, "{} changed the project on error with {j}", c.id);
@@ -4693,7 +4896,7 @@ mod tests {
         let mut shallow = Vec::new();
         for c in commands() {
             for valid in baselines(c) {
-                let mut s = hostile_base();
+                let mut s = ready(c.id);
                 let before = s.project.clone();
                 match s.run(c.id, &valid) {
                     Err(e) => shallow.push(format!("{} {valid}: {e}", c.id)),
@@ -4708,6 +4911,11 @@ mod tests {
                     // Nor does a comparison: it leaves what it found.
                     Ok(()) if c.id == "file.compare" => {
                         if s.project != before || s.comparison().is_none_or(<[_]>::is_empty) {
+                            shallow.push(format!("{} {valid} found nothing, or changed the project", c.id));
+                        }
+                    }
+                    Ok(()) if c.id == "chain.simulate" => {
+                        if s.project != before || s.simulated().is_none() {
                             shallow.push(format!("{} {valid} found nothing, or changed the project", c.id));
                         }
                     }
