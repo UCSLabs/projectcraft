@@ -85,7 +85,36 @@ fn read(path: &Path) -> Result<(Session, u64), CmdError> {
     Ok((s, base))
 }
 
+/// Which files of the plans inserted here a command may read, though it names only their tasks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Others {
+    /// Any, as for the plan's owner.
+    #[default]
+    Any,
+    None,
+    /// Those that lie in this folder, with every link followed.
+    In(PathBuf),
+}
+
+impl Others {
+    fn check(&self, path: &Path) -> Result<(), CmdError> {
+        let may = match self {
+            Others::Any => true,
+            Others::None => false,
+            Others::In(folder) => folder.canonicalize().ok().zip(path.canonicalize().ok()).is_some_and(|(folder, path)| path.starts_with(folder)),
+        };
+        may.then_some(())
+            .ok_or_else(|| CmdError::Params("that is in an inserted plan whose file isn't in a folder the owner gave (`--files`)".into()))
+    }
+}
+
 impl Session {
+    /// Holds the files read for inserted plans, and for those inserted in them, to `others`; what it
+    /// was before is given back.
+    pub fn hold_to(&mut self, others: Others) -> Others {
+        std::mem::replace(&mut self.others, others)
+    }
+
     /// The folder this plan is in, where the plans inserted in it are looked for.
     pub fn set_folder(&mut self, folder: Option<&Path>) {
         if self.folder.as_deref() != folder {
@@ -159,13 +188,18 @@ impl Session {
         let from = self.project.task(top)?.details.external.clone().ok_or(model::ModelError::NoTask(top))?;
         let (mut there, base) = match &from.held {
             Some(h) => (Session::load_json(&h.text)?, h.base),
-            None => read(&self.plan_path(&from.plan).ok_or_else(|| {
-                CmdError::Params(format!(
-                    "{} isn't beside this plan: choose it in Project ▸ Links Between Projects to change its tasks here",
-                    model::file_name(&from.plan)
-                ))
-            })?)?,
+            None => {
+                let path = self.plan_path(&from.plan).ok_or_else(|| {
+                    CmdError::Params(format!(
+                        "{} isn't beside this plan: choose it in Project ▸ Links Between Projects to change its tasks here",
+                        model::file_name(&from.plan)
+                    ))
+                })?;
+                self.others.check(&path)?;
+                read(&path)?
+            }
         };
+        there.others = self.others.clone();
         if id.ends_with("Cost") && there.project.currency != self.project.currency {
             let (a, b) = (&there.project.currency.code, &self.project.currency.code);
             return Err(CmdError::Params(format!("its costs are in {a} and this plan's in {b}: change them in its own file")));

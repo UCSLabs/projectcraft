@@ -28,7 +28,7 @@ pub const FORMAT_VERSION: u64 = 5;
 /// so every plan saved opens again; an import stops well short of it.
 pub(crate) const MAX_RULE_DAYS: u64 = 5_000_000;
 /// Largest file read, so a hostile file can't exhaust memory. ponytail: about 1,000 bytes a task at `MAX_TASKS`.
-const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 
 impl Session {
     /// The project as `.projectcraft` JSON, with its `format_version`.

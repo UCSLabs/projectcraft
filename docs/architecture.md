@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-24 · **Change:** minor (the ribbon)
+> **Status:** current · **Written:** 2026-12-24 · **Change:** minor (the ribbon, the MCP server)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -10,7 +10,7 @@ ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://g
 | L1 | `projectcraft-model` | time | `Project`, `Task`, `Link`, `Calendar`; `schedule()` (critical path) |
 | L2 | `projectcraft-interchange` | model, quick-xml | other programs' files: Microsoft Project XML (MSPDI) and CSV import to a new project and an import report; MSPDI and CSV export; XER later |
 | L4 | `projectcraft-engine` | model, time, interchange | `Session` (project, schedule, undo), `COMMANDS`, sample, JSON file, `file.import`, `file.export`, `file.exportCheck` |
-| L5 | *(planned)* `mcp` | engine | MCP server |
+| L5 | `projectcraft-mcp` | engine | MCP server: an AI assistant works on a plan through its commands, within what the owner allowed ([mcp.md](mcp.md)) |
 | L6 | `projectcraft-ui-egui` | engine | Gantt Chart view |
 | apps | `projectcraft`, `projectcraft-cli` | any | desktop shell (eframe), command line |
 
@@ -127,4 +127,5 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-23 | minor | Formulas in custom fields |
 | 2026-12-23 | minor | Printed Network Diagram and Team Planner |
 | 2026-12-23 | minor | Excel workbooks are read |
+| 2026-12-24 | minor | MCP server |
 | 2026-12-24 | minor | The ribbon |

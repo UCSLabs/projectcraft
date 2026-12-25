@@ -589,6 +589,9 @@ impl App {
         if let Some((id, field, text)) = self.editing.take() {
             self.commit(id, field, text);
         }
+        if let Some((id, field, text)) = self.resources.editing.take() {
+            self.commit_resource(id, field, text);
+        }
     }
 
     /// Set Baseline: a slot (each listed with when it was saved), the whole project or the

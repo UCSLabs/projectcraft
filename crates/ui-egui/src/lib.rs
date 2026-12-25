@@ -929,12 +929,7 @@ impl App {
 
     /// Switches the view. An edit in progress is committed first, as a click elsewhere would.
     pub fn set_view(&mut self, view: View) {
-        if let Some((id, field, text)) = self.editing.take() {
-            self.commit(id, field, text);
-        }
-        if let Some((id, field, text)) = self.resources.editing.take() {
-            self.commit_resource(id, field, text);
-        }
+        self.commit_editing();
         self.view = view;
     }
 }
@@ -2413,8 +2408,9 @@ mod tests {
         // With a cell selected they are still the ribbon's; one being typed in is kept first.
         let first = h.state().order()[0];
         (h.state_mut().sel.cursor, h.state_mut().field) = (Some(first), Field::Name);
-        h.state_mut().editing = Some((first, Field::Name, "Typed".into()));
+        h.state_mut().begin_edit(Some("Typed".into()));
         h.run_steps(3);
+        assert!(h.state().editing.is_some());
         alt(&mut h, None);
         typed(&mut h, "r");
         assert_eq!((h.state().ribbon.tab, h.state().editing.is_none()), (ribbon::Tab::Resource, true));
