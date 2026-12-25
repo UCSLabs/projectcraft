@@ -61,33 +61,43 @@ fn method(of: &JsValue, name: &str) -> Option<js_sys::Function> {
     js_sys::Reflect::get(of, &name.into()).ok()?.dyn_into().ok()
 }
 
-/// The recovery copies of pages that are still open.
-async fn in_use() -> Vec<String> {
-    let asked = locks().and_then(|l| method(&l, "query")?.call0(&l).ok()?.dyn_into::<js_sys::Promise>().ok());
-    let Some(asked) = asked else { return Vec::new() };
-    let Ok(all) = wasm_bindgen_futures::JsFuture::from(asked).await else { return Vec::new() };
-    let held = js_sys::Reflect::get(&all, &"held".into()).unwrap_or_default();
-    js_sys::Array::from(&held).iter().filter_map(|l| js_sys::Reflect::get(&l, &"name".into()).ok()?.as_string()).collect()
+/// Takes the lock `key` until this page is gone. False if another page has it; true where there are
+/// no locks to ask for.
+async fn claim(key: &str) -> bool {
+    let Some((locks, request)) = locks().and_then(|l| method(&l, "request").map(|r| (l, r))) else { return true };
+    let only_if_free = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&only_if_free, &"ifAvailable".into(), &true.into());
+    let answered = js_sys::Promise::new(&mut |answer, _| {
+        let told = answer.clone();
+        // Given the lock or null; it is kept while the promise returned is open.
+        let given = Closure::once_into_js(move |lock: JsValue| {
+            let _ = told.call1(&JsValue::NULL, &(!lock.is_null()).into());
+            if lock.is_null() { JsValue::NULL } else { js_sys::Promise::new(&mut |_, _| {}).into() }
+        });
+        if request.call3(&locks, &key.into(), &only_if_free, &given).is_err() {
+            let _ = answer.call1(&JsValue::NULL, &true.into());
+        }
+    });
+    wasm_bindgen_futures::JsFuture::from(answered).await.is_ok_and(|x| x.is_truthy())
 }
 
-/// Says that this page is there, until it is gone.
-fn hold(key: &str) {
-    let forever = Closure::once_into_js(|_: JsValue| js_sys::Promise::new(&mut |_, _| {}));
-    if let Some(l) = locks()
-        && let Some(request) = method(&l, "request")
-    {
-        let _ = request.call2(&l, &key.into(), &forever);
+/// This page's place for its recovery copy, and the copy in it if one was left there by a page that
+/// is gone: the last one opened first. No other open page has the same place.
+async fn recovery_place() -> (String, Option<String>) {
+    if let Some(s) = storage() {
+        let mut keys: Vec<String> = (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok()?).filter(|k| k.starts_with(RECOVERY)).collect();
+        keys.sort();
+        while let Some(key) = keys.pop() {
+            if claim(&key).await
+                && let Ok(Some(kept)) = s.get_item(&key)
+            {
+                return (key, Some(kept));
+            }
+        }
     }
-}
-
-/// A recovery copy in the browser's storage that no open page (`in_use`) writes, and where.
-fn left_behind(in_use: &[String]) -> Option<(String, String)> {
-    let s = storage()?;
-    let keys = (0..s.length().ok()?).filter_map(|i| s.key(i).ok()?).filter(|k| k.starts_with(RECOVERY) && !in_use.contains(k));
-    // The last one opened first.
-    let key = keys.max()?;
-    let kept = s.get_item(&key).ok()??;
-    Some((key, kept))
+    let key = format!("{RECOVERY}{}-{}", js_sys::Date::now(), js_sys::Math::random());
+    claim(&key).await;
+    (key, None)
 }
 
 fn set(key: &str, on: bool) {
@@ -135,25 +145,21 @@ fn is_recovery(path: &Path) -> bool {
 }
 
 impl Shell {
-    fn new(in_use: &[String]) -> Shell {
-        let sampled = web_sys::window().and_then(|w| w.location().search().ok()).is_some_and(|q| q.contains("sample"));
+    fn new(sampled: bool, (recovery, kept): (String, Option<String>)) -> Shell {
         let session = if sampled { sample() } else { Session::new(Project::new("New project", today())) };
         let mut app = App::new(session, None);
         app.today = Some(today());
         app.show_start_screen(setting(START_SCREEN).unwrap_or(true));
         app.fold_ribbon(setting(RIBBON).unwrap_or(false));
-        let mut recovery = format!("{RECOVERY}{}", js_sys::Date::now());
         if sampled {
             app.close_start_screen();
         } else {
             // One left by a page that was closed is offered back, and is this page's from then on.
-            if let Some((key, kept)) = left_behind(in_use) {
+            if let Some(kept) = kept {
                 let _ = memory::put(&path_of(UNTITLED_RECOVERY), kept.into_bytes());
-                recovery = key;
             }
             app.keep_recovery(Some(PathBuf::new()), false);
         }
-        hold(&recovery);
         Shell { app, recovery, picking: false, answers: channel(), dropped: None }
     }
 
@@ -281,9 +287,12 @@ pub fn start() {
         });
         let _ = window.add_event_listener_with_callback("beforeunload", leaving.as_ref().unchecked_ref());
         leaving.forget();
-        let in_use = in_use().await;
-        let started =
-            eframe::WebRunner::new().start(canvas, eframe::WebOptions::default(), Box::new(move |_| Ok(Box::new(Shell::new(&in_use))))).await;
+        let sampled = window.location().search().is_ok_and(|q| q.contains("sample"));
+        // The sample keeps no recovery copy, and leaves those there are for a page that does.
+        let recovery = if sampled { Default::default() } else { recovery_place().await };
+        let started = eframe::WebRunner::new()
+            .start(canvas, eframe::WebOptions::default(), Box::new(move |_| Ok(Box::new(Shell::new(sampled, recovery)))))
+            .await;
         if let Some(note) = document.get_element_by_id("note") {
             match started {
                 Ok(()) => note.remove(),
