@@ -212,12 +212,13 @@ impl App {
 
     /// Alt pressed and let go shows the key letters, or hides them; then a letter is the button's
     /// that has it, and Escape or a click hides them. Not on a Mac, where Option types letters.
-    fn key_letters(&mut self, ui: &Ui) {
+    pub(crate) fn key_letters(&mut self, ui: &Ui) {
         if matches!(ui.ctx().os(), egui::os::OperatingSystem::Mac | egui::os::OperatingSystem::IOS) {
             return;
         }
         let mut keys: Keys = ui.data(|d| d.get_temp(keys_id())).unwrap_or_default();
         (keys.typed, keys.used) = (None, Vec::new());
+        let (modal, shown) = (self.modal(), keys.on.is_some());
         ui.input_mut(|i| {
             for e in &i.events {
                 self.ribbon.alt = match e {
@@ -237,6 +238,9 @@ impl App {
                     }
                     _ => self.ribbon.alt,
                 };
+            }
+            if modal {
+                keys.on = None;
             }
             if keys.on.is_none() {
                 return;
@@ -258,12 +262,15 @@ impl App {
                 _ => true,
             });
         });
+        // What is being typed in a cell is kept, as when the ribbon is clicked.
+        if keys.on.is_some() && !shown {
+            self.commit_editing();
+        }
         ui.data_mut(|d| d.insert_temp(keys_id(), keys));
     }
 
     /// The strip of tabs with what is always in reach, and the chosen tab's groups.
     pub(crate) fn ribbon(&mut self, ui: &mut Ui) {
-        self.key_letters(ui);
         if ui.ctx().input_mut(|i| i.consume_shortcut(&FOLD)) {
             self.ribbon.folded = !self.ribbon.folded;
         }

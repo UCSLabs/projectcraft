@@ -240,8 +240,8 @@ pub struct Schedule {
 /// The outline as the scheduler uses it: each row's direct subtasks, its summary, and where its
 /// subtree ends.
 struct Tree {
-    /// The subtasks a summary rolls up: an active one's active ones.
-    kids: Vec<Vec<usize>>,
+    /// The subtasks a summary rolls up: an active one's active ones. `None` when that is all.
+    kids: Option<Vec<Vec<usize>>>,
     /// Every subtask.
     all: Vec<Vec<usize>>,
     /// Those that count for nothing: inactive ones, and other plans' that only follow this one's.
@@ -256,7 +256,8 @@ impl Tree {
         let all = outline.children();
         let inactive = p.aside_rows();
         let off = |i: usize| inactive.get(i).copied().unwrap_or(false);
-        let kids = all.iter().enumerate().map(|(s, ks)| ks.iter().copied().filter(|&k| !off(k) || off(s)).collect()).collect();
+        let some = |(s, ks): (usize, &Vec<usize>)| ks.iter().copied().filter(|&k| !off(k) || off(s)).collect();
+        let kids = inactive.contains(&true).then(|| all.iter().enumerate().map(some).collect());
         let mut parent = vec![None; all.len()];
         for (s, ks) in all.iter().enumerate() {
             for &k in ks {
@@ -273,7 +274,7 @@ impl Tree {
     }
 
     fn summary(&self, i: usize) -> Option<&[usize]> {
-        self.kids.get(i).map(Vec::as_slice).filter(|k| !k.is_empty())
+        self.kids.as_ref().unwrap_or(&self.all).get(i).map(Vec::as_slice).filter(|k| !k.is_empty())
     }
 
     fn parent(&self, i: usize) -> Option<usize> {
@@ -298,11 +299,12 @@ fn order_with(p: &Project, tree: &Tree) -> Result<Vec<usize>, ModelError> {
     let n = p.tasks.len();
     let index = RowOf::new(&p.tasks);
     let mut waiting = vec![0usize; 2 * n];
-    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); 2 * n];
+    // One list, sorted by where they come from, and not one for each node: asked for on every edit.
+    let mut edges: Vec<(usize, usize)> = Vec::with_capacity(4 * n);
     let mut edge = |from: usize, to: usize| {
-        if let (Some(w), Some(s)) = (waiting.get_mut(to), succs.get_mut(from)) {
+        if let Some(w) = waiting.get_mut(to).filter(|_| from < 2 * n) {
             *w += 1;
-            s.push(to);
+            edges.push((from, to));
         }
     };
     for (i, t) in p.tasks.iter().enumerate() {
@@ -324,11 +326,23 @@ fn order_with(p: &Project, tree: &Tree) -> Result<Vec<usize>, ModelError> {
             }
         }
     }
+    // Those of one node stay in the order they were found.
+    edges.sort_by_key(|(from, _)| *from);
+    let mut first = vec![0usize; 2 * n + 1];
+    for (from, _) in &edges {
+        first.get_mut(from + 1).into_iter().for_each(|x| *x += 1);
+    }
+    let mut sum = 0;
+    for x in &mut first {
+        sum += *x;
+        *x = sum;
+    }
+    let succs = |i: usize| edges.get(*first.get(i)?..*first.get(i + 1)?);
     let mut ready: Vec<usize> = (0..2 * n).filter(|&i| waiting.get(i) == Some(&0)).rev().collect();
     let mut out = Vec::with_capacity(2 * n);
     while let Some(i) = ready.pop() {
         out.push(i);
-        for &s in succs.get(i).into_iter().flatten() {
+        for &(_, s) in succs(i).into_iter().flatten() {
             if let Some(w) = waiting.get_mut(s) {
                 *w -= 1;
                 if *w == 0 {

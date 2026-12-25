@@ -751,6 +751,8 @@ impl App {
         if self.editing.as_ref().is_some_and(|(_, f, _)| !fields.contains(f)) {
             self.editing = None;
         }
+        // First the ribbon's letters, while they show: they are not typed into a cell.
+        self.key_letters(ui);
         self.sheet_keys(&ctx);
 
         egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui));
@@ -834,11 +836,9 @@ impl App {
         self.update_title(&ctx);
     }
 
-    /// The sheet's keyboard: Alt+Shift+→/← always; the rest only while no cell is being edited
-    /// and no other text field has the keyboard.
-    fn sheet_keys(&mut self, ctx: &egui::Context) {
-        let order = self.order();
-        let modal = self.prompt.is_some()
+    /// Whether a dialog is open: the keys are its own.
+    pub(crate) fn modal(&self) -> bool {
+        self.prompt.is_some()
             || self.working_time.is_some()
             || self.options.is_some()
             || self.assign.is_some()
@@ -870,7 +870,14 @@ impl App {
             || self.start.open
             || self.recurring.is_some()
             || self.interim.is_some()
-            || self.keeper.as_ref().is_some_and(|k| k.offer.is_some());
+            || self.keeper.as_ref().is_some_and(|k| k.offer.is_some())
+    }
+
+    /// The sheet's keyboard: Alt+Shift+→/← always; the rest only while no cell is being edited
+    /// and no other text field has the keyboard.
+    fn sheet_keys(&mut self, ctx: &egui::Context) {
+        let order = self.order();
+        let modal = self.modal();
         if self.view == View::ResourceSheet {
             if self.resources.editing.is_some() || ctx.text_edit_focused() || modal {
                 return;
@@ -2403,6 +2410,33 @@ mod tests {
         typed(&mut h, "p");
         assert!(h.state().project_dates.is_some(), "Project Information, the first with a P");
         h.state_mut().project_dates = None;
+        // With a cell selected they are still the ribbon's; one being typed in is kept first.
+        let first = h.state().order()[0];
+        (h.state_mut().sel.cursor, h.state_mut().field) = (Some(first), Field::Name);
+        h.state_mut().editing = Some((first, Field::Name, "Typed".into()));
+        h.run_steps(3);
+        alt(&mut h, None);
+        typed(&mut h, "r");
+        assert_eq!((h.state().ribbon.tab, h.state().editing.is_none()), (ribbon::Tab::Resource, true));
+        assert_eq!(h.state().session.project.tasks[0].name, "Typed");
+        h.state_mut().set_view(View::ResourceSheet);
+        h.state_mut().resources.sel.cursor = Some(projectcraft_engine::model::ResourceId(1));
+        // Off, and on again.
+        alt(&mut h, None);
+        alt(&mut h, None);
+        typed(&mut h, "p");
+        assert_eq!((h.state().ribbon.tab, h.state().resources.editing.is_none()), (ribbon::Tab::Project, true));
+        // Not behind a dialog.
+        h.state_mut().set_view(View::GanttChart);
+        h.state_mut().open_project_dates();
+        h.run_steps(2);
+        let tasks = h.state().session.project.tasks.len();
+        alt(&mut h, None);
+        typed(&mut h, "t");
+        typed(&mut h, "n");
+        assert_eq!((h.state().ribbon.tab, h.state().session.project.tasks.len()), (ribbon::Tab::Project, tasks));
+        h.state_mut().project_dates = None;
+        h.state_mut().sel.cursor = None;
         // Letters that are not showing are typed as ever.
         for with in [None, Some(Key::F10)] {
             alt(&mut h, with);
