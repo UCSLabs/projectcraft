@@ -227,7 +227,9 @@ impl App {
             let about = tl!("Works the plan out many times, each task taking between its focused and its safe duration, with no buffers");
             ui.label(RichText::new(about).color(t.text_dim));
             ui.add_space(6.0);
-            egui::Grid::new("simulation_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| runs(ui, &mut form.settings));
+            ui.add_enabled_ui(form.running.is_none(), |ui| {
+                egui::Grid::new("simulation_grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| runs(ui, &mut form.settings));
+            });
             ui.add_space(6.0);
             if let Some(o) = &form.outcome {
                 let committed = self.session.project.chain_plan().map(|c| c.committed.date);

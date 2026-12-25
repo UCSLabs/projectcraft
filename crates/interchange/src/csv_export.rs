@@ -164,8 +164,8 @@ impl Tracking<'_> {
             TrackingColumn::DurationVariance => span(variance.map(|v| v.duration), unit),
             TrackingColumn::WorkVariance => span(variance.map(|v| v.work), p.options.work_unit),
             TrackingColumn::CostVariance => money(variance.map(|v| v.cost)),
-            TrackingColumn::Focused => span(t.chain.focused, unit),
-            TrackingColumn::Safe => span(t.chain.safe, unit),
+            TrackingColumn::Focused => span(t.chain.focused, unit.working()),
+            TrackingColumn::Safe => span(t.chain.safe, unit.working()),
             // The sheet's own.
             TrackingColumn::Earned(_) | TrackingColumn::Figure(_) => String::new(),
             TrackingColumn::Milestone => {

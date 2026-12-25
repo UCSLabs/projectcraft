@@ -625,7 +625,9 @@ impl Note {
             Note::BadEffortDriven => (Converted, "Effort Driven", "unreadable (Yes or No); the project's default used"),
             Note::BadPriority => (Converted, "Priority", "unreadable or out of range (0 to 1000); 500 used"),
             Note::BadLevelingDelay => (Dropped, "Leveling Delay", "unreadable (a duration such as 2d); no delay"),
-            Note::BadEstimates => (Dropped, "Focused and safe durations", "unreadable, or safe is less than focused; none"),
+            Note::BadEstimates => {
+                (Dropped, "Focused and safe durations", "one that can't be read isn't used, and neither is when safe is less than focused")
+            }
             Note::SummaryFields => {
                 (Dropped, "Summary task fields", "a summary's Type, Effort Driven and Leveling Delay follow its subtasks; the file's are not used")
             }

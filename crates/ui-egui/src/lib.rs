@@ -3319,6 +3319,22 @@ mod tests {
         h.state_mut().commit(TaskId(1), Field::Safe, "9d".into());
         assert_eq!(h.state().session.project.task(TaskId(1)).unwrap().chain.safe, Some(9 * 480), "{}", h.state().status);
         assert_eq!(h.state().cell_text(plan.buffers[0].task, Field::Safe), None);
+        // Both at once in Task Information, though each alone would clash with the other's old value.
+        h.run_steps(3);
+        click(&mut h, "Agree the brief", Modifiers::NONE);
+        h.state_mut().open_task_information();
+        let form = h.state_mut().info.as_mut().unwrap();
+        for (field, text) in &mut form.general {
+            match field {
+                Field::Focused => *text = Some("20d".into()),
+                Field::Safe => *text = Some("30d".into()),
+                _ => {}
+            }
+        }
+        h.run_steps(3);
+        click(&mut h, "OK", Modifiers::NONE);
+        let now = h.state().session.project.task(TaskId(1)).unwrap().clone();
+        assert_eq!((now.chain.focused, now.chain.safe), (Some(20 * 480), Some(30 * 480)), "{}", h.state().status);
         h.run_steps(3);
         click(&mut h, "Critical Chain Off", Modifiers::NONE);
         assert_eq!(h.state().session.project.tasks.len(), before.tasks.len());

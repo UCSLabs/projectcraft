@@ -50,12 +50,13 @@ impl Project {
             t.details.actual_fixed_cost = None;
             t.details.actual_fixed_days.clear();
         }
+        // Off first, while nothing has started: every task is then as it was.
+        self.stop_chain()?;
         for a in &mut self.assignments {
             a.baselines.clear();
             a.actual_cost = None;
             a.actual_cost_days.clear();
         }
-        self.stop_chain()?;
         self.resources.iter_mut().for_each(|r| r.details.budget_baselines.clear());
         self.baselines_saved.clear();
         self.other_plans.clear();

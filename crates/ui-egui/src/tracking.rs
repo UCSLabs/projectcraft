@@ -42,8 +42,8 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
         Field::RemainingDuration => duration_text(d.map_or(0, |d| d.remaining_duration), unit, &p.options),
         Field::ActualCost => p.currency.format(amounts.actual_cost),
         Field::ActualWork => work_text(amounts.actual_work, p),
-        Field::Focused => t.chain.focused.map(|n| duration_text(n, unit, &p.options)).unwrap_or_default(),
-        Field::Safe => t.chain.safe.map(|n| duration_text(n, unit, &p.options)).unwrap_or_default(),
+        Field::Focused => t.chain.focused.map(|n| duration_text(n, unit.working(), &p.options)).unwrap_or_default(),
+        Field::Safe => t.chain.safe.map(|n| duration_text(n, unit.working(), &p.options)).unwrap_or_default(),
         Field::Milestone => tl!(if !summary && t.milestone.unwrap_or(t.duration == 0) { "Yes" } else { "No" }).to_owned(),
         Field::BaselineStart => day(base.map(|b| b.start)),
         Field::BaselineFinish => day(base.map(|b| b.finish)),
@@ -403,7 +403,21 @@ impl App {
         }
         if ok {
             self.status.clear();
-            for (field, text) in &form.general {
+            // Together, as each is checked against the other.
+            let mut estimates = json!({"id": form.task.0});
+            for (field, key) in [(Field::Focused, "focused"), (Field::Safe, "safe")] {
+                let typed = form.general.iter().find(|(f, _)| *f == field).and_then(|(_, t)| t.as_deref());
+                if let Some(text) = typed.filter(|t| self.cell_text(form.task, field).as_deref() != Some(*t)) {
+                    estimates[key] = json!(text.trim());
+                }
+            }
+            if estimates.as_object().is_some_and(|e| e.len() > 1) {
+                self.run("task.setEstimates", estimates);
+            }
+            for (field, text) in form.general.iter().filter(|(f, _)| !matches!(f, Field::Focused | Field::Safe)) {
+                if !self.status.is_empty() {
+                    break;
+                }
                 if let Some(text) = text {
                     self.commit(form.task, *field, text.clone());
                     if !self.status.is_empty() {

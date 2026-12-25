@@ -79,7 +79,8 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
         ("Milestone mark", has_t(TrackingColumn::Milestone), Box::new(|_, t| t.milestone.is_some()), "no Milestone column"),
         (
             "Focused and safe durations",
-            has_t(TrackingColumn::Focused) && has_t(TrackingColumn::Safe),
+            (has_t(TrackingColumn::Focused) || p.tasks.iter().all(|t| t.chain.focused.is_none()))
+                && (has_t(TrackingColumn::Safe) || p.tasks.iter().all(|t| t.chain.safe.is_none())),
             Box::new(|_, t| t.chain.focused.is_some() || t.chain.safe.is_some()),
             "only the Critical Chain table holds them",
         ),

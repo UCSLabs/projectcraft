@@ -6,9 +6,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    ChainSettings, Constraint, Date, DurationUnit, Link, LinkKind, ModelError, Moment, Project, ResourceId, TaskId, TaskType, Units, schedule,
-};
+use crate::{ChainSettings, Constraint, Date, DurationUnit, Link, LinkKind, ModelError, Moment, Project, TaskId, TaskType, schedule};
 
 pub const MAX_RUNS: u32 = 10_000;
 
@@ -83,10 +81,14 @@ impl Simulation {
     /// Of a plan whose critical chain is on, or worked out here with `settings`; the buffers count for nothing.
     pub fn new(p: &Project, settings: &ChainSettings) -> Result<Simulation, ModelError> {
         let mut plan = p.clone();
-        let started = plan.tasks.iter().any(|t| t.chain.focused.is_some());
-        if plan.chain_plan().is_none() && !started {
+        if plan.chain_plan().is_none() {
             plan.start_chain(ChainSettings { sizing: crate::Sizing::CutAndPaste, ..settings.clone() })?;
         }
+        Simulation::of(plan, settings)
+    }
+
+    /// Of a plan already laid out as a critical chain.
+    pub(crate) fn of(mut plan: Project, settings: &ChainSettings) -> Result<Simulation, ModelError> {
         plan.chain = None;
         for t in &mut plan.tasks {
             t.baselines = Default::default();
@@ -121,36 +123,22 @@ impl Simulation {
         Ok(Simulation { plan, tasks, marks, spread: settings.spread, random: Random(settings.seed), ends: Vec::new(), mark_ends, failed: false })
     }
 
-    /// Each resource's tasks linked one after another as `s` has them, in place of levelling's delays.
+    /// The tasks that share a resource linked in the order `s` has them, in place of levelling's delays.
     fn in_order(p: &Project, s: &crate::Schedule) -> Project {
         let mut out = p.clone();
-        let mut crews: HashMap<ResourceId, Vec<(Moment, Moment, TaskId)>> = HashMap::new();
-        for a in p.assignments.iter().filter(|a| matches!(a.units, Units::Work(u) if u > 0)) {
-            if let Some(d) = s.tasks.get(&a.task).filter(|d| !d.inactive && d.start_at < d.finish_at) {
-                crews.entry(a.resource).or_default().push((d.start_at, d.finish_at, a.task));
-            }
-        }
         let mut after: HashMap<TaskId, Vec<TaskId>> = HashMap::new();
-        for crew in crews.values_mut() {
-            crew.sort_unstable();
-            for (i, (from, _, task)) in crew.iter().enumerate() {
-                // The last few that were done by then; more at once when it has the units.
-                let done = crew.get(..i).into_iter().flatten().rev().take(8).filter(|(_, to, _)| to <= from).max_by_key(|x| (x.1, x.2));
-                if let Some((_, _, pred)) = done {
-                    after.entry(*task).or_default().push(*pred);
-                }
-            }
+        for (task, before) in p.resource_waits(s) {
+            after.entry(task).or_default().push(before);
         }
         for t in &mut out.tasks {
             t.leveling_delay = 0;
             if t.constraint == Constraint::AsLateAsPossible {
                 t.constraint = Constraint::Asap;
             }
-            let mut preds = after.remove(&t.id).unwrap_or_default();
-            preds.sort_unstable();
-            preds.dedup();
-            for pred in preds {
-                if t.preds.iter().all(|l| l.pred != pred) {
+            for pred in after.remove(&t.id).unwrap_or_default() {
+                // A link of another kind, or with a lead, lets them overlap: this plan is only for
+                // simulating, so it can have both.
+                if !t.preds.iter().any(|l| l.pred == pred && l.kind == LinkKind::FS && l.lag >= 0) {
                     t.preds.push(Link { pred, kind: LinkKind::FS, lag: 0, lag_unit: DurationUnit::Days });
                 }
             }
@@ -173,7 +161,11 @@ impl Simulation {
                 return;
             };
             let end = s.tasks.values().filter(|d| !d.inactive).map(|d| d.finish_at).max();
-            self.ends.extend(end);
+            let Some(end) = end else {
+                self.failed = true;
+                return;
+            };
+            self.ends.push(end);
             for (ends, id) in self.mark_ends.iter_mut().zip(&self.marks) {
                 ends.extend(s.tasks.get(id).map(|d| d.finish_at));
             }

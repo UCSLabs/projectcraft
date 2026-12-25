@@ -255,6 +255,12 @@ pub struct BufferStatus {
     pub zone: Zone,
 }
 
+/// Whether the critical chain can give a task another duration.
+fn shortens(t: &crate::Task) -> bool {
+    let still = t.actual_start.is_none() && t.manual.is_none() && !t.inactive && !t.is_external() && !t.is_inserted();
+    still && !t.duration_unit.is_elapsed() && t.chain.buffer.is_none()
+}
+
 /// A task as it was before, where the critical chain changed it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Before {
@@ -445,13 +451,15 @@ impl Project {
     /// The focused and safe durations of a task the critical chain can shorten.
     fn estimates_of(&self, id: TaskId, focus: u8) -> Option<(i64, i64)> {
         let t = self.task(id).ok()?;
-        let still = t.actual_start.is_none() && t.manual.is_none() && !t.inactive && !t.is_external() && !t.is_inserted();
-        if !still || t.duration <= 0 || t.duration_unit.is_elapsed() || t.chain.buffer.is_some() {
+        if !shortens(t) || t.duration <= 0 {
             return None;
         }
         let safe = t.chain.safe.unwrap_or(t.duration).max(t.chain.focused.unwrap_or(0));
+        if safe <= 0 {
+            return None;
+        }
         let focused = t.chain.focused.unwrap_or(safe.saturating_mul(i64::from(focus)).saturating_add(99) / 100);
-        Some((focused.max(1).min(safe.max(1)), safe))
+        Some((focused.max(1).min(safe), safe))
     }
 
     /// Sets a task's focused and safe durations; none clears one. While the critical chain is on, a
@@ -467,12 +475,10 @@ impl Project {
         let new = Estimates { focused: focused.unwrap_or(t.chain.focused), safe: safe.unwrap_or(t.chain.safe), buffer: None };
         new.check()?;
         let unit = t.duration_unit;
+        // One with no duration is a milestone, unless the critical chain had it as a task.
+        let takes = shortens(t) && self.chain_plan().is_some_and(|c| t.duration > 0 || c.before.contains_key(&id));
         self.task_mut(id)?.chain = new;
-        let focus = self.chain.as_ref().map_or(50, |c| c.settings.focus);
-        if self.chain_plan().is_some()
-            && let Some(f) = new.focused
-            && self.estimates_of(id, focus).is_some()
-        {
+        if takes && let Some(f) = new.focused {
             self.set_focused(id, f, unit)?;
         }
         Ok(())
@@ -659,7 +665,7 @@ impl Project {
         };
         let simulated = match settings.sizing {
             Sizing::MonteCarlo => {
-                let mut sim = Simulation::new(self, settings)?;
+                let mut sim = Simulation::of(self.clone(), settings)?;
                 sim.run(settings.runs);
                 let end = sim.finish_at(settings.target);
                 let whole = self.span_of(&critical, &planned).map(|(_, to)| to);
@@ -713,19 +719,20 @@ impl Project {
             let from = if size > 0 {
                 let name = format!("Feeding buffer: {}", self.task(link.pred)?.name);
                 let id = self.add_buffer(Some(gate.unwrap_or(task)), &name, size, BufferKind::Feeding)?;
-                self.task_mut(id)?.preds = vec![fs(link.pred)].into();
+                // Any lag comes before the buffer, where a percent is still of the task's duration.
+                self.task_mut(id)?.preds = vec![link].into();
                 plan.buffers.push(self.buffer(id, BufferKind::Feeding, chain.clone(), size, settings.sizing, &planned));
                 feeding.push(chain);
-                id
+                fs(id)
             } else if gate.is_some() {
-                link.pred
+                link
             } else {
                 continue;
             };
             let t = self.task_mut(task)?;
             t.preds.retain(|l| *l != link);
             plan.cut.push((task, place(task, &link), link));
-            self.task_mut(gate.unwrap_or(task))?.preds.push(Link { pred: from, ..link });
+            self.task_mut(gate.unwrap_or(task))?.preds.push(from);
         }
         schedule::order(self)?;
         let whole = |s: &Schedule| critical.last().and_then(|id| s.tasks.get(id)).map(|d| d.finish_at);
@@ -734,6 +741,7 @@ impl Project {
         let mut now = schedule(self)?;
         plan.waits = ends_at(&now) > ends_at(&planned);
         self.start_later(&feeding, &critical, &mut now)?;
+        self.keep_order(&mut plan.tied, &mut now);
         // Chains are where they were planned once everything is in place.
         for b in &mut plan.buffers {
             if let Some((from, to)) = self.span_of(&b.chain, &now) {
@@ -744,6 +752,84 @@ impl Project {
         plan.focused = ends_at(&now).unwrap_or(plan.focused);
         plan.committed = after.or(whole(&now)).unwrap_or(plan.committed);
         Ok(plan)
+    }
+
+    /// The links that keep each resource within its units however long its tasks take, as `s` has them
+    /// in order: each task after those whose units it takes over.
+    /// lean: a resource whose units change counts as the most it has as any of its tasks start.
+    pub(crate) fn resource_waits(&self, s: &Schedule) -> Vec<(TaskId, TaskId)> {
+        let mut crews: HashMap<ResourceId, Vec<(Moment, Moment, TaskId, i64)>> = HashMap::new();
+        for a in &self.assignments {
+            let Units::Work(units @ 1..) = a.units else { continue };
+            if let Some(d) = s.tasks.get(&a.task).filter(|d| !d.inactive && d.start_at < d.finish_at) {
+                crews.entry(a.resource).or_default().push((d.start_at, d.finish_at, a.task, i64::from(units)));
+            }
+        }
+        let mut waits = Vec::new();
+        for (id, mut crew) in crews {
+            let Ok(r) = self.resource(id) else { continue };
+            crew.sort_unstable();
+            let most = crew.iter().map(|(at, ..)| r.units_on(at.date)).max().unwrap_or(0);
+            // Units, each with the task that had them last and when that finishes.
+            let mut free: Vec<(Option<(Moment, TaskId)>, i64)> = vec![(None, i64::from(most))];
+            for (from, to, task, units) in crew {
+                let mut wanted = units;
+                // Those left idle the shortest first.
+                free.sort_unstable_by(|a, b| b.cmp(a));
+                for (last, has) in &mut free {
+                    if wanted == 0 || last.is_some_and(|(done, _)| done > from) {
+                        continue;
+                    }
+                    let taken = wanted.min(*has);
+                    (*has, wanted) = (*has - taken, wanted - taken);
+                    waits.extend(last.filter(|_| taken > 0).map(|(_, before)| (task, before)));
+                }
+                free.retain(|(_, has)| *has > 0);
+                free.push((Some((to, task)), units - wanted));
+            }
+        }
+        waits.sort_unstable();
+        waits.dedup();
+        waits
+    }
+
+    /// Links in place of levelling's delays, so that tasks sharing a resource still wait for one
+    /// another when one takes longer. Only when every date stays as it is.
+    fn keep_order(&mut self, tied: &mut Vec<(TaskId, TaskId)>, now: &mut Schedule) {
+        let mut trial = self.clone();
+        let mut added = Vec::new();
+        let mut held = HashSet::new();
+        let mut waits: HashMap<TaskId, Vec<TaskId>> = HashMap::new();
+        for (task, before) in self.resource_waits(now) {
+            waits.entry(task).or_default().push(before);
+        }
+        for t in &mut trial.tasks {
+            for before in waits.remove(&t.id).unwrap_or_default() {
+                match t.preds.iter().find(|l| l.pred == before) {
+                    None => {
+                        t.preds.push(fs(before));
+                        added.push((t.id, before));
+                    }
+                    Some(l) if l.kind == LinkKind::FS && l.lag >= 0 => {}
+                    // One link between two tasks: this one is still held by its delay.
+                    Some(_) => {
+                        held.insert(t.id);
+                    }
+                }
+            }
+            if !held.contains(&t.id) && t.actual_start.is_none() {
+                t.leveling_delay = 0;
+            }
+        }
+        let same = |s: &Schedule| {
+            self.tasks
+                .iter()
+                .all(|t| s.tasks.get(&t.id).map(|d| (d.start_at, d.finish_at)) == now.tasks.get(&t.id).map(|d| (d.start_at, d.finish_at)))
+        };
+        if let Some(s) = schedule(&trial).ok().filter(same) {
+            (*self, *now) = (trial, s);
+            tied.extend(added);
+        }
     }
 
     /// When the first of these starts and the last finishes.
@@ -884,7 +970,9 @@ impl Project {
                 self.set_focused(id, b.duration, b.unit)?;
                 for a in self.assignments.iter_mut().filter(|a| a.task == id) {
                     if let Some(was) = b.assignments.iter().find(|w| w.resource == a.resource && w.units == a.units) {
-                        *a = was.clone();
+                        // Its baselines, notes and costs since are its own.
+                        (a.work, a.duration, a.leveling_delay, a.overtime) = (was.work, was.duration, was.leveling_delay, was.overtime);
+                        (a.contour, a.shape, a.delay) = (was.contour, was.shape.clone(), was.delay);
                     }
                 }
                 self.task_mut(id)?.splits = b.splits;
@@ -1104,7 +1192,7 @@ impl Project {
         let Some(chain) = &self.chain else { return Ok(()) };
         chain.settings.check()?;
         let Some(plan) = &chain.plan else { return Ok(()) };
-        let lists = [plan.buffers.len(), plan.loose.len(), plan.tied.len(), plan.before.len()];
+        let lists = [plan.buffers.len(), plan.loose.len(), plan.before.len()];
         let far = |m: &Moment| m.minute > MINUTES_IN_DAY;
         let bad = |b: &Buffer| {
             crate::check_minutes(b.size).is_err()
@@ -1117,7 +1205,10 @@ impl Project {
         if lists.iter().any(|n| *n > MAX_TASKS) || plan.buffers.len() > MAX_BUFFERS * 2 || plan.buffers.iter().any(bad) {
             return Err(ModelError::Invalid("the critical chain's buffers are out of range".into()));
         }
-        if plan.cut.len() > crate::MAX_ASSIGNMENTS || plan.cut.iter().any(|(_, _, l)| crate::check_minutes(l.lag.saturating_abs()).is_err()) {
+        if plan.tied.len() > crate::MAX_ASSIGNMENTS * 2
+            || plan.cut.len() > crate::MAX_ASSIGNMENTS
+            || plan.cut.iter().any(|(_, _, l)| crate::check_minutes(l.lag.saturating_abs()).is_err())
+        {
             return Err(ModelError::Invalid("the critical chain's links are out of range".into()));
         }
         for b in plan.before.values() {
@@ -1342,6 +1433,87 @@ mod tests {
         assert_eq!(p.task(design).unwrap().duration, 5 * DAY);
     }
 
+    /// Two tasks off the critical chain share Ann: when the first grows, the second still waits for it.
+    #[test]
+    fn tasks_sharing_a_resource_wait_for_one_another_when_one_grows() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let [long, one, two, end] = [("Long", 20), ("One", 6), ("Two", 6), ("End", 0)].map(|(n, d)| p.add_task(n, d * DAY).unwrap());
+        for id in [one, two] {
+            p.set_resource_names(id, "Ann").unwrap();
+            p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(p.start);
+        }
+        p.set_preds(end, [long, one, two].map(fs).to_vec()).unwrap();
+        let before = p.clone();
+        on(&mut p, ChainSettings::default());
+        let s = schedule(&p).unwrap();
+        let (first, second) = if s.tasks[&one].start_at < s.tasks[&two].start_at { (one, two) } else { (two, one) };
+        p.set_duration(first, 8 * DAY, DurationUnit::Days).unwrap();
+        let s = schedule(&p).unwrap();
+        assert!(s.tasks[&second].start_at >= s.tasks[&first].finish_at);
+        p.set_duration(first, 3 * DAY, DurationUnit::Days).unwrap();
+        p.stop_chain().unwrap();
+        assert!(p.tasks.iter().zip(&before.tasks).all(|(a, b)| (a.duration, &a.preds, a.leveling_delay) == (b.duration, &b.preds, b.leveling_delay)));
+    }
+
+    /// C needs all of Ann, and waits for both A and B, each of which has half.
+    #[test]
+    fn a_task_waits_for_everyone_whose_units_it_takes() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let [a, b, c] = ["A", "B", "C"].map(|n| p.add_task(n, 2 * DAY).unwrap());
+        for (id, who) in [(a, "Ann[50%]"), (b, "Ann[50%]"), (c, "Ann")] {
+            p.set_resource_names(id, who).unwrap();
+        }
+        p.level_with(&LevelOptions::default()).unwrap();
+        let s = schedule(&p).unwrap();
+        let last = [a, b, c].into_iter().max_by_key(|id| s.tasks[id].start_at).unwrap();
+        let waits = p.resource_waits(&s);
+        assert_eq!(waits.len(), 2, "{waits:?}");
+        assert!(last == c && waits.iter().all(|(t, _)| *t == c) || waits.iter().all(|(_, before)| *before == c), "{waits:?}");
+    }
+
+    #[test]
+    fn odd_estimates_are_taken_or_refused_before_anything_changes() {
+        let (mut p, [design, build, ..]) = plan();
+        p.set_estimates(build, Some(None), Some(Some(0))).unwrap();
+        on(&mut p, ChainSettings::default());
+        p.check_chain().unwrap();
+        // To nothing and back.
+        p.set_estimates(design, Some(Some(0)), None).unwrap();
+        assert_eq!(p.task(design).unwrap().duration, 0);
+        p.set_estimates(design, days(1), None).unwrap();
+        assert_eq!(p.task(design).unwrap().duration, DAY);
+    }
+
+    /// What is done to an assignment while the chain is on stays when it goes.
+    #[test]
+    fn turning_it_off_keeps_baselines_saved_and_notes_written_since() {
+        let (mut p, [design, ..]) = plan();
+        on(&mut p, ChainSettings::default());
+        let work = |p: &Project| p.assignments.iter().find(|a| a.task == design).unwrap().work;
+        assert_eq!(work(&p), 5 * DAY);
+        let a = p.assignments.iter_mut().find(|a| a.task == design).unwrap();
+        a.notes = "Ring first".into();
+        p.stop_chain().unwrap();
+        assert_eq!(work(&p), 10 * DAY);
+        assert_eq!(p.assignments.iter().find(|a| a.task == design).unwrap().notes, "Ring first");
+    }
+
+    /// A lag that is a percent stays one of the task it follows, not of the buffer.
+    #[test]
+    fn a_percent_lag_keeps_its_length() {
+        let (mut p, [_, build, manual, test, finish]) = plan();
+        p.set_preds(test, vec![Link { lag: 500, lag_unit: DurationUnit::Percent, ..fs(build) }]).unwrap();
+        p.set_preds(finish, vec![fs(test), fs(manual)]).unwrap();
+        on(&mut p, ChainSettings::default());
+        for b in &p.chain_plan().unwrap().buffers {
+            for t in p.tasks.iter().filter(|t| t.preds.iter().any(|l| l.pred == b.task)) {
+                assert!(t.preds.iter().filter(|l| l.pred == b.task).all(|l| l.lag == 0), "{}", t.name);
+            }
+        }
+        let kept = p.tasks.iter().flat_map(|t| t.preds.iter()).filter(|l| l.lag_unit == DurationUnit::Percent).all(|l| l.pred == build);
+        assert!(kept);
+    }
+
     #[test]
     fn a_simulation_is_the_same_each_time_and_sizes_the_buffer() {
         let (p, _) = plan();
@@ -1366,6 +1538,18 @@ mod tests {
         assert!(all.days[0].0 >= "2026-01-22".parse().unwrap());
         assert!((85..=100).contains(&all.chance(one.chain_plan().unwrap().committed.date)), "{}", all.text(&one));
         assert_eq!(outcome(&p, &[100]).runs, 100, "with the chain off");
+        // Off, with some estimates typed or none, it finds what it finds with the chain on.
+        let mut bare = p.clone();
+        bare.tasks.iter_mut().skip(1).for_each(|t| t.chain = Default::default());
+        let mut set = bare.clone();
+        set.start_chain(settings.clone()).unwrap();
+        assert_eq!(outcome(&bare, &[100]).finish, outcome(&set, &[100]).finish);
+        // Nothing left to finish: it says so rather than never being done.
+        let mut idle = set.clone();
+        idle.tasks.iter_mut().for_each(|t| t.inactive = true);
+        let mut sim = Simulation::new(&idle, &settings).unwrap();
+        sim.run(1);
+        assert!(sim.done().1);
     }
 
     use proptest::prelude::*;

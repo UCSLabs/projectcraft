@@ -194,9 +194,13 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project), &[], model::DateFormat::Iso, None)),
         Format::Mpp => {
             let waits = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
-            let waits = match chain_fields::shown(&waits) {
-                std::borrow::Cow::Owned(p) => std::borrow::Cow::Owned(p),
-                _ => waits,
+            let bare;
+            let (waits, schedule) = match chain_fields::shown(&waits) {
+                std::borrow::Cow::Owned(p) => {
+                    bare = schedule.map(|s| Schedule { fields: None, ..s.clone() });
+                    (std::borrow::Cow::Owned(p), bare.as_ref())
+                }
+                _ => (waits, schedule),
             };
             let (held, changed) = mspdi_check::for_mpp(&waits, schedule);
             let whole = schedule.and_then(|s| s.project.as_ref());

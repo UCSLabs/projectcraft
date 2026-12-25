@@ -16,6 +16,11 @@ fn free(p: &Project, kind: FieldKind) -> Option<CustomField> {
     (1..=kind.count()).rev().filter_map(|n| CustomField::new(kind, n)).find(|f| !used(f))
 }
 
+/// The names a field of ours can have: the next is used where the plan's own field has one.
+fn names(name: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
+    (1..=9).map(move |n| if n == 1 { name.to_owned() } else { format!("{name} {n}") })
+}
+
 fn moment_text(m: Moment) -> String {
     format!("{} {}", m.date, crate::model::clock(m.minute))
 }
@@ -44,7 +49,9 @@ pub(crate) fn shown(p: &Project) -> Cow<'_, Project> {
         let values: Vec<_> = p.tasks.iter().map(|t| value(t.id, &t.chain, t.duration_unit)).collect();
         // Every one in use: the export's report says what isn't in the file.
         let Some(field) = free(&out, kind).filter(|_| values.iter().any(Option::is_some)) else { continue };
-        out.task_fields.entry(field).or_default().name = name.to_owned();
+        let taken = |n: &String| p.task_fields.values().any(|s| s.name.eq_ignore_ascii_case(n));
+        let Some(alias) = names(name).find(|n| !taken(n)) else { continue };
+        out.task_fields.entry(field).or_default().name = alias;
         for (t, v) in out.tasks.iter_mut().zip(values) {
             t.details.custom.extend(v.map(|v| (field, v)));
         }
@@ -56,7 +63,8 @@ pub(crate) fn shown(p: &Project) -> Cow<'_, Project> {
 pub(crate) fn take(p: &mut Project) -> Vec<(TaskId, i64, Moment, Moment)> {
     let mut planned = Vec::new();
     for (name, kind) in [(FOCUSED, FieldKind::Duration), (SAFE, FieldKind::Duration), (BUFFER, FieldKind::Text)] {
-        let Some(field) = p.task_fields.iter().find(|(f, s)| f.kind() == kind && s.name == name).map(|(f, _)| *f) else { continue };
+        let named = |n: String| p.task_fields.iter().find(|(f, s)| f.kind() == kind && s.name == n).map(|(f, _)| *f);
+        let Some(field) = names(name).rev().find_map(named) else { continue };
         p.task_fields.remove(&field);
         for t in &mut p.tasks {
             match t.details.custom.remove(&field) {
@@ -127,6 +135,27 @@ mod tests {
         // Microsoft Project shows them by name.
         let xml = export(Format::Mspdi, &p, Some(&s)).unwrap().text();
         assert!(xml.contains("<Alias>ProjectCraft Safe Duration</Alias>") && xml.contains(">Feeding "), "{xml}");
+    }
+
+    /// A field of the plan's own with our name, and a formula worked out before ours were added.
+    #[test]
+    fn the_plans_own_fields_stay_its_own() {
+        let mut p = plan();
+        let own = CustomField::from_name("Duration1").unwrap();
+        p.task_fields.entry(own).or_default().name = FOCUSED.into();
+        let first = p.tasks[0].id;
+        p.set_task_field(first, own, Some(FieldValue::Duration(960, DurationUnit::Days))).unwrap();
+        let sum = CustomField::from_name("Number1").unwrap();
+        p.task_fields.entry(sum).or_default().formula = "[Duration]".into();
+        let mut s = schedule(&p).unwrap();
+        s.fields = Some(p.shown_fields(Some(&s)));
+        for format in [Format::Mspdi, Format::Mpp] {
+            let back = import(format, &export(format, &p, Some(&s)).unwrap().bytes).unwrap().project;
+            assert_eq!(back.task_fields[&own].name, FOCUSED, "{format:?}");
+            assert_eq!(back.tasks[0].details.custom.get(&own), p.tasks[0].details.custom.get(&own), "{format:?}");
+            assert!(back.tasks.iter().zip(&p.tasks).all(|(a, b)| a.chain == b.chain), "{format:?}");
+            assert!(back.chain_plan().is_some());
+        }
     }
 
     #[test]
