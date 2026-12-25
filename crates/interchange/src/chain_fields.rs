@@ -12,13 +12,18 @@ const BUFFER: &str = "ProjectCraft Buffer";
 
 /// The last field of `kind` the plan doesn't use.
 fn free(p: &Project, kind: FieldKind) -> Option<CustomField> {
-    let used = |f: &CustomField| p.task_fields.contains_key(f) || p.tasks.iter().any(|t| t.details.custom.contains_key(f));
+    // A formula can read a field nothing else uses, by the name every plan has for it.
+    let formulas: String = p.task_fields.values().map(|s| s.formula.to_lowercase()).collect::<Vec<_>>().join(" ").split_whitespace().collect();
+    let read = |f: &CustomField| formulas.contains(&format!("[{}]", f.name().to_lowercase().replace(' ', "")));
+    let used = |f: &CustomField| read(f) || p.task_fields.contains_key(f) || p.tasks.iter().any(|t| t.details.custom.contains_key(f));
     (1..=kind.count()).rev().filter_map(|n| CustomField::new(kind, n)).find(|f| !used(f))
 }
 
-/// The names a field of ours can have: the next is used where the plan's own field has one.
-fn names(name: &str) -> impl DoubleEndedIterator<Item = String> + '_ {
-    (1..=9).map(move |n| if n == 1 { name.to_owned() } else { format!("{name} {n}") })
+/// Which of the fields called `base` this name is: `base` itself, `base 2` and so on. The last is ours,
+/// so a plan's own field with such a name stays its own.
+fn number(name: &str, base: &str) -> Option<u32> {
+    let rest = name.get(..base.len()).filter(|n| n.eq_ignore_ascii_case(base)).and_then(|_| name.get(base.len()..))?;
+    if rest.is_empty() { Some(1) } else { rest.strip_prefix(' ')?.parse().ok().filter(|n| *n > 1) }
 }
 
 fn moment_text(m: Moment) -> String {
@@ -49,8 +54,8 @@ pub(crate) fn shown(p: &Project) -> Cow<'_, Project> {
         let values: Vec<_> = p.tasks.iter().map(|t| value(t.id, &t.chain, t.duration_unit)).collect();
         // Every one in use: the export's report says what isn't in the file.
         let Some(field) = free(&out, kind).filter(|_| values.iter().any(Option::is_some)) else { continue };
-        let taken = |n: &String| p.task_fields.values().any(|s| s.name.eq_ignore_ascii_case(n));
-        let Some(alias) = names(name).find(|n| !taken(n)) else { continue };
+        let last = p.task_fields.values().filter_map(|s| number(&s.name, name)).max();
+        let alias = last.map_or_else(|| name.to_owned(), |n| format!("{name} {}", n.saturating_add(1)));
         out.task_fields.entry(field).or_default().name = alias;
         for (t, v) in out.tasks.iter_mut().zip(values) {
             t.details.custom.extend(v.map(|v| (field, v)));
@@ -63,8 +68,8 @@ pub(crate) fn shown(p: &Project) -> Cow<'_, Project> {
 pub(crate) fn take(p: &mut Project) -> Vec<(TaskId, i64, Moment, Moment)> {
     let mut planned = Vec::new();
     for (name, kind) in [(FOCUSED, FieldKind::Duration), (SAFE, FieldKind::Duration), (BUFFER, FieldKind::Text)] {
-        let named = |n: String| p.task_fields.iter().find(|(f, s)| f.kind() == kind && s.name == n).map(|(f, _)| *f);
-        let Some(field) = names(name).rev().find_map(named) else { continue };
+        let ours = p.task_fields.iter().filter(|(f, _)| f.kind() == kind).filter_map(|(f, s)| Some((number(&s.name, name)?, *f)));
+        let Some((_, field)) = ours.max() else { continue };
         p.task_fields.remove(&field);
         for t in &mut p.tasks {
             match t.details.custom.remove(&field) {
@@ -142,19 +147,22 @@ mod tests {
     fn the_plans_own_fields_stay_its_own() {
         let mut p = plan();
         let own = CustomField::from_name("Duration1").unwrap();
-        p.task_fields.entry(own).or_default().name = FOCUSED.into();
+        p.task_fields.entry(own).or_default().name = format!("{FOCUSED} 9");
         let first = p.tasks[0].id;
         p.set_task_field(first, own, Some(FieldValue::Duration(960, DurationUnit::Days))).unwrap();
         let sum = CustomField::from_name("Number1").unwrap();
-        p.task_fields.entry(sum).or_default().formula = "[Duration]".into();
+        p.task_fields.entry(sum).or_default().formula = "[Duration10] + 1".into();
         let mut s = schedule(&p).unwrap();
         s.fields = Some(p.shown_fields(Some(&s)));
         for format in [Format::Mspdi, Format::Mpp] {
             let back = import(format, &export(format, &p, Some(&s)).unwrap().bytes).unwrap().project;
-            assert_eq!(back.task_fields[&own].name, FOCUSED, "{format:?}");
+            assert_eq!(back.task_fields[&own].name, format!("{FOCUSED} 9"), "{format:?}");
             assert_eq!(back.tasks[0].details.custom.get(&own), p.tasks[0].details.custom.get(&own), "{format:?}");
             assert!(back.tasks.iter().zip(&p.tasks).all(|(a, b)| a.chain == b.chain), "{format:?}");
             assert!(back.chain_plan().is_some());
+            let shown = |p: &Project| p.shown_fields(schedule(p).ok().as_ref()).rows[&0].get(&sum).cloned();
+            assert!(shown(&p).is_some());
+            assert_eq!(back.tasks[0].details.custom.get(&sum).cloned().or_else(|| shown(&back)), shown(&p), "{format:?}");
         }
     }
 

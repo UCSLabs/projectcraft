@@ -411,19 +411,17 @@ impl App {
                     estimates[key] = json!(text.trim());
                 }
             }
-            if estimates.as_object().is_some_and(|e| e.len() > 1) {
-                self.run("task.setEstimates", estimates);
-            }
             for (field, text) in form.general.iter().filter(|(f, _)| !matches!(f, Field::Focused | Field::Safe)) {
-                if !self.status.is_empty() {
-                    break;
-                }
                 if let Some(text) = text {
                     self.commit(form.task, *field, text.clone());
                     if !self.status.is_empty() {
                         break;
                     }
                 }
+            }
+            // After the rest: with the critical chain on they set the duration too.
+            if self.status.is_empty() && estimates.as_object().is_some_and(|e| e.len() > 1) {
+                self.run("task.setEstimates", estimates);
             }
             let id = form.task.0;
             if self.status.is_empty() && self.is_inactive(form.task) != form.inactive {

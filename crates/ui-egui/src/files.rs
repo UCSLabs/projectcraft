@@ -230,6 +230,7 @@ impl App {
             self.table = Default::default();
         }
         self.session = session;
+        self.forget_chain();
         self.plans_opened += 1;
     }
 

@@ -82,7 +82,7 @@ impl Simulation {
     pub fn new(p: &Project, settings: &ChainSettings) -> Result<Simulation, ModelError> {
         let mut plan = p.clone();
         if plan.chain_plan().is_none() {
-            plan.start_chain(ChainSettings { sizing: crate::Sizing::CutAndPaste, ..settings.clone() })?;
+            plan.focus(settings)?;
         }
         Simulation::of(plan, settings)
     }
@@ -131,7 +131,10 @@ impl Simulation {
             after.entry(task).or_default().push(before);
         }
         for t in &mut out.tasks {
-            t.leveling_delay = 0;
+            // A delay for anything else, such as another plan's work, stays.
+            if after.contains_key(&t.id) {
+                t.leveling_delay = 0;
+            }
             if t.constraint == Constraint::AsLateAsPossible {
                 t.constraint = Constraint::Asap;
             }

@@ -1909,7 +1909,10 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
             p.rect_stroke(bar, 2.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
         }
         (Bar::Task, _) if row.buffer.is_some() => {
-            let (y0, y1) = if chart.tracking { (top + 3.0, top + 12.0) } else { (top + 5.0, rect.bottom() - 5.0) };
+            if let Some((b0, b1)) = base.filter(|_| chart.tracking) {
+                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 12.0..=top + 18.0), 1.0, baseline);
+            }
+            let (y0, y1) = if chart.tracking { (top + 3.0, top + 11.0) } else { (top + 5.0, rect.bottom() - 5.0) };
             let zone = row.buffer.unwrap_or(projectcraft_engine::model::Zone::Green);
             critical_chain::buffer_bar(p, &t, egui::Rect::from_x_y_ranges(x0..=x1, y0..=y1), zone);
         }
@@ -3335,6 +3338,7 @@ mod tests {
         click(&mut h, "OK", Modifiers::NONE);
         let now = h.state().session.project.task(TaskId(1)).unwrap().clone();
         assert_eq!((now.chain.focused, now.chain.safe), (Some(20 * 480), Some(30 * 480)), "{}", h.state().status);
+        assert_eq!(now.duration, 20 * 480, "the critical chain is on");
         h.run_steps(3);
         click(&mut h, "Critical Chain Off", Modifiers::NONE);
         assert_eq!(h.state().session.project.tasks.len(), before.tasks.len());

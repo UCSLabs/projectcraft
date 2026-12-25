@@ -495,10 +495,6 @@ impl Project {
 
     /// Turns the critical chain on with these settings, or works it out again when it is.
     pub fn start_chain(&mut self, settings: ChainSettings) -> Result<(), ModelError> {
-        settings.check()?;
-        if self.finish.is_some() {
-            return Err(ModelError::Invalid("the critical chain needs a project scheduled from its start date".into()));
-        }
         // The same chain's readings carry on.
         let readings: HashMap<(BufferKind, Option<TaskId>), Vec<Reading>> = self
             .chain_plan()
@@ -544,7 +540,12 @@ impl Project {
         Ok(())
     }
 
-    fn chained(&mut self, settings: &ChainSettings) -> Result<ChainPlan, ModelError> {
+    /// Gives tasks their focused durations and levels them. How much of each safe duration went, and the dates.
+    pub(crate) fn focus(&mut self, settings: &ChainSettings) -> Result<(HashMap<TaskId, i64>, Schedule), ModelError> {
+        settings.check()?;
+        if self.finish.is_some() {
+            return Err(ModelError::Invalid("the critical chain needs a project scheduled from its start date".into()));
+        }
         let mut safety: HashMap<TaskId, i64> = HashMap::new();
         let outline = Outline::of(self);
         let leaves: Vec<TaskId> = self.tasks.iter().enumerate().filter(|(i, _)| !outline.is_summary(*i)).map(|(_, t)| t.id).collect();
@@ -554,12 +555,6 @@ impl Project {
             self.set_focused(id, focused, unit)?;
             self.task_mut(id)?.chain = Estimates { focused: Some(focused), safe: Some(safe), buffer: None };
             safety.insert(id, safe - focused);
-        }
-        if safety.values().all(|s| *s == 0) {
-            return Err(ModelError::Invalid(
-                "there is no safety to pool: type tasks a Safe duration longer than their Focused one, or use a smaller share for those without"
-                    .into(),
-            ));
         }
         // Each levelling order in turn, for the one that finishes first.
         let mut best: Option<(Moment, Project, Schedule)> = None;
@@ -584,6 +579,17 @@ impl Project {
         }
         let Some((_, levelled, s)) = best else { return Err(ModelError::Invalid("the plan has no tasks to make a chain of".into())) };
         *self = levelled;
+        Ok((safety, s))
+    }
+
+    fn chained(&mut self, settings: &ChainSettings) -> Result<ChainPlan, ModelError> {
+        let (safety, s) = self.focus(settings)?;
+        if safety.values().all(|s| *s == 0) {
+            return Err(ModelError::Invalid(
+                "there is no safety to pool: type tasks a Safe duration longer than their Focused one, or use a smaller share for those without"
+                    .into(),
+            ));
+        }
         let net = Net::of(self, &s);
         let rows = 0..self.tasks.len();
         let ends = |r: &usize| net.span(*r).map(|(_, to)| (to, self.tasks.get(*r).is_some_and(|t| t.duration == 0), *r));
@@ -794,41 +800,47 @@ impl Project {
     }
 
     /// Links in place of levelling's delays, so that tasks sharing a resource still wait for one
-    /// another when one takes longer. Only when every date stays as it is.
+    /// another when one takes longer. Every date stays as it is: a task the links would move keeps
+    /// its delay instead, such as one waiting for work in another plan.
     fn keep_order(&mut self, tied: &mut Vec<(TaskId, TaskId)>, now: &mut Schedule) {
-        let mut trial = self.clone();
-        let mut added = Vec::new();
-        let mut held = HashSet::new();
         let mut waits: HashMap<TaskId, Vec<TaskId>> = HashMap::new();
         for (task, before) in self.resource_waits(now) {
             waits.entry(task).or_default().push(before);
         }
-        for t in &mut trial.tasks {
-            for before in waits.remove(&t.id).unwrap_or_default() {
-                match t.preds.iter().find(|l| l.pred == before) {
-                    None => {
-                        t.preds.push(fs(before));
-                        added.push((t.id, before));
-                    }
-                    Some(l) if l.kind == LinkKind::FS && l.lag >= 0 => {}
-                    // One link between two tasks: this one is still held by its delay.
-                    Some(_) => {
-                        held.insert(t.id);
-                    }
+        // One link between two tasks: where theirs is of another kind, the delay stays.
+        waits.retain(|id, before| {
+            let Ok(t) = self.task(*id) else { return false };
+            let ordered = |l: &Link| l.kind == LinkKind::FS && l.lag >= 0;
+            t.actual_start.is_none() && t.preds.iter().filter(|l| before.contains(&l.pred)).all(ordered)
+        });
+        for _ in 0..MAX_TRIES / 10 {
+            let mut trial = self.clone();
+            let mut added = Vec::new();
+            for t in &mut trial.tasks {
+                let Some(before) = waits.get(&t.id) else { continue };
+                t.leveling_delay = 0;
+                for pred in before.iter().filter(|b| self.task(t.id).is_ok_and(|t| t.preds.iter().all(|l| l.pred != **b))) {
+                    t.preds.push(fs(*pred));
+                    added.push((t.id, *pred));
                 }
             }
-            if !held.contains(&t.id) && t.actual_start.is_none() {
-                t.leveling_delay = 0;
+            let Ok(s) = schedule(&trial) else { return };
+            let span = |s: &Schedule, id: TaskId| s.tasks.get(&id).map(|d| (d.start_at, d.finish_at));
+            let moved: HashSet<TaskId> = trial.tasks.iter().map(|t| t.id).filter(|id| span(&s, *id) != span(now, *id)).collect();
+            if moved.is_empty() {
+                (*self, *now) = (trial, s);
+                tied.extend(added);
+                return;
             }
-        }
-        let same = |s: &Schedule| {
-            self.tasks
-                .iter()
-                .all(|t| s.tasks.get(&t.id).map(|d| (d.start_at, d.finish_at)) == now.tasks.get(&t.id).map(|d| (d.start_at, d.finish_at)))
-        };
-        if let Some(s) = schedule(&trial).ok().filter(same) {
-            (*self, *now) = (trial, s);
-            tied.extend(added);
+            // Those that moved first, rather than those they moved.
+            let first = |t: &&crate::Task| moved.contains(&t.id) && !t.preds.iter().any(|l| moved.contains(&l.pred));
+            let n = waits.len();
+            trial.tasks.iter().filter(first).for_each(|t| {
+                waits.remove(&t.id);
+            });
+            if waits.len() == n {
+                return;
+            }
         }
     }
 
@@ -1455,6 +1467,24 @@ mod tests {
         assert!(p.tasks.iter().zip(&before.tasks).all(|(a, b)| (a.duration, &a.preds, a.leveling_delay) == (b.duration, &b.preds, b.leveling_delay)));
     }
 
+    /// Bob's delay is for another plan's work, which no link can stand for: Ann's tasks are still linked.
+    #[test]
+    fn a_delay_for_another_plans_work_stays_and_the_others_become_links() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let [long, one, two, other] = [("Long", 20), ("One", 6), ("Two", 6), ("Other", 2)].map(|(n, d)| p.add_task(n, d * DAY).unwrap());
+        for (id, who) in [(long, ""), (one, "Ann"), (two, "Ann"), (other, "Bob")] {
+            p.set_resource_names(id, who).unwrap();
+        }
+        p.task_mut(other).unwrap().leveling_delay = 4 * DAY;
+        let mut s = schedule(&p).unwrap();
+        p.level_with(&LevelOptions { keep_delays: true, ..Default::default() }).unwrap();
+        s.clone_from(&schedule(&p).unwrap());
+        let mut tied = Vec::new();
+        p.keep_order(&mut tied, &mut s);
+        assert_eq!(tied.len(), 1);
+        assert_eq!(p.task(other).unwrap().leveling_delay, 4 * DAY);
+    }
+
     /// C needs all of Ann, and waits for both A and B, each of which has half.
     #[test]
     fn a_task_waits_for_everyone_whose_units_it_takes() {
@@ -1544,6 +1574,12 @@ mod tests {
         let mut set = bare.clone();
         set.start_chain(settings.clone()).unwrap();
         assert_eq!(outcome(&bare, &[100]).finish, outcome(&set, &[100]).finish);
+        // Nothing to pool: every run is the same.
+        let mut sure = p.clone();
+        sure.tasks.iter_mut().for_each(|t| t.chain = Estimates { focused: Some(t.duration), safe: Some(t.duration), buffer: None });
+        let mut sim = Simulation::new(&sure, &settings).unwrap();
+        sim.run(5);
+        assert_eq!(sim.outcome().days.len(), 1);
         // Nothing left to finish: it says so rather than never being done.
         let mut idle = set.clone();
         idle.tasks.iter_mut().for_each(|t| t.inactive = true);

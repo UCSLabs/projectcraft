@@ -132,6 +132,25 @@ fn first_line_difference(a: &str, b: &str) -> String {
     format!("line {}:\n  got  {:?}\n  want {:?}", i + 1, la.get(i), lb.get(i))
 }
 
+fn tracked_round_trip(seed: u64) -> Result<(), TestCaseError> {
+    let p0 = lags_as_shown(generated(seed).project);
+    let x0 = tracked_sheet(&p0, true);
+    let back = interchange::import(Format::Csv, x0.as_bytes()).unwrap();
+    let (a, b) = (tracked_sheet(&p0, false), tracked_sheet(&entered_as(&p0, &back.project), false));
+    prop_assert!(a == b, "first difference: {}\n{}", first_line_difference(&b, &a), back.report.text());
+    let x1 = tracked_sheet(&back.project, true);
+    let again = interchange::import(Format::Csv, x1.as_bytes()).unwrap();
+    let x2 = tracked_sheet(&again.project, true);
+    prop_assert!(x1 == x2, "first difference: {}", first_line_difference(&x2, &x1));
+    Ok(())
+}
+
+/// 1079 of 1080 minutes done shows as all of it, at 99%.
+#[test]
+fn a_task_all_but_done_round_trips() {
+    tracked_round_trip(14465095297519029668).unwrap();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 200, ..ProptestConfig::default() })]
 
@@ -146,15 +165,7 @@ proptest! {
     /// once; from then on exporting the imported plan writes the same cells.
     #[test]
     fn generated_tracked_projects_round_trip(seed in any::<u64>()) {
-        let p0 = lags_as_shown(generated(seed).project);
-        let x0 = tracked_sheet(&p0, true);
-        let back = interchange::import(Format::Csv, x0.as_bytes()).unwrap();
-        let (a, b) = (tracked_sheet(&p0, false), tracked_sheet(&entered_as(&p0, &back.project), false));
-        prop_assert!(a == b, "first difference: {}\n{}", first_line_difference(&b, &a), back.report.text());
-        let x1 = tracked_sheet(&back.project, true);
-        let again = interchange::import(Format::Csv, x1.as_bytes()).unwrap();
-        let x2 = tracked_sheet(&again.project, true);
-        prop_assert!(x1 == x2, "first difference: {}", first_line_difference(&x2, &x1));
+        tracked_round_trip(seed)?;
     }
 
     /// Only the shown columns are written, in the column chooser's order, after ID and Task Name.

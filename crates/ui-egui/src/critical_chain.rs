@@ -54,6 +54,11 @@ fn runs(ui: &mut egui::Ui, s: &mut ChainSettings) {
 }
 
 impl App {
+    /// What is open here is about the plan that was open.
+    pub(crate) fn forget_chain(&mut self) {
+        (self.chain_form, self.sim_form, self.fever_of) = (None, None, None);
+    }
+
     fn chain_settings(&self) -> ChainSettings {
         self.session.project.chain.as_ref().map(|c| c.settings.clone()).unwrap_or_default()
     }
