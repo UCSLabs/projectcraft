@@ -6,25 +6,7 @@ use std::path::PathBuf;
 
 use projectcraft_engine::model::DateFormat;
 
-/// The settings folder: macOS `~/Library/Application Support/ProjectCraft`, Windows
-/// `%APPDATA%\ProjectCraft`, otherwise `$XDG_CONFIG_HOME/projectcraft` or `~/.config/projectcraft`.
-/// `PROJECTCRAFT_PROFILE_DIR` overrides the whole folder for isolated runs.
-pub fn settings_dir() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("PROJECTCRAFT_PROFILE_DIR").filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(path));
-    }
-    if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/ProjectCraft"))
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("ProjectCraft"))
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .map(|c| c.join("projectcraft"))
-    }
-}
+pub use projectcraft_mcp::settings_dir;
 
 fn recent_file() -> Option<PathBuf> {
     settings_dir().map(|d| d.join("recent-files.txt"))

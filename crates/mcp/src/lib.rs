@@ -12,6 +12,8 @@
 //! is allowed is settled at the start, and nothing read from a plan changes it.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod control;
 pub mod files;
 mod server;
 mod tools;
@@ -52,6 +54,40 @@ pub struct Policy {
     pub files: Option<FilesDir>,
 }
 
+impl Policy {
+    /// Adds what an option of the command line allows: `--allow` or `--files`, and its value.
+    pub fn option(&mut self, name: &str, value: &str) -> Result<(), String> {
+        match name {
+            "--files" => self.files = Some(FilesDir::new(Path::new(value))?),
+            "--allow" => {
+                self.allow.push(Allow::ALL.into_iter().find(|w| w.name() == value).ok_or_else(|| format!("--allow {value}: destructive or save"))?)
+            }
+            _ => return Err(format!("unknown option {name}")),
+        }
+        Ok(())
+    }
+}
+
+/// The program's settings folder: macOS `~/Library/Application Support/ProjectCraft`, Windows
+/// `%APPDATA%\ProjectCraft`, otherwise `$XDG_CONFIG_HOME/projectcraft` or `~/.config/projectcraft`.
+/// `PROJECTCRAFT_PROFILE_DIR` overrides the whole folder for isolated runs.
+pub fn settings_dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PROJECTCRAFT_PROFILE_DIR").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/ProjectCraft"))
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("ProjectCraft"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .map(|c| c.join("projectcraft"))
+    }
+}
+
 /// The file the plan was opened from, and what it held then or when last saved.
 struct Own {
     path: PathBuf,
@@ -76,13 +112,25 @@ fn version(path: &Path) -> Result<u64, String> {
 pub struct Plan {
     pub session: Session,
     own: Option<Own>,
+    /// The plan is open in a window: its owner saves it there.
+    in_window: bool,
+    /// Which of the plans opened there was last asked about ([`Server::lent`]).
+    which: Option<u64>,
+    /// The owner has opened another since the assistant last read what it works on.
+    another: bool,
     policy: Policy,
 }
 
 impl Plan {
     /// A plan of no file, such as the sample.
     pub fn new(session: Session, policy: Policy) -> Plan {
-        Plan { session, own: None, policy }
+        Plan { session, own: None, in_window: false, which: None, another: false, policy }
+    }
+
+    /// The plan open in a window, which lends its session for each message ([`Server::lent`]).
+    pub fn in_window(policy: Policy) -> Plan {
+        let empty = projectcraft_engine::model::Project::new("", projectcraft_engine::time::Date::EPOCH);
+        Plan { in_window: true, ..Plan::new(Session::new(empty), policy) }
     }
 
     /// The plan in the `.projectcraft` file `path`.
@@ -90,16 +138,16 @@ impl Plan {
         // Before it is read: a change in between is found when it is saved, not missed.
         let held = version(path)?;
         let session = Session::open(path).map_err(|e| e.to_string())?;
-        Ok(Plan { session, own: Some(Own { path: path.to_path_buf(), held }), policy })
+        Ok(Plan { own: Some(Own { path: path.to_path_buf(), held }), ..Plan::new(session, policy) })
     }
 
     fn may(&self, what: Allow, doing: &str) -> Result<(), String> {
         if self.policy.allow.contains(&what) {
             return Ok(());
         }
-        let name = what.name();
+        let (start, space, name) = if self.in_window { ("the window", "=", what.name()) } else { ("this server", " ", what.name()) };
         Err(format!(
-            "{doing} is for the plan's owner to allow: they can start this server with `--allow {name}`. Ask them; don't look for another way"
+            "{doing} is for the plan's owner to allow: they can start {start} with `--allow{space}{name}`. Ask them; don't look for another way"
         ))
     }
 
@@ -112,6 +160,9 @@ impl Plan {
                 return Err("a plan is saved as a .projectcraft file; file.export writes other kinds".into());
             }
             return files.new_file(name, |to| self.session.save_copy_to(to).map_err(|e| e.to_string()).map(|()| to.to_path_buf()));
+        }
+        if self.in_window {
+            return Err("the plan is open in its owner's window: they save it there. Tell them it has changed".into());
         }
         self.may(Allow::Save, "saving over the plan's file")?;
         let own = self.own.as_mut().ok_or("this plan has no file yet: give `copy`, the name of a new one")?;

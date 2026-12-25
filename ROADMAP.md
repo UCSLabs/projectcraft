@@ -408,7 +408,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 ## M119 — Control by AI assistants and scripts (MCP)
 
-- [ ] Work on a plan file, or on the plan open in the window when its owner allows it
+- [x] Work on a plan file, or on the plan open in the window when its owner allows it
 
 ## M120 — Web version
 
@@ -433,7 +433,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## Later
 - Milestone trend chart
 - XER (Primavera) import — moved after M4
-- M5 — Control channel (MCP for the plan open in the window); web build (`apps/projectcraft-web`)
+- M5 — Web build (`apps/projectcraft-web`)
 - Packaging and releases (as MailCraft: msi, AppImage, deb, rpm, flatpak, dmg): the workflow is in place ([`docs/releasing.md`](docs/releasing.md)); the first release is still to come
 - Gap: currency exchange. Changing a project's currency keeps each amount's number (£12.50 becomes $12.50; rounded half to even when the new currency has fewer decimal places); converting amounts at an exchange rate is not done yet
 
@@ -668,6 +668,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | M122: the everyday icons are Lucide's, held in the program so that they are the same on every platform; the File menu and Undo, Redo, Open and Save have icons too. Those of scheduling stay our own |
 | 2026-12-25 | M123: Resource Names typed on a large plan take a third of the time: resources and assignments are looked up, not searched for each name. An edit to a plan with progress takes a fifth less time: copies of a plan share its tasks' links and baselines until one changes them |
 | 2026-12-25 | Text still being typed in a cell is saved with Ctrl+S, and is asked about before another plan is opened or the window closed |
+| 2026-12-24 | M119: a window started with `--control=PORT` lets an AI assistant work on the plan open in it: changes show at once, Undo takes them back, and the owner saves. On this computer only, with a key only the owner can read (`ring`) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -884,3 +885,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-24 | patch | M122: Lucide icons |
 | 2026-12-25 | patch | M123: typing many Resource Names is quicker |
 | 2026-12-25 | patch | What is being typed in a cell is saved too |
+| 2026-12-24 | minor | M119: the plan open in a window is worked on by an AI assistant |

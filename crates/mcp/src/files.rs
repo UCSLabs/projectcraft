@@ -12,7 +12,7 @@ pub struct FilesDir {
 
 pub(crate) fn folder(files: Option<&FilesDir>) -> Result<&FilesDir, String> {
     files.ok_or_else(|| {
-        "files are for the plan's owner to allow: they can start this server with `--files FOLDER`, the one folder it may use. Ask them; don't look for another way".into()
+        "files are for the plan's owner to allow: they can name the one folder that may be used, with `--files`, when they start ProjectCraft for you. Ask them; don't look for another way".into()
     })
 }
 

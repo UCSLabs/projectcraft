@@ -21,6 +21,7 @@ usage:
       [--no-loss]                                            refuse (write nothing) if the file would lose anything
   projectcraft-cli mcp FILE|--sample [--files FOLDER] [--allow destructive|save]...
                                                              an MCP server on stdin and stdout, for an AI assistant (docs/mcp.md)
+  projectcraft-cli mcp --connect PORT                        the same, on the plan open in a window started with --control=PORT
   projectcraft-cli --version                                 print the version
 
 SOURCE is --sample, a .projectcraft FILE, or --import FILE: Microsoft Project .mpp or XML, an .xlsx or a .csv
@@ -248,19 +249,20 @@ fn run(args: Vec<String>) -> Result<(), String> {
 /// `mcp`: an AI assistant works on the plan until it closes the stream. Only its messages go to
 /// stdout.
 fn serve_mcp(args: &[String]) -> Result<(), String> {
-    use projectcraft_mcp::{Allow, FilesDir, Plan, Policy, Server};
+    use projectcraft_mcp::{Plan, Policy, Server, control, settings_dir};
     let source = args.first().ok_or(USAGE)?;
+    if source == "--connect" {
+        let port = args.get(1).and_then(|p| p.parse().ok()).ok_or("--connect needs the port the window was started with")?;
+        if args.len() > 2 {
+            return Err("what the assistant may do is said when the window is started".into());
+        }
+        let settings = settings_dir().ok_or("there is no settings folder")?;
+        return control::connect(port, &settings, std::io::stdin(), std::io::stdout().lock());
+    }
     let mut policy = Policy::default();
     let mut rest = args.iter().skip(1);
     while let Some(a) = rest.next() {
-        let v = rest.next().ok_or_else(|| format!("{a} needs a value"))?;
-        match a.as_str() {
-            "--files" => policy.files = Some(FilesDir::new(std::path::Path::new(v))?),
-            "--allow" => {
-                policy.allow.push(Allow::ALL.into_iter().find(|w| w.name() == v).ok_or_else(|| format!("--allow {v}: destructive or save"))?)
-            }
-            _ => return Err(format!("unknown option {a}\n\n{USAGE}")),
-        }
+        policy.option(a, rest.next().ok_or_else(|| format!("{a} needs a value"))?)?;
     }
     let plan = match source.as_str() {
         "--sample" => Plan::new(projectcraft_engine::sample(), policy),

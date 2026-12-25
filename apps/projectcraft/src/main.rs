@@ -1,5 +1,6 @@
 //! ProjectCraft desktop app. `projectcraft [file.projectcraft | plan.mpp | plan.xml | plan.csv] [--sample]`;
 //! any file but a `.projectcraft` is imported as a new, untitled project.
+//! `--control=PORT` lets an AI assistant work on the plan open here ([`control`], docs/mcp.md).
 //! `--version` prints the version (a released Windows build has no console to print it on:
 //! `projectcraft-cli --version` does).
 // A released build opens no console window beside its own.
@@ -9,6 +10,7 @@
 use projectcraft_engine::Session;
 use projectcraft_ui_egui::App;
 
+mod control;
 mod dialogs;
 mod quit;
 mod settings;
@@ -18,6 +20,8 @@ struct Shell {
     dialogs: dialogs::Dialogs,
     /// The only clock the app reads for autosave and the recovery copy ([`App::tick`]).
     started: std::time::Instant,
+    /// The assistant that works on the plan here, if the owner started the window with `--control`.
+    control: Option<control::Control>,
 }
 
 impl eframe::App for Shell {
@@ -62,6 +66,10 @@ impl eframe::App for Shell {
     /// the unsaved-changes check first, then the platform quit.
     fn logic(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
         self.app.logic(ctx);
+        // While the owner is asked about a file, an assistant waits.
+        if let Some(control) = self.control.as_mut().filter(|_| !self.dialogs.busy() && !self.app.is_asking()) {
+            control.answer(&mut self.app);
+        }
         quit::finish_frame(ctx);
     }
 }
@@ -72,6 +80,10 @@ fn main() {
         println!("projectcraft {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    let policy = match control::options(&args) {
+        Ok(p) => p,
+        Err(e) => refuse(&e),
+    };
     let path = args.iter().find(|a| !a.starts_with("--")).map(std::path::PathBuf::from);
     let sample = args.iter().any(|a| a == "--sample");
     // Microsoft Project XML and CSV are imported as a new, untitled project; the window opens on its report.
@@ -127,7 +139,11 @@ fn main() {
             if let Err(e) = quit::install_app_menu(&cc.egui_ctx, "ProjectCraft") {
                 eprintln!("app menu: {e}");
             }
-            Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now() }))
+            let control = match policy.map(|(port, policy)| control::Control::start(port, policy, &cc.egui_ctx)).transpose() {
+                Ok(c) => c,
+                Err(e) => refuse(&format!("--control: {e}")),
+            };
+            Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now(), control }))
         }),
     );
     if let Err(e) = ran {
