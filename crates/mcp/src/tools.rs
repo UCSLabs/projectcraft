@@ -125,6 +125,8 @@ impl Plan {
             }
             "file.export" | "file.exportCheck" => s.export_report().map(|r| r.text()),
             "project.level" => s.level_report().map(|r| r.text(&s.project)),
+            "chain.start" => Some(s.chain_text()),
+            "chain.simulate" => s.simulated().map(|r| r.text(&s.project)),
             "file.compare" => s.comparison().map(projectcraft_engine::model::compare_text),
             "edit.copy" | "edit.cut" => s.clipboard_text().map(str::to_owned),
             _ => None,

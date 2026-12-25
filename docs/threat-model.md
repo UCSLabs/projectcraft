@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (plans kept as Microsoft Project XML) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (the critical chain) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -56,7 +56,9 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
 - **No assignment surprises.** A resource holds at most `MAX_AVAILABILITY` periods and
   `MAX_TABLE_RATES` rates a table, in date order; an assignment's delays stay within
   `MAX_MINUTES`, its overtime below its work, and its notes within `MAX_NOTES`. A file that breaks
-  one of these is refused on load, and an import brings it within them and says so. Levelling has a
+  one of these is refused on load, and an import brings it within them and says so. The critical
+  chain has at most 2,000 buffers of each sort and 10,000 runs of a simulation (fewer for a large plan), and what a
+  file says of it is checked the same way. Levelling has a
   cap on its rounds whatever its options, and a speed gate at the most assignments a plan holds.
 - **No custom field surprises.** A field's name holds at most `MAX_FIELD_NAME` characters, a text
   value `MAX_FIELD_TEXT`, a list `MAX_LOOKUP` values and an outline code `MAX_CODE_LEVELS` levels;
@@ -346,3 +348,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-24 | minor | The MCP server for a plan's file |
 | 2026-12-24 | minor | The control channel |
 | 2026-12-25 | minor | The browser version |
+| 2026-12-25 | minor | The critical chain's buffers and simulation capped |

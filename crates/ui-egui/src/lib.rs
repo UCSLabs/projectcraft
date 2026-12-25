@@ -59,6 +59,7 @@ mod timeline;
 mod wbs_codes;
 mod windows;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
+mod critical_chain;
 mod level_options;
 mod recovery;
 mod resource_graph;
@@ -107,6 +108,9 @@ enum Field {
     ActualWork,
     /// Yes or No, as shown; typed Yes, No or Auto sets the mark (`task.setMilestone`).
     Milestone,
+    // The Critical Chain table's: typed, `task.setEstimates`.
+    Focused,
+    Safe,
     // The Variance table's: Baseline (slot 0) and current less it, read-only.
     BaselineStart,
     BaselineFinish,
@@ -121,7 +125,7 @@ enum Field {
 }
 
 /// The columns, left to right: each field, its heading and its width.
-const COLUMNS: [(Field, &str, f32); 30] = [
+const COLUMNS: [(Field, &str, f32); 32] = [
     (Field::Name, "Task Name", NAME_W),
     (Field::Duration, "Duration", 60.0),
     (Field::Work, "Work", 60.0),
@@ -145,6 +149,8 @@ const COLUMNS: [(Field, &str, f32); 30] = [
     (Field::ActualCost, "Actual Cost", 90.0),
     (Field::ActualWork, "Actual Work", 90.0),
     (Field::Milestone, "Milestone", 76.0),
+    (Field::Focused, "Focused Duration", 120.0),
+    (Field::Safe, "Safe Duration", 100.0),
     (Field::BaselineStart, "Baseline Start", 104.0),
     (Field::BaselineFinish, "Baseline Finish", 110.0),
     (Field::StartVariance, "Start Variance", 104.0),
@@ -196,6 +202,8 @@ impl Field {
                 TrackingColumn::WorkVariance => Field::WorkVariance,
                 TrackingColumn::CostVariance => Field::CostVariance,
                 TrackingColumn::Milestone => Field::Milestone,
+                TrackingColumn::Focused => Field::Focused,
+                TrackingColumn::Safe => Field::Safe,
                 TrackingColumn::Earned(c) => Field::Earned(c),
                 TrackingColumn::Figure(f) => Field::Figure(f),
             },
@@ -347,6 +355,8 @@ pub enum View {
     Network,
     /// Each work resource's assignments as bars, to drag.
     TeamPlanner,
+    /// A critical chain's buffers: what is used of them against what is done.
+    FeverChart,
 }
 
 impl View {
@@ -489,6 +499,10 @@ pub struct App {
     status_date: Option<tracking::StatusForm>,
     /// Resource Information, while open.
     level_form: level_options::LevelForm,
+    chain_form: Option<critical_chain::ChainForm>,
+    sim_form: Option<critical_chain::SimForm>,
+    /// The buffer the Fever Chart shows; none for the project's.
+    fever_of: Option<TaskId>,
     resource_info: Option<resource_info::ResourceInfo>,
     field_names: Option<custom_fields::FieldNames>,
     wbs_codes: Option<wbs_codes::WbsForm>,
@@ -611,6 +625,9 @@ impl App {
             split: None,
             move_project: None,
             level_form: Default::default(),
+            chain_form: None,
+            sim_form: None,
+            fever_of: None,
             resource_info: None,
             field_names: None,
             wbs_codes: None,
@@ -816,6 +833,7 @@ impl App {
                 View::Calendar => self.calendar_view(ui),
                 View::Network => self.network_diagram(ui),
                 View::TeamPlanner => self.team_planner(ui),
+                View::FeverChart => self.fever_chart(ui),
             });
         });
         self.change_working_time(&ctx);
@@ -851,6 +869,8 @@ impl App {
         self.recurring_dialog(&ctx);
         self.interim_dialog(&ctx);
         self.leveling_options(&ctx);
+        self.chain_options(&ctx);
+        self.simulation_dialog(&ctx);
         self.recovery_prompt(&ctx);
         self.file_browser(&ctx);
         self.update_title(&ctx);
@@ -877,6 +897,8 @@ impl App {
             || self.split.is_some()
             || self.move_project.is_some()
             || self.level_form.open
+            || self.chain_form.is_some()
+            || self.sim_form.is_some()
             || self.bar_styles.is_some()
             || self.resource_info.is_some()
             || self.field_names.is_some()
@@ -1476,6 +1498,7 @@ impl App {
                         }),
                         path: self.path_colour(&Tokens::get(ui.ctx()), path.as_deref(), id),
                         hidden: self.session.project.task(id).is_ok_and(|t| t.details.hide_bar),
+                        buffer: self.session.buffers().get(&id).map(|b| b.zone),
                         baseline: baselines.get(i).copied().flatten(),
                         parts: parts.get(&id).map_or(&[], Vec::as_slice),
                     },
@@ -1683,6 +1706,7 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
         names: "",
         colour: None,
         hidden: false,
+        buffer: None,
         baseline: None,
         parts: &[],
     };
@@ -1790,6 +1814,8 @@ struct RowBar<'a> {
     path: Option<theme::Colour>,
     /// Left out, with its links.
     hidden: bool,
+    /// The zone of a critical chain's buffer.
+    buffer: Option<projectcraft_engine::model::Zone>,
     /// A split task's stretches; empty for a task worked straight through.
     parts: &'a [(Moment, Moment)],
 }
@@ -1881,6 +1907,14 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
         (Bar::Task, _) if d.inactive => {
             let bar = egui::Rect::from_x_y_ranges(x0..=x1, top + 5.0..=rect.bottom() - 5.0);
             p.rect_stroke(bar, 2.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
+        }
+        (Bar::Task, _) if row.buffer.is_some() => {
+            if let Some((b0, b1)) = base.filter(|_| chart.tracking) {
+                p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, top + 12.0..=top + 18.0), 1.0, baseline);
+            }
+            let (y0, y1) = if chart.tracking { (top + 3.0, top + 11.0) } else { (top + 5.0, rect.bottom() - 5.0) };
+            let zone = row.buffer.unwrap_or(projectcraft_engine::model::Zone::Green);
+            critical_chain::buffer_bar(p, &t, egui::Rect::from_x_y_ranges(x0..=x1, y0..=y1), zone);
         }
         (Bar::Summary, false) => summary_bar(p, x0, x1.max(x0 + 1.0), top + 7.0, 5.0, summary),
         (Bar::Milestone, false) => diamond(p, egui::pos2(x0, rect.center().y), ROW_H * 0.3, colour, Stroke::NONE),
@@ -3248,6 +3282,69 @@ mod tests {
                 assert!(h.query_all_by_label(heading).next().is_some(), "{table:?}: {heading}");
             }
         }
+    }
+
+    /// The critical chain from the ribbon: options, on, followed over status dates, simulated, off by one undo step.
+    #[test]
+    fn the_critical_chain_is_turned_on_followed_and_turned_off() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let before = h.state().session.project.clone();
+        h.state_mut().set_view(View::FeverChart);
+        h.run_steps(3);
+        click(&mut h, "Project", Modifiers::NONE);
+        // The ribbon's, then the empty chart's own.
+        h.get_all_by_label("Critical Chain Options…").next_back().unwrap().click();
+        h.run_steps(3);
+        click(&mut h, "Turn On", Modifiers::NONE);
+        assert!(h.state().session.project.chain_plan().is_some(), "{}", h.state().status);
+        assert!(h.state().status.starts_with("Focused finish"), "{}", h.state().status);
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert!(h.state().session.project == before, "one undo step");
+        click(&mut h, "Critical Chain On", Modifiers::NONE);
+        let first = h.state().session.project.start;
+        for days in [3, 7, 10] {
+            let date = first.add_days(days).unwrap().to_string();
+            assert!(h.state_mut().run("project.setStatusDate", json!({"date": date})));
+        }
+        h.run_steps(3);
+        let plan = h.state().session.project.chain_plan().unwrap().clone();
+        assert!(plan.buffers.iter().all(|b| b.readings.len() == 2), "the dates left; the third is today's");
+        let label = format!("{}:", first.add_days(3).unwrap());
+        h.get_by(|n| n.label().is_some_and(|l| l.starts_with("Project buffer: ") && l.contains(&label)));
+        click(&mut h, "Simulate Finish…", Modifiers::NONE);
+        click(&mut h, "Run", Modifiers::NONE);
+        h.run_steps(20);
+        h.get_by_label("How many runs finished on each day");
+        click(&mut h, "Close", Modifiers::NONE);
+        // Typed in the sheet; a buffer has no estimates.
+        h.state_mut().set_view(View::GanttChart);
+        h.state_mut().set_table(tracking::Table::CriticalChain);
+        h.state_mut().commit(TaskId(1), Field::Safe, "9d".into());
+        assert_eq!(h.state().session.project.task(TaskId(1)).unwrap().chain.safe, Some(9 * 480), "{}", h.state().status);
+        assert_eq!(h.state().cell_text(plan.buffers[0].task, Field::Safe), None);
+        // Both at once in Task Information, though each alone would clash with the other's old value.
+        h.run_steps(3);
+        click(&mut h, "Agree the brief", Modifiers::NONE);
+        h.state_mut().open_task_information();
+        let form = h.state_mut().info.as_mut().unwrap();
+        for (field, text) in &mut form.general {
+            match field {
+                Field::Focused => *text = Some("20d".into()),
+                Field::Safe => *text = Some("30d".into()),
+                _ => {}
+            }
+        }
+        h.run_steps(3);
+        click(&mut h, "OK", Modifiers::NONE);
+        let now = h.state().session.project.task(TaskId(1)).unwrap().clone();
+        assert_eq!((now.chain.focused, now.chain.safe), (Some(20 * 480), Some(30 * 480)), "{}", h.state().status);
+        assert_eq!(now.duration, 20 * 480, "the critical chain is on");
+        h.run_steps(3);
+        // What is still being typed counts first.
+        h.state_mut().editing = Some((TaskId(1), Field::Name, "Agree it".into()));
+        h.state_mut().toggle_chain();
+        assert_eq!(h.state().session.project.tasks.len(), before.tasks.len());
+        assert_eq!(h.state().session.project.task(TaskId(1)).unwrap().name, "Agree it");
     }
 
     #[test]

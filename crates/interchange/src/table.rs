@@ -28,6 +28,9 @@ pub enum TrackingColumn {
     WorkVariance,
     CostVariance,
     Milestone,
+    /// The Critical Chain table's.
+    Focused,
+    Safe,
     /// The Earned Value table's.
     Earned(EarnedColumn),
     /// The Cost, Schedule, Work and Baseline tables'.
@@ -35,7 +38,7 @@ pub enum TrackingColumn {
 }
 
 impl TrackingColumn {
-    pub const ALL: [TrackingColumn; 28] = [
+    pub const ALL: [TrackingColumn; 30] = [
         TrackingColumn::ActualStart,
         TrackingColumn::ActualFinish,
         TrackingColumn::PercentComplete,
@@ -51,6 +54,8 @@ impl TrackingColumn {
         TrackingColumn::WorkVariance,
         TrackingColumn::CostVariance,
         TrackingColumn::Milestone,
+        TrackingColumn::Focused,
+        TrackingColumn::Safe,
         TrackingColumn::Earned(EarnedColumn::Planned),
         TrackingColumn::Earned(EarnedColumn::Earned),
         TrackingColumn::Earned(EarnedColumn::Actual),
@@ -84,6 +89,8 @@ impl TrackingColumn {
             TrackingColumn::WorkVariance => "Work Variance",
             TrackingColumn::CostVariance => "Cost Variance",
             TrackingColumn::Milestone => "Milestone",
+            TrackingColumn::Focused => "Focused Duration",
+            TrackingColumn::Safe => "Safe Duration",
             TrackingColumn::Earned(c) => c.name(),
             TrackingColumn::Figure(f) => f.name(),
         }
@@ -153,12 +160,13 @@ pub enum Table {
     Work,
     Baseline,
     EarnedValue,
+    CriticalChain,
     /// One of the project's own, by its place among them; Entry's columns where there is none.
     Own(u8),
 }
 
 impl Table {
-    pub const ALL: [Table; 10] = [
+    pub const ALL: [Table; 11] = [
         Table::Entry,
         Table::Cost,
         Table::Schedule,
@@ -169,6 +177,7 @@ impl Table {
         Table::Work,
         Table::Baseline,
         Table::EarnedValue,
+        Table::CriticalChain,
     ];
 
     pub fn name(self) -> &'static str {
@@ -183,6 +192,7 @@ impl Table {
             Table::Tracking => "Tracking",
             Table::Variance => "Variance",
             Table::EarnedValue => "Earned Value",
+            Table::CriticalChain => "Critical Chain",
             Table::Own(_) => "Own",
         }
     }
@@ -258,6 +268,12 @@ impl Table {
                 .into_iter()
                 .map(SheetColumn::Tracking)
                 .collect(),
+            Table::CriticalChain => [
+                entry(&[Column::Duration]),
+                more(&[TrackingColumn::Focused, TrackingColumn::Safe]),
+                figures(&[Figure::BufferSize, Figure::BufferUsed, Figure::BufferUsedPercent, Figure::ChainComplete, Figure::BufferZone]),
+            ]
+            .concat(),
             Table::EarnedValue => EarnedColumn::ALL.map(|c| SheetColumn::Tracking(TrackingColumn::Earned(c))).to_vec(),
             Table::Variance => [SheetColumn::Entry(Column::Start), SheetColumn::Entry(Column::Finish)]
                 .into_iter()

@@ -142,7 +142,13 @@ pub(super) fn apply(p: &mut Project, rows: &[Row]) -> Vec<ReportLine> {
                 let unfinished = dur > 0 && a >= dur && pc < 100;
                 let agree = i64::from(probe.percent_complete()) == pc && !unfinished;
                 let finer = !agree && (unfinished || shown(progress::done_of(dur, pc)) == shown(a));
-                (!finer).then_some(a)
+                // What the % gives as the sheet would show it, so that it reads back as itself.
+                let mut settled = || {
+                    let done = model::parse_working_duration(&shown(progress::done_of(dur, pc)), &options).ok()?.0;
+                    probe.actual_duration = done;
+                    (done < dur && i64::from(probe.percent_complete()) == pc).then_some(done)
+                };
+                if unfinished { settled() } else { (!finer).then_some(a) }
             }
             (a, ..) => a.map(|(m, _)| m),
         };

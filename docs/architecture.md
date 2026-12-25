@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-25 · **Change:** minor (plans kept as Microsoft Project XML)
+> **Status:** current · **Written:** 2026-12-25 · **Change:** minor (the critical chain)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -79,6 +79,8 @@ Tasks and resources each have the same 130 spare fields (`model::custom`): Text,
 ## Costs
 An assignment's cost is its regular work at its standard rate and its overtime at its overtime rate, rounded once, plus the cost per use for each unit assigned (a material's once). Each resource has five rate tables, and a table's rates can change on a date. When they do, the cost depends on when the work happens: the scheduler's tracking pass spreads the work over its days, as the usage does, and prices each day at the rate in force. So costs are read from the schedule (`Schedule::assignment_amounts`); `Project::assignment_cost` without one uses each table's first rates.
 
+**The critical chain** (`model::chain`) is a way of laying the plan out, not another scheduler: `start_chain` gives tasks their focused durations, levels them (each order tried, the earliest finish kept), links those that wait for a resource, and adds buffers as ordinary Fixed Duration tasks marked as such. What it changed is kept beside the plan (`ChainPlan::before`, `tied`, `cut`), so `stop_chain` puts it back. After each reschedule `settle_buffers` shortens every buffer by what its chain ends after its plan, and the plan is scheduled again; this is bounded. How the buffers stand is kept, one reading a status date, as the status date moves on. `model::chain_sim` schedules the plan with durations drawn between focused and safe from a seeded generator, some runs at a time so a window stays live. In Microsoft Project's formats the durations and buffers go in custom fields nobody uses (`interchange::chain_fields`), and an import that finds them turns the critical chain on from them.
+
 **Earned value** (`model::earned`) compares the baseline's cost with the work done and the money spent up to a date: the status date, or the day the app gives when there is none. The model never reads a clock. A baseline holds totals, so its cost is spread evenly over the working time between its dates.
 
 **Arranging rows** (`model::arrange`) filters, sorts, groups and folds the task sheet. The project holds the arrangement; `Session::rows` works the list of rows out once per change, and the sheet and its bars read it. It changes only what shows: IDs, links, outline and dates stay as they are, and a saved or exported file holds every task.
@@ -132,3 +134,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-24 | minor | MCP server |
 | 2026-12-24 | minor | The ribbon |
 | 2026-12-25 | minor | The browser app, and the engine's files in a page's memory (`disk`) |
+| 2026-12-25 | minor | The critical chain |

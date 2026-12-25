@@ -22,6 +22,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod breaks;
+mod chain_fields;
 mod csv;
 mod csv_export;
 mod csv_loss;
@@ -178,7 +179,11 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
                 // Spread evenly round the break, which the check says.
                 days.to_mut().assignments.iter_mut().filter(|a| left.contains(&a.task)).for_each(|a| a.shape = None);
             }
-            let text = mspdi_export::export(&days, schedule);
+            let text = match chain_fields::shown(&days) {
+                // The fields worked out with the schedule are without them.
+                std::borrow::Cow::Owned(p) => mspdi_export::export(&p, schedule.map(|s| Schedule { fields: None, ..s.clone() }).as_ref()),
+                _ => mspdi_export::export(&days, schedule),
+            };
             let mut lines = mspdi_check::check(&held, &text);
             lines.extend(off);
             Ok(Export::new(format, project, text, lines))
@@ -189,6 +194,14 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project), &[], model::DateFormat::Iso, None)),
         Format::Mpp => {
             let waits = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
+            let bare;
+            let (waits, schedule) = match chain_fields::shown(&waits) {
+                std::borrow::Cow::Owned(p) => {
+                    bare = schedule.map(|s| Schedule { fields: None, ..s.clone() });
+                    (std::borrow::Cow::Owned(p), bare.as_ref())
+                }
+                _ => (waits, schedule),
+            };
             let (held, changed) = mspdi_check::for_mpp(&waits, schedule);
             let whole = schedule.and_then(|s| s.project.as_ref());
             let length = whole.map_or(0, |d| d.actual_duration.saturating_add(d.remaining_duration));
@@ -202,6 +215,7 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
                 (&mpp::fields_of(&held), &mspdi_check::saved_budgets(&held), &mspdi_check::own_costs(&held)),
             )?;
             let mut held = held.into_owned();
+            chain_fields::take(&mut held);
             let durations: Vec<i64> = held.tasks.iter().map(|t| t.duration).collect();
             breaks::settle(&mut held, &durations, &Default::default());
             let mut lines = mspdi_check::check_mpp(&held, &bytes);

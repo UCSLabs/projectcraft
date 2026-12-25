@@ -39,7 +39,7 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     let o = p.options;
 
     type Holds<'a> = Box<dyn Fn(usize, &Task) -> bool + 'a>;
-    let tasks: [(&str, bool, Holds, &str); 12] = [
+    let tasks: [(&str, bool, Holds, &str); 14] = [
         ("Durations", durations, Box::new(|r, t| leaf(r) && (durations || t.duration != day)), "no Duration column; the tasks import as 1 day"),
         ("Links", has(Column::Predecessors), Box::new(|_, t| !t.preds.is_empty()), "no Predecessors column; the tasks import unlinked"),
         (
@@ -77,10 +77,23 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
             "no progress columns, as the Tracking table has; the tasks import not started",
         ),
         ("Milestone mark", has_t(TrackingColumn::Milestone), Box::new(|_, t| t.milestone.is_some()), "no Milestone column"),
+        (
+            "Focused and safe durations",
+            (has_t(TrackingColumn::Focused) || p.tasks.iter().all(|t| t.chain.focused.is_none()))
+                && (has_t(TrackingColumn::Safe) || p.tasks.iter().all(|t| t.chain.safe.is_none())),
+            Box::new(|_, t| t.chain.focused.is_some() || t.chain.safe.is_some()),
+            "only the Critical Chain table holds them",
+        ),
+        (
+            "Buffers",
+            false,
+            Box::new(|_, t| t.chain.buffer.is_some()),
+            "a CSV doesn't say which tasks are the critical chain's buffers; they import as tasks",
+        ),
     ];
     let mut lines = Vec::new();
     // What each written column carries, to compare with what comes back.
-    let part: [fn(&Side, &Task) -> String; 12] = [
+    let part: [fn(&Side, &Task) -> String; 14] = [
         |_, t| format!("{}{}", t.duration, t.estimated),
         |s, t| format!("{:?}", t.preds.iter().map(|l| (s.rows.get(&l.pred), l.kind, l.lag)).collect::<Vec<_>>()),
         |s, t| format!("{:?}", s.assigned.get(&t.id)),
@@ -93,6 +106,8 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
         |_, t| t.leveling_delay.to_string(),
         |_, t| format!("{:?}", (t.actual_start, t.actual_finish, t.actual_duration)),
         |_, t| format!("{:?}", t.milestone),
+        |_, t| format!("{:?}", (t.chain.focused, t.chain.safe)),
+        |_, _| String::new(),
     ];
     let kept = |r: usize, part: fn(&Side, &Task) -> String, t: &Task| there.as_ref().is_some_and(|th| same(r, &|b| part(th, b) == part(&here, t)));
     let renamed: Vec<usize> = (0..p.tasks.len()).filter(|r| !same(*r, &|b| p.tasks.get(*r).is_some_and(|t| t.name == b.name))).collect();

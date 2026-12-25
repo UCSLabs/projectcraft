@@ -18,6 +18,8 @@ pub(crate) const SHADE: Rgb = Rgb(238, 238, 241);
 pub(crate) const HEADING: Rgb = Rgb(232, 235, 240);
 pub(crate) const BAR: Rgb = Rgb(58, 118, 200);
 pub(crate) const CRITICAL: Rgb = Rgb(200, 58, 58);
+/// A critical chain's buffer.
+const BUFFER: Rgb = Rgb(150, 178, 90);
 const LATE: Rgb = Rgb(176, 90, 0);
 pub(crate) const SUMMARY: Rgb = Rgb(60, 60, 66);
 /// A task path's parts, in the order of `TaskPath::PARTS`.
@@ -258,6 +260,7 @@ fn signs(p: &Project, path: PathShown, room: f32) -> Vec<Vec<(Sign, &'static str
         (Sign::Bar(styled(c.task, BAR)), "Task", true),
         (Sign::Bar(styled(c.critical, CRITICAL)), "Critical", g.critical),
         (Sign::Bar(styled(c.late, LATE)), "Late", g.late && p.status_date.is_some()),
+        (Sign::Bar(BUFFER), "Buffer", p.chain_plan().is_some_and(|c| !c.buffers.is_empty())),
         (Sign::Progress(styled(c.task, BAR)), "Progress", p.tasks.iter().any(|t| t.actual_start.is_some())),
         (Sign::Milestone(styled(c.milestone.or(c.task), BAR)), "Milestone", p.tasks.iter().any(|t| t.milestone.unwrap_or(t.duration == 0))),
         (Sign::Summary(styled(c.summary, SUMMARY)), "Summary", p.show_summary || (0..p.tasks.len()).any(|r| outline.is_summary(r))),
@@ -433,6 +436,7 @@ impl<'a> Bars<'a> {
             None if task.details.bar_colour.is_some() => task.details.bar_colour.map_or(BAR, own),
             None if summary => styled(format.colours.summary, SUMMARY),
             None if d.milestone && format.colours.milestone.is_some() => styled(format.colours.milestone, BAR),
+            None if task.chain.buffer.is_some() => BUFFER,
             None if late => styled(format.colours.late, LATE),
             None if d.critical && format.critical => styled(format.colours.critical, CRITICAL),
             None => styled(format.colours.task, BAR),

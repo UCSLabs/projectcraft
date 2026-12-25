@@ -250,6 +250,7 @@ pub(crate) fn validate(p: &mut Project) -> Result<(), CmdError> {
     p.check_calendars().map_err(|e| bad(e.to_string()))?;
     p.check_fields().map_err(|e| bad(e.to_string()))?;
     p.check_other_plans().map_err(|e| bad(e.to_string()))?;
+    p.check_chain().map_err(|e| bad(e.to_string()))?;
     if let Some(id) = p.bad_external().first() {
         return Err(bad(format!("task {id} can't be a task of another plan")));
     }
@@ -557,6 +558,7 @@ mod tests {
                 manual: None,
                 splits: Vec::new(),
                 details: model::Details::default(),
+                chain: model::Estimates { focused: Some(960), safe: Some(1920), buffer: None },
             },
             // A subtask of task 2, which is a summary storing its rolled-up duration.
             Task {
@@ -621,6 +623,7 @@ mod tests {
                     highlight: Some(model::MarkColour::Red),
                     ..Default::default()
                 },
+                chain: Default::default(),
             },
             Task {
                 id: TaskId(5),
@@ -648,6 +651,7 @@ mod tests {
                 manual: None,
                 splits: Vec::new(),
                 details: model::Details::default(),
+                chain: Default::default(),
             },
         ];
         p.next_id = 9;

@@ -130,6 +130,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
                         {
                             noteln!("{}", report.text(&s.project));
                         }
+                        match (id, s.simulated()) {
+                            ("chain.start", _) => noteln!("{}", s.chain_text()),
+                            ("chain.simulate", Some(found)) => noteln!("{}", found.text(&s.project)),
+                            _ => {}
+                        }
                         if (id == "file.export" || id == "file.exportCheck")
                             && let Some(report) = s.export_report()
                         {

@@ -1101,6 +1101,22 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Converted, "Baseline saved dates", "Project", "the dates of baselines no task holds are left out"));
         b.baselines_saved.clone_from(&p.baselines_saved);
     }
+    let on = p.chain_plan().zip(b.chain_plan());
+    let same = |(a, c): (&crate::model::ChainPlan, &crate::model::ChainPlan)| {
+        a.buffers.len() == c.buffers.len() && a.buffers.iter().zip(&c.buffers).all(|(x, y)| (x.task, x.kind, x.size) == (y.task, y.kind, y.size))
+    };
+    if on.is_some_and(same) {
+        lines.push(line(
+            Outcome::Dropped,
+            "Critical chain",
+            "Project",
+            "its buffers and the focused and safe durations are in the file; its settings, its past readings and exactly what turning it off puts back aren't",
+        ));
+        b.chain.clone_from(&p.chain);
+    } else if p.chain_plan().is_none() && p.chain.is_some() && b.chain.is_none() {
+        lines.push(line(Outcome::Dropped, "Critical chain settings", "Project", "it is off, and how it was set up isn't in the file"));
+        b.chain.clone_from(&p.chain);
+    }
     b.next_id = p.next_id;
     b.next_resource_id = p.next_resource_id;
 }

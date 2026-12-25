@@ -42,6 +42,8 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
         Field::RemainingDuration => duration_text(d.map_or(0, |d| d.remaining_duration), unit, &p.options),
         Field::ActualCost => p.currency.format(amounts.actual_cost),
         Field::ActualWork => work_text(amounts.actual_work, p),
+        Field::Focused => t.chain.focused.map(|n| duration_text(n, unit.working(), &p.options)).unwrap_or_default(),
+        Field::Safe => t.chain.safe.map(|n| duration_text(n, unit.working(), &p.options)).unwrap_or_default(),
         Field::Milestone => tl!(if !summary && t.milestone.unwrap_or(t.duration == 0) { "Yes" } else { "No" }).to_owned(),
         Field::BaselineStart => day(base.map(|b| b.start)),
         Field::BaselineFinish => day(base.map(|b| b.finish)),
@@ -55,7 +57,8 @@ pub(crate) fn cell(sheet: &SheetText, p: &Project, s: Option<&Schedule>, row: us
         _ => return (String::new(), false),
     };
     let costed = field == Field::ActualCost && (t.is_complete() || p.options.actual_costs.by_hand);
-    (text, !summary && (typed_in(field) || costed))
+    let estimated = matches!(field, Field::Focused | Field::Safe) && t.chain.buffer.is_none();
+    (text, !summary && (typed_in(field) || costed || estimated))
 }
 
 /// The project summary task's text in `field`; empty where the project has none.
@@ -94,6 +97,7 @@ pub(crate) fn read_only_reason(field: Field) -> Option<&'static str> {
     match field {
         Field::ActualWork => Some(tl!("Worked out from % complete")),
         Field::ActualCost => Some(tl!("Worked out until the task is complete, unless Project Options say you type actual costs")),
+        Field::Focused | Field::Safe => Some(tl!("Tasks have them; summary tasks and buffers don't")),
         Field::Milestone => Some(tl!("A summary task is never a milestone")),
         Field::BaselineStart
         | Field::BaselineFinish
@@ -146,6 +150,8 @@ fn typed(field: Field, id: TaskId, text: &str) -> Result<(&'static str, serde_js
         }
         Field::ActualFinish => "actualFinish",
         Field::ActualDuration => "actualDuration",
+        Field::Focused => return Ok(("task.setEstimates", json!({"id": id.0, "focused": text}))),
+        Field::Safe => return Ok(("task.setEstimates", json!({"id": id.0, "safe": text}))),
         Field::RemainingDuration => "remainingDuration",
         _ => return Err(""),
     };
@@ -178,8 +184,14 @@ pub(crate) struct InfoForm {
 }
 
 /// General's editable fields, in order; each runs its command as the sheet's cell does.
-const GENERAL: [(Field, &str); 4] =
-    [(Field::Name, "Name"), (Field::Duration, "Duration"), (Field::PercentComplete, "% Complete"), (Field::Priority, "Priority")];
+const GENERAL: [(Field, &str); 6] = [
+    (Field::Name, "Name"),
+    (Field::Duration, "Duration"),
+    (Field::Focused, "Focused Duration"),
+    (Field::Safe, "Safe Duration"),
+    (Field::PercentComplete, "% Complete"),
+    (Field::Priority, "Priority"),
+];
 
 impl App {
     /// The columns of the table showing, left to right.
@@ -346,7 +358,10 @@ impl App {
                 });
             } else {
                 egui::Grid::new("task_information_general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    for ((_, label), (_, text)) in GENERAL.iter().zip(form.general.iter_mut()) {
+                    for ((_, label), (field, text)) in GENERAL.iter().zip(form.general.iter_mut()) {
+                        if text.is_none() && matches!(field, Field::Focused | Field::Safe) {
+                            continue;
+                        }
                         let l = ui.label(tl!(label));
                         match text {
                             Some(text) => {
@@ -388,13 +403,25 @@ impl App {
         }
         if ok {
             self.status.clear();
-            for (field, text) in &form.general {
+            // Together, as each is checked against the other.
+            let mut estimates = json!({"id": form.task.0});
+            for (field, key) in [(Field::Focused, "focused"), (Field::Safe, "safe")] {
+                let typed = form.general.iter().find(|(f, _)| *f == field).and_then(|(_, t)| t.as_deref());
+                if let Some(text) = typed.filter(|t| self.cell_text(form.task, field).as_deref() != Some(*t)) {
+                    estimates[key] = json!(text.trim());
+                }
+            }
+            for (field, text) in form.general.iter().filter(|(f, _)| !matches!(f, Field::Focused | Field::Safe)) {
                 if let Some(text) = text {
                     self.commit(form.task, *field, text.clone());
                     if !self.status.is_empty() {
                         break;
                     }
                 }
+            }
+            // After the rest: with the critical chain on they set the duration too.
+            if self.status.is_empty() && estimates.as_object().is_some_and(|e| e.len() > 1) {
+                self.run("task.setEstimates", estimates);
             }
             let id = form.task.0;
             if self.status.is_empty() && self.is_inactive(form.task) != form.inactive {
@@ -883,6 +910,13 @@ impl App {
                     .format(crate::dates::pattern());
                 ui.add(picker).labelled_by(label.id);
             });
+            if let Some(plan) = self.session.project.chain_plan() {
+                ui.add_space(4.0);
+                for (name, day) in [(tl!("Focused finish"), plan.focused.date), (tl!("Committed finish"), plan.committed.date)] {
+                    ui.label(format!("{name}: {}", crate::dates::show(day)));
+                }
+                ui.label(RichText::new(tl!("As the critical chain was planned: with no buffer, and with the project buffer")).color(t.text_dim));
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ok = ui.button(tl!("OK")).clicked();

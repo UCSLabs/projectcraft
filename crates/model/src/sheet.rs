@@ -26,6 +26,7 @@ pub struct SheetText<'a> {
     /// The date earned value is worked out to when the project has no status date.
     today: Option<Date>,
     inactive: std::cell::OnceCell<Vec<bool>>,
+    buffers: std::cell::OnceCell<BTreeMap<TaskId, crate::BufferStatus>>,
     earned: std::cell::OnceCell<(BTreeMap<TaskId, crate::EarnedValue>, crate::EarnedValue)>,
 }
 
@@ -49,6 +50,7 @@ impl<'a> SheetText<'a> {
             fields: std::cell::OnceCell::new(),
             inactive: std::cell::OnceCell::new(),
             today: None,
+            buffers: std::cell::OnceCell::new(),
             earned: std::cell::OnceCell::new(),
         }
     }
@@ -77,6 +79,12 @@ impl<'a> SheetText<'a> {
 
     pub(crate) fn project(&self) -> &Project {
         self.project
+    }
+
+    /// How the buffer that task `id` is stands.
+    pub(crate) fn buffer(&self, id: TaskId) -> Option<&crate::BufferStatus> {
+        let s = self.schedule?;
+        self.buffers.get_or_init(|| self.project.buffer_statuses(s)).get(&id)
     }
 
     pub(crate) fn dates(&self, id: TaskId) -> Option<&crate::TaskDates> {

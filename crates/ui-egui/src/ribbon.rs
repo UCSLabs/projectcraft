@@ -61,6 +61,7 @@ impl Tab {
                 ("Fields", App::fields_group),
                 ("Baselines", App::baseline_group),
                 ("Status", App::status_group),
+                ("Critical Chain", App::chain_group),
             ],
             Tab::View => &[
                 ("Task Views", App::task_views_group),
@@ -643,6 +644,25 @@ impl App {
         });
     }
 
+    fn chain_group(&mut self, ui: &mut Ui) {
+        let on = self.session.project.chain_plan().is_some();
+        ui.vertical(|ui| {
+            let tip = tl!("Shorten tasks to their focused durations and protect the finish with buffers");
+            let (name, tip) = if on { (tl!("Critical Chain Off"), tl!("Put the tasks back as they were")) } else { (tl!("Critical Chain On"), tip) };
+            if button(ui, icons::CHAIN, true, name, tip, None) {
+                self.toggle_chain();
+            }
+            if button(ui, icons::OPTIONS, true, tl!("Critical Chain Options…"), tl!("How buffers are sized, and what they are"), None) {
+                self.open_chain_options();
+            }
+        });
+        ui.vertical(|ui| {
+            if button(ui, icons::SIMULATE, true, tl!("Simulate Finish…"), tl!("How likely each finish date is"), None) {
+                self.open_simulation();
+            }
+        });
+    }
+
     fn views(&mut self, ui: &mut Ui, views: &[(View, &str, Icon)]) {
         for some in views.chunks(ROWS) {
             ui.vertical(|ui| {
@@ -666,6 +686,7 @@ impl App {
                 (View::TaskUsage, "Task Usage", icons::USAGE),
                 (View::Calendar, "Calendar", icons::MONTH),
                 (View::Network, "Network Diagram", icons::NETWORK),
+                (View::FeverChart, "Fever Chart", icons::FEVER),
             ],
         );
     }

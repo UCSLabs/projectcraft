@@ -217,6 +217,7 @@ impl App {
         match Session::open(&copy) {
             Ok(session) => {
                 self.session = session;
+                self.forget_chain();
                 self.plans_opened += 1;
                 self.editing = None;
                 self.status = tl!("Restored unsaved changes").to_owned();

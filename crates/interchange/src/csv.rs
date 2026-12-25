@@ -290,10 +290,12 @@ enum Field {
     WorkVariance,
     CostVariance,
     Milestone,
+    Focused,
+    Safe,
 }
 
 impl Field {
-    const READ: [Field; 25] = [
+    const READ: [Field; 27] = [
         Field::Name,
         Field::Duration,
         Field::Predecessors,
@@ -319,6 +321,8 @@ impl Field {
         Field::WorkVariance,
         Field::CostVariance,
         Field::Milestone,
+        Field::Focused,
+        Field::Safe,
     ];
 
     fn of(heading: &str) -> Option<Field> {
@@ -350,6 +354,8 @@ impl Field {
             "work variance" => Field::WorkVariance,
             "cost variance" => Field::CostVariance,
             "milestone" => Field::Milestone,
+            "focused duration" => Field::Focused,
+            "safe duration" => Field::Safe,
             _ => return None,
         })
     }
@@ -415,6 +421,12 @@ impl Sheet {
                     .any(|c| h.trim().eq_ignore_ascii_case(c)) =>
                 {
                     other.push((i, "ProjectCraft works this out from the progress, the baseline and the resources; the file's are not used"))
+                }
+                None if ["buffer size", "buffer used", "buffer used %", "chain complete %", "buffer zone"]
+                    .iter()
+                    .any(|c| h.trim().eq_ignore_ascii_case(c)) =>
+                {
+                    other.push((i, "ProjectCraft works buffers out when the critical chain is turned on; the file's are not used"))
                 }
                 None => other.push((i, NOT_READ)),
             }
@@ -538,12 +550,13 @@ enum Note {
     BadEffortDriven,
     BadPriority,
     BadLevelingDelay,
+    BadEstimates,
     SummaryFields,
     ExtraCells,
 }
 
 impl Note {
-    const ALL: [Note; 27] = [
+    const ALL: [Note; 28] = [
         Note::NoName,
         Note::NameLines,
         Note::NoDuration,
@@ -569,6 +582,7 @@ impl Note {
         Note::BadEffortDriven,
         Note::BadPriority,
         Note::BadLevelingDelay,
+        Note::BadEstimates,
         Note::SummaryFields,
         Note::ExtraCells,
     ];
@@ -611,6 +625,9 @@ impl Note {
             Note::BadEffortDriven => (Converted, "Effort Driven", "unreadable (Yes or No); the project's default used"),
             Note::BadPriority => (Converted, "Priority", "unreadable or out of range (0 to 1000); 500 used"),
             Note::BadLevelingDelay => (Dropped, "Leveling Delay", "unreadable (a duration such as 2d); no delay"),
+            Note::BadEstimates => {
+                (Dropped, "Focused and safe durations", "one that can't be read isn't used, and neither is when safe is less than focused")
+            }
             Note::SummaryFields => {
                 (Dropped, "Summary task fields", "a summary's Type, Effort Driven and Leveling Delay follow its subtasks; the file's are not used")
             }
@@ -818,6 +835,18 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
                 0
             }
         };
+        let mut chain = model::Estimates::default();
+        for (field, to) in [(Field::Focused, &mut chain.focused), (Field::Safe, &mut chain.safe)] {
+            match r.get(field).map(|t| model::parse_working_duration(&decimal_point(t), options)) {
+                None => {}
+                Some(Ok((m, _))) => *to = Some(m),
+                Some(Err(_)) => note(Note::BadEstimates),
+            }
+        }
+        if chain.check().is_err() {
+            note(Note::BadEstimates);
+            chain = Default::default();
+        }
         if r.extra {
             note(Note::ExtraCells);
         }
@@ -848,6 +877,7 @@ fn tasks(rows: &[Row], p: &Project) -> (Vec<Task>, Vec<u32>) {
             manual: None,
             splits: Vec::new(),
             details: model::Details::default(),
+            chain,
         });
         notes.push(n);
     }
