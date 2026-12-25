@@ -5,8 +5,9 @@ use egui::RichText;
 use projectcraft_engine::model::{Column, Compare, Figure, Filter, MAX_KEYS, MAX_TESTS, Project, RowField, RowKey, SheetText, TaskId};
 use serde_json::{Value, json};
 
+use crate::ribbon::{button, menu};
 use crate::theme::Tokens;
-use crate::{App, Field};
+use crate::{App, Field, icons};
 
 /// Most values a heading's menu lists to filter by.
 const MAX_VALUES: usize = 40;
@@ -167,57 +168,63 @@ impl App {
         let a = p.arrangement.clone();
         let filter = a.filter.as_ref().map_or("", |f| f.name.as_str()).to_owned();
         let mut run: Option<(&str, Value)> = None;
-        ui.menu_button(tl!("Filter"), |ui| {
-            if ui.radio(a.filter.is_none(), tl!("No Filter")).clicked() {
-                run = Some(("view.setFilter", json!({})));
-            }
-            for f in Filter::built_in() {
-                if ui.radio(filter == f.name, tl!(f.name.as_str())).clicked() {
-                    run = Some(("view.setFilter", json!({"name": f.name, "highlight": a.highlight, "summaries": !a.without_summaries})));
+        ui.vertical(|ui| {
+            menu(ui, icons::FILTER, tl!("Filter"), |ui| {
+                if ui.radio(a.filter.is_none(), tl!("No Filter")).clicked() {
+                    run = Some(("view.setFilter", json!({})));
                 }
+                for f in Filter::built_in() {
+                    if ui.radio(filter == f.name, tl!(f.name.as_str())).clicked() {
+                        run = Some(("view.setFilter", json!({"name": f.name, "highlight": a.highlight, "summaries": !a.without_summaries})));
+                    }
+                }
+            });
+            let sorted = |f: Option<RowField>| a.sort.first().map(|k| k.field) == f;
+            menu(ui, icons::SORT, tl!("Sort"), |ui| {
+                if ui.radio(a.sort.is_empty(), tl!("By ID")).clicked() {
+                    run = Some(("view.setSort", json!({"by": []})));
+                }
+                for c in [Column::Start, Column::Finish, Column::Priority, Column::Cost] {
+                    let f = RowField::Column(c);
+                    if ui.radio(sorted(Some(f)), tl!(f.name())).clicked() {
+                        run = Some(("view.setSort", json!({"by": [{"field": f.name()}], "keepOutline": !a.flat})));
+                    }
+                }
+            });
+            let grouped = |f: RowField| a.group.first().map(|k| k.field) == Some(f);
+            menu(ui, icons::GROUP, tl!("Group"), |ui| {
+                if ui.radio(a.group.is_empty(), tl!("No Group")).clicked() {
+                    run = Some(("view.setGroup", json!({"by": []})));
+                }
+                let columns = [Column::ResourceNames, Column::Duration, Column::Priority].map(RowField::Column);
+                for f in [RowField::Critical, RowField::Milestone, RowField::PercentComplete].into_iter().chain(columns) {
+                    if ui.radio(grouped(f), tl!(f.name())).clicked() {
+                        run = Some(("view.setGroup", json!({"by": [{"field": f.name()}]})));
+                    }
+                }
+            });
+        });
+        let mut arrange = false;
+        ui.vertical(|ui| {
+            menu(ui, icons::OUTLINE, tl!("Outline"), |ui| {
+                if ui.button(tl!("Show All Subtasks")).clicked() {
+                    run = Some(("view.setOutline", json!({"level": projectcraft_engine::model::MAX_OUTLINE_LEVEL})));
+                }
+                for level in 1..=5 {
+                    if ui.button(format!("{} {level}", tl!("Level"))).clicked() {
+                        run = Some(("view.setOutline", json!({"level": level})));
+                    }
+                }
+            });
+            if button(ui, icons::OPTIONS, true, tl!("Arrange Rows…"), tl!("Filter, highlight, sort and group in full"), None) {
+                arrange = true;
             }
         });
-        let sorted = |f: Option<RowField>| a.sort.first().map(|k| k.field) == f;
-        ui.menu_button(tl!("Sort"), |ui| {
-            if ui.radio(a.sort.is_empty(), tl!("By ID")).clicked() {
-                run = Some(("view.setSort", json!({"by": []})));
-            }
-            for c in [Column::Start, Column::Finish, Column::Priority, Column::Cost] {
-                let f = RowField::Column(c);
-                if ui.radio(sorted(Some(f)), tl!(f.name())).clicked() {
-                    run = Some(("view.setSort", json!({"by": [{"field": f.name()}], "keepOutline": !a.flat})));
-                }
-            }
-        });
-        let grouped = |f: RowField| a.group.first().map(|k| k.field) == Some(f);
-        ui.menu_button(tl!("Group"), |ui| {
-            if ui.radio(a.group.is_empty(), tl!("No Group")).clicked() {
-                run = Some(("view.setGroup", json!({"by": []})));
-            }
-            let columns = [Column::ResourceNames, Column::Duration, Column::Priority].map(RowField::Column);
-            for f in [RowField::Critical, RowField::Milestone, RowField::PercentComplete].into_iter().chain(columns) {
-                if ui.radio(grouped(f), tl!(f.name())).clicked() {
-                    run = Some(("view.setGroup", json!({"by": [{"field": f.name()}]})));
-                }
-            }
-        });
-        ui.menu_button(tl!("Outline"), |ui| {
-            if ui.button(tl!("Show All Subtasks")).clicked() {
-                run = Some(("view.setOutline", json!({"level": projectcraft_engine::model::MAX_OUTLINE_LEVEL})));
-            }
-            for level in 1..=5 {
-                if ui.button(format!("{} {level}", tl!("Level"))).clicked() {
-                    run = Some(("view.setOutline", json!({"level": level})));
-                }
-            }
-        });
-        if ui.button(tl!("Arrange Rows…")).on_hover_text(tl!("Filter, highlight, sort and group in full")).clicked() {
+        if arrange {
             self.open_arrange();
-            ui.close();
         }
         if let Some((cmd, v)) = run {
             self.run(cmd, v);
-            ui.close();
         }
     }
 

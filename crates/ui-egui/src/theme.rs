@@ -16,7 +16,7 @@ pub fn page_colour(c: projectcraft_engine::interchange::page::Rgb) -> Colour {
 #[derive(Clone, Copy, Debug)]
 pub struct Tokens {
     pub dark: bool,
-    /// The window's own background: toolbar, status bar, around the sheet.
+    /// The window's own background: ribbon, status bar, around the sheet.
     pub window: Color32,
     /// Where content sits: the task sheet and the chart.
     pub surface: Color32,

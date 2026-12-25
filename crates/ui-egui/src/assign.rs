@@ -1,5 +1,5 @@
 //! Assignments in the Gantt Chart: the Work column's text, the Resource Names column's status
-//! message, and the Assign Resources dialog (Alt+F10, or the toolbar), as Microsoft Project's.
+//! message, and the Assign Resources dialog (Alt+F10, or the ribbon), as Microsoft Project's.
 //!
 //! The dialog acts on every selected task, as Microsoft Project's does, and lists every resource:
 //! a tick where all of them have it, a dash where only some do. Assign adds it to the tasks

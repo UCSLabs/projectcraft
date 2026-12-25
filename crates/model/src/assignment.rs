@@ -18,7 +18,7 @@
 //!
 //! Each edit is all or nothing: a refused one leaves the project exactly as it was.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -506,13 +506,24 @@ impl Project {
         let mut made = Vec::new();
         let mut seen = BTreeSet::new();
         let mut wanted = Vec::new();
+        // Looked up for each name typed: the first resource of a name, and the units of those
+        // assigned now that Project leaves unshown.
+        let mut by_name = HashMap::new();
+        for r in &p.resources {
+            by_name.entry(r.name.to_lowercase()).or_insert(r.id);
+        }
+        let mut unshown = HashMap::new();
+        for a in self.assignments_of(task).filter(|a| self.units_text(a).is_empty()) {
+            unshown.entry(a.resource).or_insert(a.units);
+        }
         for (name, units) in parts {
             let name = check_name(&name)?;
             let lower = name.to_lowercase();
-            let id = match p.resources.iter().find(|r| r.name.to_lowercase() == lower) {
-                Some(r) => r.id,
+            let id = match by_name.get(&lower) {
+                Some(id) => *id,
                 None => {
                     let id = p.add_resource(Some(&name), ResourceType::Work, None)?;
+                    by_name.insert(lower, id);
                     made.push(id);
                     id
                 }
@@ -525,10 +536,7 @@ impl Project {
                 Some(u) => parse_assignment_units(r.kind, &u, &p.currency, p.options.units_format)
                     .map_err(|e| ModelError::Invalid(format!("{}: {e}", r.name)))?,
                 // Unchanged when it was already assigned with units Project leaves unshown.
-                None => p
-                    .assignments_of(task)
-                    .find(|a| a.resource == id && p.units_text(a).is_empty())
-                    .map_or_else(|| self.default_units_of(r), |a| a.units),
+                None => unshown.get(&id).copied().unwrap_or_else(|| self.default_units_of(r)),
             };
             wanted.push((id, units.check()?));
         }
@@ -551,7 +559,8 @@ impl Project {
             }
         }
         // The order typed.
-        crew.list.sort_by_key(|a| wanted.iter().position(|(id, _)| *id == a.resource));
+        let place: HashMap<ResourceId, usize> = wanted.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
+        crew.list.sort_by_key(|a| place.get(&a.resource));
         p.put_crew(crew);
         *self = p;
         Ok(made)

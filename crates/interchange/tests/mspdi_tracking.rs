@@ -205,7 +205,7 @@ fn task_and_assignment_baselines_are_imported() {
     let i = mspdi(&plan_with("", &[(1, "Lay the base", 24, &task)], after));
     let t = &i.project.tasks[0];
     assert_eq!(
-        t.baselines,
+        *t.baselines,
         [
             Baseline { slot: 0, start: at(2026, 3, 2, 8), finish: at(2026, 3, 4, 17), duration: 1440, work: 1440, cost: 72_050 },
             Baseline { slot: 3, start: at(2026, 3, 9, 8), finish: at(2026, 3, 9, 17), duration: 0, work: 0, cost: 0 },

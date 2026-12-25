@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use projectcraft_engine::Session;
 use projectcraft_engine::interchange::Format;
 
-use crate::{App, Selection, i18n};
+use crate::{App, Selection, i18n, icons};
 
 /// Longest the recent-files list gets.
 pub const MAX_RECENT: usize = 10;
@@ -36,19 +36,19 @@ pub enum FileRequest {
     NewFrom,
     /// File › Open in New Window.
     NewWindow,
-    /// Project › Compare: an earlier version, only read.
+    /// Report › Compare Projects: an earlier version, only read.
     Compare,
     /// Resource › Take from a Pool: a plan whose resources to take, only read.
     Pool,
     /// Resource › Count Another Plan's Work: a plan sharing resources with this one, only read.
     OtherPlan,
-    /// Project › Link to Another Plan's Task: the plan it is in, only read.
+    /// Task › Link to Another Plan's Task: the plan it is in, only read.
     LinkTo,
     /// Project › Links Between Projects: a plan to check the links against, only read.
     CheckLinks,
     /// The same: a plan with tasks that follow this one's, only read.
     Followers,
-    /// Project › Insert Project: the plan to insert, only read.
+    /// Task › Insert Project: the plan to insert, only read.
     Insert,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
@@ -554,24 +554,28 @@ impl App {
     }
 
     /// The File menu: New, Open, Open Recent, Save, Save As.
-    pub(crate) fn file_menu(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn file_menu(&mut self, ui: &mut egui::Ui) -> egui::Response {
         ui.menu_button(tl!("File"), |ui| {
-            if ui.add(egui::Button::new(tl!("New")).shortcut_text(ui.ctx().format_shortcut(&NEW))).clicked() {
+            if ui.add(egui::Button::new((icons::atom(icons::NEW), tl!("New"))).shortcut_text(ui.ctx().format_shortcut(&NEW))).clicked() {
                 self.request(Then::New);
             }
-            if ui.button(tl!("New from a Template…")).on_hover_text(tl!("Plans to start from, and those opened lately")).clicked() {
+            if ui
+                .button((icons::atom(icons::TEMPLATE), tl!("New from a Template…")))
+                .on_hover_text(tl!("Plans to start from, and those opened lately"))
+                .clicked()
+            {
                 self.start.open = true;
                 ui.close();
             }
             let why = tl!("A new project with another's tasks and resources, or a template's: no progress, starting today");
-            if ui.button(tl!("New from Existing…")).on_hover_text(why).clicked() {
+            if ui.button((icons::atom(icons::FROM_EXISTING), tl!("New from Existing…"))).on_hover_text(why).clicked() {
                 self.request(Then::NewFrom);
             }
-            if ui.add(egui::Button::new(tl!("Open…")).shortcut_text(ui.ctx().format_shortcut(&OPEN))).clicked() {
+            if ui.add(egui::Button::new((icons::atom(icons::OPEN), tl!("Open…"))).shortcut_text(ui.ctx().format_shortcut(&OPEN))).clicked() {
                 self.request(Then::Open(None));
             }
             ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
-                ui.menu_button(tl!("Open Recent"), |ui| {
+                ui.menu_button((icons::atom(icons::RECENT), tl!("Open Recent")), |ui| {
                     let mut chosen = None;
                     for p in &self.recent {
                         let label = p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
@@ -586,21 +590,26 @@ impl App {
             });
             if self.windows {
                 let why = tl!("Another plan beside this one");
-                if ui.add(egui::Button::new(tl!("New Window")).shortcut_text(ui.ctx().format_shortcut(&NEW_WINDOW))).on_hover_text(why).clicked() {
+                if ui
+                    .add(egui::Button::new((icons::atom(icons::NEW_WINDOW), tl!("New Window"))).shortcut_text(ui.ctx().format_shortcut(&NEW_WINDOW)))
+                    .on_hover_text(why)
+                    .clicked()
+                {
                     self.window_request = Some(None);
                 }
-                if ui.button(tl!("Open in New Window…")).clicked() {
+                if ui.button((icons::atom(icons::NEW_WINDOW), tl!("Open in New Window…"))).clicked() {
                     self.file_request = Some(FileRequest::NewWindow);
                 }
             }
             ui.separator();
-            if ui.add(egui::Button::new(tl!("Save")).shortcut_text(ui.ctx().format_shortcut(&SAVE))).clicked() {
+            if ui.add(egui::Button::new((icons::atom(icons::SAVE), tl!("Save"))).shortcut_text(ui.ctx().format_shortcut(&SAVE))).clicked() {
                 self.save();
             }
-            if ui.add(egui::Button::new(tl!("Save As…")).shortcut_text(ui.ctx().format_shortcut(&SAVE_AS))).clicked() {
+            if ui.add(egui::Button::new((icons::atom(icons::SAVE_AS), tl!("Save As…"))).shortcut_text(ui.ctx().format_shortcut(&SAVE_AS))).clicked()
+            {
                 self.file_request = Some(FileRequest::SaveAs);
             }
-            ui.menu_button(tl!("Export"), |ui| {
+            ui.menu_button((icons::atom(icons::EXPORT), tl!("Export")), |ui| {
                 // An `.mpp` joins the menu once Microsoft Project is known to open one.
                 for format in Format::EXPORTS.into_iter().filter(|f| *f != Format::Mpp) {
                     let label = i18n::fmt(tl!("{format}…"), &[("format", format.name())]);
@@ -610,14 +619,15 @@ impl App {
                     }
                 }
             });
-            if ui.add(egui::Button::new(tl!("Print…")).shortcut_text(ui.ctx().format_shortcut(&PRINT))).clicked() {
+            if ui.add(egui::Button::new((icons::atom(icons::PRINT), tl!("Print…"))).shortcut_text(ui.ctx().format_shortcut(&PRINT))).clicked() {
                 self.open_print(self.view_printout());
             }
-            ui.menu_button(tl!("Dates Shown As"), |ui| self.dates_menu(ui))
+            ui.menu_button((icons::atom(icons::MONTH), tl!("Dates Shown As")), |ui| self.dates_menu(ui))
                 .response
                 .on_hover_text(tl!("For every plan opened here; files are the same whatever this is"));
             self.autosave_toggle(ui);
-        });
+        })
+        .response
     }
 
     /// Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S (Cmd on macOS). Ignored while the prompt is open.

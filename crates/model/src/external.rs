@@ -146,7 +146,7 @@ impl Project {
         let mut preds = self.task(successor)?.preds.clone();
         preds.retain(|l| l.pred != id);
         preds.push(Link { pred: id, kind, lag, lag_unit });
-        self.set_preds(successor, preds)
+        self.set_preds(successor, preds.to_vec())
     }
 
     /// Shows the tasks of `other`, the plan in the file `plan` scheduled as `s`, that follow this
@@ -182,7 +182,7 @@ impl Project {
             let mut preds = self.task(id)?.preds.clone();
             preds.retain(|l| links.iter().all(|x| x.pred != l.pred));
             preds.extend(links);
-            self.set_preds(id, preds)?;
+            self.set_preds(id, preds.to_vec())?;
         }
         if any { Ok(()) } else { Err(ModelError::Invalid(format!("nothing in {} follows a task of {}", file_name(plan), file_name(own)))) }
     }
@@ -403,7 +403,7 @@ mod tests {
             assert_eq!(frame.tasks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Steel", "Cladding", "Glazing", "Paint"]);
         }
         let row = frame.tasks[1].clone();
-        assert_eq!(row.preds, [Link { pred: steel, kind: LinkKind::SS, lag: 480, lag_unit: DurationUnit::Days }]);
+        assert_eq!(*row.preds, [Link { pred: steel, kind: LinkKind::SS, lag: 480, lag_unit: DurationUnit::Days }]);
         assert_eq!(frame.task(paint).unwrap().preds[0].pred, steel, "the chain is as it was");
         let now = schedule(&frame).unwrap();
         assert_eq!((now.tasks[&row.id].start_at, now.tasks[&row.id].finish_at), (s.tasks[&clad].start_at, s.tasks[&clad].finish_at));
