@@ -9,6 +9,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
 mod calendars;
+pub mod disk;
 mod export;
 mod file;
 mod import;
@@ -166,7 +167,7 @@ impl Session {
         self.project.normalize_progress();
         self.project.normalize_actual_costs();
         self.project.normalize_splits();
-        self.rescheduled();
+        self.redate();
         if let Ok(s) = &self.schedule {
             self.project.set_rolled_up(&s.rolled_up);
         }
@@ -194,12 +195,17 @@ impl Session {
 
     /// Schedules the project as it is, and forgets the usage worked out from the last schedule.
     fn rescheduled(&mut self) {
-        self.schedule = model::schedule(&self.project);
+        self.redate();
+        self.work_out_fields();
+    }
+
+    /// [`Session::rescheduled`], with the fields still to be worked out.
+    fn redate(&mut self) {
+        self.schedule = model::schedule_own(&mut self.project);
         self.usage = OnceCell::new();
         self.day_amounts = OnceCell::new();
         self.rows = OnceCell::new();
         self.path = RefCell::new(None);
-        self.work_out_fields();
     }
 
     /// Each work resource's work day by day and the days it is overallocated, over the current

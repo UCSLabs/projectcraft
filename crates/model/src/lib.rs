@@ -121,7 +121,7 @@ pub use resource::{
 };
 pub use resource_calendar::ResourceCalendar;
 pub use saved::{MAX_SAVED, MAX_TABLE_COLUMNS, SavedTable, SavedView};
-pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule};
+pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule, schedule_own};
 pub use shape::{MAX_STRETCHES, Shape};
 pub use shared::Shared;
 pub use sheet::{SheetText, work_text};

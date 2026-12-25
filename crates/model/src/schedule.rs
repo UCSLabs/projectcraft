@@ -1372,6 +1372,39 @@ pub fn schedule(p: &Project) -> Result<Schedule, ModelError> {
     Ok(out)
 }
 
+/// [`schedule`], without a copy of the plan when tasks in progress wait: the breaks they get are put
+/// in `p` itself, and taken out again whatever happens.
+pub fn schedule_own(p: &mut Project) -> Result<Schedule, ModelError> {
+    match dates_once(p, None, false)? {
+        Once::Dates(mut out) => {
+            crate::tracking::track(p, &crate::Outline::of(p), &mut out);
+            Ok(*out)
+        }
+        Once::Waits(waits, same) => {
+            let mut lent = Lent { p, was: BTreeMap::new() };
+            let mut out = with_waits(lent.p, waits, same, &mut lent.was)?;
+            crate::tracking::track(lent.p, &crate::Outline::of(lent.p), &mut out);
+            Ok(out)
+        }
+    }
+}
+
+/// A plan whose tasks have breaks for a while: their own splits, by row, are put back when it goes.
+struct Lent<'a> {
+    p: &'a mut Project,
+    was: BTreeMap<usize, Vec<crate::Split>>,
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        for (row, splits) in std::mem::take(&mut self.was) {
+            if let Some(t) = self.p.tasks.get_mut(row) {
+                t.splits = splits;
+            }
+        }
+    }
+}
+
 /// [`schedule`] without the tracking values (amounts, variance, summary progress): the dates
 /// alone, for levelling's rounds, which read only dates and assignments.
 pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
@@ -1381,30 +1414,42 @@ pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
 /// The dates, and the plan with the breaks its tasks in progress get ([`Project::with_waits`]) if
 /// any do.
 fn dates_and_waits(p: &Project) -> Result<(Schedule, Option<Project>), ModelError> {
-    let (mut waits, mut same) = match dates_once(p, None, false)? {
+    let (waits, same) = match dates_once(p, None, false)? {
         Once::Dates(out) => return Ok((*out, None)),
         Once::Waits(w, same) => (w, same),
     };
+    let mut held = p.clone();
+    let out = with_waits(&mut held, waits, same, &mut BTreeMap::new())?;
+    Ok((out, Some(held)))
+}
+
+/// The dates with these breaks, put in `held`; `was` gets the splits each task had before.
+fn with_waits(
+    held: &mut Project,
+    mut waits: Vec<(usize, i64)>,
+    mut same: Box<Same>,
+    was: &mut BTreeMap<usize, Vec<crate::Split>>,
+) -> Result<Schedule, ModelError> {
     // Once more with the breaks as splits; and, on resources' calendars, for each such task in
     // turn that waits on another.
     // lean: at most 50 of those in a row, fewer on a very large plan; the forward pass can walk a
     // crew through a break if longer chains turn up.
-    let size = p.tasks.len().saturating_add(p.assignments.len()).max(1);
+    let size = held.tasks.len().saturating_add(held.assignments.len()).max(1);
     let rounds = (WAIT_BUDGET / size).clamp(3, 50);
-    let mut held = p.clone();
     let mut splits = BTreeMap::new();
     let mut round = 1;
     loop {
         for (row, gap) in waits {
             if let Some(t) = held.tasks.get_mut(row) {
+                was.entry(row).or_insert_with(|| t.splits.clone());
                 t.rest_after(gap);
                 splits.insert(t.id, t.splits.clone());
             }
         }
-        match dates_once(&held, Some(same), round >= rounds)? {
+        match dates_once(held, Some(same), round >= rounds)? {
             Once::Dates(mut out) => {
                 out.waits = splits;
-                return Ok((*out, Some(held)));
+                return Ok(*out);
             }
             Once::Waits(w, s) => (waits, same) = (w, s),
         }

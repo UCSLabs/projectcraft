@@ -70,7 +70,7 @@ mod saved;
 mod selection;
 mod tracking;
 mod working_time;
-pub use recovery::{AUTOSAVE_EVERY, RECOVERY_EVERY, UNTITLED_RECOVERY, recovery_path};
+pub use recovery::{AUTOSAVE_EVERY, RECOVERY_EVERY, RECOVERY_SUFFIX, UNTITLED_RECOVERY, recovery_path};
 use selection::Selection;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -8,9 +8,13 @@
 //! refuses the file instead of dropping that data on its next save.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::{self, Read, Write as _};
-use std::path::{Path, PathBuf};
+use std::fs;
+#[cfg(not(target_arch = "wasm32"))]
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -64,8 +68,7 @@ impl Session {
     /// Opens a `.projectcraft` file.
     pub fn open(path: &Path) -> Result<Session, CmdError> {
         let io = |e: io::Error| CmdError::Io(format!("{}: {e}", path.display()));
-        let mut bytes = Vec::new();
-        File::open(path).and_then(|f| f.take(MAX_FILE_BYTES.saturating_add(1)).read_to_end(&mut bytes)).map_err(io)?;
+        let bytes = crate::disk::read(path, MAX_FILE_BYTES).map_err(io)?;
         if bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(CmdError::Io(format!("{}: larger than {} MB", path.display(), MAX_FILE_BYTES / 1024 / 1024)));
         }
@@ -232,10 +235,12 @@ pub(crate) fn replace_file(path: &Path, bak: bool, write: impl FnOnce(&mut File)
     replace_file_with(&atomic::RealFs, atomic::RenameRetry::platform(), path, bak, write)
 }
 
-/// The web build has no file system to save to.
+/// On the web a file is written to the page's memory, for the shell to hand out ([`crate::disk`]).
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn replace_file(_: &Path, _: bool, _: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    Err(no_files())
+pub(crate) fn replace_file(path: &Path, _: bool, write: impl FnOnce(&mut Vec<u8>) -> io::Result<()>) -> io::Result<()> {
+    let mut bytes = Vec::new();
+    write(&mut bytes)?;
+    crate::disk::memory::write(path, bytes)
 }
 
 /// [`replace_file`] through `fs`, so a test can make the disk fail at any step.
@@ -383,11 +388,6 @@ fn is_temp_of(entry: &str, name: &str) -> bool {
         .is_some_and(|(pid, n)| digits(pid) && digits(n))
 }
 
-#[cfg(target_arch = "wasm32")]
-fn no_files() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "the web build saves no files")
-}
-
 /// Writes `bytes` to `path` atomically, owner-only (0600) on Unix. For small app files such as settings.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -395,15 +395,18 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic::replace(&atomic::RealFs, atomic::RenameRetry::platform(), path, |f| f.write_all(bytes))
 }
 
-/// The web build has no file system to write to.
 #[cfg(target_arch = "wasm32")]
-pub fn write_private(_: &Path, _: &[u8]) -> io::Result<()> {
-    Err(no_files())
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    crate::disk::memory::write(path, bytes.to_vec())
 }
 
 /// Creates `dir` and any missing parents; each folder it creates is owner-only (0700) on Unix.
 /// Folders that already exist are left as they are.
 pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
+    if cfg!(target_arch = "wasm32") {
+        // A page's files are in no folders.
+        return Ok(());
+    }
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -412,6 +415,7 @@ pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
 }
 
 /// `plan.projectcraft` → `plan.projectcraft<suffix>`, in the same folder.
+#[cfg(not(target_arch = "wasm32"))]
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);

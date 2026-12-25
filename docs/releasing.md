@@ -1,6 +1,6 @@
 # Releasing ProjectCraft
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-24 · **Change:** major (the release workflow) · **Status:** the workflow is written; nothing has been released yet.
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (the browser version) · **Status:** the workflow is written; nothing has been released yet.
 
 `.github/workflows/release.yml` and `package.yml` build, sign and draft a release, with the
 scripts in `packaging/`. They are MailCraft's, under the rules below; a change that breaks one
@@ -25,6 +25,7 @@ any pull request that changes the packaging. The files are on the run's page for
 | macOS universal | `.dmg`, CLI `.zip` | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`; notarized with `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` |
 | Linux x86_64, aarch64 | `.AppImage` (+ `.zsync`), `.deb`, `.rpm`, `.tar.gz`, `.flatpak` | build provenance only |
 | FreeBSD x86_64 | `.tar.gz`; left out with a warning if its build fails | build provenance only |
+| Browser | `-web.zip`, a static site to host ([packaging/web](../packaging/web/README.md)) | build provenance only |
 
 Without its secrets a file comes out unsigned (macOS: signed ad hoc) and the run says so. The
 Azure sign-in needs a federated credential for this repository's `release` environment.
@@ -77,3 +78,4 @@ These are settings, not files, so the workflow can't set them:
 |---|---|---|
 | 2026-10-16 | major | First version: no release workflow yet; the rules it must follow |
 | 2026-12-24 | major | The release workflow, how to make a release, and rule 9 |
+| 2026-12-25 | minor | The browser version |

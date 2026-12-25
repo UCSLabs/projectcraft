@@ -412,7 +412,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 ## M120 — Web version
 
-- [ ] The program in a browser, as a download to host oneself; plans stay on the person's own computer
+- [x] The program in a browser, as a download to host oneself; plans stay on the person's own computer
 
 ## Still to come from comparing with Microsoft Project
 
@@ -669,6 +669,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | M123: Resource Names typed on a large plan take a third of the time: resources and assignments are looked up, not searched for each name. An edit to a plan with progress takes a fifth less time: copies of a plan share its tasks' links and baselines until one changes them |
 | 2026-12-25 | Text still being typed in a cell is saved with Ctrl+S, and is asked about before another plan is opened or the window closed |
 | 2026-12-24 | M119: a window started with `--control=PORT` lets an AI assistant work on the plan open in it: changes show at once, Undo takes them back, and the owner saves. On this computer only, with a key only the owner can read (`ring`) |
+| 2026-12-25 | M120: ProjectCraft in a browser: the same window from one static folder, which each release has as a zip. Plans are picked or dropped, and saved as downloads; nothing is sent anywhere. Unsaved changes are kept in the browser and offered back (packaging/web/README.md) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -886,3 +887,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | patch | M123: typing many Resource Names is quicker |
 | 2026-12-25 | patch | What is being typed in a cell is saved too |
 | 2026-12-24 | minor | M119: the plan open in a window is worked on by an AI assistant |
+| 2026-12-25 | minor | M120: the browser version |

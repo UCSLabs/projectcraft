@@ -1,0 +1,17 @@
+# Built by packaging/web/package.sh, or by hand: trunk build --release (in this folder).
+[build]
+target = "index.html"
+dist = "../../dist/web"
+public_url = "./"
+filehash = true
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8773
+# Its script is inline, which the page's security policy refuses.
+no_autoreload = true
+
+[[hooks]]
+stage = "post_build"
+command = "bash"
+command_arguments = ["own-script.sh"]

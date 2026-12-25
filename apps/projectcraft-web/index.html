@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- The one style named by its hash is that of the file picker (rfd, src/backend/wasm/style.css). -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'sha256-9tSqG2Th9gNn6sbn1ZYMSqakJLznxnsamRDeigez2Mo='; img-src 'self'; connect-src 'self'">
+  <title>ProjectCraft</title>
+  <link data-trunk rel="icon" href="../../assets/app-icon/hicolor/64x64/apps/io.github.ucslabs.projectcraft.png">
+  <link data-trunk rel="rust" data-bin="projectcraft-web" data-wasm-opt="z" data-weak-refs>
+  <link data-trunk rel="css" href="page.css">
+</head>
+<body>
+  <canvas id="projectcraft"></canvas>
+  <div id="note">Opening ProjectCraft&hellip;</div>
+</body>
+</html>
