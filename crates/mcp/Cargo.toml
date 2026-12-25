@@ -11,6 +11,10 @@ repository.workspace = true
 projectcraft-engine.workspace = true
 serde_json.workspace = true
 
+# The control channel; the web build has none.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ring.workspace = true
+
 [dev-dependencies]
 proptest.workspace = true
 

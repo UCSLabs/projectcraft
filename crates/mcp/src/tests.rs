@@ -222,6 +222,16 @@ fn an_inserted_plan_s_file_is_read_and_written_only_when_allowed() {
     }
 }
 
+/// Whatever it was started with: its owner saves a plan open in a window, and those inserted in it.
+#[test]
+fn nothing_is_saved_from_a_window_but_a_copy() {
+    let dir = folder("window");
+    let mut s = Server::new(Plan::in_window(Policy { files: Some(FilesDir::new(&dir).unwrap()), allow: Allow::ALL.to_vec() }));
+    assert!(call(&mut s, "save", json!({})).unwrap_err().contains("they save it there"));
+    assert!(run(&mut s, "project.saveInserted", json!({"name": "x", "path": "x.projectcraft"})).unwrap_err().contains("owner's window"));
+    call(&mut s, "save", json!({"copy": "copy.projectcraft"})).unwrap();
+}
+
 proptest::proptest! {
     #[test]
     fn any_line_is_answered_or_passed_over(line in proptest::collection::vec(proptest::num::u8::ANY, 0..200), tool in "[a-z_]{0,14}", n in proptest::num::u64::ANY) {

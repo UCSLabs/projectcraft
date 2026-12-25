@@ -638,6 +638,11 @@ impl App {
         &self.status
     }
 
+    /// Says that the plan was changed from outside the window.
+    pub fn assistant_changed_it(&mut self) {
+        self.status = tl!("An assistant changed the plan; Undo takes it back").to_owned();
+    }
+
     /// Runs a command; an error goes to the status bar. True when it ran.
     fn run(&mut self, id: &str, params: Value) -> bool {
         self.session.set_folder(self.path.as_deref().and_then(std::path::Path::parent));

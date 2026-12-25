@@ -36,8 +36,17 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+/// Not counting the end of the line.
+fn too_long(line: &[u8]) -> bool {
+    line.strip_suffix(b"\n").unwrap_or(line).len() > MAX_LINE
+}
+
+fn refuse_long() -> Value {
+    error(Value::Null, INVALID_REQUEST, "the message is longer than 1 MiB")
+}
+
 /// Reads past the rest of a line without keeping it.
-fn skip_line(input: &mut impl BufRead) -> std::io::Result<()> {
+pub(crate) fn skip_line(input: &mut impl BufRead) -> std::io::Result<()> {
     loop {
         let held = input.fill_buf()?;
         let end = held.iter().position(|b| *b == b'\n');
@@ -62,11 +71,11 @@ impl Server {
             if input.by_ref().take(most).read_until(b'\n', &mut line)? == 0 {
                 return Ok(());
             }
-            let answer = if line.strip_suffix(b"\n").unwrap_or(&line).len() > MAX_LINE {
+            let answer = if too_long(&line) {
                 if line.last() != Some(&b'\n') {
                     skip_line(&mut input)?;
                 }
-                Some(error(Value::Null, INVALID_REQUEST, "the message is longer than 1 MiB"))
+                Some(refuse_long())
             } else {
                 self.line(&line)
             };
@@ -75,6 +84,15 @@ impl Server {
                 output.flush()?;
             }
         }
+    }
+
+    /// The answer to one line about the plan of `session`, which is lent for as long as it takes.
+    /// Text, empty when there is none.
+    pub fn lent(&mut self, session: &mut projectcraft_engine::Session, line: &[u8]) -> String {
+        std::mem::swap(&mut self.plan.session, session);
+        let answer = if too_long(line) { Some(refuse_long()) } else { self.line(line) };
+        std::mem::swap(&mut self.plan.session, session);
+        answer.map(|a| a.to_string()).unwrap_or_default()
     }
 
     /// The answer to one line; none to a notification or a blank one.

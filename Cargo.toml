@@ -31,6 +31,9 @@ cfb = "0.17"
 # The parts of an Excel workbook are deflated (approved 2026-12-23). Pure Rust, already in the tree.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
+# Random numbers and HMAC for the control channel (approved 2026-12-24), as MailCraft.
+ring = "0.17"
+
 # ui
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false, features = ["datepicker"] }

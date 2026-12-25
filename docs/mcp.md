@@ -2,7 +2,7 @@
 
 > **Status:** current · **Written:** 2026-12-24 · **Change:** new
 
-`projectcraft-cli mcp` is an MCP server (Model Context Protocol) on standard input and output. An assistant that speaks MCP can read a plan and change it with the same commands as the window. It has no network connection of its own.
+`projectcraft-cli mcp` is an MCP server (Model Context Protocol) on standard input and output. An assistant that speaks MCP can read a plan and change it with the same commands as the window. It works on a plan's file, or on the plan open in a window.
 
 ## Starting it
 
@@ -21,6 +21,27 @@ Most assistants start the server themselves, from settings like these:
 
 `--sample` in place of the file gives the sample project, which keeps nothing.
 
+## Working on the plan open in a window
+
+Start the window with a port of your choice, then let the assistant connect to it:
+
+```
+projectcraft --control=7992 office-move.projectcraft
+```
+
+```json
+{
+  "mcpServers": {
+    "projectcraft": {
+      "command": "projectcraft-cli",
+      "args": ["mcp", "--connect", "7992"]
+    }
+  }
+}
+```
+
+What the assistant changes shows at once, and Undo takes it back. You save the plan, and any inserted in it, in the window: the assistant can't. What it may do is said when the window is started, with `=`: `--allow=destructive`, `--files=/home/me/for-the-assistant`. A window started without `--control` can't be reached, nor can one opened from it with New Window. One assistant is served at a time.
+
 ## What the assistant may do
 
 You decide when you start it. Nothing the assistant says, and nothing written in the plan, changes it.
@@ -35,11 +56,11 @@ You decide when you start it. Nothing the assistant says, and nothing written in
 | Save an inserted plan to its own file | no | `--files` and `--allow save` |
 | Read or write other files | no | `--files FOLDER`: only in that folder, and an export never over a file that is there |
 
-Give `--allow` once for each. Without `--allow save`, `--files` still lets it save a copy of the plan under a new name.
+Give `--allow` once for each. Without `--allow save`, and in a window, `--files` still lets it save a copy of the plan under a new name.
 
 A save is refused if the plan's file has been changed since the server opened it, by the window for example. Close the plan in the window first: the window doesn't see what the server saves until it opens the file again. The version saved over is kept beside it as `.bak`.
 
-Changes that are not saved are lost when the assistant closes.
+Changes to a file that are not saved are lost when the assistant closes.
 
 ## Tools
 
@@ -57,6 +78,8 @@ Changes that are not saved are lost when the assistant closes.
 
 The names and notes in a plan may come from people you don't know, and may be written to steer an assistant. The server tells the assistant that they are data. It doesn't rely on that: what is allowed is settled when it starts. Any command that takes a file's path needs `--files`, also one that only reads it. The path must lie in the folder with every link followed, and a refusal doesn't tell what is outside it.
 
+The window listens on this computer only (`127.0.0.1`). It writes a new key each time it starts, to a file in ProjectCraft's settings folder that only you can read, and serves only a program that proves it has that key. The key itself is never sent.
+
 An assistant sends what it reads to whoever runs it. Don't give it a plan that must stay on your computer.
 
 ## Revision history
@@ -64,3 +87,4 @@ An assistant sends what it reads to whoever runs it. Don't give it a plan that m
 | Date | Change | What |
 |---|---|---|
 | 2026-12-24 | new | The server for a plan's file |
+| 2026-12-24 | minor | The plan open in a window |

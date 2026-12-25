@@ -92,11 +92,17 @@ impl Plan {
         let params = params.clone();
         let names_file = (spec.schema)().pointer("/properties/path").is_some();
         let effect = self.session.effect(id, &params).unwrap_or(spec.effect);
+        if self.in_window && id == "file.import" {
+            return Err("the plan is open in its owner's window: they open another there".into());
+        }
         // These put the plan, or another one's file, out of undo's reach.
         if effect == Effect::Destructive || id == "file.import" {
             self.may(Allow::Destructive, id)?;
         }
         if id == "project.saveInserted" {
+            if self.in_window {
+                return Err("the plan is open in its owner's window: they save it, and those inserted in it, there".into());
+            }
             self.may(Allow::Save, id)?;
         }
         // A task of an inserted plan is changed in a copy read from that plan's own file.

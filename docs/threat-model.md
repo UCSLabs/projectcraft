@@ -24,8 +24,8 @@ one.
 - **No code in a plan runs.** A project file is data (JSON); there are no macros, scripts or
   embedded objects. A custom field's formula only works out a value from the task's own fields: it
   has no way to read a file, reach the network or start a program.
-- **No listening socket.** Nothing listens on a port today; the MCP server speaks only on
-  its standard input and output (see "The control channel and MCP").
+- **No listening socket.** Nothing listens on a port unless the owner starts the window with
+  `--control`, and then on this computer only (see "The control channel and MCP").
 
 ## Adversaries and what ProjectCraft does about them
 
@@ -222,11 +222,22 @@ assistant they are data, but doesn't rely on it:
 
 What an assistant reads goes to whoever runs the assistant: that is the owner's choice.
 
-**The control channel**, to the plan open in the window, isn't there yet. It will follow MailCraft's: off unless the owner starts the app with them; listening on `127.0.0.1` only, never
-another interface; every request carrying a key of 32 random bytes from the operating system,
-kept in a key file only the owner can read and compared in constant time; and every request going
-through `Session::run` like any other command, with the same schema checks. Destructive and file
-commands are marked as such in the registry, so an agent can be refused them.
+**The control channel** (`projectcraft --control=PORT`, `crates/mcp/src/control.rs`) lets the same
+server work on the plan open in a window. The dangers are another user, another program or a web page
+on this computer that finds the port.
+
+- **Off unless the owner asks for it**, and then on `127.0.0.1` only.
+- **A key of 32 random bytes** from the operating system, new each start, in a settings file only the
+  owner can read. Each side sends a random challenge and answers the other's with an HMAC-SHA256 of
+  both, compared in constant time (`ring`). So the key never crosses the connection, a program that
+  takes the port first learns nothing from a bridge, and an answer is no use a second time. Whoever
+  hasn't proved itself within five seconds, or speaks first as a web page does, is let go unheard.
+- **The window decides.** What is allowed was said when it was started; the bridge passes messages and
+  can't widen it. Each goes through `Session::run`. The assistant can neither save over the plan nor
+  open another, and the status bar says when it changed something.
+
+Once let in, messages are not encrypted: they stay on this computer. A program that runs as the owner
+can read the key, and the plan's file as well.
 
 ### Other programs and users on the same computer
 
@@ -315,3 +326,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-24 | minor | Inserted projects changed from the plan they are in |
 | 2026-12-24 | minor | The release workflow: who can sign, and jobs that build kept apart from jobs that sign |
 | 2026-12-24 | minor | The MCP server for a plan's file |
+| 2026-12-24 | minor | The control channel |
