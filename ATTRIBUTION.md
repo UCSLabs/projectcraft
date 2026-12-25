@@ -43,3 +43,9 @@ Parity fixtures (`crates/interchange/tests/fixtures/parity/`, each with a `.expe
 | `assets/app-icon/projectcraft-small.svg` | ProjectCraft contributors | Original | MIT OR Apache-2.0 | The app icon for 16 and 24 pixels: a milestone with the bars of a plan in it, drawn for ProjectCraft; nothing traced or copied |
 | `assets/app-icon/projectcraft.svg` | ProjectCraft contributors | Original | MIT OR Apache-2.0 | The app icon: a milestone with the bars of a plan in it, drawn for ProjectCraft; nothing traced or copied |
 | `packaging/linux/io.github.ucslabs.projectcraft.mime.xml` | ProjectCraft contributors | Original | MIT OR Apache-2.0 | Tells Linux desktops what a `.projectcraft` file is |
+| `docs/images/gantt-light.png` | ProjectCraft contributors | Screenshot of ProjectCraft with an invented plan, made with `crates/ui-egui/examples/ui_shot.rs` | MIT OR Apache-2.0 | The Gantt Chart, light |
+| `docs/images/gantt-dark.png` | ProjectCraft contributors | Screenshot of ProjectCraft with an invented plan, made with `crates/ui-egui/examples/ui_shot.rs` | MIT OR Apache-2.0 | The Gantt Chart, dark |
+| `docs/images/network-diagram.png` | ProjectCraft contributors | Screenshot of ProjectCraft with an invented plan, made with `crates/ui-egui/examples/ui_shot.rs` | MIT OR Apache-2.0 | The Network Diagram |
+| `docs/images/resource-graph.png` | ProjectCraft contributors | Screenshot of ProjectCraft with an invented plan, made with `crates/ui-egui/examples/ui_shot.rs` | MIT OR Apache-2.0 | The Resource Graph |
+| `docs/images/fever-chart.png` | ProjectCraft contributors | Screenshot of ProjectCraft with an invented plan, made with `crates/ui-egui/examples/ui_shot.rs` | MIT OR Apache-2.0 | The fever chart |
+| `docs/images/simulate-finish.png` | ProjectCraft contributors | Screenshot of ProjectCraft with an invented plan, made with `crates/ui-egui/examples/ui_shot.rs` | MIT OR Apache-2.0 | Simulate Finish |
