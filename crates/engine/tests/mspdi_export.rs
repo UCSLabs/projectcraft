@@ -496,3 +496,44 @@ fn work_under_way_is_written_as_done_and_left() {
     // Not begun, a contour is itself.
     assert_eq!(written(false, Contour::Bell, 0, 0), (Vec::new(), false));
 }
+
+/// A plan's own field called as ProjectCraft's is stays the plan's, whatever else is in the file.
+#[test]
+fn a_field_called_as_ours_stays_the_plans() {
+    use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, FieldValue};
+    let text = |n| CustomField::new(FieldKind::Text, n).unwrap();
+    let plan = |name: &str, used: u8| {
+        let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+        let t = p.add_task("Wire", 480).unwrap();
+        p.task_mut(t).unwrap().milestone = Some(true);
+        p.set_field_name(FieldTable::Task, text(1), name).unwrap();
+        for n in 1..=used {
+            p.tasks[0].details.custom.insert(text(n), FieldValue::Text(format!("ask {n}")));
+        }
+        p
+    };
+    for (name, used) in [
+        ("ProjectCraft", 1),
+        ("ProjectCraft 2", 1),
+        ("ProjectCraft 2", 30),
+        ("ProjectCraft", 30),
+        ("ProjectCraft 4294967295", 1),
+        ("ProjectCraft 7", 0),
+    ] {
+        let p = plan(name, used);
+        for format in [Format::Mspdi, Format::Mpp] {
+            let e = interchange::export(format, &p, None).unwrap();
+            let back = interchange::import(format, &e.bytes).unwrap().project;
+            assert_eq!(back.task_fields.get(&text(1)).map(|f| f.name.as_str()), Some(name), "{name} {used} {format:?}");
+            assert_eq!(back.tasks[0].details.custom, p.tasks[0].details.custom, "{name} {used} {format:?}");
+            assert_eq!(back.tasks[0].milestone, Some(true), "{name} {used} {format:?}");
+        }
+    }
+    // As it was written before ours had a number.
+    let mut p = plan("Team", 0);
+    p.set_field_name(FieldTable::Task, text(1), "ProjectCraft 3").unwrap();
+    p.tasks[0].details.custom.insert(text(1), FieldValue::Text("Blue".into()));
+    let old = interchange::export(Format::Mspdi, &p, None).unwrap().text().replace("<Alias>ProjectCraft 4<", "<Alias>ProjectCraft<");
+    let back = interchange::import(Format::Mspdi, old.as_bytes()).unwrap().project;
+    assert_eq!((back.tasks[0].milestone, back.tasks[0].details.custom.len()), (Some(true), 1));
+}

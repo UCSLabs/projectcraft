@@ -1339,6 +1339,8 @@ fn periods(p: &Project, s: &Schedule, a: &crate::model::Assignment) -> Option<Ve
     // Not where the two would take a minute more.
     if parts.iter().map(|x| x.0).sum::<i64>() == shape.minutes() {
         a.shape = crate::model::Shape::new(parts, units).or(a.shape);
+    } else if spread {
+        return None;
     }
     // lean: with a break that falls elsewhere on its own hours, or outside them, it is an even share a stretch.
     let ends = |x: &Vec<(Moment, Moment, i64)>| Some((x.first()?.0, x.last()?.1));

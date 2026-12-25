@@ -129,6 +129,8 @@ struct FileAssignment {
     odd_overtime: bool,
     /// How much of it is done.
     overtime_done: Option<i64>,
+    /// The days it was done, as told: the first, and how many there are.
+    overtime_told: (Option<(Moment, Moment, i64)>, usize),
     hyperlink: crate::model::Hyperlink,
     /// It has custom fields.
     custom: bool,
@@ -331,6 +333,10 @@ impl Reader {
                     let day = a.period.start.zip(a.period.finish).filter(|(s, f)| s.date == f.date).map(|(s, _)| s.date);
                     a.cost_days.push((day, std::mem::take(&mut a.period.value)));
                 }
+            }
+            if let Some(a) = self.assignment.as_mut().filter(|a| a.period.kind == Some(3)) {
+                a.overtime_told.0 = a.overtime_told.0.or_else(|| Some((a.period.start?, a.period.finish?, a.period.work)));
+                a.overtime_told.1 = a.overtime_told.1.saturating_add(1);
             }
             if let Some(a) = self.assignment.as_mut()
                 // Remaining and actual work; the rest are overtime, costs and baselines.
@@ -1272,7 +1278,18 @@ fn assign(
         };
         // What is left can be without its overtime.
         let even = |x: &(Moment, Moment, i64)| at(work, x) || at(work.saturating_sub(overtime), x);
-        if overtime > 0 && length > 0 && a.worked.len() <= 2 && a.worked.iter().map(minutes).sum::<i64>() == length && a.worked.iter().all(even) {
+        // Its overtime done beside all that is done, or not told by day.
+        let beside = match a.overtime_told {
+            (Some((from, to, m)), 1) => a.overtime_done == Some(m) && a.worked.first().is_some_and(|x| (x.0, x.1) == (from, to)),
+            (_, count) => count == 0,
+        };
+        if beside
+            && overtime > 0
+            && length > 0
+            && a.worked.len() <= 2
+            && a.worked.iter().map(minutes).sum::<i64>() == length
+            && a.worked.iter().all(even)
+        {
             a.timephased = false;
         }
         let rate_table = a.table.unwrap_or(0);

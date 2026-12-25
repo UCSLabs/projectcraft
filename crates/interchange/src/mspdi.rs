@@ -844,14 +844,36 @@ impl FileProject {
         }
     }
 
+    /// ProjectCraft's own field, taken out of the definitions. Of several called so it has the highest
+    /// number: Microsoft Project keeps no order of ours. One that holds anything else is the plan's.
+    fn take_own_field(&mut self) -> Option<i64> {
+        let mut called: Vec<(u32, usize, i64)> = Vec::new();
+        for (i, d) in self.definitions.iter().enumerate() {
+            let text = d.id.and_then(field_of).is_some_and(|(t, f)| t == FieldTable::Task && f.kind() == crate::model::FieldKind::Text);
+            if let (Some(n), Some(id)) = (own::number(&d.alias).filter(|_| text), d.id) {
+                called.push((n, i, id));
+            }
+        }
+        called.sort_unstable_by_key(|(n, i, _)| (std::cmp::Reverse(*n), *i));
+        let ours = |(n, _, id): &&(u32, usize, i64)| {
+            let mut values = self
+                .tasks
+                .iter()
+                .flat_map(|t| &t.custom)
+                .filter(|v| v.id == Some(*id) && !v.value.trim().is_empty())
+                .map(|v| own::parse(&v.value))
+                .peekable();
+            // An empty one is only written beside the one whose number it follows.
+            let told = values.peek().is_some() || *n == 1 || self.definitions.iter().any(|d| own::number(&d.alias) == Some(n - 1));
+            told && values.all(|v| v != own::Own::default())
+        };
+        let (_, i, id) = *called.iter().find(ours)?;
+        self.definitions.remove(i);
+        Some(id)
+    }
+
     fn into_import(mut self) -> Result<Import, ImportError> {
-        // Of several called so, ours has the highest number: Microsoft Project keeps no order of ours.
-        let called = self.definitions.iter().enumerate().filter_map(|(i, d)| {
-            let (table, field) = field_of(d.id?)?;
-            let n = own::number(&d.alias).filter(|_| table == FieldTable::Task && field.kind() == crate::model::FieldKind::Text)?;
-            Some((n, std::cmp::Reverse(i)))
-        });
-        let own_field = called.max().map(|(_, at)| at.0).and_then(|i| self.definitions.remove(i).id);
+        let own_field = self.take_own_field();
         let mut lines = Vec::new();
         let f = &self.fields;
         let name = f.title.clone().or_else(|| f.name.as_deref().map(|n| n.strip_suffix(".xml").unwrap_or(n).to_owned()));
