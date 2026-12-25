@@ -194,6 +194,38 @@ pub(crate) fn settle(p: &mut Project, durations: &[i64], begun: &BTreeSet<TaskId
     evened
 }
 
+/// Makes the contours of tasks under way typed days, with the report's line: Microsoft Project takes
+/// the work done for evenly spread, and spreads what is left by the contour again.
+/// lean: not with overtime beside a break or a late start: the breaks would have to be parted.
+pub(crate) fn begun_contours(p: &mut Cow<'_, Project>, s: Option<&Schedule>) -> Option<ReportLine> {
+    let shaped = |a: &Assignment| {
+        let Units::Work(units) = a.units else { return None };
+        let t = p.task(a.task).ok().filter(|t| !a.contour.is_flat() && t.actual_start.is_some())?;
+        if a.overtime > 0 && (a.offset() > 0 || !t.splits.is_empty()) {
+            return None;
+        }
+        // Its breaks are put in with everyone's.
+        crate::mspdi_check::spread_out(&Task { splits: Vec::new(), ..t.clone() }, a, units)
+    };
+    let made: Vec<(usize, Shape)> = p.assignments.iter().enumerate().filter_map(|(i, a)| Some((i, shaped(a)?))).collect();
+    let tasks: BTreeSet<TaskId> = made.iter().filter_map(|(i, _)| p.assignments.get(*i)).map(|a| a.task).collect();
+    for (i, shape) in made {
+        if let Some(a) = p.to_mut().assignments.get_mut(i) {
+            (a.contour, a.shape) = (Default::default(), Some(shape));
+        }
+    }
+    // The work done is what it was, where the days round to another minute.
+    if let Some((s, now)) = s.filter(|_| !tasks.is_empty()).zip(crate::model::schedule(p).ok()) {
+        let done = |s: &Schedule, a: &Assignment| s.assignment_amounts.get(&(a.task, a.resource)).map(|x| x.actual_work);
+        for a in p.to_mut().assignments.iter_mut().filter(|a| tasks.contains(&a.task) && done(s, a) != done(&now, a)) {
+            a.actual_work = done(s, a);
+        }
+    }
+    let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| tasks.contains(&t.id)).map(|(i, _)| i).collect();
+    let why = "written as each day's work now that it has begun: Microsoft Project would spread it over the days again";
+    (!rows.is_empty()).then(|| line(Outcome::Converted, "Work contour", &rows_named(&p.tasks, &rows), why))
+}
+
 /// Makes a day typed as none on the only resource of a task a break of the task, with the report's
 /// line: in a `.mpp` they are the same. With `split`, only of a task with a break already, which
 /// the file couldn't tell from it. Not once work has begun: its share done, and what was spent by

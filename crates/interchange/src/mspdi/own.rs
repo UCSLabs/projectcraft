@@ -10,7 +10,8 @@
 //!
 //! The project's entries (saved dates, columns, units) ride on the first tasks, each task taking
 //! as many as fit in the field after its own mark; a plan without tasks has nowhere for them.
-//! Entries are `key=value`, separated by `; `. The field is found by its alias, so a file from
+//! Entries are `key=value`, separated by `; `. The field is found by its alias (numbered when
+//! the plan has a field so called: the highest is ours), so a file from
 //! Microsoft Project, which has no such field, imports as before; one whose user moved or renamed
 //! it keeps it as long as the alias stays. Unknown keys and unreadable values are ignored.
 
@@ -18,6 +19,11 @@ use crate::model::{BASELINE_SLOTS, Columns, Date, UnitsFormat};
 
 /// Its name, by which an import finds it.
 pub(crate) const ALIAS: &str = "ProjectCraft";
+
+/// Which of the fields so called this name is: `ProjectCraft` itself, `ProjectCraft 2` and so on.
+pub(crate) fn number(name: &str) -> Option<u32> {
+    crate::chain_fields::number(name, ALIAS)
+}
 /// A Text custom field holds at most 255 characters; a longer value isn't ours.
 const MAX_LEN: usize = 255;
 
@@ -65,6 +71,11 @@ pub(crate) struct Own {
     pub saved: Vec<(u8, Date)>,
     pub columns: Option<Columns>,
     pub units: Option<UnitsFormat>,
+}
+
+/// Whether every part of a value is an entry of ours.
+pub(crate) fn is_ours(text: &str) -> bool {
+    !text.trim().is_empty() && text.split(';').all(|part| parse(part) != Own::default())
 }
 
 /// Reads the field's value; what it can't read is left out.

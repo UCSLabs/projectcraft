@@ -41,6 +41,15 @@ fn comparable(mut p: Project, like: &Project) -> Project {
         if a.units == l.units && a.work == l.work && (a.duration - l.duration).abs() <= 1 {
             a.duration = l.duration;
         }
+        // A contour goes out as its days once work has begun, which the report says.
+        let begun = like.task(l.task).is_ok_and(|t| t.actual_start.is_some());
+        if begun && !l.contour.is_flat() && l.shape.is_none() && a.shape.is_some() {
+            (a.contour, a.shape) = (l.contour, None);
+        }
+        // The work done by anyone on it is said, where the days would round it to another minute.
+        if begun && like.assignments.iter().any(|x| x.task == l.task && !x.contour.is_flat()) {
+            a.actual_work = l.actual_work;
+        }
         // Two stretches of days typed at one rate, where the work done ends between them, are one.
         if a.shape != l.shape && one_rate(a) == one_rate(l) {
             a.shape = l.shape.clone();
@@ -129,6 +138,11 @@ fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
     prop_assert!(report.lines.is_empty(), "{}\n{x0}", report.text());
     let back = comparable(s1.project.clone(), &whole);
     prop_assert!(back == whole, "export → import is the same project: {}\n{x0}", difference(&back, &whole));
+    // Said to be worked out otherwise: dates a minute's rounding moves, and what a contour's days
+    // cost where a rate changes among them.
+    if e.report.lines.iter().any(|l| ["Start and finish", "Work contour"].contains(&l.feature.as_str())) {
+        return Ok(());
+    }
     let x1 = s1.export(Format::Mspdi).unwrap();
     prop_assert!(x1 == x0, "export → import → export is byte for byte the same; first difference: {}", first_line_difference(&x1, &x0));
     let s2 = Session::import(Format::Mspdi, x1.as_bytes()).unwrap();
@@ -441,4 +455,90 @@ fn typed_days_on_a_split_task_under_way_come_back() {
         assert!(!e.report.text().contains("typed") && !e.report.text().contains("Changed"), "{percent}: {}", e.report.text());
         assert_eq!(held(&Session::import(Format::Mspdi, &e.bytes).unwrap()), held(&s), "{percent}");
     }
+}
+
+/// Work under way is told as what is done (2) and what is left (1), as Microsoft Project spreads it
+/// afresh otherwise: round a break, along a contour, and with overtime.
+#[test]
+fn work_under_way_is_written_as_done_and_left() {
+    use projectcraft_engine::model::{Contour, Moment, Progress, ResourceType, schedule};
+    let at = |day: &str, minute: u16| Moment { date: day.parse().unwrap(), minute };
+    let written = |split: bool, contour, overtime, percent| {
+        let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+        let t = p.add_task("Wire", 5 * 480).unwrap();
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        p.assign(t, ann, None).unwrap();
+        p.set_contour(t, ann, contour).unwrap();
+        if split {
+            p.split_task(t, at("2026-01-07", 480), at("2026-01-09", 480)).unwrap();
+        }
+        p.assignments[0].overtime = overtime;
+        p.set_progress(t, &Progress { percent: Some(percent), ..Default::default() }).unwrap();
+        let s = schedule(&p).unwrap();
+        let text = interchange::export(Format::Mspdi, &p, Some(&s)).unwrap().text();
+        assert!(text.contains("<ProjectExternallyEdited>0<"));
+        let field = |x: &str, name: &str| x.split(&format!("<{name}>")).nth(1).unwrap().split('<').next().unwrap().to_owned();
+        let periods: Vec<String> = text
+            .split("<TimephasedData>")
+            .skip(1)
+            .map(|x| format!("{} {} {}", field(x, "Type"), &field(x, "Start")[8..13], field(x, "Value")))
+            .collect();
+        (periods, text.contains("<WorkContour>8<"))
+    };
+    let (split, typed) = written(true, Contour::Flat, 0, 40);
+    assert_eq!((split.as_slice(), typed), (["2 05T08 PT16H0M0S", "1 09T08 PT24H0M0S"].map(String::from).as_slice(), false));
+    let (split, _) = written(true, Contour::Flat, 0, 60);
+    assert_eq!(split, ["2 05T08 PT16H0M0S", "2 09T08 PT8H0M0S", "1 12T08 PT16H0M0S"]);
+    let (overtime, _) = written(false, Contour::Flat, 60, 40);
+    assert_eq!(overtime.iter().map(|x| &x[..1]).collect::<String>(), "321");
+    let (bell, typed) = written(false, Contour::Bell, 0, 50);
+    assert!(typed && bell.first().unwrap().starts_with('2') && bell.last().unwrap().starts_with('1'), "{bell:?}");
+    // Not begun, a contour is itself.
+    assert_eq!(written(false, Contour::Bell, 0, 0), (Vec::new(), false));
+}
+
+/// A plan's own field called as ProjectCraft's is stays the plan's, whatever else is in the file.
+#[test]
+fn a_field_called_as_ours_stays_the_plans() {
+    use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, FieldValue};
+    let text = |n| CustomField::new(FieldKind::Text, n).unwrap();
+    let plan = |name: &str, used: u8| {
+        let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+        let t = p.add_task("Wire", 480).unwrap();
+        p.task_mut(t).unwrap().milestone = Some(true);
+        p.set_field_name(FieldTable::Task, text(1), name).unwrap();
+        for n in 1..=used {
+            p.tasks[0].details.custom.insert(text(n), FieldValue::Text(format!("ask {n}")));
+        }
+        p
+    };
+    for (name, used) in [
+        ("ProjectCraft", 1),
+        ("ProjectCraft 2", 1),
+        ("ProjectCraft 2", 30),
+        ("ProjectCraft", 30),
+        ("ProjectCraft 4294967295", 1),
+        ("ProjectCraft 7", 0),
+    ] {
+        let p = plan(name, used);
+        for format in [Format::Mspdi, Format::Mpp] {
+            let e = interchange::export(format, &p, None).unwrap();
+            let back = interchange::import(format, &e.bytes).unwrap().project;
+            assert_eq!(back.task_fields.get(&text(1)).map(|f| f.name.as_str()), Some(name), "{name} {used} {format:?}");
+            assert_eq!(back.tasks[0].details.custom, p.tasks[0].details.custom, "{name} {used} {format:?}");
+            assert_eq!(back.tasks[0].milestone, Some(true), "{name} {used} {format:?}");
+        }
+    }
+    // Half of it could be ours.
+    let mut p = plan("ProjectCraft 2", 30);
+    p.tasks[0].details.custom.insert(text(1), FieldValue::Text("milestone=yes; approval=Blue".into()));
+    let e = interchange::export(Format::Mspdi, &p, None).unwrap();
+    assert_eq!(interchange::import(Format::Mspdi, &e.bytes).unwrap().project.tasks[0].details.custom, p.tasks[0].details.custom);
+    // As it was written before ours had a number.
+    let mut p = plan("Team", 0);
+    p.set_field_name(FieldTable::Task, text(1), "ProjectCraft 3").unwrap();
+    p.tasks[0].details.custom.insert(text(1), FieldValue::Text("Blue".into()));
+    let old = interchange::export(Format::Mspdi, &p, None).unwrap().text().replace("<Alias>ProjectCraft 4<", "<Alias>ProjectCraft<");
+    let back = interchange::import(Format::Mspdi, old.as_bytes()).unwrap().project;
+    assert_eq!((back.tasks[0].milestone, back.tasks[0].details.custom.len()), (Some(true), 1));
 }

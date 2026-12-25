@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-25 · **Change list:** minor (M125: the critical chain) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-25 · **Change list:** patch (M117, M126: linked plans, work under way and field names in Microsoft Project) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -236,7 +236,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] What a task without resources cost by day, in a `.mpp` (M113)
 - [ ] The same beside resources or a fixed cost (the export report names them)
 - [x] The days of a baseline's budget of work or material in a `.mpp` (M115)
-- [ ] A plan linked to one of our `.mpp` files opens in Microsoft Project by itself; until then, open the plan it links to first
+- [x] A plan linked to one of our `.mpp` files opens in Microsoft Project by itself, and follows a change to it (M117, confirmed 2026-12-25)
 
 ## M30 — Work around the status date
 - [x] Entering progress can move the done part back, or the rest forward, to the status date, splitting the task between them
@@ -418,7 +418,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 - [x] Save writes back to the `.xml` a plan was opened from, and Save As offers it; nothing is lost when ProjectCraft opens it again
 - [x] An `.xml` another program wrote or changed is written over only when the owner says so
-- [ ] Microsoft Project opens a plan saved this way (it is what an export is, with a part of ProjectCraft's own after it)
+- [x] Microsoft Project opens a plan saved this way (it is what an export is, with a part of ProjectCraft's own after it)
 
 ## M125 — The critical chain (#145)
 
@@ -427,7 +427,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Buffers shrink as their chains slip; the fever chart follows each over the status dates
 - [x] The finish simulated, the same each time for the same seed
 - [x] Focused and safe durations and buffers in Microsoft Project XML and `.mpp`, in custom fields that bring the critical chain back
-- [ ] Microsoft Project shows the buffers and the fields of such a file
+- [x] Microsoft Project shows the buffers and the fields of such a file (confirmed 2026-12-25, XML and `.mpp`)
 
 ## Still to come from comparing with Microsoft Project
 
@@ -686,6 +686,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | M120: ProjectCraft in a browser: the same window from one static folder, which each release has as a zip. Plans are picked or dropped, and saved as downloads; nothing is sent anywhere. Unsaved changes are kept in the browser and offered back (packaging/web/README.md) |
 | 2026-12-25 | M124: a plan can live as Microsoft Project XML: Open keeps the `.xml` as its file and Save writes it back, with everything the format can't hold in a part of its own that other programs skip. The status bar says what they won't see; another program's file is asked about before it is first written over (#146) |
 | 2026-12-25 | M125: the critical chain. Tasks take their focused durations, those sharing a resource follow one another, and the time taken out goes in buffers that protect the finish: the project's, one where each other chain joins, and before milestones chosen. Buffers are striped on the Gantt Chart and followed on a fever chart; Simulate Finish says how likely each finish date is. A file from Microsoft Project with ProjectCraft's fields turns it back on (#145) |
+| 2026-12-25 | M117, M126: checked in Microsoft Project: a plan linked to one of our `.mpp` files opens by itself and follows a change, and a plan inserted in another shows its tasks, work and cost. Microsoft Project XML now tells it to keep the units, dates and days of work already under way, where it used to work them out afresh. Work done and work left are written apart for split tasks, contours and overtime under way; a contour that has begun goes out as each day's work, which the report says. All but the overtime is confirmed in Microsoft Project. In a `.mpp`, custom fields keep their names whichever fields are named |
 
 ## Revision history
 | Date | Change | Summary |
@@ -906,3 +907,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | minor | M120: the browser version |
 | 2026-12-25 | minor | M124: plans kept as Microsoft Project XML; the web build off the Later list, as it is done (M120) |
 | 2026-12-25 | minor | M125: the critical chain |
+| 2026-12-25 | patch | M117, M126: linked plans open in Microsoft Project; work under way in its XML; names of custom fields in a `.mpp` |

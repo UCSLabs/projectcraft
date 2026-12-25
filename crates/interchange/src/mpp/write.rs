@@ -912,7 +912,9 @@ fn definitions_of(root: &Node, table: u32, name: &str, set: &[u32], out: &mut Ve
         let id = d.num::<u32>("FieldID").unwrap_or(0);
         id & 0xFFFF_0000 == table && (d.text("Alias").is_some() || d.text("Ltuid").is_some() || set.contains(&id))
     };
-    let named: Vec<&Node> = root.list("ExtendedAttributes", "ExtendedAttribute").filter(its).collect();
+    let mut named: Vec<&Node> = root.list("ExtendedAttributes", "ExtendedAttribute").filter(its).collect();
+    // Microsoft Project finds none of the names when they are out of order.
+    named.sort_by_key(|f| f.num::<u32>("FieldID"));
     if !named.is_empty() {
         out.push((format!("   114/{name}/Props"), props(&[(0x0440_0001, false, definitions(&named))])));
     }
@@ -1955,6 +1957,19 @@ mod tests {
         assert_eq!((of(2), of(1)), (vec![1, 0, 0, 0], vec![0; 4]));
         assert_eq!(date_number("2026-11-02T08:00:00"), Some(1_025_446_592));
         assert_eq!(date_number("1950-01-01T08:00:00"), None);
+    }
+
+    #[test]
+    fn named_fields_are_in_order() {
+        let mut tree = Tree::default();
+        let field = |id: u32| format!("<ExtendedAttribute><FieldID>{id}</FieldID><Alias>a{id}</Alias></ExtendedAttribute>");
+        let (text, duration) = (0x0B40_014F, 0x0B40_0118);
+        let xml = format!("<P><ExtendedAttributes>{}{}</ExtendedAttributes></P>", field(text), field(duration));
+        xml::walk(&xml, &mut tree).unwrap();
+        let mut out = Vec::new();
+        definitions_of(&tree.0.pop().unwrap(), 0x0B40_0000, "TBkndTask", &[], &mut out);
+        let at = |id: u32| out[0].1.windows(4).position(|w| w == id.to_le_bytes()).unwrap();
+        assert!(at(duration) < at(text));
     }
 
     #[test]

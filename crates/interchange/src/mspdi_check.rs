@@ -193,6 +193,24 @@ pub(crate) fn parted(parts: &[(i64, i64)], done: i64) -> (Vec<(i64, i64)>, Vec<(
     (before, after)
 }
 
+/// The work of an assignment stretch by stretch, none in its task's breaks. `None` for typed days.
+pub(crate) fn spread_out(t: &Task, a: &crate::model::Assignment, units: u32) -> Option<crate::model::Shape> {
+    let pieces = Some(a).filter(|a| a.shape.is_none()).map(|a| contoured(t, a, false).left)?;
+    // In tenths of a minute until here: each ends at a whole one, and what is lost goes to the next.
+    let whole = pieces.iter().map(|(length, share)| i128::from(*length) * (*share as i128)).sum::<i128>().max(1);
+    let (mut parts, mut at, mut worked, mut end, mut given) = (Vec::new(), 0i64, 0i128, 0i64, 0i64);
+    for (length, share) in pieces {
+        at = at.checked_add(length)?;
+        worked += i128::from(length) * (share as i128);
+        let (to, upto) = (at / 10, i64::try_from(i128::from(a.work) * worked / whole).ok()?);
+        if to > end {
+            parts.push((to - end, upto - given));
+            (end, given) = (to, upto);
+        }
+    }
+    crate::model::Shape::new(parts, units)
+}
+
 /// The stretches of a contoured or split assignment, those done and those left.
 fn contoured(t: &Task, a: &crate::model::Assignment, under_way: bool) -> Spread {
     // From its own start.

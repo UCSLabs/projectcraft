@@ -317,8 +317,6 @@ struct FileProject {
     /// The custom field definition open, and those read.
     definition: Option<FileDefinition>,
     definitions: Vec<FileDefinition>,
-    /// ProjectCraft's own field's `FieldID` ([`own`]), when the file defines it.
-    own_field: Option<i64>,
     tables: Tables,
     /// Links kept, and links past [`mspdi_links::MAX_FILE_LINKS`], only counted.
     links: usize,
@@ -486,7 +484,6 @@ impl Visitor for FileProject {
             }
         } else if is(path, DEFINITION) {
             match self.definition.take() {
-                Some(d) if d.id.is_some() && d.alias == own::ALIAS && self.own_field.is_none() => self.own_field = d.id,
                 Some(d) if d.id.and_then(field_of).is_some() && self.definitions.len() < MAX_DEFINITIONS => self.definitions.push(d),
                 _ => self.custom_fields = self.custom_fields.saturating_add(1),
             }
@@ -847,7 +844,31 @@ impl FileProject {
         }
     }
 
+    /// ProjectCraft's own field, taken out of the definitions. Of several called so it has the highest
+    /// number: Microsoft Project keeps no order of ours. One that holds anything else is the plan's.
+    fn take_own_field(&mut self) -> Option<i64> {
+        let mut called: Vec<(u32, usize, i64)> = Vec::new();
+        for (i, d) in self.definitions.iter().enumerate() {
+            let text = d.id.and_then(field_of).is_some_and(|(t, f)| t == FieldTable::Task && f.kind() == crate::model::FieldKind::Text);
+            if let (Some(n), Some(id)) = (own::number(&d.alias).filter(|_| text), d.id) {
+                called.push((n, i, id));
+            }
+        }
+        called.sort_unstable_by_key(|(n, i, _)| (std::cmp::Reverse(*n), *i));
+        let ours = |(n, _, id): &&(u32, usize, i64)| {
+            let held = |v: &&FileValue| v.id == Some(*id) && !(v.value.trim().is_empty() && v.guid.is_empty() && v.value_id.is_none());
+            let mut values = self.tasks.iter().flat_map(|t| &t.custom).filter(held).peekable();
+            // An empty one is only written beside the one whose number it follows.
+            let told = values.peek().is_some() || *n == 1 || self.definitions.iter().any(|d| own::number(&d.alias) == Some(n - 1));
+            told && values.all(|v| own::is_ours(&v.value))
+        };
+        let (_, i, id) = *called.iter().find(ours)?;
+        self.definitions.remove(i);
+        Some(id)
+    }
+
     fn into_import(mut self) -> Result<Import, ImportError> {
+        let own_field = self.take_own_field();
         let mut lines = Vec::new();
         let f = &self.fields;
         let name = f.title.clone().or_else(|| f.name.as_deref().map(|n| n.strip_suffix(".xml").unwrap_or(n).to_owned()));
@@ -888,7 +909,7 @@ impl FileProject {
                 self.res.alone.push((uid, vec![(start, stop), (resume, finish)]));
             }
             for v in std::mem::take(&mut t.custom) {
-                match (v.id, self.own_field) {
+                match (v.id, own_field) {
                     (Some(id), Some(own_id)) if id == own_id => {
                         let o = own::parse(&v.value);
                         for (slot, d) in &o.saved {

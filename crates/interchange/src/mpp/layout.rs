@@ -108,7 +108,7 @@ const fn off(field: u32, attributes: u32, number: u32) -> Flag {
     flag(field, IF, attributes, number, Never)
 }
 
-const TASK_FLAGS: [Flag; 66] = {
+const TASK_FLAGS: [Flag; 76] = {
     const fn custom(i: usize) -> Flag {
         let (field, byte, bit) = super::xml_out::FLAGS[i];
         flag(field, CUSTOM, 0xA8, i as u32 + 1, First(byte, bit))
@@ -185,10 +185,20 @@ const TASK_FLAGS: [Flag; 66] = {
         off(0x184, 0x1022, 29),
         off(0x1B4, 0x20, 31),
         off(0x1C7, 0x1028, 8),
+        off(0x50D, 0x28, 2),
+        off(0x534, 0x28, 4),
+        off(0x58B, 0x1028, 6),
+        off(0x590, 0x1028, 7),
+        off(0x591, 0x1028, 8),
+        off(0x592, 0x1028, 9),
+        off(0x597, 0x1028, 10),
+        off(0x598, 0x1028, 11),
+        off(0x59C, 0x20, 12),
+        off(0x5A3, 0x1028, 13),
     ]
 };
 
-const RESOURCE_FLAGS: [Flag; 38] = {
+const RESOURCE_FLAGS: [Flag; 43] = {
     const fn custom(i: usize) -> Flag {
         let (field, byte, bit) = super::xml_out::RESOURCE_FLAGS[i];
         flag(
@@ -236,6 +246,11 @@ const RESOURCE_FLAGS: [Flag; 38] = {
         flag(0x2AE, CUSTOM, 0x80EA, 0, Second(0x23, 7)),
         flag(0x2B8, CUSTOM, 0xA8, 0, Second(0x31, 7)),
         flag(0x153, UNLESS, 0x1028, 22, Never),
+        off(0x2B3, 0x22, 14),
+        flag(0x2E0, IF, 0x1028, 1, Always),
+        off(0x36D, 0x1028, 2),
+        off(0x371, 0x1028, 4),
+        off(0x372, 0x1028, 8),
         off(0x19, 0x20, 2),
         off(0x22, 0x20, 19),
         off(0x52, 0x1028, 3),
@@ -425,6 +440,11 @@ const LAYOUTS: [Layout; 5] = [
             off(0x109, 0x1028, 31),
             off(0x115, 0x1028, 6),
             off(0x11D, 0x1028, 12),
+            off(0x28B, 0x1028, 17),
+            off(0x2D5, 0x1028, 20),
+            off(0x2D6, 0x1022, 21),
+            off(0x302, 0x1028, 22),
+            off(0x303, 0x1020, 23),
         ],
         empty_at: 1,
         second_from: 0x11F,
@@ -825,12 +845,20 @@ mod tests {
         assert_eq!(sizes, [(202, 64), (172, 40), (12, 48), (110, 48), (20, 48)]);
     }
 
-    /// Without any of these Microsoft Project closes when a plan links to the file.
+    /// Microsoft Project closes when a plan links to a file whose lists leave out its yes-or-no
+    /// fields of these three tables.
     #[test]
     fn the_lists_have_the_flags_a_linked_plan_needs() {
-        for (name, field) in [("TBkndCons", 0x0E40_0008), ("TBkndCal", 0x0D40_0017), ("TBkndCal", 0x0D40_0019), ("TBkndTask", 0x0B40_01C5)] {
+        let task = &[0x1C5, 0x50D, 0x534, 0x58B, 0x590, 0x591, 0x592, 0x597, 0x598, 0x59C, 0x5A3][..];
+        for (name, prefix, fields) in [
+            ("TBkndTask", 0x0B40_0000, task),
+            ("TBkndRsc", 0x0C40_0000, &[0x2B3, 0x2E0, 0x36D, 0x371, 0x372]),
+            ("TBkndAssn", 0x0F40_0000, &[0x28B, 0x2D5, 0x2D6, 0x302, 0x303]),
+        ] {
             let list = List::of(name, &BTreeSet::new()).unwrap();
-            assert_eq!(list.0.iter().flatten().filter(|(row, _)| row[3] == field).count(), 1, "{name} {field:x}");
+            for field in fields {
+                assert_eq!(list.0[1].iter().chain(&list.0[0]).filter(|(row, _)| row[3] == prefix | field).count(), 1, "{name} {field:x}");
+            }
         }
         // No field twice.
         for l in &LAYOUTS {

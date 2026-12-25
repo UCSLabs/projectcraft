@@ -193,7 +193,12 @@ pub fn generated(seed: u64) -> Session {
     if rng.chance(30) {
         let field = |n: &str| model::CustomField::from_name(n).unwrap();
         p.set_field_name(model::FieldTable::Task, field("Text30"), "Site & <gate>").unwrap();
-        p.set_field_name(model::FieldTable::Task, field("Cost4"), if rng.chance(20) { "ProjectCraft" } else { "Retention" }).unwrap();
+        p.set_field_name(
+            model::FieldTable::Task,
+            field(if p.tasks.len().is_multiple_of(2) { "Cost4" } else { "Text4" }),
+            if rng.chance(20) { "ProjectCraft" } else { "Retention" },
+        )
+        .unwrap();
         p.set_field_name(model::FieldTable::Resource, field("Flag10"), "Driver").unwrap();
         let v = |level, t: &str| model::LookupValue {
             value: model::FieldValue::Text(t.into()),
