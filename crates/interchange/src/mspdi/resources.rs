@@ -1269,7 +1269,8 @@ fn assign(
         let length = shape.as_ref().map_or(length, crate::model::Shape::minutes);
         if shape.is_some() {
             a.periods.clear();
-            a.timephased = false;
+            // The overtime done each day isn't in its shape.
+            a.timephased = a.overtime_told.1 > 0;
         }
         // Told by day, but as its length and work are: nothing of it is lost.
         let minutes = |x: &(Moment, Moment, i64)| p.minutes_for(task, res, x.0, x.1);

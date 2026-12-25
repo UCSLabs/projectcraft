@@ -856,16 +856,11 @@ impl FileProject {
         }
         called.sort_unstable_by_key(|(n, i, _)| (std::cmp::Reverse(*n), *i));
         let ours = |(n, _, id): &&(u32, usize, i64)| {
-            let mut values = self
-                .tasks
-                .iter()
-                .flat_map(|t| &t.custom)
-                .filter(|v| v.id == Some(*id) && !v.value.trim().is_empty())
-                .map(|v| own::parse(&v.value))
-                .peekable();
+            let held = |v: &&FileValue| v.id == Some(*id) && !(v.value.trim().is_empty() && v.guid.is_empty() && v.value_id.is_none());
+            let mut values = self.tasks.iter().flat_map(|t| &t.custom).filter(held).peekable();
             // An empty one is only written beside the one whose number it follows.
             let told = values.peek().is_some() || *n == 1 || self.definitions.iter().any(|d| own::number(&d.alias) == Some(n - 1));
-            told && values.all(|v| v != own::Own::default())
+            told && values.all(|v| own::is_ours(&v.value))
         };
         let (_, i, id) = *called.iter().find(ours)?;
         self.definitions.remove(i);

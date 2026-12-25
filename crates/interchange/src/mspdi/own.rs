@@ -73,6 +73,11 @@ pub(crate) struct Own {
     pub units: Option<UnitsFormat>,
 }
 
+/// Whether every part of a value is an entry of ours.
+pub(crate) fn is_ours(text: &str) -> bool {
+    !text.trim().is_empty() && text.split(';').all(|part| parse(part) != Own::default())
+}
+
 /// Reads the field's value; what it can't read is left out.
 pub(crate) fn parse(text: &str) -> Own {
     let mut own = Own::default();

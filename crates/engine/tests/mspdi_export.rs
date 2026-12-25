@@ -529,6 +529,11 @@ fn a_field_called_as_ours_stays_the_plans() {
             assert_eq!(back.tasks[0].milestone, Some(true), "{name} {used} {format:?}");
         }
     }
+    // Half of it could be ours.
+    let mut p = plan("ProjectCraft 2", 30);
+    p.tasks[0].details.custom.insert(text(1), FieldValue::Text("milestone=yes; approval=Blue".into()));
+    let e = interchange::export(Format::Mspdi, &p, None).unwrap();
+    assert_eq!(interchange::import(Format::Mspdi, &e.bytes).unwrap().project.tasks[0].details.custom, p.tasks[0].details.custom);
     // As it was written before ours had a number.
     let mut p = plan("Team", 0);
     p.set_field_name(FieldTable::Task, text(1), "ProjectCraft 3").unwrap();
