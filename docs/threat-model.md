@@ -211,9 +211,11 @@ assistant they are data, but doesn't rely on it:
   only with `--allow`.
 - **Files only in one folder** (`--files`, `files.rs`). Every command whose schema has a `path` needs
   it, also those that only read. With every link followed the path must lie in the folder; a refusal
-  reads the same whatever is there outside; nothing is written over. A path the plan itself names is
-  never used.
-- **A save is refused if the file has changed** since the server opened or last saved it.
+  reads the same whatever is there outside. An export or a copy takes its name first and never writes
+  over a file. An inserted plan's file, which a change to its tasks reads, must lie in the folder too,
+  and is written only with `--allow save`.
+- **A save is refused if the file has changed** since the server opened or last saved it. One saved by
+  another program in the moment between that look and the write isn't seen; it is kept as the `.bak`.
 - **Messages are hostile input:** a line of at most 1 MiB, pages of at most 1,000 rows, and a property
   test that feeds arbitrary lines and arguments.
 

@@ -1,6 +1,8 @@
 //! `--files DIR`: the one folder an assistant may name files in. A name is taken from there, `..` is
 //! refused, and with every link followed the file must still lie in it.
 
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -44,17 +46,27 @@ impl FilesDir {
         real.ok_or_else(|| format!("{}, and there is no such file in it", FilesDir::outside(given)))
     }
 
-    /// Where a new file goes: nothing of the name is there yet, not even a link.
-    pub fn new_file(&self, given: &str) -> Result<PathBuf, String> {
-        // lean: a link put there between this look and the write isn't seen; it takes someone who can already write in the folder.
+    /// Has `write` make a new file. Its name is taken first, by an empty file, so that no other
+    /// program's of that name is written over; one still empty afterwards is taken away.
+    pub fn new_file<T>(&self, given: &str, write: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
         let to = self.under(given)?;
         let name = to.file_name().and_then(|n| n.to_str()).filter(|n| !n.starts_with('.') && !n.chars().any(char::is_control));
         let folder = to.parent().and_then(|p| p.canonicalize().ok()).filter(|p| p.starts_with(&self.root));
         let (Some(name), Some(folder)) = (name, folder) else { return Err(FilesDir::outside(given)) };
         let to = folder.join(name);
-        if to.symlink_metadata().is_ok() {
-            return Err(format!("{name} is already there: a new name is needed, as nothing is written over"));
+        let mut new = OpenOptions::new();
+        new.write(true).create_new(true);
+        // The owner's only, as every file saved.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+        new.open(&to).map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => format!("{name} is already there: a new name is needed, as nothing is written over"),
+            _ => format!("{name}: {e}"),
+        })?;
+        let done = write(&to);
+        if to.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+            let _ = std::fs::remove_file(&to);
         }
-        Ok(to)
+        done
     }
 }

@@ -31,11 +31,13 @@ You decide when you start it. Nothing the assistant says, and nothing written in
 | Edit it, and undo | yes, in memory only | |
 | Delete tasks or resources, clear or overwrite a baseline | no | `--allow destructive` |
 | Save over the plan's file | no | `--allow save` |
-| Read or write other files | no | `--files FOLDER`: only in that folder, and never over a file that is there |
+| Change tasks of a plan inserted in this one | no | `--files`, with that plan's file in the folder |
+| Save an inserted plan to its own file | no | `--files` and `--allow save` |
+| Read or write other files | no | `--files FOLDER`: only in that folder, and an export never over a file that is there |
 
 Give `--allow` once for each. Without `--allow save`, `--files` still lets it save a copy of the plan under a new name.
 
-A save is refused if the plan's file has been changed since the server opened it, by the window for example. Close the plan in the window first: the window doesn't see what the server saves until it opens the file again.
+A save is refused if the plan's file has been changed since the server opened it, by the window for example. Close the plan in the window first: the window doesn't see what the server saves until it opens the file again. The version saved over is kept beside it as `.bak`.
 
 Changes that are not saved are lost when the assistant closes.
 

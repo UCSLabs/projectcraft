@@ -16,11 +16,13 @@ pub mod files;
 mod server;
 mod tools;
 
+use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub use files::FilesDir;
-use projectcraft_engine::Session;
+use projectcraft_engine::{MAX_FILE_BYTES, Session};
 pub use server::{MAX_LINE, Server};
 
 /// What an assistant may do only when the owner said so.
@@ -28,7 +30,7 @@ pub use server::{MAX_LINE, Server};
 pub enum Allow {
     /// Take work away: delete tasks, clear a baseline, put another plan in this one's place.
     Destructive,
-    /// Write the plan back to its file.
+    /// Write the plan back to its file, or one inserted in it to its own.
     Save,
 }
 
@@ -56,11 +58,18 @@ struct Own {
     held: u64,
 }
 
-fn fingerprint(path: &Path) -> Result<u64, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+fn fingerprint(bytes: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();
     bytes.hash(&mut h);
-    Ok(h.finish())
+    h.finish()
+}
+
+/// Which version of a plan is in the file `path`. One too large to be a plan is only read as far as that shows.
+fn version(path: &Path) -> Result<u64, String> {
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|f| f.take(MAX_FILE_BYTES.saturating_add(1)).read_to_end(&mut bytes));
+    read.map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(fingerprint(&bytes))
 }
 
 /// The plan an assistant works on.
@@ -79,7 +88,7 @@ impl Plan {
     /// The plan in the `.projectcraft` file `path`.
     pub fn open(path: &Path, policy: Policy) -> Result<Plan, String> {
         // Before it is read: a change in between is found when it is saved, not missed.
-        let held = fingerprint(path)?;
+        let held = version(path)?;
         let session = Session::open(path).map_err(|e| e.to_string())?;
         Ok(Plan { session, own: Some(Own { path: path.to_path_buf(), held }), policy })
     }
@@ -98,22 +107,25 @@ impl Plan {
     /// or, given `copy`, to a new file in the folder of files.
     fn save(&mut self, copy: Option<&str>) -> Result<PathBuf, String> {
         if let Some(name) = copy {
-            let to = files::folder(self.policy.files.as_ref())?.new_file(name)?;
-            if to.extension().and_then(|e| e.to_str()) != Some("projectcraft") {
-                return Err(format!("{name}: a plan is saved as a .projectcraft file; file.export writes other kinds"));
+            let files = files::folder(self.policy.files.as_ref())?;
+            if Path::new(name).extension().and_then(|e| e.to_str()) != Some("projectcraft") {
+                return Err("a plan is saved as a .projectcraft file; file.export writes other kinds".into());
             }
-            self.session.save_to(&to).map_err(|e| e.to_string())?;
-            return Ok(to);
+            return files.new_file(name, |to| self.session.save_copy_to(to).map_err(|e| e.to_string()).map(|()| to.to_path_buf()));
         }
         self.may(Allow::Save, "saving over the plan's file")?;
         let own = self.own.as_mut().ok_or("this plan has no file yet: give `copy`, the name of a new one")?;
-        if fingerprint(&own.path)? != own.held {
+        // lean: a save by another program between this look and the write isn't seen, and is kept as the
+        // `.bak`; a lock would have to be taken by every program that saves plans.
+        if version(&own.path)? != own.held {
             return Err(
                 "the plan's file has been changed by someone else since it was opened here: nothing was written. Save a `copy` instead".into()
             );
         }
+        // What is written here, not what is there afterwards: that may be someone else's by then.
+        let held = fingerprint(self.session.save_json().map_err(|e| e.to_string())?.as_bytes());
         self.session.save_to(&own.path).map_err(|e| e.to_string())?;
-        own.held = fingerprint(&own.path)?;
+        own.held = held;
         Ok(own.path.clone())
     }
 }

@@ -1,5 +1,7 @@
 //! The tools an assistant calls: the list of commands, running one, reading the plan, saving it.
 
+use std::path::Path;
+
 use projectcraft_engine::model::{Outline, duration_text, preds_text};
 use projectcraft_engine::{Effect, commands};
 use serde_json::{Value, json};
@@ -70,7 +72,15 @@ impl Plan {
             "get_project" => Ok(self.project()),
             "get_tasks" => Ok(self.tasks(args)),
             "get_resources" => Ok(self.resources(args)),
-            "save" => self.save(text(args, "copy")).map(|to| json!({"saved": to.display().to_string()})),
+            "save" => {
+                // One misread would write over the plan in place of a copy.
+                let none = serde_json::Map::new();
+                let args = if args.is_null() { &none } else { args.as_object().ok_or("save's `arguments` must be an object: nothing was saved")? };
+                if args.iter().any(|(k, v)| k != "copy" || !v.is_string()) {
+                    return Err("save takes only `copy`, the name of a new file: nothing was saved".into());
+                }
+                self.save(args.get("copy").and_then(Value::as_str)).map(|to| json!({"saved": to.display().to_string()}))
+            }
             _ => Err("there is no such tool".into()),
         }
     }
@@ -83,25 +93,36 @@ impl Plan {
         let names_file = (spec.schema)().pointer("/properties/path").is_some();
         let effect = self.session.effect(id, &params).unwrap_or(spec.effect);
         // These put the plan, or another one's file, out of undo's reach.
-        if effect == Effect::Destructive || matches!(id, "file.import" | "project.saveInserted") {
+        if effect == Effect::Destructive || id == "file.import" {
             self.may(Allow::Destructive, id)?;
+        }
+        if id == "project.saveInserted" {
+            self.may(Allow::Save, id)?;
+        }
+        // A task of an inserted plan is changed in a copy read from that plan's own file.
+        if let Some(path) = self.session.reads_plan(id, &params) {
+            let files = files::folder(self.policy.files.as_ref())?;
+            path.to_str()
+                .and_then(|p| files.existing(p).ok())
+                .ok_or("that task is of an inserted plan whose file isn't in the folder the owner gave")?;
         }
         if names_file {
             let files = files::folder(self.policy.files.as_ref())?;
-            let given = text(&params, "path").ok_or("say which file with `path`")?;
-            let path = if id.starts_with("file.export") { files.new_file(given)? } else { files.existing(given)? };
-            let path = path.to_str().ok_or("the folder's name can't be used")?;
-            params = match params {
-                Value::Object(mut all) => {
+            let given = text(&params, "path").ok_or("say which file with `path`")?.to_owned();
+            let session = &mut self.session;
+            let mut run = |path: &Path| {
+                let path = path.to_str().ok_or("the folder's name can't be used")?;
+                if let Some(all) = params.as_object_mut() {
                     all.insert("path".into(), json!(path));
-                    Value::Object(all)
                 }
-                other => other,
+                session.run(id, &params).map_err(|e| e.to_string())
             };
+            if id.starts_with("file.export") { files.new_file(&given, run)? } else { run(&files.existing(&given)?)? }
         } else if effect == Effect::File {
             return Err(format!("{id} isn't for assistants"));
+        } else {
+            self.session.run(id, &params).map_err(|e| e.to_string())?;
         }
-        self.session.run(id, &params).map_err(|e| e.to_string())?;
         let s = &self.session;
         let report = match id {
             "file.import" => {

@@ -119,12 +119,24 @@ impl Session {
     /// Runs a command that names only tasks of one inserted plan, or a resource of one, on that
     /// plan. None when it is one for this plan.
     pub(crate) fn run_there(&mut self, id: &str, params: &Value) -> Option<Result<(), CmdError>> {
+        let (top, theirs) = self.meant_there(id, params)?;
+        Some(self.change_there(top, id, params, theirs))
+    }
+
+    /// The inserted plan's file that a command would read, though its params name none.
+    pub fn reads_plan(&self, id: &str, params: &Value) -> Option<PathBuf> {
+        let from = self.project.task(self.meant_there(id, params)?.0).ok()?.details.external.as_ref()?;
+        from.held.is_none().then(|| self.plan_path(&from.plan)).flatten()
+    }
+
+    /// The summary task of the inserted plan a command is for, and its params as that plan numbers them.
+    fn meant_there(&self, id: &str, params: &Value) -> Option<(TaskId, Value)> {
         if RESOURCE_THERE.contains(&id) {
             let mut theirs = params.clone();
             let who = theirs.get_mut(if id.starts_with("calendar.") { "resource" } else { "id" })?;
             let (top, there) = self.resource_there(who)?;
             *who = json!(there);
-            return Some(self.change_there(top, id, params, theirs));
+            return Some((top, theirs));
         }
         if !THERE.contains(&id) {
             return None;
@@ -152,7 +164,7 @@ impl Session {
             }
             *v = json!(who);
         }
-        Some(self.change_there(top, id, params, theirs))
+        Some((top, theirs))
     }
 
     fn change_there(&mut self, top: TaskId, id: &str, params: &Value, mut theirs: Value) -> Result<(), CmdError> {

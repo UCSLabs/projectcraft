@@ -62,7 +62,7 @@ impl Server {
             if input.by_ref().take(most).read_until(b'\n', &mut line)? == 0 {
                 return Ok(());
             }
-            let answer = if line.len() > MAX_LINE {
+            let answer = if line.strip_suffix(b"\n").unwrap_or(&line).len() > MAX_LINE {
                 if line.last() != Some(&b'\n') {
                     skip_line(&mut input)?;
                 }
@@ -85,6 +85,9 @@ impl Server {
         let Ok(message) = serde_json::from_slice::<Value>(line) else {
             return Some(error(Value::Null, PARSE_ERROR, "the message isn't JSON"));
         };
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Some(error(Value::Null, INVALID_REQUEST, "`jsonrpc` must be \"2.0\""));
+        }
         let id = message.get("id").cloned();
         let Some(method) = message.get("method").and_then(Value::as_str) else {
             // An answer to a question: none are asked.
