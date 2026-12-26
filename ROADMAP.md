@@ -786,6 +786,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | Fixed, where links win over constraint dates: a Must date after the project's finish is the task's late date (it was shown as the finish), without giving the tasks before it more slack; and a milestone's Must Start On date is its late date, not the day before. |
 | 2026-12-26 | Fixed: a milestone delayed in calendar time to a moment outside working hours is at the next start of work; it was shown at the end of the day before. |
 | 2026-12-26 | Fixed: an elapsed lag after a milestone at the start of a day counts from there: two elapsed days after Monday 8:00 is Wednesday. It counted from the end of the working day before, Friday, and gave Monday. |
+| 2026-12-26 | Levelling the largest plans takes about a fifth less time. |
 | 2026-12-26 | Fixed: importing a `.mpp` made from one of Microsoft Project's templates said that every task's baseline was dropped, though none had been set. |
 
 ## Revision history

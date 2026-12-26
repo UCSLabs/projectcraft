@@ -232,8 +232,8 @@ pub struct Schedule {
     /// The splits of each task in progress whose remaining work waits for a late predecessor, in
     /// place of its own ([`Project::with_waits`]).
     pub waits: BTreeMap<TaskId, Vec<crate::Split>>,
-    /// When each task with a levelling delay would start without it, and the calendar minutes from
-    /// then to where the delay puts it.
+    /// When each task with a levelling delay in calendar time would start without it, and the
+    /// calendar minutes from then to where the delay puts it.
     pub elapsed_delays: BTreeMap<TaskId, (Moment, i64)>,
     /// The day it is, for formulas that ask: given by the program, never read here, and no date
     /// depends on it.
@@ -396,6 +396,8 @@ struct Days<'a> {
     /// By row: the actual or typed date of a milestone that has one, whatever the working time.
     /// Lags after it count from that moment.
     entered: BTreeMap<usize, Moment>,
+    /// Whether to work out what levelling delays of working time are in calendar time.
+    record: bool,
 }
 
 impl<'a> Days<'a> {
@@ -435,7 +437,7 @@ impl<'a> Days<'a> {
             (t.duration == 0 && tree.summary(i).is_none()).then_some((i, at))
         };
         let entered = p.tasks.iter().enumerate().filter_map(entered).collect();
-        Days { start: p.start, at, times, lags, lengths, own, summaries, entered }
+        Days { start: p.start, at, times, lags, lengths, own, summaries, entered, record: false }
     }
 
     /// The lag of link `l` of task `t` from row `j`, which runs over `span`: a percent lag is
@@ -882,11 +884,14 @@ impl Pass<'_> {
         let delayed = (t.leveling_delay > 0).then(|| {
             // Where it would start without it, before a No Later Than date caps it.
             let (_, from, why, _) = constrain(self.o, soft, constraint, start, why, &back, None, late);
+            let lags = &self.o.lags;
+            let lag = Lag { minutes: t.leveling_delay.min(MAX_MINUTES), elapsed: t.leveling_elapsed, from: None, on: lags.project };
+            if !t.leveling_elapsed && !self.o.record {
+                return lags.after(from, lag, false);
+            }
             // Calendar time counts from when its own work would begin, whatever hours others work.
             let begins = self.opening(t, from, why);
             let begins = crews.fwd(i, begins).map_or(begins, |(s, _)| s);
-            let lags = &self.o.lags;
-            let lag = Lag { minutes: t.leveling_delay.min(MAX_MINUTES), elapsed: t.leveling_elapsed, from: None, on: lags.project };
             let to = lags.after(if t.leveling_elapsed { begins } else { from }, lag, false);
             // A milestone put off by working time is at the end of it, not the next start of work.
             let on = t.leveling_elapsed || d > 0;
@@ -1492,7 +1497,7 @@ fn off_calendar(p: &Project, r: ResourceId) -> ModelError {
 }
 
 pub fn schedule(p: &Project) -> Result<Schedule, ModelError> {
-    let (mut out, held) = dates_and_waits(p)?;
+    let (mut out, held) = dates_and_waits(p, false)?;
     crate::tracking::track(held.as_ref().unwrap_or(p), &crate::Outline::of(p), &mut out);
     Ok(out)
 }
@@ -1500,14 +1505,14 @@ pub fn schedule(p: &Project) -> Result<Schedule, ModelError> {
 /// [`schedule`], without a copy of the plan when tasks in progress wait: the breaks they get are put
 /// in `p` itself, and taken out again whatever happens.
 pub fn schedule_own(p: &mut Project) -> Result<Schedule, ModelError> {
-    match dates_once(p, None, false)? {
+    match dates_once(p, None, false, false)? {
         Once::Dates(mut out) => {
             crate::tracking::track(p, &crate::Outline::of(p), &mut out);
             Ok(*out)
         }
         Once::Waits(waits, same) => {
             let mut lent = Lent { p, was: BTreeMap::new() };
-            let mut out = with_waits(lent.p, waits, same, &mut lent.was)?;
+            let mut out = with_waits(lent.p, waits, same, &mut lent.was, false)?;
             crate::tracking::track(lent.p, &crate::Outline::of(lent.p), &mut out);
             Ok(out)
         }
@@ -1533,18 +1538,23 @@ impl Drop for Lent<'_> {
 /// [`schedule`] without the tracking values (amounts, variance, summary progress): the dates
 /// alone, for levelling's rounds, which read only dates and assignments.
 pub(crate) fn schedule_dates(p: &Project) -> Result<Schedule, ModelError> {
-    dates_and_waits(p).map(|(out, _)| out)
+    dates_and_waits(p, false).map(|(out, _)| out)
+}
+
+/// [`Schedule::elapsed_delays`], of the delays of working time too.
+pub(crate) fn delays_in_calendar_time(p: &Project) -> Result<BTreeMap<TaskId, (Moment, i64)>, ModelError> {
+    dates_and_waits(p, true).map(|(out, _)| out.elapsed_delays)
 }
 
 /// The dates, and the plan with the breaks its tasks in progress get ([`Project::with_waits`]) if
 /// any do.
-fn dates_and_waits(p: &Project) -> Result<(Schedule, Option<Project>), ModelError> {
-    let (waits, same) = match dates_once(p, None, false)? {
+fn dates_and_waits(p: &Project, record: bool) -> Result<(Schedule, Option<Project>), ModelError> {
+    let (waits, same) = match dates_once(p, None, false, record)? {
         Once::Dates(out) => return Ok((*out, None)),
         Once::Waits(w, same) => (w, same),
     };
     let mut held = p.clone();
-    let out = with_waits(&mut held, waits, same, &mut BTreeMap::new())?;
+    let out = with_waits(&mut held, waits, same, &mut BTreeMap::new(), record)?;
     Ok((out, Some(held)))
 }
 
@@ -1554,6 +1564,7 @@ fn with_waits(
     mut waits: Vec<(usize, i64)>,
     mut same: Box<Same>,
     was: &mut BTreeMap<usize, Vec<crate::Split>>,
+    record: bool,
 ) -> Result<Schedule, ModelError> {
     // Once more with the breaks as splits; and, on resources' calendars, for each such task in
     // turn that waits on another.
@@ -1571,7 +1582,7 @@ fn with_waits(
                 splits.insert(t.id, t.splits.clone());
             }
         }
-        match dates_once(held, Some(same), round >= rounds)? {
+        match dates_once(held, Some(same), round >= rounds, record)? {
             Once::Dates(mut out) => {
                 out.waits = splits;
                 return Ok(*out);
@@ -1603,7 +1614,7 @@ struct Same {
 
 /// The dates, or as soon as they are known the waits that would change them. `last`: the dates
 /// whatever waits. `same`: from scheduling the plan before, with other breaks.
-fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, ModelError> {
+fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool, record: bool) -> Result<Once, ModelError> {
     let (tree, known) = match same {
         Some(s) => (s.tree, Some((s.order, s.index, s.pins))),
         None => (Tree::of(p), None),
@@ -1624,8 +1635,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     let plan = plan.as_ref().map(Counted::new);
     let line = plan.as_ref().unwrap_or(&base);
     let lags = Lags { r: p.start, line, project: plan.as_ref().map(|_| &base) };
-    let o = Days::of(p, &tree, lags);
-    let o = &o;
+    let o = &Days { record, ..Days::of(p, &tree, lags) };
     let n = p.tasks.len();
     let summary = |i: usize| tree.summary(i);
     // Actual dates pin the tasks that have them (a summary's own are not read): offsets on the
