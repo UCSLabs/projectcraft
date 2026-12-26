@@ -130,6 +130,23 @@ fn clip(a: (f32, f32), b: (f32, f32), width: f32, height: f32) -> Option<[(f32, 
     (!apart(a.0, b.0, width) && !apart(a.1, b.1, height)).then(|| [within(a), within(b)])
 }
 
+/// A box for the task at `row`, those it follows on its left and those that follow it on its right.
+pub fn related(p: &Project, row: usize) -> Vec<Place> {
+    let Some(task) = p.tasks.get(row) else { return Vec::new() };
+    let follows = |id: TaskId, t: &crate::model::Task| t.preds.iter().any(|l| l.pred == id);
+    let rows =
+        |keep: &dyn Fn(&crate::model::Task) -> bool| -> Vec<usize> { p.tasks.iter().enumerate().filter(|(_, t)| keep(t)).map(|(r, _)| r).collect() };
+    let before = rows(&|t| follows(t.id, task));
+    let after = rows(&|t| follows(task.id, t));
+    // Each side is level with the middle of the longest.
+    let most = before.len().max(after.len()).max(1);
+    let side = |column: usize, rows: Vec<usize>| {
+        let first = most.saturating_sub(rows.len()) / 2;
+        rows.into_iter().enumerate().map(move |(i, row)| Place { row, column, line: first.saturating_add(i) })
+    };
+    side(0, before).chain(side(1, vec![row])).chain(side(2, after)).collect()
+}
+
 /// The Network Diagram, across as many pages as it takes: the pages down, then those to the right.
 pub(crate) fn network(p: &Project, s: &Schedule, dates: DateFormat) -> Printed {
     let cells = Cells::new(p, Some(s));

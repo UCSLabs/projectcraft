@@ -223,6 +223,11 @@ fn styled(colour: Option<MarkColour>, usual: Rgb) -> Rgb {
 }
 
 /// A summary's bar: thin, with a point down at each end.
+fn diamond(page: &mut Page, x: f32, middle: f32, r: f32, colour: Rgb) {
+    let points = vec![(x, middle - r), (x + r, middle), (x, middle + r), (x - r, middle)];
+    page.marks.push(crate::page::Mark::Fill { points, colour });
+}
+
 fn summary_bar(page: &mut Page, x0: f32, x1: f32, middle: f32, colour: Rgb) {
     page.rect(x0, middle - 3.0, x1, middle, colour);
     let point = 3.0_f32.min((x1 - x0) / 2.0);
@@ -446,11 +451,18 @@ impl<'a> Bars<'a> {
             page.line(vec![(x1, middle), (end, middle), (end, middle - 2.5), (end, middle + 2.5)], 1.0, DIM);
         }
         if d.milestone {
-            let r = 4.0;
-            let points = vec![(x0, middle - r), (x0 + r, middle), (x0, middle + r), (x0 - r, middle)];
-            page.marks.push(crate::page::Mark::Fill { points, colour });
+            diamond(page, x0, middle, 4.0, colour);
         } else if summary {
             summary_bar(page, x0, x1, middle, colour);
+            for (_, d) in self.p.rolled_up_bars(cells.sheet.outline(), row, self.s) {
+                let own = if d.critical && format.critical { styled(format.colours.critical, CRITICAL) } else { styled(format.colours.task, BAR) };
+                let (from, to) = (self.at(d.start_at), self.at(d.finish_at));
+                if d.milestone {
+                    diamond(page, from, middle, 3.0, own);
+                } else {
+                    page.rect(from, middle - 2.5, to.max(from + 1.0), middle + 2.5, own);
+                }
+            }
         } else {
             let whole = [(d.start_at, d.finish_at)];
             let parts = self.s.segments.get(&task.id).map_or(&whole[..], Vec::as_slice);

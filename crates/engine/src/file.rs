@@ -740,6 +740,7 @@ mod tests {
             baseline: true,
             baseline_shown: 4,
             slippage: true,
+            roll_up: true,
             links: false,
             text: model::BarText::Dates,
             colours: model::BarColours { task: Some(model::MarkColour::Green), summary: Some(model::MarkColour::Blue), ..Default::default() },

@@ -10,7 +10,7 @@ use crate::theme::Tokens;
 use crate::{App, View, i18n};
 
 /// The views, in the order of [`SavedView::KINDS`].
-const VIEWS: [View; 12] = [
+const VIEWS: [View; 15] = [
     View::GanttChart,
     View::TrackingGantt,
     View::Calendar,
@@ -23,6 +23,9 @@ const VIEWS: [View; 12] = [
     View::FeverChart,
     View::LevelingGantt,
     View::MultipleBaselines,
+    View::TaskSheet,
+    View::DescriptiveNetwork,
+    View::Relationships,
 ];
 
 fn kind(view: View) -> &'static str {

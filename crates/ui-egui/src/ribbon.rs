@@ -793,10 +793,24 @@ impl App {
                 (View::Calendar, "Calendar", icons::MONTH),
                 (View::Network, "Network Diagram", icons::NETWORK),
                 (View::FeverChart, "Fever Chart", icons::FEVER),
-                (View::LevelingGantt, "Leveling Gantt", icons::LEVELING_GANTT),
-                (View::MultipleBaselines, "Multiple Baselines Gantt", icons::BASELINES),
             ],
         );
+        ui.vertical(|ui| {
+            menu(ui, icons::GANTT, tl!("Other Views"), |ui| {
+                for (view, label, icon) in [
+                    (View::TaskSheet, "Task Sheet", icons::TABLE),
+                    (View::LevelingGantt, "Leveling Gantt", icons::LEVELING_GANTT),
+                    (View::MultipleBaselines, "Multiple Baselines Gantt", icons::BASELINES),
+                    (View::DescriptiveNetwork, "Descriptive Network Diagram", icons::NETWORK),
+                    (View::Relationships, "Relationship Diagram", icons::LINK),
+                ] {
+                    if ui.add(Button::selectable(self.view == view, (icons::atom(icon), tl!(label)))).clicked() {
+                        self.set_view(view);
+                        ui.close();
+                    }
+                }
+            });
+        });
     }
 
     fn resource_views_group(&mut self, ui: &mut Ui) {
@@ -887,6 +901,7 @@ impl App {
             ("baseline", "Baseline", g.baseline),
             ("slippage", "Slippage", g.slippage),
             ("links", "Links", g.links),
+            ("rollUp", "Roll Up Folded Summaries", g.roll_up),
         ];
         for some in all.chunks(ROWS) {
             ui.vertical(|ui| {
