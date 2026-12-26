@@ -1,0 +1,34 @@
+# Fuzzing of what reads files (docs/fuzzing.md). A workspace of its own: nothing the program ships
+# depends on it, and `cargo xtask ci` needs no nightly Rust.
+[package]
+name = "projectcraft-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+projectcraft-engine = { path = "../crates/engine" }
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "import"
+path = "fuzz_targets/import.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open"
+path = "fuzz_targets/open.rs"
+test = false
+doc = false
+bench = false

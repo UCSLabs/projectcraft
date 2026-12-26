@@ -10,6 +10,7 @@
 [![CI](https://github.com/UCSLabs/projectcraft/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/UCSLabs/projectcraft/actions/workflows/ci.yml)
 [![Quality gate](https://sonarcloud.io/api/project_badges/measure?project=UCS-Care-Group_projectcraft&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=UCS-Care-Group_projectcraft)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/UCSLabs/projectcraft/badge)](https://scorecard.dev/viewer/?uri=github.com/UCSLabs/projectcraft)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18715/badge)](https://www.bestpractices.dev/projects/18715)
 
 <!-- The project -->
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20FreeBSD%20%7C%20web-lightgrey)](#platforms)

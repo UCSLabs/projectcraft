@@ -1142,7 +1142,7 @@ fn kind_of(units: Option<&str>, currency: &model::Currency) -> (model::ResourceT
     if model::parse_assignment_units(Material, u, currency, model::UnitsFormat::Percentage).is_ok() {
         let amount = u.rsplit_once('/').map_or(u, |(a, _)| a).trim();
         let label = amount.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').trim();
-        return (Material, label.chars().take(model::MAX_RESOURCE_TEXT).collect::<String>().trim().to_owned());
+        return (Material, model::clean(label));
     }
     (Work, String::new())
 }

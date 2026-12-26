@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
+# Its own workspace: nightly Rust and libFuzzer (docs/fuzzing.md).
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.0.1"

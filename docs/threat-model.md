@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (the critical chain) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (fuzzing) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -83,7 +83,8 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
 
 Microsoft Project XML (MSPDI) and CSV now; Primavera XER later. Each is read by a parser of its
 own in `crates/interchange` under the rules above: everything in the file is hostile, sizes and
-counts are capped, and every parser has property tests that feed it arbitrary input. An import
+counts are capped, and every parser has property tests that feed it arbitrary input
+and is fuzzed ([fuzzing.md](fuzzing.md)). An import
 becomes a project through the same validation as a `.projectcraft` file (`Session::import`,
 `crates/engine/src/import.rs`), so the scheduler never sees anything the editing commands couldn't
 have produced.
@@ -349,3 +350,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-24 | minor | The control channel |
 | 2026-12-25 | minor | The browser version |
 | 2026-12-25 | minor | The critical chain's buffers and simulation capped |
+| 2026-12-25 | minor | The parsers are fuzzed |

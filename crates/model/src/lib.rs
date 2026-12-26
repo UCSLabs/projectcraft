@@ -122,8 +122,8 @@ pub use progress::{MAX_ACTUAL_DAYS, Progress};
 pub use projectcraft_time::{Date, DateFormat};
 pub use resource::{
     AccrueAt, DEFAULT_CURRENCY_SYMBOL, DEFAULT_MINOR_DIGITS, FULL_TIME, MAX_MONEY, MAX_RESOURCE_TEXT, MAX_RESOURCES, MAX_UNITS, Resource,
-    ResourceField, ResourceId, ResourceType, UNITS_PER_PERCENT, check_money, check_name, format_money, material_rate_text, parse_material_rate,
-    parse_money, parse_units, parse_units_as, units_text, units_text_as,
+    ResourceField, ResourceId, ResourceType, UNITS_PER_PERCENT, check_money, check_name, clean, format_money, material_rate_text,
+    parse_material_rate, parse_money, parse_units, parse_units_as, units_text, units_text_as,
 };
 pub use resource_calendar::ResourceCalendar;
 pub use saved::{MAX_SAVED, MAX_TABLE_COLUMNS, SavedTable, SavedView};
