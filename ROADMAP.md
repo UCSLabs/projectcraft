@@ -784,6 +784,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | Fixed: the lag of a link to a task with a calendar of its own counts on that calendar, as in Microsoft Project; it used to count on the project calendar. 24 hours of lag to a task on a 24-hour calendar is now the same time the next day, not three working days on. And a start date on the project's first day is the project's opening time for a task whose own calendar or resource starts earlier. |
 | 2026-12-26 | M142: a task's levelling delay can be calendar time (`2ed`), as Microsoft Project always counts it: it is kept from its files, where it used to become working time, and typed as `task.setLevelingDelay` takes it. A delay of working time, as Level All sets, is written to Microsoft Project XML and `.mpp` as the calendar time it comes to, so the dates are the same there; it used to be written as it was, and the task started too soon in Microsoft Project. Export a levelled plan again. |
 | 2026-12-26 | Fixed, where links win over constraint dates: a Must date after the project's finish is the task's late date (it was shown as the finish), without giving the tasks before it more slack; and a milestone's Must Start On date is its late date, not the day before. |
+| 2026-12-26 | Fixed: importing a `.mpp` made from one of Microsoft Project's templates said that every task's baseline was dropped, though none had been set. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1026,3 +1027,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | patch | Lags on the successor's task calendar |
 | 2026-12-26 | minor | M142: levelling delays in calendar time |
 | 2026-12-26 | patch | Late dates of Must constraints where links win |
+| 2026-12-26 | patch | No line for baselines never set in a `.mpp` |
