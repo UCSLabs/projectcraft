@@ -185,7 +185,7 @@ impl App {
         }
     }
 
-    fn copy_rows(&mut self, ctx: &egui::Context, cut: bool) {
+    pub(crate) fn copy_rows(&mut self, ctx: &egui::Context, cut: bool) {
         let ids = self.selected();
         if ids.is_empty() {
             return;

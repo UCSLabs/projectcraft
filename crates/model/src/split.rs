@@ -261,6 +261,11 @@ mod tests {
         assert_eq!((s.tasks[&a].finish_at, s.tasks[&b].start_at), (at("2026-01-12", 17), at("2026-01-13", 8)));
         assert_eq!(s.segments[&a], [(at("2026-01-05", 8), at("2026-01-06", 17)), (at("2026-01-09", 8), at("2026-01-12", 17))]);
         assert_eq!((s.tasks[&a].slack, p.assignments[0].work, p.task(a).unwrap().duration), (0, work, 4 * 480));
+        // Pulled in to before, into and after the gap, and half done by the end of the first stretch.
+        let to = |day: &str| p.duration_to(a, day.parse().unwrap(), &s);
+        assert_eq!((to("2026-01-06"), to("2026-01-07"), to("2026-01-09"), to("2026-01-13")), (Ok(960), Ok(960), Ok(1440), Ok(5 * 480)));
+        assert!(to("2026-01-02").is_err());
+        assert_eq!((p.percent_at(a, at("2026-01-06", 17), &s), p.percent_at(a, at("2026-01-12", 17), &s)), (Ok(50), Ok(100)));
         let days: Vec<String> = p.usage(&s).unwrap().resources[0].days.keys().map(ToString::to_string).collect();
         assert_eq!(days, ["2026-01-05", "2026-01-06", "2026-01-09", "2026-01-12"]);
 

@@ -103,6 +103,9 @@ fn worked_example_rc3_two_calendars_on_one_task_span_both() {
     assert_eq!(worked(&s, 1, ANN), (at("2026-01-05", 8, 0), at("2026-01-06", 17, 0)));
     assert_eq!(worked(&s, 1, BOB), (at("2026-01-05", 8, 0), at("2026-01-08", 12, 0)));
     assert_eq!(span(&s, 1), (at("2026-01-05", 8, 0), at("2026-01-08", 12, 0)));
+    // To finish on Friday it is five of Bob's mornings long.
+    let to = s.project.duration_to(TaskId(1), "2026-01-09".parse().unwrap(), s.schedule.as_ref().unwrap());
+    assert_eq!(to, Ok(5 * 240));
     // Report, on the project calendar, follows at 13:00 the same day.
     assert_eq!(span(&s, 2), (at("2026-01-08", 13, 0), at("2026-01-09", 12, 0)));
     // Back on the project's times, Bob's mornings go: the task is two days again.

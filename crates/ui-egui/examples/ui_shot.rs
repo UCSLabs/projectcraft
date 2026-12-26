@@ -12,7 +12,7 @@
 //! unsaved changes for the Save changes? prompt; a task's name selects its row; `"last": true`
 //! clicks the last, such as an open list's entry over a sheet showing the same text), with
 //! `"mods": "shift" | "ctrl" | "alt+shift"` held, `{"key": "ArrowDown"}` presses a key (egui's key
-//! names, same `mods`), `{"letters": "V"}` shows the ribbon's key letters and types one, `{"browse": "open" | "save" | "export", "dir": "/abs/dir"}` (with `"format": "csv"`
+//! names, same `mods`), `{"menu": "label"}` right-clicks it, `{"drag": "label", "x": 40, "y": 0}` drags it and holds on, `{"letters": "V"}` shows the ribbon's key letters and types one, `{"browse": "open" | "save" | "export", "dir": "/abs/dir"}` (with `"format": "csv"`
 //! for a CSV export; Microsoft Project XML otherwise) opens the built-in file
 //! browser as when no system dialog can be shown, `{"open": "/abs/file"}` opens a file as Open
 //! does (a `.xml` is imported, with its report), `{"pick": "/abs/file"}` answers the file dialog
@@ -125,6 +125,13 @@ fn run() -> Result<(), String> {
                 harness.event(egui::Event::Text(typed.into()));
                 harness.run_steps(3);
             }
+        } else if let Some(label) = l.get("menu").and_then(Value::as_str) {
+            let pos = harness.get_by_label(label).rect().center();
+            pointer(&mut harness, pos, egui::Vec2::ZERO, egui::PointerButton::Secondary, true);
+        } else if let Some(label) = l.get("drag").and_then(Value::as_str) {
+            let by = |k: &str| l.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+            let pos = harness.get_by_label(label).rect().center();
+            pointer(&mut harness, pos, egui::Vec2::new(by("x"), by("y")), egui::PointerButton::Primary, false);
         } else if let Some(name) = l.get("key").and_then(Value::as_str) {
             match egui::Key::from_name(name) {
                 Some(key) => harness.key_press_modifiers(mods(&l), key),
@@ -159,4 +166,23 @@ fn mods(l: &Value) -> egui::Modifiers {
         };
     }
     m
+}
+
+/// Presses at `pos`, moves `by`, and lets go or holds on.
+fn pointer(h: &mut egui_kittest::Harness<App>, pos: egui::Pos2, by: egui::Vec2, button: egui::PointerButton, release: bool) {
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    h.hover_at(pos);
+    h.run_steps(1);
+    h.event(press(pos, true));
+    h.run_steps(1);
+    if by != egui::Vec2::ZERO {
+        for k in 1..=4 {
+            h.event(egui::Event::PointerMoved(pos + by * (k as f32 / 4.0)));
+            h.run_steps(1);
+        }
+    }
+    if release {
+        h.event(press(pos + by, false));
+    }
+    h.run_steps(3);
 }

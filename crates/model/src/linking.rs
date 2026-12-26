@@ -1,7 +1,11 @@
 //! What the ribbon does to several tasks at once: Link and Unlink Tasks, Move Task, and one
 //! percentage complete for them all.
 
-use crate::{Constraint, Date, DurationUnit, Link, LinkKind, ModelError, Moment, Outline, Progress, Project, Schedule, TaskId, schedule};
+use crate::{
+    Calendar, Constraint, Date, DurationUnit, Link, LinkKind, ModelError, Moment, Outline, Progress, Project, ResourceType, Schedule, Task, TaskId,
+    schedule,
+};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 /// The most days a task moves at once.
@@ -26,6 +30,12 @@ fn working_days_on(p: &Project, d: Date, days: i64) -> Option<Date> {
         }
     }
     None
+}
+
+/// The minutes `t` is worked from `start` to `end` in this working time, its splits left out.
+fn worked(t: &Task, time: &Calendar, start: Moment, end: Moment) -> i64 {
+    let part = |m: Moment| -> i64 { time.times_on(m.date).iter().map(|w| i64::from(m.minute.clamp(w.from, w.to) - w.from)).sum() };
+    t.without_splits(time.minutes_between(start.date, end.date).saturating_add(part(end)).saturating_sub(part(start)).max(0))
 }
 
 impl Project {
@@ -68,6 +78,54 @@ impl Project {
             }
         }
         Ok(())
+    }
+
+    /// The working times a task is worked in: its people's, each once, or its own with none.
+    fn times_of(&self, t: &Task) -> Vec<Cow<'_, Calendar>> {
+        let mut out: Vec<Cow<'_, Calendar>> = Vec::new();
+        for a in self.assignments.iter().filter(|a| a.task == t.id) {
+            let Some(r) = self.resources.iter().find(|r| r.id == a.resource && r.kind == ResourceType::Work) else { continue };
+            let time = self.working_time_for(t, Some(r));
+            if !out.contains(&time) {
+                out.push(time);
+            }
+        }
+        if out.is_empty() {
+            out.push(self.working_time_for(t, None));
+        }
+        out
+    }
+
+    /// The duration that has a task finish at the end of `day`, from where it starts now.
+    pub fn duration_to(&self, id: TaskId, day: Date, s: &Schedule) -> Result<i64, ModelError> {
+        let t = self.task(id)?;
+        let d = s.tasks.get(&id).ok_or(ModelError::NoTask(id))?;
+        let end = Moment { date: day, minute: 1440 };
+        let times = self.times_of(t);
+        let n = match times.as_slice() {
+            // By how much its finish moves, whatever else its length comes from.
+            [one] => t.duration.saturating_add(worked(t, one, d.start_at, end)).saturating_sub(worked(t, one, d.start_at, d.finish_at)),
+            // Each works the whole duration in their own time: the slowest sets the finish.
+            many => many.iter().map(|time| worked(t, time, d.start_at, end)).min().unwrap_or(0),
+        };
+        if end < d.start_at || n <= 0 {
+            return Err(ModelError::Invalid("a task finishes after it starts".into()));
+        }
+        crate::check_minutes(n)
+    }
+
+    /// How much of a task's working time, in percent, is before `at`.
+    pub fn percent_at(&self, id: TaskId, at: Moment, s: &Schedule) -> Result<i64, ModelError> {
+        let t = self.task(id)?;
+        let d = s.tasks.get(&id).ok_or(ModelError::NoTask(id))?;
+        let times = self.times_of(t);
+        let own = self.working_time_for(t, None);
+        let time = if let [one] = times.as_slice() { one } else { &own };
+        let all = worked(t, time, d.start_at, d.finish_at);
+        if at >= d.finish_at || all <= 0 {
+            return Ok(100);
+        }
+        Ok((worked(t, time, d.start_at, at).saturating_mul(100).saturating_add(all / 2) / all).clamp(0, 100))
     }
 
     /// Move Task: these tasks start `days` working days and `weeks` weeks later, or earlier when

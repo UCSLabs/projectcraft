@@ -104,7 +104,8 @@ impl App {
     /// True when the project differs from what was last opened or saved, or was imported and
     /// not saved yet.
     pub fn is_dirty(&self) -> bool {
-        self.unsaved_import || self.session.project != self.saved
+        let typed = self.adding.as_ref().is_some_and(|n| !n.trim().is_empty());
+        typed || self.unsaved_import || self.session.project != self.saved
     }
 
     /// Whether the owner is being asked which file, or what becomes of this plan: an assistant's change
@@ -230,7 +231,7 @@ impl App {
             self.table = Default::default();
         }
         self.session = session;
-        (self.painter, self.column_drag) = (None, None);
+        (self.painter, self.column_drag, self.bar_pull, self.row_pull, self.adding) = (None, None, None, None, None);
         self.forget_chain();
         self.plans_opened += 1;
     }
