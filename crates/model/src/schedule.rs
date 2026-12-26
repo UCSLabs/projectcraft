@@ -516,7 +516,7 @@ impl Lags<'_> {
 /// The offset of the start of `cd`'s working time (on a day off, the next working day's): where a
 /// task constrained to start on `cd` begins; at its time if it has one. Before the project start, 0.
 fn start_offset(o: &Days, cd: ConstraintDate) -> i64 {
-    o.times.get(&cd).copied().unwrap_or_else(|| if cd.date <= o.start { 0 } else { o.at.get(&cd.date).map_or(0, |x| x.0) })
+    o.times.get(&cd).copied().unwrap_or_else(|| if cd.date < o.start { 0 } else { o.at.get(&cd.date).map_or(0, |x| x.0) })
 }
 
 /// The offset of the end of `cd`'s working time (on a day off, the previous working day's): where
@@ -2359,6 +2359,23 @@ mod tests {
         assert_eq!(s.tasks[&ids[4]].start_at, at("2026-01-12", 8, 0));
         // The late dates come back over the same weekend: no slack on the way.
         assert_eq!((s.finish, s.tasks[&ids[0]].slack >= 0), (date("2026-01-13"), true));
+    }
+
+    /// A day alone is the project's hours on the project's first day too, whoever starts earlier.
+    #[test]
+    fn a_start_date_on_the_first_day_is_the_projects_opening_time() {
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        let early = p.add_calendar("Early", crate::NewCalendar::Standard).unwrap();
+        for wd in 0..5 {
+            p.base_calendar_mut(early).unwrap().set_weekday_times(wd, vec![crate::WorkingTime { from: 6 * 60, to: 14 * 60 }]).unwrap();
+        }
+        let ids: Vec<TaskId> = ["Today", "Tomorrow"].into_iter().map(|n| p.add_task(n, 60).unwrap()).collect();
+        for (id, day) in ids.iter().zip(["2026-01-05", "2026-01-06"]) {
+            p.set_task_calendar(*id, Some(early), false).unwrap();
+            p.task_mut(*id).unwrap().constraint = Constraint::StartNoEarlierThan(day.parse().unwrap());
+        }
+        let s = schedule(&p).unwrap();
+        assert_eq!(ids.iter().map(|id| s.tasks[id].start_at.minute).collect::<Vec<_>>(), [480, 480]);
     }
 
     /// A lag counts on the successor's task calendar, as in Microsoft Project: 24 hours on a
