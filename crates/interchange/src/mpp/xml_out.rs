@@ -901,6 +901,12 @@ fn tasks(o: &mut Out, s: &Storage) {
     o.close("Tasks");
 }
 
+/// Whether an undated baseline was never set: plans made from Microsoft Project's templates hold
+/// one of zeros on every task.
+fn is_nothing(cost: Option<f64>, work: Option<f64>, duration: Option<u32>) -> bool {
+    cost.unwrap_or(0.0) == 0.0 && work.unwrap_or(0.0) == 0.0 && duration.unwrap_or(0) == 0
+}
+
 fn task_baseline(o: &mut Out, s: &Storage, uid: u32, n: u32, fixed: Option<&[u8]>) {
     let [start, finish, cost, work, duration, format] = baseline_fields(n);
     let get = |field: u32| s.tasks.var(uid, TASK | field);
@@ -919,7 +925,7 @@ fn task_baseline(o: &mut Out, s: &Storage, uid: u32, n: u32, fixed: Option<&[u8]
     if fixed.is_some() && start.is_none() && finish.is_none() {
         return;
     }
-    if start.is_none() && finish.is_none() && cost.is_none() && work.is_none() && duration.is_none() {
+    if start.is_none() && finish.is_none() && is_nothing(cost, work, duration) {
         return;
     }
     o.open("Baseline");
@@ -1698,6 +1704,12 @@ mod tests {
             linked_plans(&blob[..cut]);
         }
         assert!(linked_plans(&[0xFF; 90]).is_empty());
+    }
+
+    #[test]
+    fn an_undated_baseline_of_zeros_was_never_set() {
+        assert!(is_nothing(None, None, None) && is_nothing(Some(0.0), Some(0.0), Some(0)));
+        assert!(!is_nothing(Some(5.0), None, None) && !is_nothing(None, Some(60.0), None) && !is_nothing(None, None, Some(4_800)));
     }
 
     #[test]

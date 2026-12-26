@@ -959,16 +959,19 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
     }
     report.stopped = !done;
     // Delays that didn't move their task: back to where they last moved it (the same dates).
+    let mut last = None;
     if !pending.is_empty() {
         let s = schedule_dates(p)?;
         settle(p, &rows, &s, &mut pending, &mut track)?;
+        last = Some(s);
     }
     for (id, k) in &track {
         if k.strikes > 0 || k.frozen {
             k.good.put_back(p, &rows, *id)?;
+            last = None;
         }
     }
-    let s = schedule_dates(p)?;
+    let s = last.map_or_else(|| schedule_dates(p), Ok)?;
     let load = load(&p.with_waits(&s), &s, &rows, &room, basis)?;
     report.still_over = over_in(&load).iter().filter_map(|(r, over)| over.first().map(|m| (*r, m.date))).collect();
     for t in &p.tasks {
@@ -1141,15 +1144,16 @@ pub(crate) fn minutes_between(a: Moment, b: Moment) -> i64 {
 /// Delays a task that starts at `start`, in that schedule, by `more` working minutes; as calendar
 /// time, from where it would start without a delay, if that is how its delay counts.
 fn delay_task(p: &mut Project, rows: &Rows, id: TaskId, (s, start): (&crate::Schedule, Moment), more: i64) -> Result<(), ModelError> {
-    let to = moment_at(&p.calendar, start.date, count_to(&p.calendar, start.date, start).saturating_add(more), true);
-    let from = s.elapsed_delays.get(&id).map(|(from, _)| *from);
-    let t = task_mut(p, rows, id)?;
+    let t = rows.row.get(id).and_then(|i| p.tasks.get(i)).ok_or(ModelError::NoTask(id))?;
     let elapsed = t.leveling_elapsed && t.leveling_delay > 0;
-    t.leveling_delay = match (from, to) {
-        (Some(from), Some(to)) if elapsed => minutes_between(from, to).max(t.leveling_delay),
-        _ => t.leveling_delay.saturating_add(more),
-    }
-    .min(MAX_MINUTES);
+    let to = || {
+        let (from, _) = s.elapsed_delays.get(&id)?;
+        let to = moment_at(&p.calendar, start.date, count_to(&p.calendar, start.date, start).saturating_add(more), true)?;
+        Some(minutes_between(*from, to).max(t.leveling_delay))
+    };
+    let delay = if elapsed { to() } else { None }.unwrap_or_else(|| t.leveling_delay.saturating_add(more));
+    let t = task_mut(p, rows, id)?;
+    t.leveling_delay = delay.min(MAX_MINUTES);
     t.leveling_elapsed = elapsed;
     Ok(())
 }
@@ -1162,17 +1166,19 @@ impl Project {
         if !self.tasks.iter().any(working) {
             return Cow::Borrowed(self);
         }
+        let known = s.and_then(|_| crate::schedule::delays_in_calendar_time(self).ok()).unwrap_or_default();
         let mut p = self.clone();
         for t in p.tasks.iter_mut().filter(|t| working(t)) {
-            let at = |k: i64| moment_at(&self.calendar, self.start, k, true);
+            // A milestone is at the end of the time it waits for.
+            let at = |k: i64, start| moment_at(&self.calendar, self.start, k, start);
             // One that has started, or is manually scheduled, waits for no delay: as long back
             // from where it starts.
             let back = || {
                 let start = s.and_then(|s| s.tasks.get(&t.id)).map_or(0, |d| count_to(&self.calendar, self.start, d.start_at));
                 let from = start.saturating_sub(t.leveling_delay).max(0);
-                at(from).zip(at(from.saturating_add(t.leveling_delay))).map(|(from, to)| minutes_between(from, to))
+                at(from, true).zip(at(from.saturating_add(t.leveling_delay), t.duration > 0)).map(|(from, to)| minutes_between(from, to))
             };
-            let known = s.and_then(|s| s.elapsed_delays.get(&t.id)).map(|(_, minutes)| *minutes);
+            let known = known.get(&t.id).map(|(_, minutes)| *minutes);
             if let Some(minutes) = known.or_else(back) {
                 (t.leveling_delay, t.leveling_elapsed) = (minutes.min(MAX_MINUTES), minutes > 0);
             }
@@ -1441,6 +1447,8 @@ mod tests {
         let mut p = Project::new("t", "2026-03-02".parse().unwrap());
         let id = p.add_task("A", 60).unwrap();
         p.task_mut(id).unwrap().leveling_delay = 480;
+        let gate = p.add_task("Gate", 0).unwrap();
+        p.task_mut(gate).unwrap().leveling_delay = 480;
         let e = p.with_elapsed_delays(None);
         assert_eq!((e.task(id).unwrap().leveling_delay, e.task(id).unwrap().leveling_elapsed), (1_440, true));
         assert_eq!(crate::schedule(&e).unwrap().tasks, crate::schedule(&p).unwrap().tasks);
