@@ -3201,12 +3201,12 @@ mod tests {
         use projectcraft_engine::interchange::Printout;
         assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::Tasks), "the table shown is printed");
         // A report opens in the same dialog, and is what is saved from it.
-        for label in ["Report", "Cost Overview"] {
+        for label in ["Report", "Costs", "Cash Flow"] {
             click(&mut h, label, Modifiers::NONE);
         }
         h.get_by_label("Page 1 of 1");
         h.state_mut().file_picked(files::FileRequest::Export(pdf), Some(path.clone()));
-        assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::CostOverview));
+        assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::CashFlow));
         std::fs::remove_file(path).unwrap();
     }
 

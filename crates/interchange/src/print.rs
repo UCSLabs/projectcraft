@@ -24,7 +24,7 @@ const LATE: Rgb = Rgb(176, 90, 0);
 pub(crate) const SUMMARY: Rgb = Rgb(60, 60, 66);
 /// A task path's parts, in the order of `TaskPath::PARTS`.
 const PATH: [Rgb; 4] = [Rgb(233, 179, 106), Rgb(184, 92, 0), Rgb(189, 163, 227), Rgb(106, 53, 181)];
-const BASELINE: Rgb = Rgb(140, 140, 146);
+pub(crate) const BASELINE: Rgb = Rgb(140, 140, 146);
 pub(crate) const WHITE: Rgb = Rgb(255, 255, 255);
 
 pub(crate) const SIZE: f32 = 8.0;
@@ -511,6 +511,16 @@ pub(crate) enum Unit {
 
 impl Unit {
     pub const ALL: [Unit; 5] = [Unit::Day, Unit::Week, Unit::Month, Unit::Quarter, Unit::Year];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Unit::Day => "Day",
+            Unit::Week => "Week",
+            Unit::Month => "Month",
+            Unit::Quarter => "Quarter",
+            Unit::Year => "Year",
+        }
+    }
 
     /// Its days, at the least.
     fn days(self) -> f32 {

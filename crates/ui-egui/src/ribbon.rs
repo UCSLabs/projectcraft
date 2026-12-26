@@ -641,13 +641,18 @@ impl App {
     }
 
     fn reports_group(&mut self, ui: &mut Ui) {
-        let all: Vec<_> = projectcraft_engine::interchange::Printout::ALL.into_iter().filter(|p| p.is_report()).collect();
-        for some in all.chunks(ROWS) {
+        use projectcraft_engine::interchange::Printout;
+        let icons = [icons::REPORT, icons::POOL, icons::COUNTED, icons::UPDATE];
+        for some in Printout::MENUS.into_iter().zip(icons).collect::<Vec<_>>().chunks(2) {
             ui.vertical(|ui| {
-                for report in some {
-                    if button(ui, icons::REPORT, true, tl!(report.name()), "", None) {
-                        self.open_print(*report);
-                    }
+                for (name, icon) in some {
+                    menu(ui, *icon, tl!(*name), |ui| {
+                        for report in Printout::ALL.into_iter().filter(|p| p.menu() == Some(*name)) {
+                            if ui.button(tl!(report.name())).clicked() {
+                                self.open_print(report);
+                            }
+                        }
+                    });
                 }
             });
         }

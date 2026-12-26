@@ -3,7 +3,10 @@
 //! show; nothing is worked out here but the length of a bar.
 
 use crate::csv_export::Cells;
-use crate::model::{Amounts, Column, Date, DateFormat, DayFigure, Figure, ModelError, Project, ResourceFigure, ResourceType, Schedule};
+use crate::curves::{Curve, Curves};
+use crate::model::{
+    Amounts, Column, Date, DateFormat, DayFigure, EarnedColumn, Figure, ModelError, Project, ResourceFigure, ResourceType, Schedule, duration_text,
+};
 use crate::page::{Page, Rgb, text_width};
 use crate::print::{BAR, CRITICAL, DIM, HEADING, INK, Place, Printed, RULE, SHADE, SIZE, SUMMARY, WHITE, cell, sheet};
 use crate::table::{SheetColumn, TrackingColumn};
@@ -22,16 +25,25 @@ pub enum Printout {
     ResourceUsage,
     ResourceGraph,
     ProjectOverview,
+    Burndown,
+    WorkOverview,
     CostOverview,
+    UpcomingTasks,
     ResourceOverview,
+    OverallocatedResources,
+    CashFlow,
+    CostOverruns,
+    EarnedValue,
+    ResourceCosts,
+    TaskCosts,
     CriticalTasks,
     LateTasks,
-    UpcomingTasks,
+    SlippingTasks,
     Milestones,
 }
 
 impl Printout {
-    pub const ALL: [Printout; 15] = [
+    pub const ALL: [Printout; 24] = [
         Printout::Tasks,
         Printout::Resources,
         Printout::Calendar,
@@ -41,14 +53,23 @@ impl Printout {
         Printout::ResourceUsage,
         Printout::ResourceGraph,
         Printout::ProjectOverview,
+        Printout::Burndown,
+        Printout::WorkOverview,
         Printout::CostOverview,
+        Printout::UpcomingTasks,
         Printout::ResourceOverview,
+        Printout::OverallocatedResources,
+        Printout::CashFlow,
+        Printout::CostOverruns,
+        Printout::EarnedValue,
+        Printout::ResourceCosts,
+        Printout::TaskCosts,
         Printout::CriticalTasks,
         Printout::LateTasks,
-        Printout::UpcomingTasks,
+        Printout::SlippingTasks,
         Printout::Milestones,
     ];
-    pub const NAMES: [&'static str; 15] = [
+    pub const NAMES: [&'static str; 24] = [
         "Task Sheet",
         "Resource Sheet",
         "Calendar",
@@ -58,11 +79,20 @@ impl Printout {
         "Resource Usage",
         "Resource Graph",
         "Project Overview",
+        "Burndown",
+        "Work Overview",
         "Cost Overview",
+        "Upcoming Tasks",
         "Resource Overview",
+        "Overallocated Resources",
+        "Cash Flow",
+        "Cost Overruns",
+        "Earned Value",
+        "Resource Cost Overview",
+        "Task Cost Overview",
         "Critical Tasks",
         "Late Tasks",
-        "Upcoming Tasks",
+        "Slipping Tasks",
         "Milestones",
     ];
 
@@ -77,7 +107,22 @@ impl Printout {
 
     /// Whether it is a report, not a view of the plan.
     pub fn is_report(self) -> bool {
-        Printout::ALL.iter().position(|p| *p == self) >= Printout::ALL.iter().position(|p| *p == Printout::ProjectOverview)
+        self.menu().is_some()
+    }
+
+    /// The reports' menus, as Microsoft Project groups its own.
+    pub const MENUS: [&'static str; 4] = ["Dashboards", "Resources", "Costs", "In Progress"];
+
+    /// The menu a report is on; none for a view of the plan.
+    pub fn menu(self) -> Option<&'static str> {
+        use Printout::*;
+        match self {
+            Tasks | Resources | Calendar | NetworkDiagram | TeamPlanner | TaskUsage | ResourceUsage | ResourceGraph => None,
+            ProjectOverview | Burndown | WorkOverview | CostOverview | UpcomingTasks => Some("Dashboards"),
+            ResourceOverview | OverallocatedResources => Some("Resources"),
+            CashFlow | CostOverruns | EarnedValue | ResourceCosts | TaskCosts => Some("Costs"),
+            CriticalTasks | LateTasks | SlippingTasks | Milestones => Some("In Progress"),
+        }
     }
 }
 
@@ -238,12 +283,31 @@ enum Block {
         title: &'static str,
         rows: Vec<(String, i64, i64, String)>,
     },
+    /// Lines over time, from where the first period begins to where each ends.
+    Chart {
+        title: String,
+        labels: Vec<String>,
+        curves: Vec<Curve>,
+        /// What the figures count in: minutes to an hour, say. Steps up the side are whole ones.
+        whole: i64,
+        text: Box<dyn Fn(i64) -> String>,
+    },
 }
 
 impl Block {
     fn table(title: &str, headings: &[&str], right: &[usize], rows: Vec<Vec<String>>) -> Block {
         Block::Table { title: title.to_owned(), headings: headings.iter().map(|h| (*h).to_owned()).collect(), right: right.to_vec(), rows }
     }
+}
+
+/// What a chart draws.
+#[derive(Clone, Copy)]
+enum Chart {
+    Work,
+    Tasks,
+    Cost,
+    /// The cost against this baseline.
+    Earned(u8),
 }
 
 struct Report<'a> {
@@ -263,6 +327,20 @@ impl Report<'_> {
         let (cost, duration, start, finish) = (Entry(Column::Cost), Entry(Column::Duration), Entry(Column::Start), Entry(Column::Finish));
         let (done, names) = (Tracking(TrackingColumn::PercentComplete), Entry(Column::ResourceNames));
         let money = |f: Figure| Tracking(TrackingColumn::Figure(f));
+        let costs = vec![
+            ("Cost", figure("Cost", 0)),
+            ("Baseline Cost", figure("Cost", 1)),
+            ("Variance", figure("Cost", 2)),
+            ("Actual Cost", figure("Cost", 3)),
+            ("Remaining Cost", figure("Cost", 4)),
+        ];
+        let spent = [
+            cost,
+            money(Figure::BaselineCost),
+            Tracking(TrackingColumn::CostVariance),
+            Tracking(TrackingColumn::ActualCost),
+            money(Figure::RemainingCost),
+        ];
         match what {
             Printout::ProjectOverview => {
                 let Some(st) = &stats else { return vec![Block::Note("The plan has no tasks yet.".to_owned())] };
@@ -285,50 +363,136 @@ impl Report<'_> {
                     self.tasks("Milestones", &[finish, done], |row| self.milestone(row)),
                 ]
             }
-            Printout::CostOverview => vec![
-                Block::Figures(vec![
-                    ("Cost", figure("Cost", 0)),
-                    ("Baseline Cost", figure("Cost", 1)),
-                    ("Variance", figure("Cost", 2)),
-                    ("Actual Cost", figure("Cost", 3)),
-                    ("Remaining Cost", figure("Cost", 4)),
-                ]),
-                self.bars("Cost by task", |a| (a.cost, a.actual_cost), |row| self.cells.text(row, cost)),
-                self.tasks(
-                    "Tasks",
+            Printout::Burndown => self.charts(&[Chart::Work, Chart::Tasks]),
+            Printout::WorkOverview => {
+                let done = stats.as_ref().map_or_else(String::new, |s| format!("{}%", s.work_percent));
+                let mut out = vec![Block::Figures(vec![
+                    ("Work", figure("Work", 0)),
+                    ("Baseline Work", figure("Work", 1)),
+                    ("Actual Work", figure("Work", 3)),
+                    ("Remaining Work", figure("Work", 4)),
+                    ("Work complete", done),
+                ])];
+                out.extend(self.charts(&[Chart::Work]));
+                out.push(self.bars("Work by task", |a| (a.work, a.actual_work), |row| self.cells.text(row, Entry(Column::Work))));
+                out.push(self.resource_bars("Work by resource", ResourceFigure::Work, |a| (a.work, a.actual_work)));
+                out
+            }
+            Printout::CashFlow => {
+                let mut out = vec![Block::Figures(costs)];
+                out.extend(self.charts(&[Chart::Cost]));
+                out
+            }
+            Printout::CostOverruns => {
+                let over = |cost: i64, baseline: Option<i64>| baseline.is_some_and(|b| cost > b);
+                let task = |row: usize| self.p.tasks.get(row)?.baselines.iter().find(|b| b.slot == 0).map(|b| b.cost);
+                let totals = self.p.resource_totals(self.s);
+                let resource = |r: &crate::model::Resource| totals.get(&r.id).is_some_and(|t| over(t.amounts.cost, t.baseline.map(|b| b.1)));
+                let shown = [ResourceFigure::Cost, ResourceFigure::BaselineCost, ResourceFigure::CostVariance, ResourceFigure::ActualCost];
+                if !(0..self.p.tasks.len()).any(|row| task(row).is_some()) {
+                    return vec![Block::Note("Save a baseline to see what costs more than was planned.".to_owned())];
+                }
+                vec![
+                    Block::Figures(costs),
+                    self.tasks("Tasks that cost more than their baseline", &spent, |row| {
+                        !self.cells.sheet.is_summary(row) && self.dates(row).is_some_and(|d| over(d.amounts.cost, task(row)))
+                    }),
+                    self.resources("Resources that cost more than their baseline", &shown, resource),
+                ]
+            }
+            Printout::EarnedValue => {
+                let Some(day) = self.p.status_date else {
+                    return vec![Block::Note("Set a status date to see what the work done by then was worth.".to_owned())];
+                };
+                let slot = self.p.options.earned_baseline;
+                if !self.p.tasks.iter().any(|t| t.baselines.iter().any(|b| b.slot == slot)) {
+                    return vec![Block::Note("Save a baseline to see what the work done was worth against it.".to_owned())];
+                }
+                let (_, all) = self.p.earned_value(self.s, day);
+                let of = |c: EarnedColumn| (c.name(), c.text(&all, &self.p.currency));
+                let columns = [
+                    EarnedColumn::Planned,
+                    EarnedColumn::Earned,
+                    EarnedColumn::Actual,
+                    EarnedColumn::ScheduleVariance,
+                    EarnedColumn::CostVariance,
+                    EarnedColumn::AtCompletion,
+                    EarnedColumn::Budget,
+                    EarnedColumn::VarianceAtCompletion,
+                ];
+                let mut out = vec![
+                    Block::Figures([EarnedColumn::Planned, EarnedColumn::Earned, EarnedColumn::Actual].map(of).to_vec()),
+                    Block::Figures([EarnedColumn::ScheduleIndex, EarnedColumn::CostIndex, EarnedColumn::AtCompletion].map(of).to_vec()),
+                ];
+                out.extend(self.charts(&[Chart::Earned(slot)]));
+                out.push(self.tasks("Tasks", &columns.map(|c| Tracking(TrackingColumn::Earned(c))), |row| self.cells.sheet.level(row) == 1));
+                out
+            }
+            Printout::ResourceCosts => vec![
+                Block::Figures(costs),
+                self.resource_bars("Cost by resource", ResourceFigure::Cost, |a| (a.cost, a.actual_cost)),
+                self.resources(
+                    "Resources",
                     &[
-                        cost,
-                        money(Figure::BaselineCost),
-                        Tracking(TrackingColumn::CostVariance),
-                        Tracking(TrackingColumn::ActualCost),
-                        money(Figure::RemainingCost),
+                        ResourceFigure::Work,
+                        ResourceFigure::Cost,
+                        ResourceFigure::BaselineCost,
+                        ResourceFigure::CostVariance,
+                        ResourceFigure::ActualCost,
+                        ResourceFigure::RemainingCost,
                     ],
-                    |row| self.cells.sheet.level(row) == 1,
+                    |_| true,
                 ),
-                self.resources(&[
-                    ResourceFigure::Cost,
-                    ResourceFigure::BaselineCost,
-                    ResourceFigure::CostVariance,
-                    ResourceFigure::ActualCost,
-                    ResourceFigure::RemainingCost,
-                ]),
+            ],
+            Printout::TaskCosts => {
+                let columns: Vec<_> = std::iter::once(Entry(Column::FixedCost)).chain(spent).collect();
+                vec![
+                    Block::Figures(costs),
+                    self.bars("Cost by task", |a| (a.cost, a.actual_cost), |row| self.cells.text(row, cost)),
+                    self.tasks("Every task", &columns, |_| true),
+                ]
+            }
+            Printout::OverallocatedResources => self.overallocated(),
+            Printout::SlippingTasks => {
+                let late = |row: usize| {
+                    let baseline = self.p.tasks.get(row).and_then(|t| t.baselines.iter().find(|b| b.slot == 0));
+                    self.dates(row).zip(baseline).is_some_and(|(d, b)| d.percent_complete < 100 && d.finish_at > b.finish)
+                        && !self.cells.sheet.is_summary(row)
+                };
+                let columns = [start, finish, Tracking(TrackingColumn::BaselineFinish), Tracking(TrackingColumn::FinishVariance), done, names];
+                vec![self.tasks("Not done, and finishing later than the baseline", &columns, late)]
+            }
+            Printout::CostOverview => vec![
+                Block::Figures(costs),
+                self.bars("Cost by task", |a| (a.cost, a.actual_cost), |row| self.cells.text(row, cost)),
+                self.tasks("Tasks", &spent, |row| self.cells.sheet.level(row) == 1),
+                self.resources(
+                    "Resources",
+                    &[
+                        ResourceFigure::Cost,
+                        ResourceFigure::BaselineCost,
+                        ResourceFigure::CostVariance,
+                        ResourceFigure::ActualCost,
+                        ResourceFigure::RemainingCost,
+                    ],
+                    |_| true,
+                ),
             ],
             Printout::ResourceOverview => {
-                let totals = self.p.resource_totals(self.s);
-                let work = self.p.resources.iter().filter(|r| r.kind == ResourceType::Work).filter_map(|r| {
-                    let t = totals.get(&r.id)?;
-                    Some((r.name.clone(), t.amounts.work, t.amounts.actual_work, t.text(self.p, r.id, ResourceFigure::Work)))
-                });
                 vec![
-                    Block::Bars { title: "Work by resource", rows: work.collect() },
-                    self.resources(&[
-                        ResourceFigure::PercentWorkComplete,
-                        ResourceFigure::Work,
-                        ResourceFigure::OvertimeWork,
-                        ResourceFigure::ActualWork,
-                        ResourceFigure::RemainingWork,
-                        ResourceFigure::Cost,
-                    ]),
+                    self.resource_bars("Work by resource", ResourceFigure::Work, |a| (a.work, a.actual_work)),
+                    self.resources(
+                        "Resources",
+                        &[
+                            ResourceFigure::PercentWorkComplete,
+                            ResourceFigure::Work,
+                            ResourceFigure::OvertimeWork,
+                            ResourceFigure::ActualWork,
+                            ResourceFigure::RemainingWork,
+                            ResourceFigure::Cost,
+                        ],
+                        |_| true,
+                    ),
                 ]
             }
             Printout::CriticalTasks => {
@@ -383,7 +547,99 @@ impl Report<'_> {
         Block::table(title, &headings, &right, rows)
     }
 
-    fn resources(&self, figures: &[ResourceFigure]) -> Block {
+    /// Each chart, with its figures in a table.
+    fn charts(&self, which: &[Chart]) -> Vec<Block> {
+        let curves = match Curves::new(self.p, self.s) {
+            Ok(c) => c,
+            Err(e) => return vec![Block::Note(e.to_string())],
+        };
+        let mut out = Vec::new();
+        if curves.left_off {
+            let last = curves.ends.last().map(|d| self.cells.dates.text(*d)).unwrap_or_default();
+            out.push(Block::Note(format!("The plan is longer than fits: only what is up to {last} is shown.")));
+        }
+        for chart in which {
+            let digits = self.p.currency.digits;
+            let (title, lines, whole) = match chart {
+                Chart::Work => ("Work left", curves.work_left(), 60),
+                Chart::Tasks => ("Tasks left", curves.tasks_left(), 1),
+                Chart::Cost => ("Cost so far", curves.cost(0), 10i64.saturating_pow(digits)),
+                Chart::Earned(slot) => ("Cost so far", curves.cost(*slot), 10i64.saturating_pow(digits)),
+            };
+            let (currency, options) = (self.p.currency.clone(), self.p.options);
+            let text: Box<dyn Fn(i64) -> String> = match chart {
+                Chart::Work => Box::new(move |n| duration_text(n, options.work_unit, &options)),
+                Chart::Tasks => Box::new(|n| n.to_string()),
+                Chart::Cost | Chart::Earned(_) => Box::new(move |n| currency.format(n)),
+            };
+            let headings: Vec<&str> = std::iter::once("Up to").chain(lines.iter().map(|c| c.name)).collect();
+            let dates = self.cells.dates;
+            let row = |(i, end): (usize, &Date)| {
+                let cells = lines.iter().map(|c| c.points.get(i).map(|n| text(*n)).unwrap_or_default());
+                std::iter::once(dates.text(*end)).chain(cells).collect()
+            };
+            let rows = curves.ends.iter().enumerate().skip(1).map(row).collect();
+            let right: Vec<usize> = (1..headings.len()).collect();
+            let table = Block::table(&format!("{title} at the end of each {}", curves.period.to_lowercase()), &headings, &right, rows);
+            out.push(Block::Chart {
+                title: title.to_owned(),
+                labels: curves.starts.iter().map(|d| dates.text(*d)).collect(),
+                curves: lines,
+                whole,
+                text,
+            });
+            out.push(table);
+        }
+        out
+    }
+
+    /// Who has more work than time, and on what.
+    fn overallocated(&self) -> Vec<Block> {
+        let used = match crate::model::usage(self.p, self.s) {
+            Ok(u) => u,
+            Err(e) => return vec![Block::Note(e.to_string())],
+        };
+        let percent = |n: i64| crate::model::units_text(u32::try_from(n).unwrap_or(u32::MAX));
+        let who = used.resources.iter().filter(|u| u.is_overallocated()).filter_map(|u| {
+            let r = self.p.resource(u.id).ok()?;
+            let day = |d: Option<&Date>| d.map(|d| self.cells.dates.text(*d)).unwrap_or_default();
+            Some(vec![
+                r.name.clone(),
+                crate::model::units_text(self.p.max_units(r)),
+                percent(u.peak()),
+                u.over.len().to_string(),
+                day(u.over.first()),
+                day(u.over.last()),
+            ])
+        });
+        let on = used.overallocated_tasks();
+        let on = |row: usize| self.p.tasks.get(row).is_some_and(|t| on.contains(&t.id));
+        let [start, finish, names] = [Column::Start, Column::Finish, Column::ResourceNames].map(SheetColumn::Entry);
+        vec![
+            Block::table(
+                "Resources with too much to do",
+                &["Resource Name", "Max. Units", "Peak", "Days over", "First", "Last"],
+                &[1, 2, 3],
+                who.collect(),
+            ),
+            self.tasks("The tasks they are on then", &[start, finish, names], on),
+        ]
+    }
+
+    /// A bar for each work resource, or for each that costs something.
+    fn resource_bars(&self, title: &'static str, figure: ResourceFigure, amount: impl Fn(&Amounts) -> (i64, i64)) -> Block {
+        let totals = self.p.resource_totals(self.s);
+        let work = figure == ResourceFigure::Work;
+        let row = |r: &crate::model::Resource| {
+            let t = totals.get(&r.id)?;
+            let (all, done) = amount(&t.amounts);
+            Some((r.name.clone(), all, done, t.text(self.p, r.id, figure)))
+        };
+        let rows = self.p.resources.iter().filter(|r| !work || r.kind == ResourceType::Work).filter_map(row);
+        Block::Bars { title, rows: rows.filter(|r| work || r.1 > 0).collect() }
+    }
+
+    fn resources(&self, title: &str, figures: &[ResourceFigure], keep: impl Fn(&crate::model::Resource) -> bool) -> Block {
         let totals = self.p.resource_totals(self.s);
         let mut headings = vec!["Resource Name", "Type"];
         headings.extend(figures.iter().map(|f| f.name()));
@@ -391,7 +647,8 @@ impl Report<'_> {
             let cells = figures.iter().map(|f| totals.get(&r.id).map(|t| t.text(self.p, r.id, *f)).unwrap_or_default());
             [r.name.clone(), r.kind.name().to_owned()].into_iter().chain(cells).collect()
         };
-        Block::table("Resources", &headings, &(2..headings.len()).collect::<Vec<_>>(), self.p.resources.iter().map(row).collect())
+        let rows = self.p.resources.iter().filter(|r| keep(r)).map(row).collect();
+        Block::table(title, &headings, &(2..headings.len()).collect::<Vec<_>>(), rows)
     }
 
     /// A bar for each task at the top of the outline, a summary's with its subtasks'.
@@ -477,6 +734,17 @@ fn flow(p: &Project, title: &str, blocks: &[Block]) -> Printed {
                 }
                 f.take(8.0);
             }
+            Block::Chart { title, labels, curves, whole, text } => {
+                // As tall as there is room for on a page, and kept whole: its heading isn't left on the
+                // page before.
+                let tall = (f.size.1 - f.size.2 * 2.0 - 28.0 - 14.0 - 18.0).clamp(70.0, CHART);
+                f.take(tall + 18.0);
+                f.y -= tall + 18.0;
+                let (page, y) = f.take(18.0);
+                page.text((left, y + 11.0), right - left, 9.5, true, INK, title);
+                let (page, y) = f.take(tall);
+                chart(page, (left, right, y, tall), labels, curves, *whole, text);
+            }
             Block::Table { title, headings, right: rights, rows } => {
                 heading(&mut f, title, left, right);
                 if rows.is_empty() {
@@ -514,6 +782,70 @@ fn flow(p: &Project, title: &str, blocks: &[Block]) -> Printed {
         frame(page, p, title, i + 1, count);
     }
     Printed { pages, left_off }
+}
+
+/// A chart's height, with the names under it.
+const CHART: f32 = 190.0;
+
+/// The step up the side of a chart: 1, 2 or 5 and noughts of `whole`, five of them at least `most`.
+fn step(most: i64, whole: i64) -> i64 {
+    let mut n = whole.max(1);
+    loop {
+        for by in [1, 2, 5] {
+            let step = n.saturating_mul(by);
+            if step.saturating_mul(5) >= most {
+                return step;
+            }
+        }
+        n = n.saturating_mul(10);
+    }
+}
+
+fn chart(
+    page: &mut Page,
+    (left, right, top, tall): (f32, f32, f32, f32),
+    labels: &[String],
+    curves: &[Curve],
+    whole: i64,
+    text: &dyn Fn(i64) -> String,
+) {
+    let most = curves.iter().flat_map(|c| &c.points).copied().max().unwrap_or(0).max(1);
+    let step = step(most, whole);
+    let lines = (1..5).find(|n| step.saturating_mul(*n) >= most).unwrap_or(5);
+    let marks: Vec<(i64, String)> = (0..=lines).map(|i| (i, text(step.saturating_mul(i)))).collect();
+    let side = marks.iter().map(|(_, t)| text_width(t, 7.0, false)).fold(0.0, f32::max).min((right - left) / 3.0);
+    let (from, head, foot) = (left + side + 8.0, top + 6.0, top + tall - 44.0);
+    let height = |n: f32| foot - (foot - head) * n.clamp(0.0, 1.0);
+    for (i, t) in &marks {
+        let y = height(*i as f32 / lines as f32);
+        page.line(vec![(from, y), (right, y)], if *i == 0 { 0.8 } else { 0.4 }, RULE);
+        page.text((left + side - text_width(t, 7.0, false).min(side), y + 2.5), side, 7.0, false, DIM, t);
+    }
+    let width = (right - from) / labels.len().max(1) as f32;
+    let widest = labels.iter().map(|t| text_width(t, 7.0, false)).fold(0.0, f32::max) + 5.0;
+    // One in so many has its name, when there isn't room for all.
+    let every = ((widest / width).ceil() as usize).max(1);
+    for (i, t) in labels.iter().enumerate().step_by(every) {
+        page.text((from + width * i as f32 + 2.0, foot + 10.0), widest.min(right - from - width * i as f32), 7.0, false, DIM, t);
+    }
+    let top_of = step.saturating_mul(lines) as f64;
+    // The key: a line and a name each, closer together when there is little room.
+    let each = ((right - from) / curves.len().max(1) as f32).min(80.0);
+    let mut x = from;
+    for c in curves {
+        let points: Vec<_> =
+            c.points.iter().enumerate().map(|(i, n)| ((from + width * i as f32).min(right), height((*n as f64 / top_of) as f32))).collect();
+        let key = foot + 26.0;
+        let mut draw = |points, wide| {
+            page.marks.push(crate::page::Mark::Line { points, width: wide, dashed: c.dashed, colour: c.colour });
+        };
+        if points.len() > 1 {
+            draw(points, 1.6);
+        }
+        draw(vec![(x, key - 2.5), (x + 16.0, key - 2.5)], 1.6);
+        page.text((x + 20.0, key), (each - 22.0).max(1.0), 7.0, false, DIM, c.name);
+        x += each;
+    }
 }
 
 fn heading(f: &mut Flow, title: &str, left: f32, right: f32) {

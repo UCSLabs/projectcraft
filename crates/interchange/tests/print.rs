@@ -54,19 +54,12 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
     p.tasks[3].deadline = Some("9999-12-31".parse().unwrap());
     p.tasks[4].deadline = Some("2026-01-20".parse().unwrap());
     p.tasks[11].constraint = model::Constraint::from_code("SNET", Some("2140-03-01".parse().unwrap())).unwrap();
+    p.set_baseline(&model::schedule(&p).unwrap(), 0, None, None).unwrap();
     for (from, to) in [(None, None), (Some("2026-01-10"), Some("2026-01-20")), (Some("0001-01-01"), Some("9999-12-31")), (Some("3000-01-01"), None)] {
         for paper in model::Paper::ALL {
-            for margin in [0, 50] {
+            for (margin, landscape, scale) in [(0, true, 60), (50, false, 130), (50, true, 200), (50, false, 200)] {
                 let day = |d: Option<&str>| d.map(|d| d.parse().unwrap());
-                p.page = model::PageSetup {
-                    paper,
-                    margin,
-                    landscape: margin == 0,
-                    from: day(from),
-                    to: day(to),
-                    scale: if margin == 0 { 60 } else { 130 },
-                    ..Default::default()
-                };
+                p.page = model::PageSetup { paper, margin, landscape, from: day(from), to: day(to), scale, ..Default::default() };
                 let s = model::schedule(&p).unwrap();
                 for what in Printout::ALL {
                     for page in pages(&p, Some(&s), what, &Table::Cost.columns(&p)).pages {
@@ -199,6 +192,58 @@ fn reports_pick_the_tasks_they_say() {
         assert_eq!(Printout::from_name(what.name()).unwrap(), what);
         assert!(!pages(&model::Project::new("", "2026-01-05".parse().unwrap()), None, what, &[]).pages.is_empty(), "{what:?}");
     }
+}
+
+/// Three tasks of two days from Monday 5 January, Ann on each at 10.00 an hour, with a baseline.
+/// The first took a day longer than planned.
+#[test]
+fn charts_count_down_and_up_a_day_at_a_time() {
+    use model::{ResourceField, ResourceType};
+    let mut p = plan(3);
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    p.set_resource(ann, &[ResourceField::StandardRate(1_000)]).unwrap();
+    let tasks: Vec<_> = p.tasks.iter().map(|t| t.id).collect();
+    tasks.iter().for_each(|t| p.assign(*t, ann, None).unwrap());
+    let shown = |p: &model::Project, what| {
+        let printed = pages(p, Some(&model::schedule(p).unwrap()), what, &[]);
+        printed.pages.iter().flat_map(texts).collect::<Vec<_>>().join("|")
+    };
+    let has = |text: &str, wanted: &str| assert!(text.contains(wanted), "{wanted} not in {text}");
+    for what in [Printout::CostOverruns, Printout::EarnedValue] {
+        has(&shown(&p, what), if what == Printout::EarnedValue { "Set a status date" } else { "Save a baseline" });
+    }
+    p.set_baseline(&model::schedule(&p).unwrap(), 0, None, None).unwrap();
+    has(&shown(&p, Printout::CostOverruns), "None");
+    has(&shown(&p, Printout::SlippingTasks), "None");
+    p.set_duration(tasks[0], 1_440, model::DurationUnit::Days).unwrap();
+    p.set_progress(tasks[0], &model::Progress { percent: Some(100), ..Default::default() }).unwrap();
+    p.status_date = Some("2026-01-08".parse().unwrap());
+    // Six days of work become seven: 56 hours; the baseline's 48 were over on the 12th.
+    let burndown = shown(&p, Printout::Burndown);
+    has(&burndown, "Up to|Planned|Actual|Baseline|2026-01-05|48h|48h|40h|");
+    has(&burndown, "|32h|32h|24h|");
+    has(&burndown, "|2|2|2|");
+    // The least room there is: the chart with its title and key on one page, above the page's foot.
+    let mut small = p.clone();
+    small.page = model::PageSetup { margin: 50, scale: 200, ..Default::default() };
+    let first = pages(&small, Some(&model::schedule(&small).unwrap()), Printout::Burndown, &[]).pages.remove(0);
+    assert!(["Work left", "Planned", "Baseline"].iter().all(|t| texts(&first).contains(t)), "{:?}", texts(&first));
+    // More years than there is room for: it says so.
+    let mut long = p.clone();
+    long.add_task("Far off", 480).unwrap();
+    long.tasks[3].constraint = model::Constraint::from_code("SNET", Some("2060-03-01".parse().unwrap())).unwrap();
+    has(&shown(&long, Printout::CashFlow), "only what is up to 2049-12-31 is shown");
+    let cash = shown(&p, Printout::CashFlow);
+    has(&cash, "Cost so far at the end of each day");
+    has(&cash, &["80.00", "80.00", "80.00"].map(|n| p.currency.symbol.clone() + n).join("|"));
+    has(&cash, &["240.00", "240.00", "240.00"].map(|n| p.currency.symbol.clone() + n).join("|"));
+    has(&shown(&p, Printout::CostOverruns), "Task number 0");
+    let slipping = shown(&p, Printout::SlippingTasks);
+    assert!(slipping.contains("Task number 1") && !slipping.contains("Task number 0"), "done is done: {slipping}");
+    has(&shown(&p, Printout::EarnedValue), "160.00");
+    // Two at once is too much for her.
+    p.set_preds(tasks[2], vec![]).unwrap();
+    has(&shown(&p, Printout::OverallocatedResources), "Ann|100%|200%|2|2026-01-05|2026-01-06");
 }
 
 /// Dig, two days of Ann at 10.00 an hour and 40.00 of fixed cost: a line for each figure, the
