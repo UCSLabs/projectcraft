@@ -145,7 +145,7 @@ const COLUMNS: [(Field, &str, f32); 33] = [
     (Field::Priority, "Priority", 60.0),
     (Field::LevelingDelay, "Leveling Delay", 100.0),
     (Field::Wbs, "WBS", 90.0),
-    (Field::Mode, "Task Mode", 136.0),
+    (Field::Mode, "Task Mode", 44.0),
     (Field::ActualStart, "Actual Start", 90.0),
     (Field::ActualFinish, "Actual Finish", 90.0),
     (Field::PercentComplete, "% Complete", 84.0),
@@ -1425,12 +1425,13 @@ impl App {
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
                 arrange = arrange.take().or(self.heading_menu(&r, field));
                 let (at, side) = beside(rect, align);
-                let short = egui::WidgetText::from(RichText::new(text).strong());
+                let brief = field == Field::Mode && width < 80.0;
+                let short = egui::WidgetText::from(RichText::new(if brief { tl!("Mode") } else { text }).strong());
                 let galley = short.into_galley(ui, Some(egui::TextWrapMode::Truncate), width - 8.0, egui::TextStyle::Body);
                 let at = side.anchor_size(at, galley.size()).min;
                 ui.painter().galley(at, galley, ui.visuals().strong_text_color());
-                if named.is_some() {
-                    r.on_hover_text(h);
+                if named.is_some() || brief {
+                    r.on_hover_text(tl!(h));
                 }
                 match self.resize(ui, rect, field, text) {
                     Some(Resized::To(w)) => arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": w}))),
@@ -1736,8 +1737,15 @@ impl App {
         let (at, side) = beside(rect, align);
         // An amount cut short would read as another.
         let cut = field.amount() && too_wide(ui, value, &font, width);
+        // With no room for its words, a mode is an icon.
+        let sign = field == Field::Mode && !value.is_empty() && too_wide(ui, value, &font, width);
+        if sign {
+            let manual = value == projectcraft_engine::model::mode_name(true);
+            let place = egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0));
+            icons::paint(&painter, place, if manual { icons::MANUAL } else { icons::AUTO }, Stroke::new(1.3, colour));
+        }
         let value = if cut { "###" } else { value };
-        let drawn = bar_styles::write(&painter, at, side, value, font, colour, style);
+        let drawn = bar_styles::write(&painter, at, side, if sign { "" } else { value }, font, colour, style);
         if inactive && !value.is_empty() {
             painter.hline(drawn.x_range(), drawn.center().y, Stroke::new(1.0, colour));
         }
@@ -1752,6 +1760,7 @@ impl App {
                 r.on_hover_text(tl!("A summary task is scheduled as Fixed Duration and is never effort-driven"))
             }
             Field::Mode if !editable => r.on_hover_text(tl!("A summary task's dates come from its subtasks")),
+            Field::Mode if sign => r.on_hover_text(tl!(value)),
             Field::LevelingDelay if !editable => r.on_hover_text(tl!("Levelling delays a summary task's subtasks, never the summary")),
             _ if !editable => {
                 r.on_hover_text(tracking::read_only_reason(field).unwrap_or(tl!("A summary task's duration is rolled up from its subtasks")))
@@ -3016,7 +3025,7 @@ mod tests {
         }
         h.state_mut().run("view.setColumnLook", json!({"column": "Task Name", "width": 24}));
         h.run_steps(3);
-        let gap = h.get_by_label("Duration").rect().left() - h.get_by_label("Task Name").rect().right();
+        let gap = h.get_by_label("Task Mode").rect().left() - h.get_by_label("Task Name").rect().right();
         assert!(gap < 12.0, "{gap}");
         // Every heading there is, is one the command knows.
         for field in COLUMNS.iter().map(|c| c.0).chain(Figure::ALL.map(Field::Figure)) {
@@ -4186,7 +4195,8 @@ mod tests {
         assert!(h.state().editing.is_none());
         assert_eq!(h.state().session.project.tasks[2].name, "Order furniture");
         assert_eq!(picked(&h), [3]);
-        // The Duration column.
+        // The Duration column, after Task Mode.
+        key(&mut h, Modifiers::NONE, Key::ArrowRight);
         key(&mut h, Modifiers::NONE, Key::ArrowRight);
         typed(&mut h, "2w");
         key(&mut h, Modifiers::NONE, Key::Enter);

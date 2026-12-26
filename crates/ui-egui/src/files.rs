@@ -263,7 +263,7 @@ impl App {
 
     /// Writes a copy of the project to `path` in `format` through `file.export`: a name without
     /// an extension gets the format's. The export check runs first: an export that would lose
-    /// something opens the Export Report to ask (Save Anyway or Cancel). The project, its file and
+    /// something, and any `.mpp`, opens the Export Report to ask (Save Anyway or Cancel). The project, its file and
     /// its undo history are unchanged; the project's own file is never written.
     fn export_to(&mut self, format: Format, path: PathBuf) {
         let path = if path.extension().is_some() { path } else { path.with_extension(format.extension()) };
@@ -275,7 +275,8 @@ impl App {
             self.status = i18n::fmt(tl!("Couldn't export: {error}"), &[("error", &self.status)]);
             return;
         }
-        match self.session.export_report().filter(|r| r.has_loss()).cloned() {
+        // An `.mpp` always asks: the check can't know of all that Microsoft Project would miss.
+        match self.session.export_report().filter(|r| format == Format::Mpp || r.has_loss()).cloned() {
             Some(report) => {
                 let file = crate::import_report::file_name(&path);
                 self.report_dialog =
@@ -780,8 +781,7 @@ impl App {
                 self.file_request = Some(FileRequest::SaveAs);
             }
             ui.menu_button((icons::atom(icons::EXPORT), tl!("Export")), |ui| {
-                // An `.mpp` joins the menu once Microsoft Project is known to open one.
-                for format in Format::EXPORTS.into_iter().filter(|f| *f != Format::Mpp) {
+                for format in Format::EXPORTS {
                     let label = i18n::fmt(tl!("{format}…"), &[("format", format.name())]);
                     if ui.button(label).on_hover_text(tl!("Write a copy for another program; the project stays as it is")).clicked() {
                         self.printout = self.view_printout();

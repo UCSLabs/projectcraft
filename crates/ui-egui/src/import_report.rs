@@ -85,6 +85,9 @@ impl App {
                     ReportKind::Saved => {
                         tl!("{file}: saved whole. ProjectCraft opens it with nothing lost; other programs won't see all of it.")
                     }
+                    ReportKind::Confirm(Format::Mpp, _) => tl!(
+                        "{file}: writing Microsoft Project's own format is experimental, and may miss things that aren't listed here. Check the file in Microsoft Project, and keep a copy of the plan in another format. Save it anyway, or cancel and write nothing."
+                    ),
                     ReportKind::Confirm(..) => {
                         tl!("{file}: the {format} file won't hold everything in the project. Save it anyway, or cancel and write nothing.")
                     }
@@ -195,6 +198,35 @@ mod tests {
     fn harness() -> Harness<'static, App> {
         let app = App::new(Session::new(Project::new("Mine", projectcraft_engine::time::Date::EPOCH)), None);
         Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app)
+    }
+
+    /// File › Export › Microsoft Project… warns every time, whatever its check finds, and writes
+    /// nothing until told to.
+    #[test]
+    fn an_mpp_is_written_only_after_its_warning() {
+        let d = dir("mpp");
+        let path = d.join("Office move.mpp");
+        let app = App::new(projectcraft_engine::sample(), None);
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(3);
+        h.get_by_label("File").click();
+        h.run_steps(3);
+        h.get_by_label_contains("Export").click();
+        h.run_steps(2);
+        h.get_by_label("Microsoft Project…").click();
+        h.run_steps(2);
+        assert_eq!(h.state_mut().take_file_request(), Some(FileRequest::Export(Format::Mpp)));
+        for (answer, written) in [("Cancel", false), ("Save Anyway", true)] {
+            h.state_mut().file_picked(FileRequest::Export(Format::Mpp), Some(path.clone()));
+            h.run_steps(3);
+            assert!(!h.state().shown_report().unwrap().has_loss(), "it warns with nothing lost, too");
+            h.get_by_label_contains("may miss things that aren't listed here");
+            assert!(!path.exists());
+            h.get_by_label(answer).click();
+            h.run_steps(3);
+            assert_eq!((path.exists(), h.state().shown_report().is_none()), (written, true));
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// Open of another program's `.xml` shows the report and keeps the file as the plan's own; Save asks

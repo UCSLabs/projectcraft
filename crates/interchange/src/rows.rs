@@ -71,7 +71,10 @@ mod tests {
         }
         let s = crate::model::schedule(&p).unwrap();
         let text = rows_text(&p, Some(&s), &[0, 1], &Table::Entry.columns(&p));
-        assert!(text.starts_with("ID\tTask Name\tDuration\t") && text.contains("\r\n2\t'=Survey of \"it\"\t2d\t"), "{text}");
+        assert!(
+            text.starts_with("ID\tTask Name\tTask Mode\tDuration\t") && text.contains("\r\n2\t'=Survey of \"it\"\tAuto Scheduled\t2d\t"),
+            "{text}"
+        );
         let back = rows_from_text(&text).unwrap();
         assert_eq!(back.tasks.iter().map(|t| (t.name.as_str(), t.duration)).collect::<Vec<_>>(), [("Brief", 960), ("=Survey of \"it\"", 960)]);
     }

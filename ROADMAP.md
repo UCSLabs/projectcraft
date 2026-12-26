@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M136: predecessors, resources, constraint, deadline and type in Task Information) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M137: `.mpp` in File › Export; Task Mode shown from the start) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -479,6 +479,10 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] On Advanced, the constraint (all eight, with its date), the deadline, the task type and effort driven
 - [x] On General, the task mode and whether it is on the Timeline
 
+## M137 — `.mpp` in File › Export, and Task Mode from the start
+- [x] File › Export › Microsoft Project…, with a warning every time that the file may miss things
+- [x] Task Mode among the columns a plan opens with: an icon in a narrow column, its words in a wider one
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -747,6 +751,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M134: the status bar says whether new tasks are scheduled automatically or by hand, and changes it; has a button each for the Gantt Chart, Task Usage, Team Planner and Resource Sheet; and a slider for the zoom. The Gantt Charts have a dashed line where today begins (on screen: paper stays the same whenever it is printed). A Task Mode column, to sort, group and filter by too. |
 | 2026-12-26 | M135: a list beside Undo, and one beside Redo, names each step, the next first; choosing one goes that far at once. |
 | 2026-12-26 | M136: Task Information has what sets a task's dates: tabs for its predecessors (type and lag for each) and its resources (units, and the cost of each), and its constraint, deadline, type and mode. As Late As Possible and the Must and No Later Than constraints could only be set by a command before. |
+| 2026-12-26 | M137: File › Export offers Microsoft Project's own `.mpp`. It is still experimental, so it asks before every one, even with nothing on its report: check the file in Microsoft Project and keep a copy in another format. Task Mode is among the columns a plan opens with, as in Microsoft Project, and so in every plan whose columns were never changed. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -978,3 +983,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M134: the status bar; today's line |
 | 2026-12-26 | minor | M135: Undo and Redo lists |
 | 2026-12-26 | minor | M136: the rest of Task Information |
+| 2026-12-26 | minor | M137: `.mpp` in File › Export; Task Mode from the start |
