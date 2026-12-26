@@ -393,9 +393,9 @@ struct Days<'a> {
     /// Summaries with a calendar of their own: the lags of links to them stay on the project's.
     /// lean: what Microsoft Project does with those isn't known.
     summaries: BTreeSet<TaskId>,
-    /// By row: the actual or typed date of a milestone that has one, whatever the working time.
-    /// Lags after it count from that moment.
-    entered: BTreeMap<usize, Moment>,
+    /// By row: the actual or typed start and finish of a milestone that has one, whatever the
+    /// working time. Lags after it count from those moments.
+    entered: BTreeMap<usize, (Moment, Moment)>,
     /// Whether to work out what levelling delays of working time are in calendar time.
     record: bool,
 }
@@ -430,10 +430,11 @@ impl<'a> Days<'a> {
         }
         let summaries = p.tasks.iter().enumerate().filter(|(i, t)| t.calendar.is_some() && tree.summary(*i).is_some()).map(|(_, t)| t.id).collect();
         let entered = |(i, t): (usize, &Task)| {
-            let typed = || t.manual.and_then(|m| m.start.or(m.finish));
+            let typed = || t.manual.and_then(|m| Some((m.start.or(m.finish)?, m.finish.or(m.start)?)));
             // One of an inserted plan is at its dates there (see the pins).
             let there = t.is_inserted() && t.manual.is_some() && t.actual_finish.is_none();
-            let at = t.actual_start.filter(|_| !there).or_else(typed).filter(|m| m.date >= p.start)?;
+            let done = t.actual_start.filter(|_| !there).map(|a| (a, t.actual_finish.unwrap_or(a)));
+            let at = done.or_else(typed).filter(|(m, _)| m.date >= p.start)?;
             (t.duration == 0 && tree.summary(i).is_none()).then_some((i, at))
         };
         let entered = p.tasks.iter().enumerate().filter_map(entered).collect();
@@ -456,7 +457,7 @@ impl<'a> Days<'a> {
         Lag {
             minutes: minutes.clamp(-MAX_MINUTES, MAX_MINUTES),
             elapsed: l.lag_unit.is_elapsed(),
-            from: self.entered.get(&j).copied(),
+            from: self.entered.get(&j).map(|(s, f)| if matches!(l.kind, LinkKind::FS | LinkKind::FF) { *f } else { *s }),
             on: t.calendar.filter(|_| !self.summaries.contains(&t.id)).and_then(|id| self.own.get(&id)).or(self.lags.project),
         }
     }
@@ -1230,7 +1231,7 @@ fn moments(
         });
         // One with an actual or typed date is on the side that date is.
         let m = match o.entered.get(&i) {
-            Some(g) => (at, moment_at(o.lags.line, o.start, at, false) != Some(*g)),
+            Some((g, _)) => (at, moment_at(o.lags.line, o.start, at, false) != Some(*g)),
             None if m.0 == at => m,
             None => (at, late),
         };
@@ -2632,6 +2633,19 @@ mod tests {
                 let s = schedule(&p).unwrap();
                 assert_eq!((s.tasks[&m].start_at, s.tasks[&n].start), (at, date(want)), "{kind:?} {typed}");
             }
+        }
+    }
+
+    /// Typed to finish later than it starts, over a weekend, each lag counts from its own end.
+    #[test]
+    fn an_elapsed_lag_counts_from_the_typed_end_its_link_is_from() {
+        for (kind, want) in [(LinkKind::FS, "2026-01-14"), (LinkKind::SS, "2026-01-12")] {
+            let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+            let (m, n) = (p.add_task("M", 0).unwrap(), p.add_task("N", 60).unwrap());
+            p.set_preds(n, vec![crate::Link { pred: m, kind, lag: 2 * 1_440, lag_unit: crate::DurationUnit::ElapsedMinutes }]).unwrap();
+            let at = |d| Some(Moment { date: date(d), minute: 1_080 });
+            p.task_mut(m).unwrap().manual = Some(crate::Manual { start: at("2026-01-09"), finish: at("2026-01-11") });
+            assert_eq!(schedule(&p).unwrap().tasks[&n].start, date(want), "{kind:?}");
         }
     }
 
