@@ -1516,7 +1516,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     };
     let marked = p.inactive_rows();
     // Links go through an inactive task, which still follows its own.
-    let view = p.through_inactive(&tree.inactive);
+    let view = p.through_inactive(&tree.inactive)?;
     let p = view.as_ref();
     let (order, index, known) = match known {
         Some((order, index, pins)) => (order, index, Some(pins)),
@@ -1710,8 +1710,11 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     let d = |i: usize| dur.get(i).copied().unwrap_or(0);
 
     let bad = || ModelError::Invalid("the schedule runs off the calendar (no working days, or past year 9999)".into());
-    // Every offset used is in 0..=end; one walk of the calendar serves them all.
-    let clock = Clock { cal: line.cal, days: line.cal.working_days(p.start, last_off, MAX_CALENDAR_DAYS).ok_or_else(bad)? };
+    // Every offset used is in 0..=end, or up to a Must date where links win; one walk of the
+    // calendar serves them all.
+    let reach = lf.iter().chain(&ls).copied().max().unwrap_or(0).max(last_off);
+    let days = |to| line.cal.working_days(p.start, to, MAX_CALENDAR_DAYS);
+    let clock = Clock { cal: line.cal, days: days(reach).or_else(|| days(last_off)).ok_or_else(bad)? };
     let day = |off: i64| clock.date(off).ok_or_else(bad);
     // Slack and a summary's duration are working time on the project calendar: an offset on the
     // plan's working time as a count there (the same when they are one; before the start, as is).
@@ -2001,7 +2004,10 @@ fn backward(
             Constraint::StartNoLaterThan(cd) => start_offset(o, cd) + d(i),
             Constraint::FinishNoLaterThan(cd) => finish_offset(o, cd),
             // Pushed past its date by a link: late, and so negative slack.
-            Constraint::MustStartOn(cd) if p.options.soft_constraints => start_offset(o, cd) + d(i),
+            Constraint::MustStartOn(cd) if p.options.soft_constraints => {
+                let from = start_offset(o, cd);
+                crews.fwd(i, from).map_or(from + d(i), |(_, f)| f)
+            }
             Constraint::MustFinishOn(cd) if p.options.soft_constraints => finish_offset(o, cd),
             Constraint::MustStartOn(_) | Constraint::MustFinishOn(_) => ef.get(i).copied().unwrap_or(end),
             _ => end,
@@ -2227,6 +2233,34 @@ mod tests {
         }
         // One the links leave room for doesn't hold the task back either.
         assert_eq!(at(Constraint::MustStartOn(next), true).0, "2026-01-12");
+    }
+
+    /// A late date past the plan's finish shows as itself, and one worked forward from a Must Start
+    /// On date is on the resources' calendars: B's two days from Monday 12 January miss Ann's day off.
+    #[test]
+    fn a_must_date_past_the_finish_shows_and_misses_days_off() {
+        let mut p = Project::new("t", date("2026-01-05"));
+        p.options.soft_constraints = true;
+        let ids = ["A", "B", "Free"].map(|n| p.add_task(n, D).unwrap());
+        p.set_preds(ids[1], parse_preds("1", &p.options).unwrap()).unwrap();
+        let mut q = p.clone();
+        let b = p.task_mut(ids[1]).unwrap();
+        (b.constraint, b.deadline) = (Constraint::MustFinishOn(date("2026-01-14").into()), Some(date("2026-01-19")));
+        let s = schedule(&p).unwrap();
+        assert_eq!(
+            (s.finish, s.tasks[&ids[1]].late_start, s.tasks[&ids[1]].late_finish),
+            (date("2026-01-06"), date("2026-01-14"), date("2026-01-14"))
+        );
+
+        q.set_duration(ids[1], 2 * D, crate::DurationUnit::Days).unwrap();
+        q.task_mut(ids[1]).unwrap().constraint = Constraint::MustStartOn(date("2026-01-12").into());
+        q.task_mut(ids[2]).unwrap().constraint = Constraint::MustStartOn(date("2026-01-19").into());
+        let ann = q.add_resource(Some("Ann"), crate::ResourceType::Work, None).unwrap();
+        q.set_resource_exception(ann, date("2026-01-13"), vec![]).unwrap();
+        q.assign(ids[1], ann, None).unwrap();
+        let s = schedule(&q).unwrap();
+        assert_eq!((s.tasks[&ids[1]].start, s.tasks[&ids[1]].finish), (date("2026-01-06"), date("2026-01-07")));
+        assert_eq!((s.tasks[&ids[1]].late_start, s.tasks[&ids[1]].late_finish), (date("2026-01-12"), date("2026-01-14")));
     }
 
     /// With links winning, a Must date is the late date of a task with links, whatever follows it,
