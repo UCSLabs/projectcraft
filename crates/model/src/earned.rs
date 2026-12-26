@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::baseline::minutes_between;
+use crate::baseline::{Baseline, minutes_between};
 use crate::{Currency, Date, ModelError, Moment, Outline, Project, Schedule, TaskId, div_half_even};
 
 /// How a task's earned value is measured.
@@ -216,6 +216,45 @@ impl EarnedColumn {
 }
 
 impl Project {
+    /// `own` of a baseline's amount that was due by a moment: evenly over its working time.
+    fn due(&self, b: &Baseline, own: i64, by: Moment) -> i64 {
+        if by >= b.finish {
+            own
+        } else if by <= b.start {
+            0
+        } else {
+            let all = minutes_between(&self.calendar, b.start, b.finish);
+            share(own, minutes_between(&self.calendar, b.start, by).min(all), all)
+        }
+    }
+
+    /// What baseline `slot` had due by the end of each of `days`, and in all: its work or its cost,
+    /// as `of` says. None when no task has that baseline.
+    pub fn baseline_through(&self, slot: u8, days: &[Date], of: impl Fn(&Baseline) -> i64) -> Option<(Vec<i64>, i64)> {
+        let children = Outline::of(self).children();
+        let baseline = |row: usize| self.tasks.get(row)?.baselines.iter().find(|b| b.slot == slot);
+        // What a task has in all, itself or in its subtasks.
+        let mut whole = vec![0i64; self.tasks.len()];
+        let (mut due, mut total, mut any) = (vec![0i64; days.len()], 0i64, false);
+        for row in (0..self.tasks.len()).rev() {
+            let below = children.get(row).into_iter().flatten().filter_map(|c| whole.get(*c)).fold(0i64, |sum, n| sum.saturating_add(*n));
+            let mut all = below;
+            if let Some(b) = baseline(row) {
+                any = true;
+                let own = of(b).saturating_sub(below).max(0);
+                all = below.saturating_add(own);
+                total = total.saturating_add(own);
+                for (n, day) in due.iter_mut().zip(days) {
+                    *n = n.saturating_add(self.due(b, own, Moment { date: *day, minute: 1440 }));
+                }
+            }
+            if let Some(w) = whole.get_mut(row) {
+                *w = all;
+            }
+        }
+        any.then_some((due, total))
+    }
+
     /// Each task's earned value to the end of `status`, a summary's with its subtasks', against the
     /// baseline the options name, and the whole project's.
     pub fn earned_value(&self, s: &Schedule, status: Date) -> (BTreeMap<TaskId, EarnedValue>, EarnedValue) {
@@ -231,14 +270,7 @@ impl Project {
             if let Some(b) = t.baselines.iter().find(|b| b.slot == slot) {
                 // Its own part: a summary's fixed cost.
                 let own = b.cost.saturating_sub(v.budget).max(0);
-                let all = minutes_between(&self.calendar, b.start, b.finish);
-                let due = if by >= b.finish {
-                    own
-                } else if by <= b.start {
-                    0
-                } else {
-                    share(own, minutes_between(&self.calendar, b.start, by).min(all), all)
-                };
+                let due = self.due(b, own, by);
                 let percent = i64::from(t.details.earned_by.percent.min(100));
                 let earned = if t.details.earned_by.physical {
                     share(own, percent, 100)

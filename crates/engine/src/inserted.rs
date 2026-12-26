@@ -2,6 +2,7 @@
 //! command that names only its rows runs on the plan itself, held here until `project.saveInserted`
 //! writes it to its own file.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -198,7 +199,15 @@ impl Session {
     /// selection with both would be changed in only one of them.
     fn links_of_two_plans(&self, params: &Value) -> Option<CmdError> {
         let ids = crate::ids_param(params).ok()?;
-        let of: Vec<Option<TaskId>> = ids.iter().map(|id| self.project.inserted_task(*id).map(|(top, ..)| top)).collect();
+        // Looked up once: a selection can be the whole plan.
+        let plan = |t: &model::Task| t.details.external.as_ref().filter(|x| x.inserted && x.task.is_some()).map(|x| x.plan.clone());
+        let theirs: HashMap<TaskId, String> = self.project.tasks.iter().filter_map(|t| Some((t.id, plan(t)?))).collect();
+        let mut tops: HashMap<&str, Option<TaskId>> = HashMap::new();
+        let top = |plan: &String| self.project.inserted_plan(plan).map(|(top, _)| top);
+        for plan in theirs.values() {
+            tops.entry(plan).or_insert_with(|| top(plan));
+        }
+        let of: Vec<Option<TaskId>> = ids.iter().map(|id| *tops.get(theirs.get(id)?.as_str())?).collect();
         let first = of.first()?;
         if of.iter().all(|top| top == first) {
             return None;
@@ -271,6 +280,7 @@ impl Session {
                 p.set_preds(task, links)?;
             }
             // One alone loses its links with this plan's own tasks too.
+            // lean: a link another inserted plan's own file has comes back when that plan is read again.
             if let ("task.unlink", Ok([one])) = (id, crate::ids_param(params).as_deref()) {
                 p.unlink_tasks(&[*one])?;
             }

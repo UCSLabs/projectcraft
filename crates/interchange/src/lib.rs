@@ -26,6 +26,7 @@ mod chain_fields;
 mod csv;
 mod csv_export;
 mod csv_loss;
+mod curves;
 mod custom;
 mod formula;
 mod links;
