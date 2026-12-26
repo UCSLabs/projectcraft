@@ -30,7 +30,7 @@ use crate::{CmdError, Session};
 /// The extension of a ProjectCraft project file.
 pub(crate) const EXTENSION: &str = "projectcraft";
 /// The version this build writes and the newest it reads.
-pub const FORMAT_VERSION: u64 = 5;
+pub const FORMAT_VERSION: u64 = 6;
 /// Most days the named exceptions and work weeks of all a file's calendars cover together, so a
 /// small hostile file can't fill memory. An edit that would pass it is refused ([`Session::apply`]),
 /// so every plan saved opens again; an import stops well short of it.
@@ -202,6 +202,7 @@ fn migrate(v: &mut Value, version: u64) -> Result<(), CmdError> {
     // 2 → 3: same fields; a version-2 file has no tracking data, so it reads with no status date.
     // 3 → 4: same fields; a version-3 file has one base calendar and no named exceptions or work weeks.
     // 4 → 5: same fields; a version-4 file has no notes, hyperlinks, WBS codes or estimates.
+    // 5 → 6: same fields; a version-5 file's constraints have no time of day.
     Ok(())
 }
 
@@ -631,7 +632,7 @@ mod tests {
                 duration: 0,
                 duration_unit: model::DurationUnit::Days,
                 preds: vec![Link { pred: TaskId(2), kind: LinkKind::SF, lag: -3, lag_unit: model::DurationUnit::Minutes }].into(),
-                constraint: Constraint::StartNoEarlierThan(Date::from_ymd(2026, 3, 9).unwrap()),
+                constraint: Constraint::StartNoEarlierThan(Date::from_ymd(2026, 3, 9).unwrap().into()),
                 outline_level: 1,
                 deadline: Date::from_ymd(2026, 3, 20),
                 fixed_cost: 0,
@@ -938,7 +939,7 @@ mod tests {
     /// version-3 file reads its status date back; a bad one is refused.
     #[test]
     fn a_version_2_file_opens_unchanged_and_saves_as_the_newest() {
-        assert_eq!(FORMAT_VERSION, 5);
+        assert_eq!(FORMAT_VERSION, 6);
         let v2 = json!({"name": "Old", "start": "2026-01-05", "format_version": 2,
             "tasks": [{"id": 1, "name": "A", "duration": 960}, {"id": 2, "name": "B", "duration": 480, "preds": [{"pred": 1, "kind": "FS", "lag": 480}]}],
             "next_id": 3});
@@ -953,7 +954,7 @@ mod tests {
         assert_eq!((sch.tasks[&TaskId(2)].start, sch.tasks[&TaskId(2)].finish), (d("2026-01-08"), d("2026-01-08")));
         let text = s.save_json().unwrap();
         let saved = serde_json::from_str::<Value>(&text).unwrap();
-        assert_eq!(saved["format_version"], json!(5));
+        assert_eq!(saved["format_version"], json!(6));
         assert!(saved.get("status_date").is_none(), "no status date, none written");
         assert_eq!(Session::load_json(&text).unwrap().project, s.project);
 

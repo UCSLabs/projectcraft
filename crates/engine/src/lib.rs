@@ -336,7 +336,7 @@ impl Session {
             let first = p.next_id;
             (spec.run)(p, params)?;
             if let Some(day) = today.filter(|d| p.options.new_on_today && *d > p.start) {
-                p.tasks.iter_mut().filter(|t| t.id.0 >= first).for_each(|t| t.constraint = model::Constraint::StartNoEarlierThan(day));
+                p.tasks.iter_mut().filter(|t| t.id.0 >= first).for_each(|t| t.constraint = model::Constraint::StartNoEarlierThan(day.into()));
             }
             Ok(())
         })
@@ -1928,17 +1928,24 @@ const COMMANDS: &[CommandSpec] = &[
                 json!({
                     "id": task_id(),
                     "type": {"type": "string", "enum": model::Constraint::CODES, "description": "ASAP clears; ALAP As Late As Possible (no date); SNET/FNET Start/Finish No Earlier Than; SNLT/FNLT Start/Finish No Later Than; MSO Must Start On; MFO Must Finish On. Constraints win over links."},
-                    "date": {"type": "string", "format": "date", "description": "YYYY-MM-DD; required except for ASAP and ALAP"},
+                    "date": {"type": "string", "description": "YYYY-MM-DD, or YYYY-MM-DD HH:MM; required except for ASAP and ALAP. A day alone is the start of its working time for a start type, the end of it for a finish type"},
                 }),
                 &["id", "type"],
             )
         },
         run: |p, v| {
             let date = match v.get("date").and_then(Value::as_str) {
-                Some(d) => Some(d.parse::<Date>().map_err(|e| CmdError::Params(e.to_string()))?),
+                Some(d) => Some(d.parse::<model::ConstraintDate>().map_err(|e| CmdError::Params(e.to_string()))?),
                 None => None,
             };
-            let c = model::Constraint::from_code(str_param(v, "type")?, date)?;
+            let kind = str_param(v, "type")?;
+            let start = !kind.trim().to_ascii_uppercase().contains('F');
+            // The time it would have anyway is the day alone.
+            let date = date.map(|d| match d.minute {
+                Some(minute) => model::ConstraintDate::of(model::Moment { date: d.date, minute }, start, &p.calendar),
+                None => d,
+            });
+            let c = model::Constraint::from_code(kind, date)?;
             let id = id_param(v)?;
             p.task_mut(id)?.constraint = c;
             Ok(())

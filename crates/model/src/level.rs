@@ -1440,7 +1440,7 @@ mod tests {
         let (mut p, ann) = plan();
         let a = task(&mut p, "A", 2, &[(ann, 100)]);
         let b = task(&mut p, "B", 2, &[(ann, 100)]);
-        p.task_mut(a).unwrap().constraint = Constraint::MustStartOn(d("2026-01-05"));
+        p.task_mut(a).unwrap().constraint = Constraint::MustStartOn(d("2026-01-05").into());
         p.task_mut(b).unwrap().priority = 900;
         let r = p.level().unwrap();
         assert_eq!(r.delayed, vec![b], "the Must Start On task stays, whatever the priorities");
@@ -1453,7 +1453,7 @@ mod tests {
         let a = task(&mut p, "A", 2, &[(ann, 100)]);
         let b = task(&mut p, "B", 2, &[(ann, 100)]);
         p.task_mut(a).unwrap().priority = MAX_PRIORITY;
-        p.task_mut(b).unwrap().constraint = Constraint::StartNoLaterThan(d("2026-01-05"));
+        p.task_mut(b).unwrap().constraint = Constraint::StartNoLaterThan(d("2026-01-05").into());
         let r = p.level().unwrap();
         assert!(r.delayed.is_empty(), "a delay that can't move the task is taken back");
         assert_eq!(r.still_over, vec![(ann, d("2026-01-05"))]);
@@ -1500,7 +1500,7 @@ mod tests {
         let dig = task(&mut p, "Dig", 4, &[(ann, 100)]);
         let visit = task(&mut p, "Visit", 1, &[(ann, 100)]);
         p.task_mut(visit).unwrap().priority = MAX_PRIORITY;
-        p.task_mut(visit).unwrap().constraint = Constraint::StartNoEarlierThan(d("2026-01-07"));
+        p.task_mut(visit).unwrap().constraint = Constraint::StartNoEarlierThan(d("2026-01-07").into());
         let before = p.clone();
         let r = p.level().unwrap();
         assert_eq!((r.split.clone(), r.delayed.len(), r.still_over.len()), (vec![dig], 0, 0));
@@ -1691,7 +1691,7 @@ mod tests {
                 p.set_day_work(&s, dig, ann, d("2026-01-06"), 0).unwrap();
             }
             let survey = task(&mut p, "Survey", 1, &[(ann, 100)]);
-            p.task_mut(survey).unwrap().constraint = Constraint::StartNoEarlierThan(d(day));
+            p.task_mut(survey).unwrap().constraint = Constraint::StartNoEarlierThan(d(day).into());
             let r = with(&mut p, |o| o.basis = LevelBasis::Minute);
             r.delayed.len() + r.split.len()
         };
@@ -1714,7 +1714,7 @@ mod tests {
             let length = p.task(a).unwrap().duration;
             p.task_mut(a).unwrap().splits = vec![Split::new(960, 5 * 480)];
             let survey = task(&mut p, "Survey", 1, &[(ann, units)]);
-            p.task_mut(survey).unwrap().constraint = Constraint::StartNoEarlierThan(d(day));
+            p.task_mut(survey).unwrap().constraint = Constraint::StartNoEarlierThan(d(day).into());
             let last = schedule(&p).unwrap().tasks[&a].finish_at.date;
             assert_eq!((p.task(a).unwrap().duration, last > d("2026-01-14")), (length, true));
             let r = with(&mut p, |o| (o.basis, o.keep_delays) = (LevelBasis::Minute, true));
@@ -1766,7 +1766,7 @@ mod tests {
                 p.tasks[row % ids.len()].priority = pr;
             }
             for (row, code, day) in constrained {
-                let c = Constraint::from_code(Constraint::CODES[code], d("2026-01-05").add_days(day)).unwrap();
+                let c = Constraint::from_code(Constraint::CODES[code], d("2026-01-05").add_days(day).map(Into::into)).unwrap();
                 p.tasks[row % ids.len()].constraint = c;
             }
             let people: Vec<ResourceId> = ["Ann", "Bob", "Cat"].iter().map(|n| p.add_resource(Some(n), ResourceType::Work, None).unwrap()).collect();

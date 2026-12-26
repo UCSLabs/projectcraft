@@ -47,7 +47,7 @@ fn boxed(text: &mut String, width: f32) -> egui::TextEdit<'_> {
 
 /// What a constraint is called, by its code.
 fn constraint_name(code: &str) -> &'static str {
-    Constraint::from_code(code, Some(Date::EPOCH)).map_or("", Constraint::name)
+    Constraint::from_code(code, Some(Date::EPOCH.into())).map_or("", Constraint::name)
 }
 
 fn dateless(code: &str) -> bool {
@@ -69,7 +69,7 @@ impl Planned {
             links: t.preds.iter().map(link).collect(),
             crew: p.assignments_of(id).map(|a| (a.resource, p.units_text_full(a))).collect(),
             constraint: Constraint::CODES.into_iter().find(|c| *c == code).unwrap_or("ASAP"),
-            date: t.constraint.date().map_or_else(String::new, dates::show),
+            date: t.constraint.at().map_or_else(String::new, dates::show_at),
             deadline: t.deadline.map_or_else(String::new, dates::show),
             kind: p.task_type_of(id),
             effort_driven: p.is_effort_driven(id),
@@ -311,7 +311,7 @@ mod tests {
             LinkRow { row: "1".into(), kind: 0, lag: "50%".into() },
             LinkRow::default(),
         ];
-        (to.constraint, to.date, to.deadline) = ("MSO", "2026-12-07".into(), "2026-12-24".into());
+        (to.constraint, to.date, to.deadline) = ("MSO", "2026-12-07 13:00".into(), "2026-12-24".into());
         (to.kind, to.effort_driven, to.on_timeline) = (TaskType::FixedDuration, true, true);
         let crew = a.session.project.resources.iter().map(|r| r.id).take(2).collect::<Vec<_>>();
         to.crew = crew.iter().zip(["50%", ""]).map(|(r, u)| (*r, u.to_owned())).collect();
@@ -323,6 +323,7 @@ mod tests {
             [(3, LinkKind::SS, 960, DurationUnit::Days), (2, LinkKind::FS, -240, DurationUnit::Hours), (1, LinkKind::FS, 500, DurationUnit::Percent)];
         assert_eq!(links, want);
         assert_eq!((t.constraint.code(), t.deadline.map(|d| d.to_string())), ("MSO", Some("2026-12-24".into())));
+        assert_eq!((t.constraint.at().unwrap().to_string(), planned(&a, 5).date), ("2026-12-07T13:00".into(), "2026-12-07 13:00".into()));
         assert_eq!((t.task_type, t.effort_driven, t.details.on_timeline), (TaskType::FixedDuration, true, true));
         let mut have: Vec<ResourceId> = a.session.project.assignments_of(id).map(|x| x.resource).collect();
         have.sort_unstable();

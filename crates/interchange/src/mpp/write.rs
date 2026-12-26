@@ -742,7 +742,10 @@ fn tasks(
         r.meta.bit((0x0F, 6), theirs.is_some());
         amounts(&mut r.fixed, *w, (t.cost(), t.float("ActualCost")), t.float("FixedCost"));
         r.fixed.u16(0x40, t.num("ConstraintType").unwrap_or(0));
-        r.fixed.put(0x42, &dates.on_day(t.text("ConstraintDate")));
+        // A finish at the day's end stays on its day; a start then is the next day's midnight.
+        let at = t.text("ConstraintDate");
+        let begins = matches!(t.num("ConstraintType"), Some(2 | 4 | 5));
+        r.fixed.put(0x42, &if begins { dates.stamp(at) } else { dates.on_day(at) });
         // Project counts a leveling delay in elapsed time: a working day of it is a day.
         let per_day = root.num::<i64>("MinutesPerDay").unwrap_or(480).max(1);
         let delay = t.num::<i64>("LevelingDelay").unwrap_or(0).saturating_mul(1440) / per_day;

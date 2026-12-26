@@ -98,7 +98,7 @@ fn plan(n: usize, seed: u64) -> Project {
                 3 if rng.chance(25) => {
                     // A group that must finish no earlier than a date: a finish-type summary hold.
                     let d = start.add_days(leaves.len() as i64 * 2 + 10 + rng.below(30) as i64).unwrap();
-                    p.task_mut(id).unwrap().constraint = Constraint::FinishNoEarlierThan(d);
+                    p.task_mut(id).unwrap().constraint = Constraint::FinishNoEarlierThan(d.into());
                 }
                 4 => {
                     let k = leaves.len();
@@ -108,12 +108,12 @@ fn plan(n: usize, seed: u64) -> Project {
                     if k % 9 == 4 {
                         let d = near(&mut rng);
                         t.constraint = match rng.below(6) {
-                            0 => Constraint::StartNoEarlierThan(d),
-                            1 => Constraint::FinishNoEarlierThan(d),
-                            2 => Constraint::StartNoLaterThan(d),
-                            3 => Constraint::FinishNoLaterThan(d),
-                            4 => Constraint::MustStartOn(d),
-                            _ => Constraint::MustFinishOn(d),
+                            0 => Constraint::StartNoEarlierThan(d.into()),
+                            1 => Constraint::FinishNoEarlierThan(d.into()),
+                            2 => Constraint::StartNoLaterThan(d.into()),
+                            3 => Constraint::FinishNoLaterThan(d.into()),
+                            4 => Constraint::MustStartOn(d.into()),
+                            _ => Constraint::MustFinishOn(d.into()),
                         };
                     }
                     if k % 11 == 7 {
@@ -567,13 +567,13 @@ fn hostile(n: usize, depth: u32) -> Project {
         t.outline_level = level;
         t.constraint = c;
     };
-    add(&mut p, 1, 1, Constraint::FinishNoEarlierThan(far));
+    add(&mut p, 1, 1, Constraint::FinishNoEarlierThan(far.into()));
     while p.tasks.len() + depth as usize + 2 <= n {
         for l in 1..=depth {
-            add(&mut p, 1 + l, 1, Constraint::FinishNoEarlierThan(far));
+            add(&mut p, 1 + l, 1, Constraint::FinishNoEarlierThan(far.into()));
         }
-        add(&mut p, depth + 2, 2, Constraint::MustStartOn(start));
-        add(&mut p, depth + 2, 2, Constraint::StartNoLaterThan(start));
+        add(&mut p, depth + 2, 2, Constraint::MustStartOn(start.into()));
+        add(&mut p, depth + 2, 2, Constraint::StartNoLaterThan(start.into()));
     }
     p
 }

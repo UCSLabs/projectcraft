@@ -57,7 +57,7 @@ fn a_hand_written_file_imports_names_outline_levels_and_durations() {
         p.tasks.iter().filter(|t| !t.constraint.is_asap() || t.deadline.is_some()).map(|t| (t.id.0, t.constraint, t.deadline)).collect();
     assert_eq!(
         held,
-        [(3, Constraint::StartNoEarlierThan(Date::from_ymd(2026, 3, 4).unwrap()), None), (5, Constraint::Asap, Date::from_ymd(2026, 3, 20))]
+        [(3, Constraint::StartNoEarlierThan(Date::from_ymd(2026, 3, 4).unwrap().into()), None), (5, Constraint::Asap, Date::from_ymd(2026, 3, 20))]
     );
     let preds: Vec<(u32, Vec<u32>)> = p.tasks.iter().map(|t| (t.id.0, t.preds.iter().map(|l| l.pred.0).collect())).collect();
     let linked: Vec<&(u32, Vec<u32>)> = preds.iter().filter(|(_, ps)| !ps.is_empty()).collect();
