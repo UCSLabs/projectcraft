@@ -149,7 +149,8 @@ fn tracked_round_trip(seed: u64) -> Result<(), TestCaseError> {
 /// Found by fuzzing: a material's label with control characters made the whole file unreadable.
 #[test]
 fn control_characters_in_a_material_label_are_left_out() {
-    for (cell, label) in [("Crew[270%\0\0]", "%"), ("Sand[3 to\u{1}ns]", "tons")] {
+    let long = format!("Sand[3 {}tons]", "\0".repeat(255));
+    for (cell, label) in [("Crew[270%\0\0]", "%"), ("Sand[3 to\u{1}ns]", "tons"), (long.as_str(), "tons")] {
         let s = Session::import(Format::Txt, format!("Task Name\tResource Names\nMove\t{cell}\n").as_bytes()).unwrap();
         assert_eq!(s.project.resources[0].material_label, label);
         assert!(Session::load_json(&s.save_json().unwrap()).unwrap().project == s.project);

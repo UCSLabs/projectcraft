@@ -693,8 +693,8 @@ impl AsgNote {
 fn join_done(p: &Project, task: &crate::model::Task, res: &Resource, worked: &mut Vec<(Moment, Moment, i64)>, done: usize) {
     let Some(&[(from, stop, before), (resume, to, after)]) = done.checked_sub(1).and_then(|i| worked.get(i..i.checked_add(2)?)) else { return };
     let (length, work) = (p.minutes_for(task, res, from, to), before.saturating_add(after));
-    let parted = crate::model::div_half_even(i128::from(length) * i128::from(before), i128::from(work.max(1)));
-    if p.minutes_for(task, res, stop, resume) == 0 && i128::from(p.minutes_for(task, res, from, stop)) == parted {
+    let parted = crate::mspdi_check::done_part(length, before, work);
+    if p.minutes_for(task, res, stop, resume) == 0 && p.minutes_for(task, res, from, stop) == parted {
         worked.splice(done - 1..done + 1, [(from, to, work)]);
     }
 }

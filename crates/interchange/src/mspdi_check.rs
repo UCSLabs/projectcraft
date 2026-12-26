@@ -172,6 +172,13 @@ pub(crate) fn one_rate(parts: &[(i64, i64)]) -> Vec<(i64, i64)> {
     out
 }
 
+/// The minutes of a stretch of `length` in which `done` of its `work` is: some of them, and not all
+/// while there is work left, when it has two.
+pub(crate) fn done_part(length: i64, done: i64, work: i64) -> i64 {
+    let share = crate::model::div_half_even(i128::from(length) * i128::from(done), i128::from(work.max(1)));
+    i64::try_from(share).unwrap_or(length).clamp(1, length.saturating_sub(1).max(1))
+}
+
 /// Stretches of work, those in which the first `done` minutes of it are and those after.
 pub(crate) fn parted(parts: &[(i64, i64)], done: i64) -> (Vec<(i64, i64)>, Vec<(i64, i64)>) {
     let (mut before, mut after, mut to_go) = (Vec::new(), Vec::new(), done.max(0));
@@ -182,8 +189,7 @@ pub(crate) fn parted(parts: &[(i64, i64)], done: i64) -> (Vec<(i64, i64)>, Vec<(
             before.push((length, work));
             to_go -= work;
         } else {
-            let share = crate::model::div_half_even(i128::from(length) * i128::from(to_go), i128::from(work.max(1)));
-            let share = i64::try_from(share).unwrap_or(length).clamp(1, length.max(1));
+            let share = done_part(length, to_go, work);
             before.push((share, to_go));
             // One worked within a minute has its rest in the next.
             after.push(((length - share).max(1), work - to_go));
@@ -866,13 +872,15 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Converted, "Work typed by day", &rows_named(&p.tasks, &evened), why));
     }
     // Work done of an assignment's own is every assignment's of the task in the file.
-    if p.assignments.iter().any(|a| a.actual_work.is_some())
+    if (!evened.is_empty() || p.assignments.iter().any(|a| a.actual_work.is_some()))
         && let Ok(s) = crate::model::schedule(p)
     {
         let mut kept = p.clone();
         kept.settle_actual_work(&s);
         for ((a, k), l) in b.assignments.iter_mut().zip(&kept.assignments).zip(&p.assignments) {
-            if a.actual_work == k.actual_work {
+            // Or it is what is done here, said in so many words.
+            let done = s.assignment_amounts.get(&(l.task, l.resource)).map(|x| x.actual_work);
+            if a.actual_work == k.actual_work || (a.actual_work.is_some() && a.actual_work == done) {
                 a.actual_work = l.actual_work;
             }
         }

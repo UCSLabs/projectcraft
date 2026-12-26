@@ -1033,7 +1033,7 @@ fn resources(p: &mut Project, rows: &[Row], notes: &mut [u32]) -> Vec<(usize, St
                 let (kind, label) = kind_of(units.as_deref(), &own.currency);
                 if let Ok(new) = own.add_resource(Some(&name), kind, None) {
                     if let Some(res) = own.resources.iter_mut().find(|r| r.id == new) {
-                        res.material_label = crate::model::clean(&label);
+                        res.material_label = label;
                     }
                     made.push(new);
                 }
@@ -1142,7 +1142,7 @@ fn kind_of(units: Option<&str>, currency: &model::Currency) -> (model::ResourceT
     if model::parse_assignment_units(Material, u, currency, model::UnitsFormat::Percentage).is_ok() {
         let amount = u.rsplit_once('/').map_or(u, |(a, _)| a).trim();
         let label = amount.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').trim();
-        return (Material, label.chars().take(model::MAX_RESOURCE_TEXT).collect::<String>().trim().to_owned());
+        return (Material, model::clean(label));
     }
     (Work, String::new())
 }
