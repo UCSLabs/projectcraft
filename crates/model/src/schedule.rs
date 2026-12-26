@@ -501,6 +501,18 @@ impl Lags<'_> {
         self.shift(off, Lag { minutes: lag.minutes.saturating_neg(), from: None, ..lag }, finish, true)
     }
 
+    /// The offset, or that of the project calendar's next working time if it is outside that.
+    fn in_project_hours(&self, off: i64) -> i64 {
+        let next = || {
+            let pc = self.project?;
+            let m = moment_at(self.line, self.r, off, true)?;
+            let k = count_to(pc, self.r, m);
+            let ends = k > 0 && moment_at(pc, self.r, k, false) == Some(m);
+            if ends { None } else { moment_at(pc, self.r, k, true) }
+        };
+        next().map_or(off, |m| count_to(self.line, self.r, m))
+    }
+
     /// The moment a lag after offset `off` counts from.
     fn from(&self, off: i64, lag: Lag<'_>, finish: bool) -> Option<Moment> {
         lag.from.or_else(|| moment_at(self.line, self.r, off, !(finish && off > 0)))
@@ -893,6 +905,8 @@ impl Pass<'_> {
             let begins = self.opening(t, from, why);
             let begins = crews.fwd(i, begins).map_or(begins, |(s, _)| s);
             let to = lags.after(if t.leveling_elapsed { begins } else { from }, lag, false);
+            // A milestone is put off to the project's hours, whatever hours others work.
+            let to = if t.duration == 0 && t.calendar.is_none() { lags.in_project_hours(to) } else { to };
             // A milestone put off by working time is at the end of it, not the next start of work.
             let on = t.leveling_elapsed || d > 0;
             if let Some((from, to)) = moment_at(lags.line, lags.r, begins, true).zip(moment_at(lags.line, lags.r, to, on)) {
@@ -907,7 +921,7 @@ impl Pass<'_> {
         self.set(i, (es, ef, soft_early.max(es), conflict, why, held));
     }
 
-    /// A task that can work through the night (an elapsed duration, or a calendar of its own) held
+    /// A milestone, or a task that can work through the night (an elapsed duration, or a calendar of its own), held
     /// to the first minute of a day by the project start or a start constraint begins when the
     /// project's working day does, as those dates mean in Microsoft Project; otherwise `held`.
     fn opening(&self, t: &Task, held: i64, why: Driver) -> i64 {
@@ -918,7 +932,7 @@ impl Pass<'_> {
             }
             _ => false,
         };
-        if !dated || !(t.duration_unit.is_elapsed() || t.calendar.is_some()) {
+        if !dated || !(t.duration == 0 || t.duration_unit.is_elapsed() || t.calendar.is_some()) {
             return held;
         }
         let lags = &self.o.lags;
@@ -2617,6 +2631,25 @@ mod tests {
                 }
                 let s = schedule(&p).unwrap();
                 assert_eq!((s.tasks[&m].start_at, s.tasks[&n].start), (at, date(want)), "{kind:?} {typed}");
+            }
+        }
+    }
+
+    /// A milestone keeps the project's hours whatever hours another task works, delayed or not.
+    #[test]
+    fn a_milestone_keeps_the_project_s_hours_beside_a_task_that_works_all_day() {
+        for (delay, want) in [(0, ("2026-01-05", 480)), (240, ("2026-01-05", 720)), (720, ("2026-01-06", 480)), (1_440, ("2026-01-06", 480))] {
+            for round_the_clock in [false, true] {
+                let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+                let id = p.add_task("Gate", 0).unwrap();
+                let t = p.task_mut(id).unwrap();
+                (t.leveling_delay, t.leveling_elapsed) = (delay, delay > 0);
+                if round_the_clock {
+                    let cure = p.add_task("Cure", 0).unwrap();
+                    p.set_duration(cure, 3, crate::DurationUnit::ElapsedDays).unwrap();
+                }
+                let at = schedule(&p).unwrap().tasks[&id].start_at;
+                assert_eq!((at.date.to_string().as_str(), at.minute), want, "{delay} {round_the_clock}");
             }
         }
     }

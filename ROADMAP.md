@@ -787,6 +787,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | Fixed: a milestone delayed in calendar time to a moment outside working hours is at the next start of work; it was shown at the end of the day before. |
 | 2026-12-26 | Fixed: an elapsed lag after a milestone at the start of a day counts from there: two elapsed days after Monday 8:00 is Wednesday. It counted from the end of the working day before, Friday, and gave Monday. |
 | 2026-12-26 | Levelling the largest plans takes about a fifth less time. |
+| 2026-12-26 | Fixed: a milestone at the project's start is at the start of the working day in a plan where something works round the clock; it was at midnight, and so was a delay counted from it. |
 | 2026-12-26 | Fixed: importing a `.mpp` made from one of Microsoft Project's templates said that every task's baseline was dropped, though none had been set. |
 
 ## Revision history
