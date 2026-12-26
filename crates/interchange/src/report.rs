@@ -9,7 +9,7 @@ use crate::model::{
     duration_text,
 };
 use crate::page::{Page, Rgb, text_width};
-use crate::print::{BAR, CRITICAL, DIM, HEADING, INK, Place, Printed, RULE, SHADE, SIZE, SUMMARY, WHITE, cell, sheet};
+use crate::print::{BAR, CRITICAL, DIM, HEADING, INK, Place, Printed, RULE, SHADE, SIZE, SUMMARY, WHITE, cell, sheet, whole};
 use crate::table::{SheetColumn, TrackingColumn};
 
 /// What to print.
@@ -760,6 +760,7 @@ fn flow(p: &Project, title: &str, blocks: &[Block]) -> Printed {
                         page.rect(left, y, right, y + ROW, HEADING);
                     }
                     for (text, at) in cells.iter().zip(&places) {
+                        let text = if head { text } else { whole(at, SIZE * scale, false, text) };
                         cell(page, at, y + 10.0, SIZE * scale, head, 0.0, text);
                     }
                     page.line(vec![(left, y + ROW), (right, y + ROW)], 0.4, RULE);
@@ -884,7 +885,8 @@ fn columns(headings: &[String], rights: &[usize], rows: &[Vec<String>], left: f3
         if x + w > right + 0.5 {
             break;
         }
-        places.push(Place { x, width: w, align: if rights.contains(&i) { Align::Right } else { Align::Left } });
+        let amount = rights.contains(&i);
+        places.push(Place { x, width: w, align: if amount { Align::Right } else { Align::Left }, amount });
         x += w + spare;
     }
     (places, scale)

@@ -806,6 +806,7 @@ impl App {
         }
         // Undo, redo or a file opened can hide the focused column.
         let fields = self.fields();
+        self.column_drag.take_if(|(f, _)| !fields.contains(f));
         if !fields.contains(&self.field) {
             self.field = Field::Name;
         }
@@ -1435,14 +1436,6 @@ impl App {
                     .collect();
                 (shown.tasks().map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect(), whole)
             };
-            if let Some((field, heading)) = fit
-                && let Some(k) = fields.iter().position(|f| *f == field)
-            {
-                let width = fitting(ui, &heading, cells.iter().filter_map(|row| row.get(k)).map(|c| c.0.as_str()));
-                // An indented name, and a mark, take room beside the text.
-                let lead = if field == Field::Name { 20.0 * INDENT_W } else { indicator::MARK_W };
-                arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": (width + lead.min(40.0)).min(MOST_W) as u32})));
-            }
             if let Some(d) = project_row {
                 let columns: Vec<_> = fields.iter().copied().zip(looks.iter().copied()).collect();
                 project_summary(ui, &self.session.project, &d, &columns, &earned, &chart);
@@ -1455,6 +1448,21 @@ impl App {
             let gutter = if (0..ids.len()).any(|i| outline.is_summary(i)) { FOLD_W } else { 0.0 };
             let collapsed = self.session.project.arrangement.collapsed.clone();
             let grouped = !self.session.project.arrangement.group.is_empty();
+            if let Some((field, heading)) = fit
+                && let Some(k) = fields.iter().position(|f| *f == field)
+            {
+                // What is left of each cell's text: an indented name's fold button, or a mark.
+                let lead = |row: usize| match field {
+                    Field::Name if grouped => gutter,
+                    Field::Name => outline.level(row).saturating_sub(1).min(20) as f32 * INDENT_W + gutter,
+                    Field::Custom(_) => indicator::MARK_W,
+                    _ => 0.0,
+                };
+                let whole = project_row.map(|d| (0.0, project_text(&self.session.project, &d, field, earned.get(k).map_or("", String::as_str))));
+                let rows = shown.tasks().zip(&cells).filter_map(|(row, c)| Some((lead(row), c.get(k)?.0.as_str())));
+                let width = fitting(ui, &heading, rows.chain(whole.iter().map(|(lead, text)| (*lead, text.as_str()))));
+                arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": width.min(MOST_W) as u32})));
+            }
             let mut cells = cells.into_iter();
             let mut ends: std::collections::HashMap<TaskId, Ends> = std::collections::HashMap::new();
             for r in &shown.rows {
@@ -1717,14 +1725,16 @@ fn too_wide(ui: &egui::Ui, text: &str, font: &egui::FontId, width: f32) -> bool 
     most > width - 6.0 && ui.painter().layout_no_wrap(text.to_owned(), font.clone(), theme::Colour::PLACEHOLDER).size().x > width - 6.0
 }
 
-/// The width that shows a column's heading and every cell whole.
-fn fitting<'a>(ui: &egui::Ui, heading: &str, cells: impl Iterator<Item = &'a str>) -> f32 {
-    // The longest by letters, not measured one by one: a plan can have 100,000 rows.
-    let mut longest: Vec<&str> = cells.collect();
-    longest.sort_unstable_by_key(|c| std::cmp::Reverse(c.len()));
+/// The width that shows a column's heading and every cell whole; each cell with what is left of it.
+fn fitting<'a>(ui: &egui::Ui, heading: &str, cells: impl Iterator<Item = (f32, &'a str)>) -> f32 {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let wide = |text: &str| ui.painter().layout_no_wrap(text.chars().take(400).collect(), font.clone(), theme::Colour::PLACEHOLDER).size().x;
-    longest.iter().take(50).map(|c| wide(c)).fold(wide(heading), f32::max) + 10.0
+    let widest = cells.fold(wide(heading), |most, (lead, text)| {
+        // No letter is near twice as wide as the font is high: most of 100,000 rows need no measuring.
+        let bound = lead + 2.0 * font.size * text.chars().count() as f32;
+        if bound > most { most.max(lead + wide(text)) } else { most }
+    });
+    (widest + 10.0).ceil()
 }
 
 /// What was done to the edge of a heading.
@@ -1753,6 +1763,7 @@ impl App {
             ui.painter().vline(heading.right(), heading.y_range(), Stroke::new(1.5, Tokens::get(ui.ctx()).accent));
         }
         if r.double_clicked() {
+            self.column_drag = None;
             return Some(Resized::Fit);
         }
         let least = f32::from(projectcraft_engine::model::ColumnLook::MIN_WIDTH);
@@ -1803,6 +1814,12 @@ fn group_heading(ui: &mut egui::Ui, title: &str, level: usize, columns: usize) {
     ui.end_row();
 }
 
+/// A cell of the project summary task's row; `earned` is its earned value or other figure.
+fn project_text(p: &Project, d: &projectcraft_engine::model::TaskDates, f: Field, earned: &str) -> String {
+    let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.to_owned() } else { tracking::project_cell(p, d, f) };
+    if f.is_date() { dates::restyle(text) } else { text }
+}
+
 /// The project summary task's row: the project's name, dates and totals, none of them typed here.
 fn project_summary(
     ui: &mut egui::Ui,
@@ -1813,21 +1830,19 @@ fn project_summary(
     chart: &Chart,
 ) {
     let t = Tokens::get(ui.ctx());
-    let mut label = |width: f32, text: &str, align: Align| {
+    let mut label = |width: f32, text: &str, align: Align, amount: bool| {
         let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
         let (at, side) = beside(rect, align);
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let text = if align == Align::Right && too_wide(ui, text, &font, width) { "###" } else { text };
+        let text = if amount && too_wide(ui, text, &font, width) { "###" } else { text };
         ui.painter().with_clip_rect(rect).text(at, side, text, font, t.text);
         r.on_hover_text(tl!("The whole project, worked out from its tasks"));
     };
-    label(ID_W, "0", Align::Centre);
-    label(IND_W, "", Align::Centre);
+    label(ID_W, "0", Align::Centre, false);
+    label(IND_W, "", Align::Centre, false);
     for (&(f, (width, align)), earned) in columns.iter().zip(earned) {
-        let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
-        let text = if f.is_date() { dates::restyle(text) } else { text };
-        label(width, &text, align);
+        label(width, &project_text(p, d, f, earned), align, f.amount());
     }
     let bar = RowBar {
         path: None,
@@ -2638,6 +2653,21 @@ mod tests {
         h.run_steps(3);
         let fitted = h.state().session.project.column_looks["Task Name"].width.unwrap();
         assert!(fitted > 300, "{fitted}");
+        // An indented name, and the project's own, count too.
+        h.state_mut().run("task.indent", json!({"ids": [2]}));
+        h.state_mut().session.project.name = "W".repeat(60);
+        h.state_mut().run("view.setProjectSummary", json!({"show": true}));
+        // Long enough for the next clicks not to count as a third and fourth.
+        h.run_steps(60);
+        let edge = h.get_by_label("Width of Task Name").rect().center();
+        for _ in 0..2 {
+            h.event(egui::Event::PointerMoved(edge));
+            h.event(button(edge, true));
+            h.event(button(edge, false));
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert!(h.state().session.project.column_looks["Task Name"].width.unwrap() > fitted + 100);
         // Every heading there is, is one the command knows.
         for field in COLUMNS.iter().map(|c| c.0).chain(Figure::ALL.map(Field::Figure)) {
             let done = h.state_mut().session.run("view.setColumnLook", &json!({"column": field.heading(), "align": "centre"}));

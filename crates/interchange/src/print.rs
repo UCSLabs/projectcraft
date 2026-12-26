@@ -50,11 +50,12 @@ struct Line {
     whole: bool,
 }
 
-/// A column: where it starts, its width, and which side its text is on.
+/// A column: where it starts, its width, which side its text is on, and whether it holds amounts.
 pub(crate) struct Place {
     pub x: f32,
     pub width: f32,
     pub align: Align,
+    pub amount: bool,
 }
 
 pub(crate) fn amounts(c: SheetColumn) -> bool {
@@ -128,9 +129,10 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
         }
         let column = i.checked_sub(2).and_then(|i| columns.get(i));
         let name = if i == 1 { Some("Task Name") } else { column.map(|c| c.name()) };
-        let usual = if column.is_some_and(|c| amounts(*c)) { Align::Right } else { Align::Left };
+        let amount = column.is_some_and(|c| amounts(*c));
+        let usual = if amount { Align::Right } else { Align::Left };
         let align = name.and_then(|n| p.column_looks.get(n)?.align).unwrap_or(usual);
-        places.push(Place { x, width: w, align });
+        places.push(Place { x, width: w, align, amount });
         x += w;
     }
     let left_off = headings.iter().skip(places.len()).map(|h| (*h).to_owned()).collect();
@@ -170,6 +172,7 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
             }
             let colour = task.and_then(|(t, summary)| p.text_colour(t, schedule.and_then(|s| s.tasks.get(&t.id)), summary)).map_or(INK, own);
             for (k, (text, at)) in line.cells.iter().zip(&places).enumerate() {
+                let text = whole(at, size, line.font.bold, text);
                 cell_in(&mut page, at, (base, size), line.font, if k == 1 { line.indent * scale } else { 0.0 }, colour, text);
             }
             page.line(vec![(left, y + row_h), (right, y + row_h)], 0.4, RULE);
@@ -197,12 +200,17 @@ pub(crate) fn cell(page: &mut Page, at: &Place, y: f32, size: f32, bold: bool, i
     cell_in(page, at, (y, size), Font { bold, ..Font::default() }, indent, INK, text);
 }
 
+/// An amount with no room for all of it is hidden: cut short, it would read as another.
+pub(crate) fn whole<'a>(at: &Place, size: f32, bold: bool, text: &'a str) -> &'a str {
+    if at.amount && text_width(text, size, bold) > at.width - 6.0 { "###" } else { text }
+}
+
 fn cell_in(page: &mut Page, at: &Place, (y, size): (f32, f32), font: Font, indent: f32, colour: Rgb, text: &str) {
     let room = at.width - 6.0 - indent;
     let spare = || at.width - 3.0 - text_width(text, size, font.bold);
     let x = match at.align {
         Align::Left => at.x + 3.0 + indent,
-        Align::Centre => at.x + (spare() / 2.0).max(3.0 + indent),
+        Align::Centre => at.x + ((at.width - text_width(text, size, font.bold)) / 2.0).max(3.0 + indent),
         Align::Right => at.x + spare().max(3.0 + indent),
     };
     page.written((x, y), room, size, font, colour, text);
@@ -607,5 +615,18 @@ impl Unit {
             Unit::Quarter => format!("Q{}", periods.quarter_of(d).1),
             Unit::Year => periods.year_name(d),
         }
+    }
+}
+
+#[cfg(test)]
+mod amount_tests {
+    use super::*;
+
+    #[test]
+    fn an_amount_is_never_cut_short() {
+        let mut at = Place { x: 0.0, width: 30.0, align: Align::Left, amount: true };
+        assert_eq!((whole(&at, 8.0, false, "£12,500.00"), whole(&at, 8.0, false, "£5")), ("###", "£5"));
+        at.amount = false;
+        assert_eq!(whole(&at, 8.0, false, "A long name"), "A long name");
     }
 }

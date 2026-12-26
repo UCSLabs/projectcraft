@@ -230,7 +230,7 @@ impl App {
             self.table = Default::default();
         }
         self.session = session;
-        self.painter = None;
+        (self.painter, self.column_drag) = (None, None);
         self.forget_chain();
         self.plans_opened += 1;
     }
