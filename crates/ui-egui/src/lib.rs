@@ -972,6 +972,10 @@ impl App {
     /// The sheet's keyboard: Alt+Shift+→/← always; the rest only while no cell is being edited
     /// and no other text field has the keyboard.
     fn sheet_keys(&mut self, ctx: &egui::Context) {
+        // A menu's keys are its own: Enter chooses in it.
+        if egui::Popup::is_any_open(ctx) {
+            return;
+        }
         let order = self.order();
         let modal = self.modal();
         if self.view == View::ResourceSheet {
@@ -2887,6 +2891,14 @@ mod tests {
         click(&mut h, "Redo Several", Modifiers::NONE);
         choose(&mut h, "Duration");
         assert_eq!(h.state().session.project, after);
+        // By keyboard: Enter is the list's, not the sheet's.
+        click(&mut h, "Agree it", Modifiers::NONE);
+        click(&mut h, "Undo Several", Modifiers::NONE);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Task Name").focus();
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(3);
+        assert_eq!((h.state().session.project == before, h.state().sel.cursor), (true, Some(TaskId(1))));
     }
 
     #[test]
