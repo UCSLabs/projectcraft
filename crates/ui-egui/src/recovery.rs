@@ -144,7 +144,7 @@ impl App {
     /// Runs autosave and the recovery copy when they're due. `now` is the time since any fixed
     /// point (the shell passes time since start).
     pub fn tick(&mut self, now: Duration) {
-        let dirty = self.is_dirty();
+        let dirty = self.is_changed();
         let Some(k) = &mut self.keeper else {
             return;
         };

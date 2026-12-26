@@ -2898,6 +2898,16 @@ mod tests {
         assert!(h.state().is_dirty());
         h.state_mut().set_view(View::Calendar);
         assert_eq!(h.state().session.project.tasks.last().unwrap().name, "Return the van");
+        // Refused, it stays to be read, and the plan isn't closed over it.
+        h.state_mut().set_view(View::GanttChart);
+        let task = h.state().session.project.tasks[0].clone();
+        let full = projectcraft_engine::model::MAX_TASKS;
+        let kept = std::mem::replace(&mut h.state_mut().session.project.tasks, vec![task; full]);
+        h.state_mut().adding = Some("One too many".into());
+        h.state_mut().commit_editing();
+        assert_eq!(h.state().adding.as_deref(), Some("One too many"));
+        h.state_mut().session.project.tasks = kept;
+        h.state_mut().adding = None;
         assert!(h.state().adding.is_none());
     }
 

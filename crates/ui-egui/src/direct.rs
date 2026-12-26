@@ -197,7 +197,9 @@ impl App {
         let p = &self.session.project;
         let (Ok(s), Ok(t)) = (&self.session.schedule, p.task(id)) else { return Outcome::default() };
         let Some(d) = s.tasks.get(&id) else { return Outcome::default() };
-        let Some(to) = d.finish.add_days(days).map(|to| workday(chart.calendar, to.max(d.start), -1).max(d.start)) else { return Outcome::default() };
+        let Some(to) = d.finish.add_days(days).map(|to| to.max(d.start)) else { return Outcome::default() };
+        // Elapsed time runs through days off, and can end on one.
+        let to = if t.duration_unit.is_elapsed() { to } else { workday(chart.calendar, to, -1).max(d.start) };
         let bar = Some((e.x0, if days == 0 { e.x1 } else { e.x0 - moment(chart, d.start_at) + chart.scale.x(to) + chart.scale.day_w }));
         match p.duration_to(id, to, s) {
             Ok(n) => {
@@ -413,23 +415,26 @@ impl App {
         }
         gantt_bar(ui, chart, &RowBar::default());
         ui.end_row();
-        if let Some((name, more)) = add
-            && self.add_named(&name)
-            && more
-        {
+        let Some((name, more)) = add else { return };
+        if !self.add_named(&name) {
+            // Refused, as in a full plan: still there to be read.
+            self.adding = Some(name);
+        } else if more {
             self.adding = Some(String::new());
             self.focus_editor = true;
         }
     }
 
     fn add_named(&mut self, name: &str) -> bool {
-        !name.trim().is_empty() && self.run("task.add", json!({"name": name.trim()}))
+        self.run("task.add", json!({"name": name.trim()}))
     }
 
     /// Keeps the name being typed in the empty row: before a save, a close or another view.
     pub(crate) fn settle_added(&mut self) {
-        if let Some(name) = self.adding.take() {
-            self.add_named(&name);
+        if let Some(name) = self.adding.take().filter(|n| !n.trim().is_empty())
+            && !self.add_named(&name)
+        {
+            self.adding = Some(name);
         }
     }
 }

@@ -105,7 +105,12 @@ impl App {
     /// not saved yet.
     pub fn is_dirty(&self) -> bool {
         let typed = self.adding.as_ref().is_some_and(|n| !n.trim().is_empty());
-        typed || self.unsaved_import || self.session.project != self.saved
+        typed || self.is_changed()
+    }
+
+    /// The same of the plan alone, without a name still being typed.
+    pub(crate) fn is_changed(&self) -> bool {
+        self.unsaved_import || self.session.project != self.saved
     }
 
     /// Whether the owner is being asked which file, or what becomes of this plan: an assistant's change
@@ -563,10 +568,10 @@ impl App {
     }
 
     /// Keeps what is being typed in a cell. False when that asks something first (a resource's new
-    /// type): the owner answers, and saves or closes again.
+    /// type), or a new task is refused: the owner answers, and saves or closes again.
     fn settle_editing(&mut self) -> bool {
         self.commit_editing();
-        self.resources.retype.is_none()
+        self.resources.retype.is_none() && self.adding.is_none()
     }
 
     /// Opening another file or closing: asks first when there are unsaved changes.
