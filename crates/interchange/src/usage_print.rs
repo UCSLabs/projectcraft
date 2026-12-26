@@ -32,10 +32,10 @@ struct Columns {
 }
 
 /// The periods the plan's dates, or those chosen to print, are in: the shortest there are no more
-/// than `most` of.
-pub(crate) fn periods(p: &Project, s: &Schedule, most: usize) -> (Unit, Vec<(Date, Date)>) {
+/// than `most` of; and whether there are more years than that, left off the end.
+pub(crate) fn periods(p: &Project, s: &Schedule, most: usize) -> (Unit, Vec<(Date, Date)>, bool) {
     let c = Columns::new(p, s, 0.0, most as f32, 1.0);
-    (c.unit, c.spans)
+    (c.unit, c.spans, c.left_off)
 }
 
 impl Columns {

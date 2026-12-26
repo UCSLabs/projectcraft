@@ -554,6 +554,10 @@ impl Report<'_> {
             Err(e) => return vec![Block::Note(e.to_string())],
         };
         let mut out = Vec::new();
+        if curves.left_off {
+            let last = curves.ends.last().map(|d| self.cells.dates.text(*d)).unwrap_or_default();
+            out.push(Block::Note(format!("The plan is longer than fits: only what is up to {last} is shown.")));
+        }
         for chart in which {
             let digits = self.p.currency.digits;
             let (title, lines, whole) = match chart {
@@ -731,12 +735,15 @@ fn flow(p: &Project, title: &str, blocks: &[Block]) -> Printed {
                 f.take(8.0);
             }
             Block::Chart { title, labels, curves, whole, text } => {
-                // Kept whole: its heading isn't left on the page before.
-                f.take(CHART + 18.0);
-                f.y -= CHART + 18.0;
-                heading(&mut f, title, left, right);
-                let (page, y) = f.take(CHART);
-                chart(page, (left, right, y), labels, curves, *whole, text);
+                // As tall as there is room for on a page, and kept whole: its heading isn't left on the
+                // page before.
+                let tall = (f.size.1 - f.size.2 * 2.0 - 28.0 - 14.0 - 18.0).clamp(70.0, CHART);
+                f.take(tall + 18.0);
+                f.y -= tall + 18.0;
+                let (page, y) = f.take(18.0);
+                page.text((left, y + 11.0), right - left, 9.5, true, INK, title);
+                let (page, y) = f.take(tall);
+                chart(page, (left, right, y, tall), labels, curves, *whole, text);
             }
             Block::Table { title, headings, right: rights, rows } => {
                 heading(&mut f, title, left, right);
@@ -794,13 +801,20 @@ fn step(most: i64, whole: i64) -> i64 {
     }
 }
 
-fn chart(page: &mut Page, (left, right, top): (f32, f32, f32), labels: &[String], curves: &[Curve], whole: i64, text: &dyn Fn(i64) -> String) {
+fn chart(
+    page: &mut Page,
+    (left, right, top, tall): (f32, f32, f32, f32),
+    labels: &[String],
+    curves: &[Curve],
+    whole: i64,
+    text: &dyn Fn(i64) -> String,
+) {
     let most = curves.iter().flat_map(|c| &c.points).copied().max().unwrap_or(0).max(1);
     let step = step(most, whole);
     let lines = (1..5).find(|n| step.saturating_mul(*n) >= most).unwrap_or(5);
     let marks: Vec<(i64, String)> = (0..=lines).map(|i| (i, text(step.saturating_mul(i)))).collect();
     let side = marks.iter().map(|(_, t)| text_width(t, 7.0, false)).fold(0.0, f32::max).min((right - left) / 3.0);
-    let (from, head, foot) = (left + side + 8.0, top + 6.0, top + CHART - 44.0);
+    let (from, head, foot) = (left + side + 8.0, top + 6.0, top + tall - 44.0);
     let height = |n: f32| foot - (foot - head) * n.clamp(0.0, 1.0);
     for (i, t) in &marks {
         let y = height(*i as f32 / lines as f32);
@@ -815,6 +829,8 @@ fn chart(page: &mut Page, (left, right, top): (f32, f32, f32), labels: &[String]
         page.text((from + width * i as f32 + 2.0, foot + 10.0), widest.min(right - from - width * i as f32), 7.0, false, DIM, t);
     }
     let top_of = step.saturating_mul(lines) as f64;
+    // The key: a line and a name each, closer together when there is little room.
+    let each = ((right - from) / curves.len().max(1) as f32).min(80.0);
     let mut x = from;
     for c in curves {
         let points: Vec<_> =
@@ -827,8 +843,8 @@ fn chart(page: &mut Page, (left, right, top): (f32, f32, f32), labels: &[String]
             draw(points, 1.6);
         }
         draw(vec![(x, key - 2.5), (x + 16.0, key - 2.5)], 1.6);
-        page.text((x + 20.0, key), 60.0, 7.0, false, DIM, c.name);
-        x += 80.0;
+        page.text((x + 20.0, key), (each - 22.0).max(1.0), 7.0, false, DIM, c.name);
+        x += each;
     }
 }
 

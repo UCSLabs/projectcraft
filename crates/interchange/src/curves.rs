@@ -25,6 +25,8 @@ pub(crate) struct Curves<'a> {
     /// What a period is, and the first day of each.
     pub(crate) period: &'static str,
     pub(crate) starts: Vec<Date>,
+    /// The plan goes on past the last of them.
+    pub(crate) left_off: bool,
     /// The last day before the first period, and the last of each.
     pub(crate) ends: Vec<Date>,
     /// How many of those points there is progress for.
@@ -58,7 +60,7 @@ fn add<'a>(days: impl Iterator<Item = (&'a Date, &'a i64)>, to: &mut BTreeMap<Da
 
 impl<'a> Curves<'a> {
     pub(crate) fn new(p: &'a Project, s: &'a Schedule) -> Result<Curves<'a>, ModelError> {
-        let (period, spans) = periods(p, s, PERIODS);
+        let (period, spans, left_off) = periods(p, s, PERIODS);
         let before = |d: Date| d.add_days(-1).unwrap_or(d);
         let first = spans.first().map(|(from, _)| before(*from));
         let ends: Vec<Date> = first.into_iter().chain(spans.iter().map(|(_, to)| before(*to))).collect();
@@ -68,7 +70,7 @@ impl<'a> Curves<'a> {
         let reported = upto.map_or(0, |day| ends.iter().take_while(|end| **end < day).count().saturating_add(1));
         let starts = spans.iter().map(|(from, _)| *from).collect();
         let (days, used) = (crate::model::day_amounts(p, s)?, crate::model::usage(p, s)?);
-        Ok(Curves { p, s, period: period.name(), starts, ends, reported, days, used })
+        Ok(Curves { p, s, period: period.name(), starts, left_off, ends, reported, days, used })
     }
 
     fn lines(&self, planned: Vec<i64>, mut actual: Vec<i64>, baseline: Option<Vec<i64>>) -> Vec<Curve> {

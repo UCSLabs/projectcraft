@@ -202,12 +202,13 @@ impl Session {
         // Looked up once: a selection can be the whole plan.
         let plan = |t: &model::Task| t.details.external.as_ref().filter(|x| x.inserted && x.task.is_some()).map(|x| x.plan.clone());
         let theirs: HashMap<TaskId, String> = self.project.tasks.iter().filter_map(|t| Some((t.id, plan(t)?))).collect();
+        // Each plan's summary once, when a task of it is selected.
         let mut tops: HashMap<&str, Option<TaskId>> = HashMap::new();
-        let top = |plan: &String| self.project.inserted_plan(plan).map(|(top, _)| top);
-        for plan in theirs.values() {
-            tops.entry(plan).or_insert_with(|| top(plan));
-        }
-        let of: Vec<Option<TaskId>> = ids.iter().map(|id| *tops.get(theirs.get(id)?.as_str())?).collect();
+        let mut top = |id: &TaskId| {
+            let plan = theirs.get(id)?.as_str();
+            *tops.entry(plan).or_insert_with(|| self.project.inserted_plan(plan).map(|(top, _)| top))
+        };
+        let of: Vec<Option<TaskId>> = ids.iter().map(&mut top).collect();
         let first = of.first()?;
         if of.iter().all(|top| top == first) {
             return None;
