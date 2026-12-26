@@ -55,6 +55,7 @@ mod options;
 mod print;
 mod recurring;
 mod start;
+mod status_bar;
 mod team_planner;
 mod timeline;
 mod wbs_codes;
@@ -740,7 +741,12 @@ impl App {
     /// One zoom step in (wider days) or out, of the view showing.
     pub fn zoom(&mut self, zoom_in: bool) {
         let w = self.timescale_w();
-        let w = if zoom_in { timescale::zoom_in(w) } else { timescale::zoom_out(w) };
+        self.set_day_w(if zoom_in { timescale::zoom_in(w) } else { timescale::zoom_out(w) });
+    }
+
+    /// The day width of the view showing, as the zoom slider has it.
+    fn set_day_w(&mut self, w: f32) {
+        let w = timescale::clamp_day_w(w);
         if self.view.is_usage() {
             self.usage_day_w = w;
         } else {
@@ -854,6 +860,7 @@ impl App {
                 {
                     self.open_export_report();
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.status_tools(ui));
             });
         });
         if self.details_open {
@@ -1335,6 +1342,7 @@ impl App {
             w: chart_w,
             calendar: &calendar,
             status_x: status.and_then(|d| timescale::end_of_day_x(scale, d, chart_w)),
+            today_x: self.today.filter(|d| timescale::in_range(scale, *d)).map(|d| scale.x(d)).filter(|x| *x <= chart_w),
             tracking: self.view != View::GanttChart,
             format: self.session.project.gantt,
             status,
@@ -1962,6 +1970,8 @@ struct Chart<'a> {
     w: f32,
     calendar: &'a projectcraft_engine::model::Calendar,
     status_x: Option<f32>,
+    /// Where today begins.
+    today_x: Option<f32>,
     /// The Tracking Gantt: each bar over its Baseline, progress filled, % complete beside it.
     tracking: bool,
     format: GanttFormat,
@@ -2046,6 +2056,11 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     let baseline = styled(kinds.baseline, t.bar_baseline);
     let p = ui.painter();
     // Behind the bars and their text, so both stay readable where it crosses them.
+    if let Some(x) = chart.today_x {
+        // Dashes, to tell it from the status date's line.
+        let line = [egui::pos2(rect.left() + x, full.top()), egui::pos2(rect.left() + x, full.bottom())];
+        p.extend(egui::Shape::dashed_line(&line, Stroke::new(1.0, t.text_dim), 3.0, 3.0));
+    }
     if let Some(x) = chart.status_x {
         p.vline(rect.left() + x, full.y_range(), Stroke::new(1.5, t.status_date));
     }
@@ -2792,6 +2807,32 @@ mod tests {
         drag(&mut h, from, to);
         assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(h.state().status.contains("sorted"), "{}", h.state().status);
+    }
+
+    /// The status bar's tools: how new tasks are scheduled, the views, and the zoom.
+    #[test]
+    fn the_status_bar_has_the_mode_the_views_and_the_zoom() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "New Tasks: Auto Scheduled", Modifiers::NONE);
+        click(&mut h, "Manually Scheduled: they stay at the dates you give them", Modifiers::NONE);
+        assert!(h.state().session.project.options.manual);
+        h.state_mut().run("task.add", json!({"name": "By hand"}));
+        assert!(h.state().session.project.tasks.last().unwrap().manual.is_some());
+        h.get_by_label("New Tasks: Manually Scheduled");
+        let was = h.state().day_w;
+        click(&mut h, "Widen the Days", Modifiers::NONE);
+        assert!(h.state().day_w > was);
+        click(&mut h, "Narrow the Days", Modifiers::NONE);
+        assert_eq!(h.state().day_w, was);
+        // The slider's ends are the zoom's.
+        let r = h.get_by_label("Zoom").rect();
+        drag(&mut h, r.center(), egui::pos2(r.right() + 50.0, r.center().y));
+        assert_eq!(h.state().day_w, timescale::zoom_in(1e9));
+        click(&mut h, "Show Resource Sheet", Modifiers::NONE);
+        assert_eq!(h.state().view, View::ResourceSheet);
+        assert!(h.query_by_label("Zoom").is_none(), "nothing there to zoom");
+        click(&mut h, "Show Gantt Chart", Modifiers::NONE);
+        assert_eq!(h.state().view, View::GanttChart);
     }
 
     #[test]
