@@ -1079,6 +1079,7 @@ fn moments(
     ef: &[i64],
     d: &impl Fn(usize) -> i64,
     delays: &BTreeMap<TaskId, (Moment, i64)>,
+    pins: &[Option<Pin>],
 ) -> (Vec<Point>, Vec<Point>) {
     let n = p.tasks.len();
     let index = RowOf::new(&p.tasks);
@@ -1190,7 +1191,14 @@ fn moments(
             let after = |start| moment_at(o.lags.line, o.start, at, start).map(|m| crate::level::minutes_between(*from, m));
             after(true) == Some(*minutes) && after(false) != Some(t.leveling_delay)
         });
-        let m = if m.0 == at { m } else { (at, late) };
+        // One with an actual or typed date is on the side that date is.
+        let given =
+            pins.get(i).copied().flatten().and_then(|pin| if pin.manual { t.manual.and_then(|m| m.start.or(m.finish)) } else { t.actual_start });
+        let m = match given {
+            Some(g) => (at, moment_at(o.lags.line, o.start, at, false) != Some(g)),
+            None if m.0 == at => m,
+            None => (at, late),
+        };
         if let (Some(a), Some(b)) = (start.get_mut(i), finish.get_mut(i)) {
             (*a, *b) = (m, m);
         }
@@ -1716,7 +1724,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
             }
             let span = |i: usize| fw.ef.get(i).copied().unwrap_or(0) - fw.es.get(i).copied().unwrap_or(0);
             let d = |i: usize| if summary(i).is_some() || crews.has(i) { span(i) } else { dur.get(i).copied().unwrap_or(0) };
-            let (s, f) = moments(p, o, &tree, &order, &fw.es, &fw.ef, &d, &fw.delays);
+            let (s, f) = moments(p, o, &tree, &order, &fw.es, &fw.ef, &d, &fw.delays, &pins);
             let sides: Vec<(bool, bool)> = s.iter().zip(&f).map(|(s, f)| (s.1, f.1)).collect();
             if lagged.iter().all(|&j| sides.get(j) == Some(fw.sides.get(j).unwrap_or(&(true, false)))) {
                 break;
@@ -1826,7 +1834,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     // end of minute s-1 (it sits on its predecessor's finish) or the start of minute s (a
     // start-type constraint's date), as in Microsoft Project: see `moments`.
     let last = |s: i64, f: i64| day(if f > s { f - 1 } else { s - 1 });
-    let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d, &delays);
+    let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d, &delays, &pins);
     let free = free_finishes(p, o, &tree, &index, &es, &ef, &d, &done, end, &rests);
     let mut tasks = HashMap::with_capacity(n);
     let mut assignments = Vec::with_capacity(crews.crew.len());
@@ -2562,6 +2570,28 @@ mod tests {
         let s = schedule(&p).unwrap();
         assert_eq!(s.tasks[&m].start_at, Moment { date: date("2026-01-06"), minute: 480 });
         assert_eq!(s.tasks[&n].start_at, Moment { date: date("2026-01-06"), minute: 540 });
+    }
+
+    /// So does one after a milestone with an actual or a typed date, at either side of the night.
+    #[test]
+    fn an_elapsed_lag_counts_from_a_milestone_s_own_date() {
+        let monday = Moment { date: date("2026-01-12"), minute: 480 };
+        let friday = Moment { date: date("2026-01-09"), minute: 1_020 };
+        for (at, want) in [(monday, "2026-01-14"), (friday, "2026-01-12")] {
+            for (kind, typed) in [(LinkKind::SS, false), (LinkKind::SS, true), (LinkKind::FS, false), (LinkKind::FS, true)] {
+                let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+                let (m, n) = (p.add_task("M", 0).unwrap(), p.add_task("N", 60).unwrap());
+                p.set_preds(n, vec![crate::Link { pred: m, kind, lag: 2 * 1_440, lag_unit: crate::DurationUnit::ElapsedMinutes }]).unwrap();
+                let t = p.task_mut(m).unwrap();
+                if typed {
+                    t.manual = Some(crate::Manual { start: Some(at), ..Default::default() });
+                } else {
+                    t.actual_start = Some(at);
+                }
+                let s = schedule(&p).unwrap();
+                assert_eq!((s.tasks[&m].start_at, s.tasks[&n].start), (at, date(want)), "{kind:?} {typed}");
+            }
+        }
     }
 
     /// A task's Must date, later than the finish, gives what comes before its summary no slack.
