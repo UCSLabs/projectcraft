@@ -309,9 +309,11 @@ impl App {
             if press(ui, icons::UNDO, self.session.can_undo(), tl!("Undo")) {
                 self.run("edit.undo", json!({}));
             }
+            self.steps_menu(ui, true);
             if press(ui, icons::REDO, self.session.can_redo(), tl!("Redo")) {
                 self.run("edit.redo", json!({}));
             }
+            self.steps_menu(ui, false);
             if press(ui, icons::OPEN, true, tl!("Open")) {
                 self.request(files::Then::Open(None));
             }
@@ -335,6 +337,31 @@ impl App {
             ui.separator();
             self.groups(ui);
         }
+    }
+
+    /// What Undo, or Redo, has to go through, the first at the top: to do as many at once as chosen.
+    fn steps_menu(&mut self, ui: &mut Ui, undo: bool) {
+        let steps: Vec<&str> = self.session.steps(undo).collect();
+        let name = if undo { tl!("Undo Several") } else { tl!("Redo Several") };
+        ui.add_enabled_ui(!steps.is_empty(), |ui| {
+            let r = ui.menu_button("⏷", |ui| {
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for (i, label) in steps.iter().enumerate() {
+                        let r = ui.push_id(i, |ui| ui.button(tl!(*label))).inner;
+                        let count = i.saturating_add(1);
+                        let tip = if undo { tl!("Undo {count} steps") } else { tl!("Redo {count} steps") };
+                        if r.on_hover_text(i18n::fmt(tip, &[("count", &count.to_string())])).clicked() {
+                            for _ in 0..count {
+                                self.run(if undo { "edit.undo" } else { "edit.redo" }, json!({}));
+                            }
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !steps.is_empty(), name));
+            r.response.on_hover_text(name);
+        });
     }
 
     /// The groups side by side; from the right, those there is no room for are menus instead.
