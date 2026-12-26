@@ -1871,7 +1871,8 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
         // date holds them.
         let late_on_day = d(i) == 0
             && ((lfi == s && sm.1)
-                || (summary(i).is_none() && matches!(t.constraint, Constraint::StartNoLaterThan(cd) if lfi == start_offset(o, cd))));
+                || (summary(i).is_none()
+                    && matches!(t.constraint, Constraint::StartNoLaterThan(cd) | Constraint::MustStartOn(cd) if lfi == start_offset(o, cd))));
         let (late_start, late_finish) = if late_on_day { (day(lfi)?, day(lfi)?) } else { (first(ls)?, last(ls, lfi)?) };
         // Slack counts on the project calendar, so a late start before the early one only by
         // time outside it (a Saturday morning a resource works) is no slack, not negative: the
@@ -2028,9 +2029,14 @@ fn backward(
             if t.preds.is_empty() || summary(s).is_none() || tree.inactive(s) {
                 continue;
             }
-            let my_lf = tree.leaves(s).filter_map(|r| lf.get(r).copied()).max().unwrap_or(end);
-            let my_ls =
-                tree.leaves(s).filter_map(|r| lf.get(r).map(|x| late_rest(r, *x).unwrap_or_else(|| late_start(r, *x)))).min().unwrap_or(my_lf);
+            // A Must date past the finish leaves those before it no more room.
+            let my_lf = tree.leaves(s).filter_map(|r| lf.get(r).copied()).max().unwrap_or(end).min(end);
+            let my_ls = tree
+                .leaves(s)
+                .filter_map(|r| lf.get(r).map(|x| late_rest(r, *x).unwrap_or_else(|| late_start(r, *x))))
+                .min()
+                .unwrap_or(my_lf)
+                .min(my_lf);
             bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d, &span);
             cap_summary_preds(t, o, index, tree, &mut start_cap, my_ls, my_lf, &span);
             continue;
@@ -2057,10 +2063,12 @@ fn backward(
             _ => end,
         };
         // A deadline caps the late finish too (LF = min(LF, deadline)) and never moves the task.
-        let deadline = t.deadline.map_or(end, |dl| finish_offset(o, dl));
-        // With links winning, a Must date is a task's late date, whatever comes after it.
+        let deadline = t.deadline.map(|dl| finish_offset(o, dl));
+        // With links winning, a Must date is a task's late date, whatever comes after it; what
+        // comes before still leaves room for all that (see below).
         let must = matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_)) && pin.is_none() && summary(i).is_none();
-        let my_lf = if must && p.options.soft_constraints { cap } else { my_lf.min(cap) }.min(deadline);
+        let held = my_lf.min(cap);
+        let my_lf = if must && p.options.soft_constraints { cap } else { held }.min(deadline.unwrap_or(i64::MAX));
         // Roll-up: a summary's successors, constraint and deadline hold back each of its subtasks.
         if let Some(k) = summary(i) {
             let cap = start_cap.get(i).copied().unwrap_or(i64::MAX);
@@ -2087,6 +2095,7 @@ fn backward(
         if pin.is_some_and(|x| x.finish.is_some() && !x.manual) || tree.inactive(i) {
             continue;
         }
+        let (my_ls, my_lf) = if held < my_lf { (late_start(i, held).min(cap), held) } else { (my_ls, my_lf) };
         let my_ls = late_rest(i, my_lf).unwrap_or(my_ls);
         bound_preds(t, o, index, &mut lf, my_ls, my_lf, &d, &span);
         cap_summary_preds(t, o, index, tree, &mut start_cap, my_ls, my_lf, &span);
@@ -2288,13 +2297,22 @@ mod tests {
         let ids = ["A", "B", "Free"].map(|n| p.add_task(n, D).unwrap());
         p.set_preds(ids[1], parse_preds("1", &p.options).unwrap()).unwrap();
         let mut q = p.clone();
-        let b = p.task_mut(ids[1]).unwrap();
-        (b.constraint, b.deadline) = (Constraint::MustFinishOn(date("2026-01-14").into()), Some(date("2026-01-19")));
-        let s = schedule(&p).unwrap();
-        assert_eq!(
-            (s.finish, s.tasks[&ids[1]].late_start, s.tasks[&ids[1]].late_finish),
-            (date("2026-01-06"), date("2026-01-14"), date("2026-01-14"))
-        );
+        for deadline in [None, Some(date("2026-01-19"))] {
+            let b = p.task_mut(ids[1]).unwrap();
+            (b.constraint, b.deadline) = (Constraint::MustFinishOn(date("2026-01-14").into()), deadline);
+            let s = schedule(&p).unwrap();
+            assert_eq!(
+                (s.finish, s.tasks[&ids[1]].late_start, s.tasks[&ids[1]].late_finish),
+                (date("2026-01-06"), date("2026-01-14"), date("2026-01-14"))
+            );
+            // Later would move the project's finish all the same.
+            assert_eq!(s.tasks[&ids[0]].slack, 0);
+        }
+        // A milestone's Must Start On date is its late date, not the day before.
+        p.set_duration(ids[1], 0, crate::DurationUnit::Days).unwrap();
+        p.task_mut(ids[1]).unwrap().constraint = Constraint::MustStartOn(date("2026-01-14").into());
+        let b = schedule(&p).unwrap().tasks[&ids[1]];
+        assert_eq!((b.finish, b.late_start, b.late_finish), (date("2026-01-05"), date("2026-01-14"), date("2026-01-14")));
 
         q.set_duration(ids[1], 2 * D, crate::DurationUnit::Days).unwrap();
         q.task_mut(ids[1]).unwrap().constraint = Constraint::MustStartOn(date("2026-01-12").into());
