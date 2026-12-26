@@ -558,12 +558,28 @@ struct Forward {
     awaits: Vec<i64>,
     /// See [`Schedule::elapsed_delays`].
     delays: BTreeMap<TaskId, (Moment, i64)>,
+    /// Whether each row's start and finish are at the start of a working minute, as lags after
+    /// them were counted; without a row, its start is and its finish isn't. See [`moments`].
+    sides: Vec<(bool, bool)>,
+    /// The scheduling steps it took.
+    steps: u64,
 }
 
 impl Forward {
+    /// Where link `l` of task `t` leads: its lag after the start or the finish of row `j`.
+    fn after(&self, o: &Days, t: &Task, l: &crate::Link, j: usize) -> i64 {
+        let (s, f) = (self.es.get(j).copied().unwrap_or(0), self.ef.get(j).copied().unwrap_or(0));
+        let lag = o.lag(t, l, j, (s, f));
+        let (starts, ends) = self.sides.get(j).copied().unwrap_or((true, false));
+        match l.kind {
+            LinkKind::FS | LinkKind::FF => o.lags.after(f, lag, !ends),
+            LinkKind::SS | LinkKind::SF => o.lags.after(s, lag, !starts),
+        }
+    }
+
     /// Where row `i`'s links, and its summaries', let what is left of it go on, once started.
     fn rest_from(&self, t: &Task, i: usize, o: &Days, index: &RowOf, tree: &Tree) -> i64 {
-        let (own, _) = link_start(t, o, index, &self.es, &self.ef, &|f| f, Links::Starts);
+        let (own, _) = link_start(t, o, index, self, &|f| f, Links::Starts);
         own.max(self.awaits_over(i, tree))
     }
 
@@ -584,7 +600,7 @@ enum Links {
 
 /// Where a task's links put its start, and which link did it. `back` is where it starts to finish
 /// at an offset: the offset less its duration, or worked back on its resources' calendars.
-fn link_start(t: &Task, o: &Days, index: &RowOf, es: &[i64], ef: &[i64], back: &impl Fn(i64) -> i64, which: Links) -> (i64, Driver) {
+fn link_start(t: &Task, o: &Days, index: &RowOf, f: &Forward, back: &impl Fn(i64) -> i64, which: Links) -> (i64, Driver) {
     let mut start = 0i64;
     let mut why = Driver::ProjectStart;
     for l in &t.preds {
@@ -593,14 +609,8 @@ fn link_start(t: &Task, o: &Days, index: &RowOf, es: &[i64], ef: &[i64], back: &
             continue;
         }
         let Some(j) = index.get(l.pred) else { continue };
-        let (pes, pef) = (es.get(j).copied().unwrap_or(0), ef.get(j).copied().unwrap_or(0));
-        let lag = o.lag(t, l, j, (pes, pef));
-        let s = match l.kind {
-            LinkKind::FS => o.lags.after(pef, lag, true),
-            LinkKind::SS => o.lags.after(pes, lag, false),
-            LinkKind::FF => back(o.lags.after(pef, lag, true)),
-            LinkKind::SF => back(o.lags.after(pes, lag, false)),
-        };
+        let s = f.after(o, t, l, j);
+        let s = if starts { s } else { back(s) };
         if s > start || (s == start && why == Driver::ProjectStart) {
             (start, why) = (s, Driver::Link(l.pred));
         }
@@ -732,6 +742,7 @@ fn forward<'a>(
     alap: &'a [Option<i64>],
     pins: &'a [Option<Pin>],
     rests: &'a [Option<i64>],
+    sides: Vec<(bool, bool)>,
 ) -> Forward {
     let n = p.tasks.len();
     let mut at = vec![0usize; 2 * n];
@@ -750,10 +761,13 @@ fn forward<'a>(
         held: vec![0; n],
         awaits: vec![0; n],
         delays: BTreeMap::new(),
+        sides,
+        steps: 0,
     };
     let index = RowOf::new(&p.tasks);
     let mut pass = Pass { p, o, tree, order, at, index, dur, crews, alap, pins, rests, f, hold: vec![0; n], source: vec![None; n], steps: 0 };
     pass.run(0, order.len(), 0);
+    pass.f.steps = pass.steps;
     pass.f
 }
 
@@ -819,7 +833,7 @@ impl Pass<'_> {
         // Those a task in progress waits for hold its remaining work, not the start it has made.
         let rest = self.rests.get(i).copied().flatten();
         let which = if rest.is_some() { Links::Finishes } else { Links::All };
-        let (mut start, mut why) = link_start(t, o, &self.index, &self.f.es, &self.f.ef, &back, which);
+        let (mut start, mut why) = link_start(t, o, &self.index, &self.f, &back, which);
         let over = if rest.is_some() { self.f.awaits_over(i, tree) } else { 0 };
         if let Some((h, src)) = self.held_by(i, start).filter(|(h, _)| *h > over) {
             start = h;
@@ -931,17 +945,14 @@ impl Pass<'_> {
         let mut finish: Option<(i64, Driver)> = None;
         for l in &t.preds {
             let Some(j) = self.index.get(l.pred) else { continue };
-            let (pes, pef) = (self.f.es.get(j).copied().unwrap_or(0), self.f.ef.get(j).copied().unwrap_or(0));
-            let lag = o.lag(t, l, j, (pes, pef));
+            let x = self.f.after(o, t, l, j);
             match l.kind {
                 LinkKind::FS | LinkKind::SS => {
-                    let x = if l.kind == LinkKind::FS { o.lags.after(pef, lag, true) } else { o.lags.after(pes, lag, false) };
                     if x > start || (x == start && why == Driver::ProjectStart) {
                         (start, why) = (x, Driver::Link(l.pred));
                     }
                 }
                 LinkKind::FF | LinkKind::SF => {
-                    let x = if l.kind == LinkKind::FF { o.lags.after(pef, lag, true) } else { o.lags.after(pes, lag, false) };
                     if finish.is_none_or(|(f, _)| x > f) {
                         finish = Some((x, Driver::Link(l.pred)));
                     }
@@ -1687,7 +1698,35 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
 
     // Forward and backward passes; again with each As Late As Possible task held at its late
     // start, if there are any (see the module notes).
-    let mut fw = forward(p, o, &tree, &order, &dur, &crews, &[], &pins, &rests);
+    //
+    // A lag on the clock, or on a task's own calendar, counts from the side of the night a
+    // milestone is on, which the pass before has worked out: again until none that one counts
+    // from changes sides.
+    let mut lagged: Vec<usize> = Vec::new();
+    for t in &p.tasks {
+        let counts = |l: &&crate::Link| l.lag != 0 && (l.lag_unit.is_elapsed() || t.calendar.is_some());
+        lagged.extend(t.preds.iter().filter(counts).filter_map(|l| index.get(l.pred)));
+    }
+    let pass = |alap: &[Option<i64>]| -> Forward {
+        let mut fw = forward(p, o, &tree, &order, &dur, &crews, alap, &pins, &rests, Vec::new());
+        let mut steps = fw.steps;
+        for _ in 0..SIDE_ROUNDS {
+            if lagged.is_empty() || steps > HOLD_STEPS {
+                break;
+            }
+            let span = |i: usize| fw.ef.get(i).copied().unwrap_or(0) - fw.es.get(i).copied().unwrap_or(0);
+            let d = |i: usize| if summary(i).is_some() || crews.has(i) { span(i) } else { dur.get(i).copied().unwrap_or(0) };
+            let (s, f) = moments(p, o, &tree, &order, &fw.es, &fw.ef, &d, &fw.delays);
+            let sides: Vec<(bool, bool)> = s.iter().zip(&f).map(|(s, f)| (s.1, f.1)).collect();
+            if lagged.iter().all(|&j| sides.get(j) == Some(fw.sides.get(j).unwrap_or(&(true, false)))) {
+                break;
+            }
+            fw = forward(p, o, &tree, &order, &dur, &crews, alap, &pins, &rests, sides);
+            steps = steps.saturating_add(fw.steps);
+        }
+        fw
+    };
+    let mut fw = pass(&[]);
     let any_alap = p.tasks.iter().enumerate().any(|(i, t)| t.constraint == Constraint::AsLateAsPossible && summary(i).is_none());
     // A break up to where the links let the rest start.
     let waits_in = |fw: &Forward| -> Vec<(usize, i64)> {
@@ -1740,7 +1779,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
         let asap_waited = waited_end(&fw, end);
         let mut alap = holds(&fw, end);
         for _ in 0..ALAP_ROUNDS {
-            fw = forward(p, o, &tree, &order, &dur, &crews, &alap, &pins, &rests);
+            fw = pass(&alap);
             end = end_of(&fw);
             let next = holds(&fw, end);
             if next == alap {
@@ -1751,7 +1790,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
         // Last resort: holds that would make the project finish later (a plan the rules above
         // don't settle) give way, and every task is scheduled as soon as possible.
         if end > asap_end || waited_end(&fw, end) > asap_waited {
-            fw = forward(p, o, &tree, &order, &dur, &crews, &[], &pins, &rests);
+            fw = pass(&[]);
             end = asap_end;
         }
         late = backward(p, o, &tree, &order, &index, &crews, &dur, &fw, end, false, &pins, &rests);
@@ -2037,6 +2076,8 @@ fn backward(
         }
     }
     let mut start_cap = vec![i64::MAX; n];
+    // What each task leaves room for: its late finish, but for a Must date later than that.
+    let mut room = lf.clone();
     for &node in order.iter().rev() {
         if let Some(s) = node.checked_sub(n) {
             // A summary's hold: every subtask is final here, so the summary's late start and
@@ -2045,11 +2086,10 @@ fn backward(
             if t.preds.is_empty() || summary(s).is_none() || tree.inactive(s) {
                 continue;
             }
-            // A Must date past the finish leaves those before it no more room.
-            let my_lf = tree.leaves(s).filter_map(|r| lf.get(r).copied()).max().unwrap_or(end).min(end);
+            let my_lf = tree.leaves(s).filter_map(|r| room.get(r).copied()).max().unwrap_or(end);
             let my_ls = tree
                 .leaves(s)
-                .filter_map(|r| lf.get(r).map(|x| late_rest(r, *x).unwrap_or_else(|| late_start(r, *x))))
+                .filter_map(|r| room.get(r).map(|x| late_rest(r, *x).unwrap_or_else(|| late_start(r, *x))))
                 .min()
                 .unwrap_or(my_lf)
                 .min(my_lf);
@@ -2102,8 +2142,8 @@ fn backward(
         // finish its duration after: for As Late As Possible holds only.
         let cap = start_cap.get(i).copied().filter(|_| caps).unwrap_or(i64::MAX);
         let my_lf = if cap < late_start(i, my_lf) { my_lf.min(cap.saturating_add(d(i))) } else { my_lf };
-        if let Some(x) = lf.get_mut(i) {
-            *x = my_lf;
+        if let (Some(x), Some(y)) = (lf.get_mut(i), room.get_mut(i)) {
+            (*x, *y) = (my_lf, my_lf.min(held));
         }
         let my_ls = late_start(i, my_lf).min(cap);
         // A complete task's dates are history, and an inactive one's count for nothing: they hold
@@ -2151,6 +2191,10 @@ fn cap_summary_preds(t: &Task, o: &Days, index: &RowOf, tree: &Tree, cap: &mut [
 /// a later round is needed only when moving one changes a summary's span. Past it the last
 /// round's dates stand, the same on every run.
 const ALAP_ROUNDS: u32 = 4;
+
+/// Most times a pass is made again for the sides of milestones that lags count from; each settles
+/// one more in a chain of them. Bounded by `HOLD_STEPS` too.
+const SIDE_ROUNDS: u32 = 32;
 
 /// Most working days a schedule spans: past year 9999 from any start, so only a calendar of a
 /// few working minutes a day can reach it. Bounds the calendar walk.
@@ -2491,6 +2535,48 @@ mod tests {
         (t.leveling_delay, t.leveling_elapsed) = (5 * 1_440, true);
         t.constraint = Constraint::FinishNoLaterThan(date("2026-01-06").into());
         assert_eq!(schedule(&p).unwrap().tasks[&id].finish_at, Moment { date: date("2026-01-06"), minute: 1_020 });
+    }
+
+    /// A lag on the clock counts from where a milestone is: two days after Monday at 8:00 is
+    /// Wednesday, not Monday, two days after Friday's close. A chain of them, one delayed, too.
+    #[test]
+    fn an_elapsed_lag_counts_from_the_morning_a_milestone_is_on() {
+        let after = |pred, lag| vec![crate::Link { pred, kind: LinkKind::FS, lag, lag_unit: crate::DurationUnit::ElapsedMinutes }];
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        let ids: Vec<TaskId> =
+            [("Poured", 0), ("Strike", 480), ("Checked", 0), ("Load", 480)].into_iter().map(|(n, d)| p.add_task(n, d).unwrap()).collect();
+        p.task_mut(ids[0]).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-01-12").into());
+        p.set_preds(ids[1], after(ids[0], 2 * 1_440)).unwrap();
+        p.set_preds(ids[2], after(ids[0], 1_440)).unwrap();
+        p.set_preds(ids[3], after(ids[2], 1_440)).unwrap();
+        let s = schedule(&p).unwrap();
+        let at = |id| (s.tasks[&id].start_at.date.to_string(), s.tasks[&id].start_at.minute);
+        assert_eq!(ids.iter().map(|id| at(*id)).collect::<Vec<_>>(), [12, 14, 13, 14].map(|d| (format!("2026-01-{d}"), 480)));
+        assert_eq!(s.tasks[&ids[0]].slack, 0);
+
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        let (m, n) = (p.add_task("M", 0).unwrap(), p.add_task("N", 0).unwrap());
+        let t = p.task_mut(m).unwrap();
+        (t.leveling_delay, t.leveling_elapsed) = (600, true);
+        p.set_preds(n, after(m, 60)).unwrap();
+        let s = schedule(&p).unwrap();
+        assert_eq!(s.tasks[&m].start_at, Moment { date: date("2026-01-06"), minute: 480 });
+        assert_eq!(s.tasks[&n].start_at, Moment { date: date("2026-01-06"), minute: 540 });
+    }
+
+    /// A task's Must date, later than the finish, gives what comes before its summary no slack.
+    #[test]
+    fn a_must_date_under_a_summary_leaves_those_before_it_no_more_room() {
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        p.options.soft_constraints = true;
+        let [a, m, s, b] = [("A", 480), ("P", 0), ("S", 480), ("B", 480)].map(|(n, d)| p.add_task(n, d).unwrap());
+        p.indent(&[b]).unwrap();
+        let link = |pred, kind| vec![crate::Link { pred, kind, lag: 0, lag_unit: crate::DurationUnit::Days }];
+        p.set_preds(s, link(a, LinkKind::FS)).unwrap();
+        p.set_preds(b, link(m, LinkKind::SS)).unwrap();
+        p.task_mut(b).unwrap().constraint = Constraint::MustFinishOn(date("2026-01-14").into());
+        let out = schedule(&p).unwrap();
+        assert_eq!((out.tasks[&a].slack, out.tasks[&b].late_finish), (0, date("2026-01-14")));
     }
 
     /// An elapsed delay counts from when the task's own work would begin, whatever hours another
