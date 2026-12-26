@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M141: custom fields on assignments read from a `.mpp`) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** patch (lags on the successor's task calendar) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -775,6 +775,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | Fixed: whether a plan's constraint dates win over its links was read from and written to Microsoft Project's files the wrong way round: `HonorConstraints` 0 is its own default, constraints honoured. An imported plan with a constraint against a link could have other dates, and a plan exported here had the option turned off there. Import such a plan, or export one, again. |
 | 2026-12-26 | Fixed: a task after an inactive one follows what the inactive task follows, with the lag of that link, as in Microsoft Project; it used to lose its link and go back to the project's start. And in a plan where links win over constraint dates, a Must Start On or Must Finish On date of a task with links sets only its late dates: it used to hold the task back to a later date. |
 | 2026-12-26 | M141: a Microsoft Project `.mpp` file's own values of custom fields on its assignments come in, but for flags. An export to `.mpp` still leaves them out, and says so. |
+| 2026-12-26 | Fixed: the lag of a link to a task with a calendar of its own counts on that calendar, as in Microsoft Project; it used to count on the project calendar. 24 hours of lag to a task on a 24-hour calendar is now the same time the next day, not three working days on. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1014,3 +1015,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | patch | Whether constraints are honoured, in Microsoft Project's files |
 | 2026-12-26 | patch | Links through inactive tasks; Must dates where links win |
 | 2026-12-26 | minor | M141: custom fields on assignments read from a `.mpp` |
+| 2026-12-26 | patch | Lags on the successor's task calendar |
