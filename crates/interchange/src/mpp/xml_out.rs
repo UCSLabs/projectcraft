@@ -1231,6 +1231,7 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
     };
     let of_task = if s.version == Version::Mpp14 { &TASK14 } else { &TASK12 };
     let durations = durations(s, of_task);
+    let picks = super::lists::picks(s);
     o.open("Assignments");
     for r in s.assignments.records(l.size) {
         let f = &r.fixed;
@@ -1283,6 +1284,17 @@ fn assignments(o: &mut Out, s: &Storage, kinds: &HashMap<u32, u8>) {
         }
         if let Some(h) = s.assignments.var(uid, ASSIGNMENT | 0x96) {
             hyperlink(o, h);
+        }
+        // Its own values of the tasks' fields, numbered as in the XML.
+        // lean: no flags: which bits they are isn't known.
+        for field in CustomField::all().filter(|f| f.kind() != FieldKind::Flag) {
+            let id = crate::custom::assignment_id(field).and_then(|id| u32::try_from(id).ok());
+            if let Some((id, v)) = id.and_then(|id| Some((id, custom_value(field.kind(), s.assignments.var(uid, id)?, &picks)?))) {
+                o.open("EnterpriseExtendedAttribute");
+                o.el("FieldID", id);
+                o.text("Value", &v);
+                o.close("EnterpriseExtendedAttribute");
+            }
         }
         let timephased = s.assignments.var(uid, ASSIGNMENT | 0x31);
         // An even stretch with a break in it may be Contoured in the file; its break says it all.

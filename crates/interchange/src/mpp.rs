@@ -235,3 +235,30 @@ mod tests {
         assert!(same > 100 && other < 20, "{same} the same, {other} not");
     }
 }
+
+#[cfg(test)]
+mod assignment_field_tests {
+    use crate::model::{CustomField, FieldValue, Project, ResourceType, schedule};
+
+    /// An assignment's values are in its record under the XML's numbers, held as a task's are.
+    #[test]
+    fn an_assignments_own_values_come_in() {
+        let mut p = Project::new("Fit out", "2026-01-05".parse().unwrap());
+        let wire = p.add_task("Wire", 480).unwrap();
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        p.assign(wire, ann, None).unwrap();
+        let file = crate::export(crate::Format::Mpp, &p, schedule(&p).ok().as_ref()).unwrap();
+        let mut s = super::read(&file.bytes).unwrap();
+        let uid = s.assignments.var.keys().map(|(uid, _)| *uid).max().unwrap();
+        let text: Vec<u8> = "East wing\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for (id, v) in [(0x0F40_4064, text), (0x0F40_403C, 7f64.to_le_bytes().to_vec()), (0x0F40_4065, vec![1]), (0x0F40_4028, vec![])] {
+            s.assignments.var.insert((uid, id), v);
+        }
+        let xml = super::xml_out::write(&s);
+        let back = crate::import(crate::Format::Mspdi, xml.as_bytes()).unwrap().project;
+        let custom = &back.assignments[0].custom;
+        let field = |name| custom.get(&CustomField::from_name(name).unwrap());
+        assert_eq!(field("Text1"), Some(&FieldValue::Text("East wing".into())));
+        assert!(matches!(field("Number1"), Some(FieldValue::Number(_))) && custom.len() == 2, "{custom:?}");
+    }
+}
