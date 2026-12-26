@@ -560,3 +560,27 @@ fn formulas_come_in_as_formulas() {
     assert!(!i.project.tasks[0].details.custom.contains_key(&f("Number1")));
     assert_eq!(find(&i, "Formulas").outcome, Outcome::Converted);
 }
+
+/// Regression: `HonorConstraints` is the other way round from its name. A plan Microsoft Project
+/// saves with its own default, constraints honoured, has 0; with 1, links win.
+#[test]
+fn honoured_constraints_are_0_in_the_file() {
+    for (flag, soft, start) in [("0", false, d(2026, 3, 3)), ("1", true, d(2026, 3, 4))] {
+        // The second task must start on Tuesday 3 March, and follows two days of work from Monday 2.
+        let link = "<PredecessorLink><PredecessorUID>1</PredecessorUID><Type>1</Type></PredecessorLink>";
+        let second = format!("{}{link}", constraint(2, "2026-03-03T08:00:00"));
+        let xml = plan(&[(1, "Dig", 16, ""), (2, "Plant", 8, &second)]).replacen(
+            "<Tasks>",
+            &format!("<HonorConstraints>{flag}</HonorConstraints><Tasks>"),
+            1,
+        );
+        let i = mspdi(&xml);
+        assert_eq!(i.project.options.soft_constraints, soft);
+        let s = model::schedule(&i.project).unwrap();
+        assert_eq!(s.tasks[&TaskId(2)].start, start);
+        let out = projectcraft_interchange::export(Format::Mspdi, &i.project, Some(&s)).unwrap().text();
+        assert!(out.contains(&format!("<HonorConstraints>{flag}</HonorConstraints>")));
+        let mpp = projectcraft_interchange::export(Format::Mpp, &i.project, Some(&s)).unwrap();
+        assert_eq!(import(Format::Mpp, &mpp.bytes).unwrap().project.options.soft_constraints, soft);
+    }
+}

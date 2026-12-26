@@ -286,7 +286,8 @@ fn project_fields(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
     if c.by_hand {
         w.flag("EditableActualCosts", true);
     }
-    w.flag("HonorConstraints", !p.options.soft_constraints);
+    // The other way round from its name: 0 is Microsoft Project's own default, constraints honoured.
+    w.flag("HonorConstraints", p.options.soft_constraints);
     if p.options.multiple_critical {
         w.flag("MultipleCriticalPaths", true);
     }
