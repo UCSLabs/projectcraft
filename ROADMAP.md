@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M137: `.mpp` in File › Export; Task Mode shown from the start) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** patch (percentage lags in Microsoft Project's files) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -752,6 +752,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M135: a list beside Undo, and one beside Redo, names each step, the next first; choosing one goes that far at once. |
 | 2026-12-26 | M136: Task Information has what sets a task's dates: tabs for its predecessors (type and lag for each) and its resources (units, and the cost of each), and its constraint, deadline, type and mode. As Late As Possible and the Must and No Later Than constraints could only be set by a command before. |
 | 2026-12-26 | M137: File › Export offers Microsoft Project's own `.mpp`. It is still experimental, so it asks before every one, even with nothing on its report: check the file in Microsoft Project and keep a copy in another format. Task Mode is among the columns a plan opens with, as in Microsoft Project, and so in every plan whose columns were never changed. |
+| 2026-12-26 | Fixed: a lag that is a percentage of the predecessor's duration, such as `29FS-75%`, was read from and written to Microsoft Project's files as a tenth or ten times of it, so the tasks after it had other dates. The files hold whole percents: a finer one is rounded, and the export report says so. A Microsoft Project XML or `.mpp` file with such a lag that an earlier version wrote for another program is best exported again. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -984,3 +985,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M135: Undo and Redo lists |
 | 2026-12-26 | minor | M136: the rest of Task Information |
 | 2026-12-26 | minor | M137: `.mpp` in File › Export; Task Mode from the start |
+| 2026-12-26 | patch | Percentage lags in Microsoft Project's files |
