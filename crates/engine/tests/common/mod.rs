@@ -179,7 +179,10 @@ pub fn generated(seed: u64) -> Session {
             let kind = *rng.pick(&[LinkKind::FS, LinkKind::SS, LinkKind::FF, LinkKind::SF]);
             let lag_unit =
                 *rng.pick(&[DurationUnit::Minutes, DurationUnit::Hours, DurationUnit::Days, DurationUnit::ElapsedDays, DurationUnit::Percent]);
-            preds.push(Link { pred, kind, lag: rng.signed(4) * 240 + rng.signed(1) * 7, lag_unit });
+            let lag = rng.signed(4) * 240 + rng.signed(1) * 7;
+            // Whole percents: Microsoft Project's files hold no finer ones.
+            let lag = if lag_unit.is_percent() { lag / 10 * 10 } else { lag };
+            preds.push(Link { pred, kind, lag, lag_unit });
         }
         let _ = p.set_preds(id, preds);
     }

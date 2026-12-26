@@ -5,7 +5,7 @@
 //! tenths of a minute) and `LagFormat` (the duration formats of
 //! <https://learn.microsoft.com/office-project/xml-data-interchange/durationformat-element>).
 //!
-//! A percent lag's `LinkLag` holds tenths of a percent (`500` is 50%).
+//! A percent lag's `LinkLag` holds whole percents (`50` is 50%), as the dates in Microsoft Project's own files show.
 //!
 //! The file's Start and Finish of each task are never used for scheduling: once the project is
 //! built it is scheduled, and each task whose dates differ from the file's is a report line.
@@ -275,7 +275,8 @@ fn lag(l: &FileLink, n: &mut u32) -> (i64, DurationUnit) {
         }
     };
     let (unit, _) = unit_of(l.format);
-    let lag = if unit.is_percent() { tenths } else { saturate(div_round(i128::from(tenths), 10)) };
+    // ProjectCraft holds a percentage in tenths.
+    let lag = if unit.is_percent() { tenths.saturating_mul(10) } else { saturate(div_round(i128::from(tenths), 10)) };
     if !(-MAX_MINUTES..=MAX_MINUTES).contains(&lag) {
         *n |= Note::LongLag.bit();
     }

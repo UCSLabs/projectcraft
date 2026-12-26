@@ -926,8 +926,9 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
             w.field("PredecessorUID", l.pred.0);
             w.field("Type", link_code(l.kind));
             w.flag("CrossProject", false);
-            // A percentage in tenths of a percent, as it is held.
-            w.field("LinkLag", if l.lag_unit.is_percent() { l.lag } else { l.lag.saturating_mul(10) });
+            // A percentage as a whole one; it is held in tenths.
+            let percent = || crate::model::div_half_even(i128::from(l.lag), 10);
+            w.field("LinkLag", if l.lag_unit.is_percent() { percent() } else { i128::from(l.lag).saturating_mul(10) });
             w.field("LagFormat", format_code(l.lag_unit));
             w.close("PredecessorLink");
         }

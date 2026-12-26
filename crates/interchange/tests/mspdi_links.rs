@@ -162,13 +162,26 @@ fn an_elapsed_lag_counts_calendar_time() {
 
 #[test]
 fn a_percent_lag_is_a_share_of_the_predecessor_s_duration() {
-    // FS+50%: half of A's 2 days is 1 day. LinkLag holds tenths of a percent.
-    let (start, finish, i) = b_dates(1, 500, 19);
+    // FS+50%: half of A's 2 days is 1 day. LinkLag holds whole percents.
+    let (start, finish, i) = b_dates(1, 50, 19);
     let l = i.project.tasks[1].preds[0];
     assert_eq!((l.lag, l.lag_unit), (500, DurationUnit::Percent));
     assert_eq!((start, finish), (day(8), day(8)));
-    let (_, _, e) = b_dates(3, 250, 20);
+    let (_, _, e) = b_dates(3, 25, 20);
     assert_eq!(e.project.tasks[1].preds[0].lag_unit, DurationUnit::ElapsedPercent);
+    // An overlap: B starts when three quarters of A's 2 days are left.
+    let (_, _, i) = b_dates(1, -75, 19);
+    let s = model::schedule(&i.project).unwrap();
+    let at = s.tasks[&TaskId(2)].start_at;
+    assert_eq!((at.date, at.minute), (day(5), 12 * 60 + 60));
+    // And back out as it came, a finer one rounded and said to be.
+    for (tenths, written, said) in [(-750, "-75", false), (125, "12", true)] {
+        let mut p = i.project.clone();
+        p.tasks[1].preds[0].lag = tenths;
+        let out = projectcraft_interchange::export(Format::Mspdi, &p, None).unwrap();
+        assert!(out.text().contains(&format!("<LinkLag>{written}</LinkLag>")));
+        assert_eq!(out.report.lines.iter().any(|l| l.feature == "Percentage lags"), said, "{}", out.report.text());
+    }
 }
 
 #[test]

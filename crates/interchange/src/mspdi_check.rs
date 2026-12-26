@@ -844,6 +844,24 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     if !trimmed.is_empty() {
         lines.push(line(Outcome::Converted, "Task names", &rows_named(&p.tasks, &trimmed), "spaces at the ends of a name are left out"));
     }
+    let mut rounded = Vec::new();
+    for (row, (u, t)) in b.tasks.iter_mut().zip(&p.tasks).enumerate() {
+        for (x, l) in u.preds.iter_mut().zip(&t.preds).filter(|(x, l)| l.lag_unit.is_percent() && x.lag_unit == l.lag_unit && x.lag != l.lag) {
+            if (x.lag - l.lag).abs() <= 5 {
+                x.lag = l.lag;
+                rounded.push(row);
+            }
+        }
+    }
+    if !rounded.is_empty() {
+        rounded.dedup();
+        lines.push(line(
+            Outcome::ChangedOnExport,
+            "Percentage lags",
+            &rows_named(&p.tasks, &rounded),
+            "rounded to a whole percent: the file holds no finer one",
+        ));
+    }
     if p.name != b.name && (p.name.trim() == b.name || (p.name.trim().is_empty() && b.name == "Imported project")) {
         lines.push(line(Outcome::Converted, "Project name", "Project", &format!("written as {:?}", b.name)));
         b.name.clone_from(&p.name);
