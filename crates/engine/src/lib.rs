@@ -330,7 +330,8 @@ impl Session {
             "edit.paste" => return self.paste_command(params),
             _ => {}
         }
-        let today = self.today.filter(|_| matches!(id, "task.add" | "task.insert"));
+        // One given its dates has them.
+        let today = self.today.filter(|_| matches!(id, "task.add" | "task.insert") && params.get("start").is_none());
         self.apply_to(id, Some(&named_tasks(params)), |p| {
             // Unique IDs only count up.
             let first = p.next_id;

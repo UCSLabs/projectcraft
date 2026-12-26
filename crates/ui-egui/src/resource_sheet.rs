@@ -108,7 +108,7 @@ pub(crate) struct ResourceSheet {
     pub editing: Option<(ResourceId, RField, String)>,
     focus_editor: bool,
     /// The column whose edge is dragged, and its width so far.
-    column_drag: Option<(RField, f32)>,
+    pub column_drag: Option<(RField, f32)>,
     down_after_edit: bool,
     clicked: Option<(ResourceId, Option<RField>, Modifiers, bool)>,
     /// A type change waiting for the owner to agree: it drops the resource's assignments.
@@ -528,7 +528,7 @@ impl App {
                         let rows = self.session.project.resources.iter().enumerate();
                         let cells: Vec<(f32, String)> =
                             rows.map(|(i, r)| (mark(i), self.resource_text(i, r, *field, &fields, &totals).unwrap_or_default())).collect();
-                        crate::fitting(ui, text, cells.iter().map(|(lead, text)| (*lead, text.as_str()))).min(crate::MOST_W) as u32
+                        crate::fitting(ui, text, cells.iter().map(|(lead, text)| (*lead, text.as_str()))) as u32
                     }
                     None => continue,
                 };

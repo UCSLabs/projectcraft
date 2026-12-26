@@ -502,16 +502,15 @@ impl Lags<'_> {
         self.shift(off, Lag { minutes: lag.minutes.saturating_neg(), from: None, ..lag }, finish, true)
     }
 
-    /// The offset, or that of the project calendar's next working time if it is outside that.
-    fn in_project_hours(&self, off: i64) -> i64 {
-        let next = || {
-            let pc = self.project?;
-            let m = moment_at(self.line, self.r, off, true)?;
-            let k = count_to(pc, self.r, m);
-            let ends = k > 0 && moment_at(pc, self.r, k, false) == Some(m);
-            if ends { None } else { moment_at(pc, self.r, k, true) }
+    /// [`Lags::after`] in the project's hours, for an elapsed lag: where it ends if that is in them
+    /// or as they end, else their next start.
+    fn after_in_project_hours(&self, off: i64, lag: Lag<'_>) -> i64 {
+        let on_project = || {
+            let (pc, to) = (self.project?, self.elapsed(off, lag, false)?);
+            let k = count_to(pc, self.r, to);
+            if k > 0 && moment_at(pc, self.r, k, false) == Some(to) { Some(to) } else { moment_at(pc, self.r, k, true) }
         };
-        next().map_or(off, |m| count_to(self.line, self.r, m))
+        on_project().map_or_else(|| self.after(off, lag, false), |m| count_to(self.line, self.r, m))
     }
 
     /// The moment a lag after offset `off` counts from.
@@ -905,9 +904,12 @@ impl Pass<'_> {
             // Calendar time counts from when its own work would begin, whatever hours others work.
             let begins = self.opening(t, from, why);
             let begins = crews.fwd(i, begins).map_or(begins, |(s, _)| s);
-            let to = lags.after(if t.leveling_elapsed { begins } else { from }, lag, false);
-            // A milestone is put off to the project's hours, whatever hours others work.
-            let to = if t.duration == 0 && t.calendar.is_none() { lags.in_project_hours(to) } else { to };
+            let to = match t.leveling_elapsed {
+                // A milestone is put off to the project's hours, whatever hours others work.
+                true if t.duration == 0 && t.calendar.is_none() => lags.after_in_project_hours(begins, lag),
+                true => lags.after(begins, lag, false),
+                false => lags.after(from, lag, false),
+            };
             // A milestone put off by working time is at the end of it, not the next start of work.
             let on = t.leveling_elapsed || d > 0;
             if let Some((from, to)) = moment_at(lags.line, lags.r, begins, true).zip(moment_at(lags.line, lags.r, to, on)) {
@@ -2636,6 +2638,27 @@ mod tests {
         }
     }
 
+    /// Put off to the project's closing time, a milestone is there, where others start at midnight too.
+    #[test]
+    fn a_milestone_delayed_to_closing_time_stays_on_that_day() {
+        for (delay, elapsed) in [(480, true), (420, false)] {
+            let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+            let (a, m, early) = (p.add_task("A", 60).unwrap(), p.add_task("M", 0).unwrap(), p.add_task("Early", 60).unwrap());
+            p.set_preds(m, vec![crate::Link { pred: a, kind: LinkKind::FS, lag: 0, lag_unit: crate::DurationUnit::Days }]).unwrap();
+            let id = p.add_calendar("Early", crate::NewCalendar::CopyOf(p.calendar_id)).unwrap();
+            for day in 0..5 {
+                p.base_calendar_mut(id).unwrap().set_weekday_times(day, vec![crate::WorkingTime { from: 0, to: 720 }]).unwrap();
+            }
+            p.task_mut(early).unwrap().calendar = Some(id);
+            let t = p.task_mut(m).unwrap();
+            (t.leveling_delay, t.leveling_elapsed) = (delay, elapsed);
+            let closes = Moment { date: date("2026-01-05"), minute: 1_020 };
+            let s = schedule(&p).unwrap();
+            assert_eq!(s.tasks[&m].start_at, closes, "{delay} {elapsed}");
+            assert_eq!(schedule(&p.with_elapsed_delays(Some(&s))).unwrap().tasks[&m].start_at, closes);
+        }
+    }
+
     /// Typed to finish later than it starts, over a weekend, each lag counts from its own end.
     #[test]
     fn an_elapsed_lag_counts_from_the_typed_end_its_link_is_from() {
@@ -2652,7 +2675,13 @@ mod tests {
     /// A milestone keeps the project's hours whatever hours another task works, delayed or not.
     #[test]
     fn a_milestone_keeps_the_project_s_hours_beside_a_task_that_works_all_day() {
-        for (delay, want) in [(0, ("2026-01-05", 480)), (240, ("2026-01-05", 720)), (720, ("2026-01-06", 480)), (1_440, ("2026-01-06", 480))] {
+        for (delay, want) in [
+            (0, ("2026-01-05", 480)),
+            (240, ("2026-01-05", 720)),
+            (540, ("2026-01-05", 1_020)),
+            (720, ("2026-01-06", 480)),
+            (1_440, ("2026-01-06", 480)),
+        ] {
             for round_the_clock in [false, true] {
                 let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
                 let id = p.add_task("Gate", 0).unwrap();

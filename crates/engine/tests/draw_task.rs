@@ -18,6 +18,13 @@ fn a_task_added_on_its_days() {
     assert_eq!(dates(&s), want);
     assert_eq!(s.project.tasks.last().unwrap().constraint, Constraint::StartNoEarlierThan("2026-11-05".parse().unwrap()));
     s.run("edit.undo", &json!({})).unwrap();
+    // Whatever day it is, where new tasks start today.
+    s.set_today("2026-11-03".parse().ok());
+    s.project.options.new_on_today = true;
+    s.run("task.add", &days).unwrap();
+    assert_eq!(dates(&s), want);
+    s.run("edit.undo", &json!({})).unwrap();
+    s.project.options.new_on_today = false;
     // One of a plan whose new tasks are manually scheduled has them typed on it.
     s.project.options.manual = true;
     s.run("task.add", &days).unwrap();

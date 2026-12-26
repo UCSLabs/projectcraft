@@ -837,6 +837,9 @@ impl App {
         // Undo, redo or a file opened can hide the focused column.
         let fields = self.fields();
         self.column_drag.take_if(|(f, _)| !fields.contains(f));
+        if self.view != View::ResourceSheet || resource_order.is_empty() {
+            self.resources.column_drag = None;
+        }
         if !fields.contains(&self.field) {
             self.field = Field::Name;
         }
@@ -1508,7 +1511,7 @@ impl App {
                 let whole = project_row.map(|d| (0.0, project_text(&self.session.project, &d, field, earned.get(k).map_or("", String::as_str))));
                 let rows = shown.tasks().zip(&cells).filter_map(|(row, c)| Some((lead(row), c.get(k)?.0.as_str())));
                 let width = fitting(ui, &heading, rows.chain(whole.iter().map(|(lead, text)| (*lead, text.as_str()))));
-                arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": width.min(MOST_W) as u32})));
+                arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": width as u32})));
             }
             let mut cells = cells.into_iter();
             let mut ends: std::collections::HashMap<TaskId, Ends> = std::collections::HashMap::new();
@@ -1803,7 +1806,7 @@ fn fitting<'a>(ui: &egui::Ui, heading: &str, cells: impl Iterator<Item = (f32, &
         let bound = lead + 2.0 * font.size * text.chars().count() as f32;
         if bound > most { most.max(lead + wide(text)) } else { most }
     });
-    (widest + 10.0).ceil()
+    (widest + 10.0).ceil().clamp(f32::from(projectcraft_engine::model::ColumnLook::MIN_WIDTH), MOST_W)
 }
 
 /// What was done to the edge of a heading.
