@@ -163,6 +163,8 @@ fn typed(field: Field, id: TaskId, text: &str) -> Result<(&'static str, serde_js
 pub(crate) enum InfoTab {
     #[default]
     General,
+    Predecessors,
+    Resources,
     Advanced,
     Notes,
     Custom,
@@ -181,6 +183,7 @@ pub(crate) struct InfoForm {
     /// Notes, hyperlink and WBS code (the outline number shown when there is none), as typed.
     pub details: Details,
     pub custom: crate::custom_fields::FieldRows,
+    pub planned: crate::task_info::Planned,
 }
 
 /// General's editable fields, in order; each runs its command as the sheet's cell does.
@@ -236,7 +239,8 @@ impl App {
             let inactive = self.is_inactive(task);
             let custom =
                 crate::custom_fields::FieldRows::of_task(&self.session.project, self.session.schedule.as_ref().ok(), row.unwrap_or(usize::MAX));
-            self.info = Some(InfoForm { task, tab: InfoTab::General, general, inactive, calendar, details, custom });
+            let Some(planned) = crate::task_info::Planned::of(&self.session.project, task) else { return };
+            self.info = Some(InfoForm { planned, task, tab: InfoTab::General, general, inactive, calendar, details, custom });
             self.status.clear();
         }
     }
@@ -267,11 +271,13 @@ impl App {
         let mut chosen: Option<&str> = None;
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("task_information")).show(ctx, |ui| {
-            ui.set_width(380.0);
+            ui.set_width(520.0);
             ui.heading(tl!("Task Information"));
             ui.label(RichText::new(name.as_str()).strong());
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut form.tab, InfoTab::General, tl!("General"));
+                ui.selectable_value(&mut form.tab, InfoTab::Predecessors, tl!("Predecessors"));
+                ui.selectable_value(&mut form.tab, InfoTab::Resources, tl!("Resources"));
                 ui.selectable_value(&mut form.tab, InfoTab::Advanced, tl!("Advanced"));
                 ui.selectable_value(&mut form.tab, InfoTab::Notes, tl!("Notes"));
                 ui.selectable_value(&mut form.tab, InfoTab::Custom, tl!("Custom Fields"));
@@ -279,6 +285,12 @@ impl App {
             ui.separator();
             if form.tab == InfoTab::Custom {
                 form.custom.show(ui, &self.session.project, t.text_dim);
+            } else if form.tab == InfoTab::Predecessors {
+                form.planned.predecessors(ui, &self.session.project, t.text_dim);
+            } else if form.tab == InfoTab::Resources {
+                let (p, s) = (&self.session.project, self.session.schedule.as_ref().ok());
+                let cost = |r| s.and_then(|s| s.assignment_amounts.get(&(form.task, r))).map_or_else(String::new, |x| p.currency.format(x.cost));
+                form.planned.resources(ui, p, cost, t.text_dim);
             } else if form.tab == InfoTab::Notes {
                 let label = ui.label(tl!("Notes"));
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
@@ -287,6 +299,8 @@ impl App {
                 ui.add_space(6.0);
                 link_fields(ui, &mut form.details.hyperlink, t.text_dim);
             } else if form.tab == InfoTab::Advanced {
+                form.planned.advanced(ui, summary);
+                ui.separator();
                 ui.label(tl!("Milestone"));
                 ui.add_enabled_ui(!summary, |ui| {
                     for (value, now, label) in [
@@ -382,6 +396,7 @@ impl App {
                         ui.end_row();
                     }
                 });
+                form.planned.general(ui);
                 ui.checkbox(&mut form.inactive, tl!("Inactive"))
                     .on_hover_text(tl!("Kept in the plan but not counted: it drives no other task and adds no work or cost"));
                 ui.label(RichText::new(tl!("Dates come from the schedule: set them with links, constraints or actual dates")).color(t.text_dim));
@@ -422,6 +437,9 @@ impl App {
             // After the rest: with the critical chain on they set the duration too.
             if self.status.is_empty() && estimates.as_object().is_some_and(|e| e.len() > 1) {
                 self.run("task.setEstimates", estimates);
+            }
+            if self.status.is_empty() {
+                self.plan_task(form.task, &form.planned);
             }
             let id = form.task.0;
             if self.status.is_empty() && self.is_inactive(form.task) != form.inactive {
