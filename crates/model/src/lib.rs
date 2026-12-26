@@ -174,7 +174,7 @@ impl fmt::Display for TaskId {
 }
 
 /// How a link ties its successor to its predecessor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum LinkKind {
     /// Finish-to-start: the successor starts when the predecessor finishes.
     #[default]
@@ -185,7 +185,7 @@ pub enum LinkKind {
 }
 
 /// A predecessor of the task that holds it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Link {
     pub pred: TaskId,
     #[serde(default)]

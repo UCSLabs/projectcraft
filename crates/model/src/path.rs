@@ -123,7 +123,9 @@ impl Project {
     /// What comes before and after task `id` in `s`, this plan's schedule.
     pub fn task_path(&self, s: &Schedule, id: TaskId) -> TaskPath {
         let Some(row) = self.tasks.iter().position(|t| t.id == id) else { return TaskPath::default() };
-        let steps = Steps::of(self, s);
+        // Links go through inactive tasks, as the schedule has them.
+        let view = self.through_inactive(&self.aside_rows());
+        let steps = Steps::of(view.as_deref().unwrap_or(self), s);
         let ids = |rows: BTreeSet<usize>| rows.into_iter().filter(|r| *r != row).filter_map(|r| self.tasks.get(r)).map(|t| t.id).collect();
         let before = |deciding| ids(walk(&steps.back, vec![node(row, End::Held)], deciding, &[End::Start, End::Finish]));
         let after = |deciding| ids(walk(&steps.on, vec![node(row, End::Start), node(row, End::Finish)], deciding, &[End::Held]));

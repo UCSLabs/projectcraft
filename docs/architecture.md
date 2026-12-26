@@ -45,7 +45,7 @@ A project has several base calendars; one is the project calendar, and each reso
 
 Not every task is worked straight through from where its links put it:
 - **Manually scheduled** tasks hold the dates typed on them, which are inputs as actual dates are; their successors follow those dates.
-- **Inactive** tasks keep their own dates and count for nothing: their links move no active task, and roll-ups and usage leave them out.
+- **Inactive** tasks keep their own dates and count for nothing: a task after one follows what that follows, and roll-ups and usage leave them out.
 - **Elapsed** durations and lags run on a calendar where every hour is worked; a percent lag is worked out from the predecessor's duration at each schedule.
 - **Split** tasks hold each break as the work done before it and its length in working time. The scheduler walks the work and the breaks together; `Schedule::segments` has the stretches worked, for the bars, the usage and the Microsoft Project XML.
 

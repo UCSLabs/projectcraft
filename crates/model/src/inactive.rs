@@ -3,9 +3,10 @@
 //! project total takes it into account.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
-use crate::{ModelError, Outline, Project, TaskId};
+use crate::{Link, LinkKind, ModelError, Outline, Project, Task, TaskId};
 
 impl Project {
     /// By row, whether the task is inactive. A summary is when every task below it is.
@@ -63,23 +64,91 @@ impl Project {
         Ok(())
     }
 
-    /// The plan without the links an inactive task would drive an active one by.
-    pub(crate) fn without_inactive_links<'a>(&'a self, inactive: &[bool]) -> Cow<'a, Project> {
+    /// The plan with links through its inactive tasks rather than from them: a task after an
+    /// inactive one follows what that follows, with the lag of that link, as in Microsoft Project;
+    /// the inactive task's own duration, constraint and the lag after it count for nothing.
+    /// An error when that is more links than [`MAX_THROUGH`].
+    pub(crate) fn through_inactive<'a>(&'a self, inactive: &[bool]) -> Result<Cow<'a, Project>, ModelError> {
         if !inactive.contains(&true) {
-            return Cow::Borrowed(self);
+            return Ok(Cow::Borrowed(self));
         }
-        let off: HashSet<TaskId> = self.tasks.iter().zip(inactive).filter(|(_, x)| **x).map(|(t, _)| t.id).collect();
+        let off: HashMap<TaskId, &Task> = self.tasks.iter().zip(inactive).filter(|(_, x)| **x).map(|(t, _)| (t.id, t)).collect();
+        let mut through = Through { off: &off, known: HashMap::new(), links: 0 };
         let mut p = self.clone();
-        for t in p.tasks.iter_mut().filter(|t| !off.contains(&t.id)) {
-            t.preds.retain(|l| !off.contains(&l.pred));
+        for t in p.tasks.iter_mut().filter(|t| !off.contains_key(&t.id) && t.preds.iter().any(|l| off.contains_key(&l.pred))) {
+            for l in t.preds.iter().filter(|l| off.contains_key(&l.pred)) {
+                through.follow((l.pred, to_finish(l)))?;
+            }
+            t.preds = through.joined(&t.preds, |l| *l)?.into_iter().filter(|l| l.pred != t.id).collect();
         }
-        Cow::Owned(p)
+        Ok(Cow::Owned(p))
     }
 }
+
+/// Whether a link sets its successor's finish.
+fn to_finish(l: &Link) -> bool {
+    matches!(l.kind, LinkKind::FF | LinkKind::SF)
+}
+
+/// What each inactive task follows among the active ones, worked out once each.
+struct Through<'a> {
+    off: &'a HashMap<TaskId, &'a Task>,
+    /// By inactive task, and whether the link after it sets a finish.
+    known: HashMap<(TaskId, bool), Vec<Link>>,
+    links: usize,
+}
+
+impl Through<'_> {
+    /// Works out what `first` follows, those it follows first.
+    fn follow(&mut self, first: (TaskId, bool)) -> Result<(), ModelError> {
+        let mut left = vec![(first, false)];
+        while let Some((at, before)) = left.pop() {
+            let Some(x) = self.off.get(&at.0) else { continue };
+            if before {
+                let kind = |l: &Link| match (matches!(l.kind, LinkKind::SS | LinkKind::SF), at.1) {
+                    (false, false) => LinkKind::FS,
+                    (false, true) => LinkKind::FF,
+                    (true, false) => LinkKind::SS,
+                    (true, true) => LinkKind::SF,
+                };
+                let links = self.joined(&x.preds, |l| Link { kind: kind(l), ..*l })?;
+                self.known.insert(at, links);
+            } else if let Entry::Vacant(new) = self.known.entry(at) {
+                // Known as nothing until then, so a loop of links ends; scheduling reports it.
+                new.insert(Vec::new());
+                left.push((at, true));
+                left.extend(x.preds.iter().filter(|l| self.off.contains_key(&l.pred)).map(|l| ((l.pred, at.1), false)));
+            }
+        }
+        Ok(())
+    }
+
+    /// `preds`, each as `made` makes it, those from inactive tasks replaced by what they follow;
+    /// each link once.
+    fn joined(&mut self, preds: &[Link], made: impl Fn(&Link) -> Link) -> Result<Vec<Link>, ModelError> {
+        let (mut out, mut seen) = (Vec::new(), HashSet::new());
+        for l in preds.iter().map(made) {
+            let own = [l];
+            let links = if self.off.contains_key(&l.pred) { self.known.get(&(l.pred, to_finish(&l))).map_or(&[][..], Vec::as_slice) } else { &own };
+            self.links = self.links.saturating_add(links.len());
+            if self.links > MAX_THROUGH {
+                return Err(ModelError::Invalid("too many links run through the plan's inactive tasks to schedule".into()));
+            }
+            out.extend(links.iter().filter(|l| seen.insert(**l)));
+        }
+        Ok(out)
+    }
+}
+
+/// Most links followed through inactive tasks for a whole plan, so a file made to be slow is
+/// refused, not scheduled with links missing.
+const MAX_THROUGH: usize = 1_000_000;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+
     use crate::{Date, ResourceType, Units, parse_preds, schedule};
 
     fn d(text: &str) -> Date {
@@ -87,7 +156,7 @@ mod tests {
     }
 
     /// Monday 5 January 2026: Fit out (summary) over Paint 2d → Carpet 3d → Clean 1d, one person
-    /// on each at £10 an hour. With Carpet inactive, Clean loses its link and starts on Monday;
+    /// on each at £10 an hour. With Carpet inactive, Clean follows Paint on Wednesday;
     /// Carpet still shows the dates Paint gives it.
     #[test]
     fn an_inactive_task_counts_for_nothing() {
@@ -110,8 +179,8 @@ mod tests {
         p.set_active(&[ids[1]], false).unwrap();
         let s = schedule(&p).unwrap();
         assert_eq!((s.tasks[&ids[1]].start, s.tasks[&ids[1]].finish), (d("2026-01-07"), d("2026-01-09")));
-        assert_eq!(s.tasks[&ids[2]].start, d("2026-01-05"));
-        assert_eq!((s.finish, s.tasks[&top].finish), (d("2026-01-06"), d("2026-01-06")));
+        assert_eq!(s.tasks[&ids[2]].start, d("2026-01-07"));
+        assert_eq!((s.finish, s.tasks[&top].finish), (d("2026-01-07"), d("2026-01-07")));
         assert!(s.tasks[&ids[1]].inactive && !s.tasks[&ids[1]].critical && s.tasks[&ids[0]].critical);
         assert_eq!((p.total_cost(None), p.cost_by_task(None)[&top], p.work_by_task()[&top]), (24_000, 24_000, 1_440));
         assert_eq!((s.totals.cost, s.tasks[&top].amounts.work), (24_000, 1_440));
@@ -125,5 +194,70 @@ mod tests {
         p.set_active(&[top], true).unwrap();
         assert_eq!(schedule(&p).unwrap().finish, d("2026-01-12"));
         assert!(p.set_active(&[TaskId(99)], false).is_err());
+    }
+
+    /// A → X → Y → B with X and Y inactive: B follows A by X's link and its lag, whatever X's and
+    /// Y's lengths, constraints and later lags are. Each side of a link keeps its own end.
+    #[test]
+    fn links_pass_through_inactive_tasks() {
+        let start = |a_x: &str, y_b: &str| {
+            let mut p = Project::new("Fit out", d("2026-01-05"));
+            let ids = ["A", "X", "Y", "B"].map(|n| p.add_task(n, 2 * 480).unwrap());
+            for (at, pred) in [(1, a_x), (2, "2FS+9d"), (3, y_b)] {
+                let l = parse_preds(pred, &p.options).unwrap();
+                p.set_preds(ids[at], l).unwrap();
+            }
+            p.task_mut(ids[2]).unwrap().constraint = crate::Constraint::MustStartOn(d("2026-03-02").into());
+            p.set_active(&ids[1..3], false).unwrap();
+            schedule(&p).unwrap().tasks[&ids[3]].start.to_string()
+        };
+        // A runs Monday 5 and Tuesday 6 January.
+        assert_eq!(start("1", "3"), "2026-01-07");
+        assert_eq!(start("1FS+1d", "3FS+5d"), "2026-01-08");
+        assert_eq!(start("1SS+1d", "3"), "2026-01-06");
+        assert_eq!(start("1FF+3d", "3FF"), "2026-01-08", "to finish on Friday 9");
+    }
+
+    /// A long chain of inactive tasks before many: every one follows the active task before it, and
+    /// Task Path says so. More links than can be followed is an error, not a plan without them.
+    #[test]
+    fn a_long_chain_of_inactive_tasks_loses_no_links() {
+        let mut p = Project::new("Chain", d("2026-01-05"));
+        let link = |pred: TaskId| Link { pred, kind: LinkKind::FS, lag: 0, lag_unit: crate::DurationUnit::Days };
+        let ids: Vec<TaskId> = (0..1_000).map(|i| p.add_task(format!("T{i}"), 960).unwrap()).collect();
+        for row in 1..1_000 {
+            p.task_mut(ids[row]).unwrap().preds = vec![link(ids[row.min(401) - 1])].into();
+        }
+        p.set_active(&ids[1..401], false).unwrap();
+        let s = schedule(&p).unwrap();
+        assert!(ids[401..].iter().all(|id| s.tasks[id].start == d("2026-01-07")));
+        assert_eq!(p.task_path(&s, ids[999]).driving, BTreeSet::from([ids[0]]));
+        assert_eq!(p.task_path(&s, ids[0]).successors.len(), 999);
+
+        // 1,100 active, one inactive after them all, and 1,000 after it.
+        let mut p = Project::new("Fan", d("2026-01-05"));
+        let ids: Vec<TaskId> = (0..2_101).map(|i| p.add_task(format!("T{i}"), 960).unwrap()).collect();
+        p.task_mut(ids[1_100]).unwrap().preds = ids[..1_100].iter().map(|id| link(*id)).collect::<Vec<_>>().into();
+        for id in &ids[1_101..] {
+            p.task_mut(*id).unwrap().preds = vec![link(ids[1_100])].into();
+        }
+        p.set_active(&[ids[1_100]], false).unwrap();
+        assert!(matches!(schedule(&p), Err(ModelError::Invalid(_))));
+    }
+
+    /// Inactive tasks after one another, each after all before it, and a ring of them: nothing spins.
+    #[test]
+    fn a_web_of_inactive_tasks_is_bounded() {
+        let mut p = Project::new("Web", d("2026-01-05"));
+        let ids: Vec<TaskId> = (0..600).map(|i| p.add_task(format!("T{i}"), 480).unwrap()).collect();
+        for row in 1..600 {
+            let to = |pred: &TaskId| Link { pred: *pred, kind: LinkKind::FS, lag: 0, lag_unit: crate::DurationUnit::Days };
+            p.task_mut(ids[row]).unwrap().preds = ids[..row.min(500)].iter().map(to).collect::<Vec<_>>().into();
+        }
+        p.set_active(&ids[1..500], false).unwrap();
+        assert!(schedule(&p).is_ok());
+        // Every inactive one last, first to last again.
+        p.task_mut(ids[0]).unwrap().preds = vec![Link { pred: ids[499], kind: LinkKind::FS, lag: 0, lag_unit: crate::DurationUnit::Days }].into();
+        let _ = schedule(&p);
     }
 }
