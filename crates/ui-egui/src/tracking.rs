@@ -398,7 +398,7 @@ impl App {
                 });
                 form.planned.general(ui);
                 ui.checkbox(&mut form.inactive, tl!("Inactive"))
-                    .on_hover_text(tl!("Kept in the plan but not counted: it drives no other task and adds no work or cost"));
+                    .on_hover_text(tl!("Kept in the plan but not counted: the tasks after it follow what it follows, and it adds no work or cost"));
                 ui.label(RichText::new(tl!("Dates come from the schedule: set them with links, constraints or actual dates")).color(t.text_dim));
             }
             ui.add_space(8.0);

@@ -1981,7 +1981,7 @@ const COMMANDS: &[CommandSpec] = &[
             object(
                 json!({
                     "ids": ids_for("the tasks, a summary with its subtasks"),
-                    "active": {"type": "boolean", "description": "false keeps the tasks in the plan but counts them for nothing: their links drive no other task, and they add no work, cost or time; true counts them again"},
+                    "active": {"type": "boolean", "description": "false keeps the tasks in the plan but counts them for nothing: tasks after them follow what they follow, and they add no work, cost or time; true counts them again"},
                 }),
                 &["ids", "active"],
             )

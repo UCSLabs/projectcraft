@@ -581,6 +581,18 @@ fn link_start(t: &Task, o: &Days, index: &RowOf, es: &[i64], ef: &[i64], back: &
     (start, why)
 }
 
+/// The constraint that sets a task's early dates. With links winning, a Must date sets only the
+/// late dates of a task that has links: Microsoft Project leaves it where they put it, before the
+/// date or after.
+/// lean: a summary's, and one of a task without links, holds as a No Earlier Than date does; what
+/// Microsoft Project does with those isn't known.
+fn early_constraint(p: &Project, t: &Task) -> Constraint {
+    match t.constraint {
+        Constraint::MustStartOn(_) | Constraint::MustFinishOn(_) if p.options.soft_constraints && !t.preds.is_empty() => Constraint::Asap,
+        c => c,
+    }
+}
+
 /// What a constraint makes of a start the links put at `start` (driven by `why`), for a task that
 /// starts at `back(f)` to finish at `f`: the start it is held at, its early start for slack, what
 /// drove it, and whether a link can't be honoured.
@@ -589,7 +601,7 @@ fn link_start(t: &Task, o: &Days, index: &RowOf, es: &[i64], ef: &[i64], back: &
 /// there, before a No Later Than date caps it; Must Start/Finish On ignore it.
 ///
 /// With `soft`, links win: a No Later Than date holds nothing, and a Must date only until the
-/// links put the task after it.
+/// links put the task after it (see [`early_constraint`]).
 ///
 /// `late` is an As Late As Possible task's late start, once the first passes have worked it out:
 /// it is held there, or where its links put it if that is later, and that is its early start too.
@@ -790,7 +802,7 @@ impl Pass<'_> {
             // As Late As Possible hold) would start it is only its early start for slack, so a
             // pin before it gives negative slack and the conflict warning.
             // A manually scheduled task's constraint isn't read.
-            let (constraint, driver) = if pin.manual { (Constraint::Asap, Driver::Manual) } else { (t.constraint, Driver::ActualStart) };
+            let (constraint, driver) = if pin.manual { (Constraint::Asap, Driver::Manual) } else { (early_constraint(p, t), Driver::ActualStart) };
             let (_, wanted, _, _) = constrain(self.o, p.options.soft_constraints, constraint, start, why, &back, 0, None);
             let (es, ef) = match pin.finish {
                 Some(f) => (pin.start, f),
@@ -806,7 +818,7 @@ impl Pass<'_> {
         }
         let late = self.alap.get(i).copied().flatten();
         let (held, soft_early, why, conflict) =
-            constrain(self.o, p.options.soft_constraints, t.constraint, start, why, &back, t.leveling_delay, late);
+            constrain(self.o, p.options.soft_constraints, early_constraint(p, t), start, why, &back, t.leveling_delay, late);
         let held = self.opening(t, held, why);
         // On its resources' calendars it may start later than it is held (one on leave).
         let (es, ef) = crews.fwd(i, held).unwrap_or((held, held + d));
@@ -1088,7 +1100,7 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
             let opens = |minute| moment_at(o.lags.line, o.start, k, true) == Some(Moment { date: cd.date, minute });
             back(k - dur, dur == 0 && cd.minute.is_some_and(opens), dur)
         };
-        m = match t.constraint {
+        m = match if is_hold { t.constraint } else { early_constraint(p, t) } {
             Constraint::StartNoEarlierThan(cd) => m.max(on(cd)),
             Constraint::FinishNoEarlierThan(cd) => m.max(by(cd)),
             Constraint::StartNoLaterThan(cd) => m.min(on(cd)),
@@ -1503,8 +1515,8 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
         None => (Tree::of(p), None),
     };
     let marked = p.inactive_rows();
-    // An inactive task drives no active one; it still follows its own links.
-    let view = p.without_inactive_links(&tree.inactive);
+    // Links go through an inactive task, which still follows its own.
+    let view = p.through_inactive(&tree.inactive);
     let p = view.as_ref();
     let (order, index, known) = match known {
         Some((order, index, pins)) => (order, index, Some(pins)),
@@ -1996,7 +2008,9 @@ fn backward(
         };
         // A deadline caps the late finish too (LF = min(LF, deadline)) and never moves the task.
         let deadline = t.deadline.map_or(end, |dl| finish_offset(o, dl));
-        let my_lf = my_lf.min(cap).min(deadline);
+        // With links winning, a Must date is a task's late date, whatever comes after it.
+        let must = matches!(t.constraint, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_)) && pin.is_none() && summary(i).is_none();
+        let my_lf = if must && p.options.soft_constraints { cap } else { my_lf.min(cap) }.min(deadline);
         // Roll-up: a summary's successors, constraint and deadline hold back each of its subtasks.
         if let Some(k) = summary(i) {
             let cap = start_cap.get(i).copied().unwrap_or(i64::MAX);
@@ -2211,8 +2225,31 @@ mod tests {
             assert_eq!((at(c, false).0.as_str(), at(c, false).1), ("2026-01-07", true), "{c:?}");
             assert_eq!(at(c, true), ("2026-01-12".to_owned(), false, true, true, true), "{c:?}");
         }
-        // One the links leave room for is kept.
-        assert_eq!(at(Constraint::MustStartOn(next), true).0, "2026-01-14");
+        // One the links leave room for doesn't hold the task back either.
+        assert_eq!(at(Constraint::MustStartOn(next), true).0, "2026-01-12");
+    }
+
+    /// With links winning, a Must date is the late date of a task with links, whatever follows it,
+    /// and links set the rest: A runs Monday 5 and Tuesday 6 January, B is next with room to its
+    /// Wednesday 14, and C after it must be done by Thursday 8.
+    #[test]
+    fn a_must_date_is_the_late_date_when_links_win() {
+        let mut p = Project::new("t", date("2026-01-05"));
+        p.options.soft_constraints = true;
+        let ids = ["A", "B", "C", "Free"].map(|n| p.add_task(n, if n == "A" { 2 * D } else { D }).unwrap());
+        for (at, pred) in [(1, "1"), (2, "2")] {
+            let l = parse_preds(pred, &p.options).unwrap();
+            p.set_preds(ids[at], l).unwrap();
+        }
+        p.task_mut(ids[1]).unwrap().constraint = Constraint::MustFinishOn(date("2026-01-14").into());
+        p.task_mut(ids[2]).unwrap().constraint = Constraint::MustFinishOn(date("2026-01-08").into());
+        // Without links there is nothing to win over the date.
+        p.task_mut(ids[3]).unwrap().constraint = Constraint::MustStartOn(date("2026-01-19").into());
+        let s = schedule(&p).unwrap();
+        let (b, c) = (s.tasks[&ids[1]], s.tasks[&ids[2]]);
+        assert_eq!((b.start, b.finish, b.late_finish, b.slack), (date("2026-01-07"), date("2026-01-07"), date("2026-01-14"), 5 * D));
+        assert_eq!((c.start, c.late_finish, c.slack), (date("2026-01-08"), date("2026-01-08"), 0));
+        assert_eq!(s.tasks[&ids[3]].start, date("2026-01-19"));
     }
 
     #[test]

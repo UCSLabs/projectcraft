@@ -437,7 +437,8 @@ impl App {
             }
             let off = self.sel.cursor.is_some_and(|id| self.is_inactive(id));
             let name = if off { tl!("Activate") } else { tl!("Inactivate") };
-            let tip = tl!("An inactive task stays in the plan but isn't counted: it drives no other task and adds no work or cost");
+            let tip =
+                tl!("An inactive task stays in the plan but isn't counted: the tasks after it follow what it follows, and it adds no work or cost");
             if button(ui, icons::INACTIVE, can, name, tip, None) {
                 self.run("task.setActive", json!({"ids": ids, "active": off}));
             }
