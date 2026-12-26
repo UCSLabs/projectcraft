@@ -107,7 +107,7 @@ fn run() -> Result<(), String> {
             harness.state_mut().open_path(std::path::Path::new(path));
             harness.run_steps(6);
         } else if let Some(path) = l.get("export").and_then(Value::as_str) {
-            let format = if path.ends_with(".csv") { Format::Csv } else { Format::Mspdi };
+            let format = std::path::Path::new(path).extension().and_then(|e| Format::from_code(e.to_str()?)).unwrap_or(Format::Mspdi);
             harness.state_mut().file_picked(FileRequest::Export(format), Some(path.into()));
             harness.run_steps(6);
         } else if let Some(path) = l.get("compare").and_then(Value::as_str) {

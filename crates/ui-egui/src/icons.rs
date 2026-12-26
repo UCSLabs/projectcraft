@@ -105,6 +105,11 @@ pub(crate) const MODE: Icon = Icon::Own(
     &[Line(&[(2.0, 13.5), (14.0, 13.5)]), Block(4.0, 9.5, 12.0, 12.0)],
     &[Line(&[(8.0, 1.5), (8.0, 7.5)]), Fill(&[(5.0, 5.0), (11.0, 5.0), (8.0, 8.5)])],
 );
+/// Moved by the schedule: a bar on its way.
+pub(crate) const AUTO: Icon =
+    Icon::Own(&[Block(1.0, 5.5, 7.0, 10.5)], &[Line(&[(8.5, 8.0), (14.5, 8.0)]), Line(&[(11.5, 5.0), (14.5, 8.0), (11.5, 11.0)])]);
+/// Held at its own dates: a bar between two stops.
+pub(crate) const MANUAL: Icon = Icon::Own(&[Block(4.0, 5.5, 12.0, 10.5)], &[Line(&[(1.5, 2.0), (1.5, 14.0)]), Line(&[(14.5, 2.0), (14.5, 14.0)])]);
 pub(crate) const LINKS: Icon = Icon::Own(
     &[Block(1.5, 2.5, 7.5, 5.5), Block(8.5, 11.0, 14.5, 14.0)],
     &[Line(&[(7.5, 4.0), (11.5, 4.0), (11.5, 10.0)]), Line(&[(9.5, 8.0), (11.5, 10.0), (13.5, 8.0)])],
@@ -203,7 +208,7 @@ pub(crate) const TIMELINE: Icon =
 pub(crate) const BAR_TEXT: Icon = Icon::Own(&[Line(&[(11.0, 4.0), (15.0, 4.0)]), Line(&[(13.0, 4.0), (13.0, 12.0)])], &[Block(1.0, 5.5, 9.0, 10.5)]);
 pub(crate) const BAR_STYLES: Icon = Icon::Own(&[Block(1.5, 2.0, 11.0, 5.0), Frame(5.0, 11.0, 14.5, 14.0)], &[Block(3.0, 6.5, 13.0, 9.5)]);
 
-fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, pen: Stroke) {
+pub(crate) fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, pen: Stroke) {
     let (some, more) = match icon {
         Icon::Lucide(c) => {
             painter.text(rect.center(), Align2::CENTER_CENTER, c, FontId::proportional(rect.height()), pen.color);

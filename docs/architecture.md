@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-25 · **Change:** minor (the critical chain)
+> **Status:** current · **Written:** 2026-12-26 · **Change:** patch (`.mpp` in File › Export)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -32,7 +32,7 @@ A plan's own file can also be Microsoft Project XML (`.xml`): Open keeps its pat
 ## Exporting
 `file.export` (`format`, `path`), File › Export and `projectcraft-cli export` write a copy with `interchange::export`: the project and its schedule in, text out, pure and deterministic (no clock, fixed order). The copy is written atomically; the project, its file and its undo history are unchanged. Only the format's own extension is accepted, so an export never writes a `.projectcraft` file. Every export comes with a report of what the file loses or changes, in the import report's shape (`interchange::Report`): a Microsoft Project XML export is imported again and compared with the project field by field, and a CSV lists what its table leaves out. `file.exportCheck` (the same params) works out the report and writes nothing; `projectcraft-cli export --no-loss` refuses an export with a loss.
 
-A Microsoft Project file (`.mpp`, Project 2010's format) is written from scratch: the project's Microsoft Project XML put into the file's tables (`interchange::mpp`), in a container of ProjectCraft's own writing, with no times or random IDs, so the same project gives the same bytes. Project shows the dates and costs a file stores, so these are ProjectCraft's. Its report comes from importing the file again. It is experimental until Microsoft Project is known to open it: `file.export` and the CLI write it, and File › Export doesn't offer it yet.
+A Microsoft Project file (`.mpp`, Project 2010's format) is written from scratch: the project's Microsoft Project XML put into the file's tables (`interchange::mpp`), in a container of ProjectCraft's own writing, with no times or random IDs, so the same project gives the same bytes. Project shows the dates and costs a file stores, so these are ProjectCraft's. Its report comes from importing the file again. It is experimental: the plans tested open in Microsoft Project, but others may lose something the report doesn't know of, so File › Export warns before every one, whatever the report says.
 
 The task sheet's text comes from one place, `model::SheetText`: the whole project read once (rows, summaries, rolled-up work and cost, each task's assignments), then each cell as the sheet shows it. The Gantt Chart's sheet draws those cells and the CSV export writes them, so a CSV is always what the sheet shows. A plan whose columns were never changed shows Duration, Start, Finish, Predecessors and Resource Names, and its CSV, text file or workbook has Work, the costs, Deadline, Type and Effort Driven as well, so nothing is lost for not being on show.
 
@@ -135,3 +135,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-24 | minor | The ribbon |
 | 2026-12-25 | minor | The browser app, and the engine's files in a page's memory (`disk`) |
 | 2026-12-25 | minor | The critical chain |
+| 2026-12-26 | patch | `.mpp` in File › Export, with a warning |

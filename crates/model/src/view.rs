@@ -29,6 +29,7 @@ pub enum Column {
 impl Column {
     /// Every column but the custom fields, left to right as the task sheet shows them.
     pub const ALL: [Column; 15] = [
+        Column::Mode,
         Column::Duration,
         Column::Work,
         Column::Start,
@@ -43,11 +44,11 @@ impl Column {
         Column::Priority,
         Column::LevelingDelay,
         Column::Wbs,
-        Column::Mode,
     ];
 
     /// The columns a CSV, a text file or a workbook has of a plan whose columns were never changed:
-    /// all but Priority, Leveling Delay, WBS and Task Mode. Nothing is left out of a file for not being on show.
+    /// all but Priority, Leveling Delay, WBS and Task Mode. Nothing is left out of a file for not being on show; which tasks are
+    /// manually scheduled is in the export's report, not in the file.
     pub const IN_FILES: [Column; 11] = [
         Column::Duration,
         Column::Work,
@@ -64,7 +65,7 @@ impl Column {
 
     /// The columns a new project shows: those of Microsoft Project's Entry table, which leave room
     /// for the chart beside them.
-    pub const DEFAULT: [Column; 5] = [Column::Duration, Column::Start, Column::Finish, Column::Predecessors, Column::ResourceNames];
+    pub const DEFAULT: [Column; 6] = [Column::Mode, Column::Duration, Column::Start, Column::Finish, Column::Predecessors, Column::ResourceNames];
 
     /// Its heading.
     pub fn name(self) -> &'static str {
