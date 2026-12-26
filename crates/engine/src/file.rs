@@ -714,6 +714,7 @@ mod tests {
             hyperlink: model::Hyperlink { address: "https://example.org".into(), ..Default::default() },
             actual_cost: Some(77),
             actual_work: None,
+            custom: Default::default(),
             actual_cost_days: Default::default(),
             baselines: vec![model::AssignmentBaseline {
                 slot: 3,

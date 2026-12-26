@@ -1358,7 +1358,10 @@ impl Project {
             }
         });
         match table {
-            FieldTable::Task => self.tasks.iter_mut().for_each(|t| drop(t.details.custom.remove(&field))),
+            FieldTable::Task => {
+                self.tasks.iter_mut().for_each(|t| drop(t.details.custom.remove(&field)));
+                self.assignments.iter_mut().for_each(|a| drop(a.custom.remove(&field)));
+            }
             FieldTable::Resource => self.resources.iter_mut().for_each(|r| drop(r.details.custom.remove(&field))),
         }
         Ok(())

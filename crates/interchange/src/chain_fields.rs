@@ -15,7 +15,8 @@ fn free(p: &Project, kind: FieldKind) -> Option<CustomField> {
     // A formula can read a field nothing else uses, by the name every plan has for it.
     let formulas: String = p.task_fields.values().map(|s| s.formula.to_lowercase()).collect::<Vec<_>>().join(" ").split_whitespace().collect();
     let read = |f: &CustomField| formulas.contains(&format!("[{}]", f.name().to_lowercase().replace(' ', "")));
-    let used = |f: &CustomField| read(f) || p.task_fields.contains_key(f) || p.tasks.iter().any(|t| t.details.custom.contains_key(f));
+    let used =
+        |f: &CustomField| read(f) || p.task_fields.contains_key(f) || p.custom_values(crate::model::FieldTable::Task).any(|c| c.contains_key(f));
     (1..=kind.count()).rev().filter_map(|n| CustomField::new(kind, n)).find(|f| !used(f))
 }
 

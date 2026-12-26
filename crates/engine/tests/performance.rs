@@ -611,6 +611,7 @@ fn hostile_staffed() -> Project {
                 hyperlink: Default::default(),
                 actual_cost: None,
                 actual_work: None,
+                custom: Default::default(),
                 actual_cost_days: Default::default(),
             });
         }
@@ -654,6 +655,7 @@ fn staffed_to_the_cap() -> Project {
                 hyperlink: Default::default(),
                 actual_cost: None,
                 actual_work: None,
+                custom: Default::default(),
                 actual_cost_days: Default::default(),
             });
         }
@@ -791,6 +793,7 @@ fn crowded() -> Project {
                 hyperlink: Default::default(),
                 actual_cost: None,
                 actual_work: None,
+                custom: Default::default(),
                 actual_cost_days: Default::default(),
             });
         }

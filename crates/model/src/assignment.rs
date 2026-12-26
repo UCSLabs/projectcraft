@@ -134,6 +134,9 @@ pub struct Assignment {
     /// ([`Project::set_day_actual_work`]): only on a task in progress.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_work: Option<i64>,
+    /// Its own values of the tasks' custom fields ([`Project::set_assignment_field`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom: crate::FieldValues,
 }
 
 impl Assignment {
@@ -415,6 +418,7 @@ impl Project {
                 hyperlink: Default::default(),
                 actual_cost: None,
                 actual_work: None,
+                custom: Default::default(),
                 actual_cost_days: Default::default(),
             },
             share,
@@ -732,6 +736,7 @@ mod tests {
             hyperlink: Default::default(),
             actual_cost: None,
             actual_work: None,
+            custom: Default::default(),
             actual_cost_days: Default::default(),
         }
     }
@@ -980,6 +985,7 @@ mod tests {
             hyperlink: Default::default(),
             actual_cost: None,
             actual_work: None,
+            custom: Default::default(),
             actual_cost_days: Default::default(),
         };
         for broken in [

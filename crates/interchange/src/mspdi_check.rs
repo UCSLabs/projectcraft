@@ -447,6 +447,13 @@ fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
         lines.push(line(Outcome::Converted, "Custom durations", "Project", "the same time, shown in days"));
     }
     code_lists(p, lines);
+    if p.assignments.iter().any(|a| !a.custom.is_empty()) || p.task_fields.values().any(|s| s.roll_down) {
+        let why = "where the file has them isn't known; Microsoft Project XML keeps them";
+        lines.push(line(Outcome::Dropped, "Assignment custom fields", "Project", why));
+        let p = p.to_mut();
+        p.assignments.iter_mut().for_each(|a| a.custom.clear());
+        p.task_fields.values_mut().for_each(|s| s.roll_down = false);
+    }
     if units {
         let p = p.to_mut();
         let all = p.tasks.iter_mut().map(|t| &mut t.details.custom).chain(p.resources.iter_mut().map(|r| &mut r.details.custom));

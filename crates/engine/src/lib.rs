@@ -2146,6 +2146,25 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "project.setFieldRollDown",
+        label: "Assignments",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "field": field_name(),
+                    "on": {"type": "boolean", "description": "whether an assignment with no value of its own shows its task's"},
+                }),
+                &["field", "on"],
+            )
+        },
+        run: |p, v| {
+            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let on = v.get("on").and_then(Value::as_bool).ok_or_else(|| CmdError::Params("give `on`".into()))?;
+            Ok(p.set_roll_down(field, on)?)
+        },
+    },
+    CommandSpec {
         id: "project.setFieldFormula",
         label: "Formula",
         effect: Effect::Destructive,
@@ -3053,6 +3072,29 @@ const COMMANDS: &[CommandSpec] = &[
                 if let Some(c) = spent {
                     p.set_assignment_actual_cost(task, resource, c)?;
                 }
+            }
+            Ok(())
+        },
+    },
+    CommandSpec {
+        id: "assignment.setField",
+        label: "Custom Fields",
+        effect: Effect::Edit,
+        schema: || {
+            assignment_schema(
+                "those it isn't assigned to are left alone",
+                json!({"field": field_name(), "value": field_value()}),
+                &["resource", "field"],
+            )
+        },
+        run: |p, v| {
+            let (tasks, resource) = assignment_params(p, v)?;
+            let field = p.field_named(FieldTable::Task, str_param(v, "field")?)?;
+            let value = field_param(p, field, v)?;
+            // Refused (as not assigned) only when no task has it.
+            let todo = holding(p, &tasks, resource, true);
+            for task in if todo.is_empty() { tasks } else { todo } {
+                p.set_assignment_field(task, resource, field, value.clone())?;
             }
             Ok(())
         },
@@ -4844,6 +4886,11 @@ mod tests {
                 json!({"task": 1, "resource": 1, "delay": "1d", "notes": "After the fitters", "hyperlink": {"address": "https://example.org/fit"}}),
                 json!({"tasks": [2, 5], "resource": 2, "levelingDelay": "4h", "overtime": 1}),
             ],
+            "assignment.setField" => vec![
+                json!({"task": 1, "resource": 1, "field": "Text1", "value": "Keys held"}),
+                json!({"tasks": [2, 5], "resource": 2, "field": "Number2", "value": "1.5"}),
+            ],
+            "project.setFieldRollDown" => vec![json!({"field": "Text1", "on": true})],
             "assignment.setContour" => {
                 vec![json!({"task": 1, "resource": 1, "contour": "Back Loaded"}), json!({"tasks": [2, 5], "resource": 2, "contour": "Bell"})]
             }

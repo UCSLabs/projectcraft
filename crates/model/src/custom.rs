@@ -193,6 +193,9 @@ pub struct FieldSetup {
     /// What works out every task's or resource's value ([`Project::set_formula_in`]); empty for typed values.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub formula: String,
+    /// An assignment with no value of its own shows its task's. Tasks' fields only.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub roll_down: bool,
     /// Summary tasks use the formula too, in place of a roll-up.
     #[serde(skip_serializing_if = "crate::is_false")]
     pub formula_on_summaries: bool,
@@ -244,6 +247,16 @@ impl Project {
             FieldTable::Task => &self.task_fields,
             FieldTable::Resource => &self.resource_fields,
         }
+    }
+
+    /// Every set of values of a table's fields; the tasks' are their assignments' too.
+    pub fn custom_values(&self, table: FieldTable) -> impl Iterator<Item = &FieldValues> {
+        let (tasks, resources) = match table {
+            FieldTable::Task => (Some((&self.tasks, &self.assignments)), None),
+            FieldTable::Resource => (None, Some(&self.resources)),
+        };
+        let tasks = tasks.into_iter().flat_map(|(t, a)| t.iter().map(|t| &t.details.custom).chain(a.iter().map(|a| &a.custom)));
+        tasks.chain(resources.into_iter().flatten().map(|r| &r.details.custom))
     }
 
     /// What a field is called: its own name, else Text1.
@@ -356,21 +369,63 @@ impl Project {
         put(&mut self.resource_mut(id)?.details.custom, field, value)
     }
 
+    /// Sets one of the tasks' fields on an assignment, or clears it.
+    /// lean: no outline codes, as where Microsoft Project's files have an assignment's isn't known.
+    pub fn set_assignment_field(
+        &mut self,
+        task: TaskId,
+        resource: ResourceId,
+        field: CustomField,
+        value: Option<FieldValue>,
+    ) -> Result<(), ModelError> {
+        if field.kind() == FieldKind::OutlineCode {
+            return Err(ModelError::Invalid("an assignment has no outline codes".into()));
+        }
+        if let Some(v) = &value {
+            self.admit(FieldTable::Task, field, v)?;
+        }
+        let a = self.assignments.iter_mut().find(|a| a.task == task && a.resource == resource);
+        let a = a.ok_or_else(|| ModelError::Invalid(format!("resource {resource} is not assigned to task {task}")))?;
+        put(&mut a.custom, field, value)
+    }
+
+    /// Whether assignments with no value of a task's field show their task's.
+    pub fn set_roll_down(&mut self, field: CustomField, on: bool) -> Result<(), ModelError> {
+        if field.kind() == FieldKind::OutlineCode {
+            return Err(ModelError::Invalid("an assignment has no outline codes".into()));
+        }
+        self.setup(FieldTable::Task, field, |s| s.roll_down = on);
+        Ok(())
+    }
+
+    /// An assignment's value of a field: its own, else its task's where the field rolls down.
+    /// `shown` is the task's, a formula's among them.
+    pub fn assignment_field<'a>(&self, a: &'a crate::Assignment, field: CustomField, shown: &'a FieldValues) -> Option<&'a FieldValue> {
+        let down = self.task_fields.get(&field).is_some_and(|s| s.roll_down);
+        a.custom.get(&field).or_else(|| shown.get(&field).filter(|_| down))
+    }
+
     /// Refuses names no command could have given: for a loaded file.
     pub fn check_fields(&self) -> Result<(), ModelError> {
         self.wbs.check()?;
         self.arrangement.check()?;
         self.check_saved()?;
         self.check_column_looks()?;
+        for (f, v) in self.assignments.iter().flat_map(|a| &a.custom) {
+            v.check(*f)?;
+            if f.kind() == FieldKind::OutlineCode {
+                return Err(ModelError::Invalid("an assignment has no outline codes".into()));
+            }
+        }
         for table in [FieldTable::Task, FieldTable::Resource] {
             check_fields(self.fields(table))?;
             if table == FieldTable::Resource && self.fields(table).values().any(|s| s.rollup.is_some()) {
                 return Err(ModelError::Invalid("a resource's field can't be rolled up".into()));
             }
-            let values: Vec<&FieldValues> = match table {
-                FieldTable::Task => self.tasks.iter().map(|t| &t.details.custom).collect(),
-                FieldTable::Resource => self.resources.iter().map(|r| &r.details.custom).collect(),
-            };
+            if table == FieldTable::Resource && self.fields(table).values().any(|s| s.roll_down) {
+                return Err(ModelError::Invalid("a resource's field can't roll down".into()));
+            }
+            let values: Vec<&FieldValues> = self.custom_values(table).collect();
             let mut worked = self.fields(table).iter().filter(|(_, s)| !s.formula.is_empty()).map(|(f, _)| *f);
             if let Some(f) = worked.find(|f| values.iter().any(|v| v.contains_key(f))) {
                 return Err(ModelError::Invalid(format!("{f} has a formula and typed values")));

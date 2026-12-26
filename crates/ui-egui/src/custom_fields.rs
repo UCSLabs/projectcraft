@@ -2,7 +2,7 @@
 //! Fields dialog (Project ▸ Custom Fields…), where each is given a name.
 
 use egui::RichText;
-use projectcraft_engine::model::{CustomField, FORMULA_ERROR, FieldKind, FieldTable, FieldValues, Project, Rollup, Schedule};
+use projectcraft_engine::model::{Assignment, CustomField, FORMULA_ERROR, FieldKind, FieldTable, FieldValues, Project, Rollup, Schedule};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -21,6 +21,10 @@ pub(crate) struct FieldRows {
     rows: Vec<(CustomField, String)>,
     /// Those a summary task rolls up, which can't be typed in.
     rolled: Vec<CustomField>,
+    /// Whether outline codes can be added.
+    codes: bool,
+    /// What an empty field shows: its task's value, rolled down.
+    pub down: FieldValues,
 }
 
 /// A value as the tab and the sheet show it: a flag is always Yes or No.
@@ -43,7 +47,7 @@ impl FieldRows {
     pub fn new(p: &Project, table: FieldTable, values: &FieldValues) -> FieldRows {
         let named = |f: &CustomField| p.fields(table).contains_key(f);
         let rows: Vec<_> = CustomField::all().filter(|f| values.contains_key(f) || named(f)).map(|f| (f, text(p, values, f))).collect();
-        FieldRows { table, had: rows.clone(), rows, rolled: Vec::new() }
+        FieldRows { table, had: rows.clone(), rows, rolled: Vec::new(), codes: true, down: FieldValues::new() }
     }
 
     /// The fields of the task in a row (0-based), a summary's roll-ups among them.
@@ -59,6 +63,21 @@ impl FieldRows {
             FORMULA_ERROR.clone_into(text);
         }
         out.had.clone_from(&out.rows);
+        out
+    }
+
+    /// The tasks' fields an assignment has of its own; what formulas work out it can't.
+    pub fn of_assignment(p: &Project, schedule: Option<&Schedule>, a: &Assignment) -> FieldRows {
+        let mut out = FieldRows::new(p, FieldTable::Task, &a.custom);
+        out.rows.retain(|(f, _)| f.kind() != FieldKind::OutlineCode && p.formula(*f).is_none());
+        let none = Assignment { custom: FieldValues::new(), ..a.clone() };
+        if let Some((row, t)) = p.tasks.iter().enumerate().find(|(_, t)| t.id == a.task) {
+            let shown = schedule.and_then(|s| s.fields.clone()).unwrap_or_else(|| p.shown_fields(schedule));
+            let task = shown.rows.get(&row).unwrap_or(&t.details.custom);
+            out.down = task.keys().filter_map(|f| Some((*f, p.assignment_field(&none, *f, task)?.clone()))).collect();
+        }
+        out.had.clone_from(&out.rows);
+        out.codes = false;
         out
     }
 
@@ -99,6 +118,7 @@ impl FieldRows {
                         }
                     } else {
                         let hint = match f.kind() {
+                            _ if self.down.contains_key(f) => text(p, &self.down, *f),
                             k if k.is_date() => crate::dates::hint(),
                             _ => String::new(),
                         };
@@ -113,7 +133,9 @@ impl FieldRows {
         });
         ui.add_space(4.0);
         let have: Vec<CustomField> = self.rows.iter().map(|r| r.0).collect();
-        if let Some(f) = pick(ui, "add_field", tl!("Add Field…"), |f| (!have.contains(&f)).then(|| label(p, self.table, f))) {
+        if let Some(f) = pick(ui, "add_field", tl!("Add Field…"), |f| {
+            (!have.contains(&f) && (self.codes || f.kind() != FieldKind::OutlineCode)).then(|| label(p, self.table, f))
+        }) {
             self.rows.push((f, text(p, &FieldValues::new(), f)));
         }
     }
@@ -126,6 +148,10 @@ impl FieldRows {
             (had != now).then(|| (*f, if f.kind().is_date() { crate::dates::typed(now) } else { now.clone() }))
         })
     }
+}
+
+fn rolled_down(p: &Project) -> std::collections::BTreeSet<CustomField> {
+    p.task_fields.iter().filter(|(_, s)| s.roll_down).map(|(f, _)| *f).collect()
 }
 
 /// The values a field's list has, to pick one.
@@ -179,6 +205,8 @@ pub(crate) struct FieldNames {
     names: Vec<(FieldTable, CustomField, String)>,
     /// What summary tasks show in each task field.
     rollups: BTreeMap<CustomField, Option<Rollup>>,
+    /// The fields whose assignments show their task's value.
+    down: std::collections::BTreeSet<CustomField>,
     /// The field whose list is being edited.
     pub list: Option<ListForm>,
     /// The field whose formula is.
@@ -225,7 +253,16 @@ impl App {
         let all = [FieldTable::Task, FieldTable::Resource].into_iter().flat_map(|t| CustomField::all().map(move |f| (t, f)));
         let names = all.map(|(t, f)| (t, f, own_name(p, t, f).to_owned())).collect();
         let rollups = CustomField::all().map(|f| (f, p.rollup(f))).collect();
-        self.field_names = Some(FieldNames { table, kind: FieldKind::Text, names, rollups, list: None, formula: None, marks: None });
+        self.field_names = Some(FieldNames {
+            table,
+            kind: FieldKind::Text,
+            names,
+            rollups,
+            down: rolled_down(&self.session.project),
+            list: None,
+            formula: None,
+            marks: None,
+        });
         self.status.clear();
     }
 
@@ -242,6 +279,7 @@ impl App {
             if form.formula.is_none() {
                 // Using it on summaries takes a roll-up away.
                 form.rollups = CustomField::all().map(|f| (f, self.session.project.rollup(f))).collect();
+                form.down = rolled_down(&self.session.project);
             }
             self.field_names = Some(form);
             return;
@@ -278,9 +316,11 @@ impl App {
             ui.separator();
             let (table, kind) = (form.table, form.kind);
             egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).show(ui, |ui| {
-                egui::Grid::new("field_names").num_columns(6).spacing([16.0, 6.0]).show(ui, |ui| {
+                egui::Grid::new("field_names").num_columns(7).spacing([16.0, 6.0]).show(ui, |ui| {
                     let rolls = table == FieldTable::Task && !Rollup::of(kind).is_empty();
-                    for h in ["Field", "Name", "", "", "", if rolls { "Summary tasks" } else { NONE }] {
+                    let downs = table == FieldTable::Task && kind != FieldKind::OutlineCode;
+                    let heads = [if downs { "Assignments" } else { NONE }, if rolls { "Summary tasks" } else { NONE }];
+                    for h in ["Field", "Name", "", "", ""].into_iter().chain(heads) {
                         ui.label(RichText::new(tl!(h)).strong());
                     }
                     ui.end_row();
@@ -311,6 +351,19 @@ impl App {
                         let b = if has == 0 { tl!("Indicators…").to_owned() } else { format!("{} ({has})", tl!("Indicators…")) };
                         if ui.button(b).on_hover_text(tl!("Marks shown beside its values")).clicked() {
                             marks = Some(*f);
+                        }
+                        if downs {
+                            let mut on = form.down.contains(f);
+                            let tip = tl!("An assignment with no value of its own shows its task's");
+                            if ui.checkbox(&mut on, tl!("Roll down")).on_hover_text(tip).changed() {
+                                if on {
+                                    form.down.insert(*f)
+                                } else {
+                                    form.down.remove(f)
+                                };
+                            }
+                        } else {
+                            ui.label(NONE);
                         }
                         if let Some(r) = form.rollups.get_mut(f).filter(|_| rolls) {
                             summary_tasks(ui, *f, l.id, r);
@@ -343,6 +396,12 @@ impl App {
                     let name = r.map_or("None", Rollup::name);
                     *r == self.session.project.rollup(*f) || self.run("project.setFieldRollup", json!({"field": f.name(), "rollup": name}))
                 });
+            let was = rolled_down(&self.session.project);
+            let done = done
+                && form
+                    .down
+                    .symmetric_difference(&was)
+                    .all(|f| self.run("project.setFieldRollDown", json!({"field": f.name(), "on": form.down.contains(f)})));
             if done {
                 return;
             }
