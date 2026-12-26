@@ -3,7 +3,8 @@
 //! minute on or after the project start, counted on the plan's working time (the project calendar,
 //! with any resource calendar's time outside it added: see [`Crews`]); at the end each is turned
 //! into a [`Moment`] (a date and a minute of the day) through it. Durations, lags and slack are
-//! working minutes; lags and slack count on the project calendar. Integer arithmetic only. A late
+//! working minutes; slack counts on the project calendar, and so does a link's lag,
+//! unless its successor has a task calendar: then it counts on that. Integer arithmetic only. A late
 //! start before the early one only by time outside the project calendar (a Saturday morning a
 //! resource works) is no slack, so the late dates are then never before the early ones.
 //!
@@ -112,7 +113,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use crate::base_calendar::Worked;
@@ -373,7 +374,7 @@ fn order_with(p: &Project, tree: &Tree) -> Result<Vec<usize>, ModelError> {
 
 /// Each constraint and deadline date's offsets, worked out once from the calendar: the passes
 /// (and the finish-type hold searches, which run them many times) only look them up. With the
-/// lags, worked on the project calendar.
+/// lags, worked on the successor's task calendar or the project calendar.
 struct Days<'a> {
     /// The project start: a date before it is offset 0.
     start: Date,
@@ -384,12 +385,17 @@ struct Days<'a> {
     lags: Lags<'a>,
     /// By row: a task's duration, for percent lags; `None` for a summary.
     lengths: Vec<Option<i64>>,
+    /// The calendars of the tasks with links that have their own, for their lags.
+    own: BTreeMap<crate::CalendarId, Counted<'a>>,
+    /// Summaries with a calendar of their own: the lags of links to them stay on the project's.
+    /// lean: what Microsoft Project does with those isn't known.
+    summaries: BTreeSet<TaskId>,
 }
 
 impl<'a> Days<'a> {
     /// Counted on `lags.line`, the plan's working time indexed once, so each date costs a binary
     /// search however many exceptions the calendar has.
-    fn of(p: &Project, tree: &Tree, lags: Lags<'a>) -> Days<'a> {
+    fn of(p: &'a Project, tree: &Tree, lags: Lags<'a>) -> Days<'a> {
         let mut at = HashMap::new();
         for cd in p.tasks.iter().flat_map(|t| t.constraint.date().into_iter().chain(t.deadline)).chain(p.finish).filter(|cd| *cd >= p.start) {
             at.entry(cd).or_insert_with(|| {
@@ -406,12 +412,21 @@ impl<'a> Days<'a> {
         let timed = p.tasks.iter().filter_map(|t| t.constraint.at()).filter(|at| at.date >= p.start);
         let times = timed.filter_map(|at| Some((at, count_to(lags.line, p.start, Moment { date: at.date, minute: at.minute? })))).collect();
         let lengths = p.tasks.iter().enumerate().map(|(i, t)| tree.summary(i).is_none().then_some(t.duration)).collect();
-        Days { start: p.start, at, times, lags, lengths }
+        let mut own = BTreeMap::new();
+        for id in p.tasks.iter().filter(|t| !t.preds.is_empty()).filter_map(|t| t.calendar) {
+            if !own.contains_key(&id)
+                && let Ok(cal) = p.base_calendar(id)
+            {
+                own.insert(id, Counted::new(cal));
+            }
+        }
+        let summaries = p.tasks.iter().enumerate().filter(|(i, t)| t.calendar.is_some() && tree.summary(*i).is_some()).map(|(_, t)| t.id).collect();
+        Days { start: p.start, at, times, lags, lengths, own, summaries }
     }
 
-    /// The lag of a link from row `j`, which runs over `span`: a percent lag is its share of the
-    /// row's duration (a summary's, the working time it spans).
-    fn lag(&self, l: &crate::Link, j: usize, span: (i64, i64)) -> Lag {
+    /// The lag of link `l` of task `t` from row `j`, which runs over `span`: a percent lag is
+    /// its share of the row's duration (a summary's, the working time it spans).
+    fn lag(&self, t: &Task, l: &crate::Link, j: usize, span: (i64, i64)) -> Lag<'_> {
         let mut minutes = l.lag;
         if l.lag_unit.is_percent() {
             let on = |off: i64| match self.lags.project {
@@ -422,13 +437,17 @@ impl<'a> Days<'a> {
             let part = i128::from(length) * i128::from(l.lag);
             minutes = i64::try_from((part + 500 * part.signum()) / 1_000).unwrap_or(0);
         }
-        Lag { minutes: minutes.clamp(-MAX_MINUTES, MAX_MINUTES), elapsed: l.lag_unit.is_elapsed() }
+        Lag {
+            minutes: minutes.clamp(-MAX_MINUTES, MAX_MINUTES),
+            elapsed: l.lag_unit.is_elapsed(),
+            on: t.calendar.filter(|_| !self.summaries.contains(&t.id)).and_then(|id| self.own.get(&id)).or(self.lags.project),
+        }
     }
 }
 
 /// The line the scheduler counts offsets on: the plan's working time ([`plan_time`]), and the
 /// project calendar when that is something else (a resource works outside the project's working
-/// time). Lags are working time on the project calendar, as durations of tasks without resources.
+/// time).
 #[derive(Clone, Copy)]
 struct Lags<'a> {
     r: Date,
@@ -439,25 +458,27 @@ struct Lags<'a> {
 
 /// A link's lag, in minutes of working time or, `elapsed`, of calendar time.
 #[derive(Clone, Copy)]
-struct Lag {
+struct Lag<'a> {
     minutes: i64,
     elapsed: bool,
+    /// The calendar it counts on, when that isn't the line.
+    on: Option<&'a Counted<'a>>,
 }
 
 impl Lags<'_> {
-    /// The offset `lag` working minutes of the project calendar after the point at offset `off`:
-    /// a finish (the end of the working minute before) when `finish`, else a start. On the
-    /// project calendar's own line, `off + lag`.
+    /// The offset `lag` working minutes of the lag's calendar after the point at offset `off`:
+    /// a finish (the end of the working minute before) when `finish`, else a start. Counted on
+    /// the line itself, `off + lag`.
     /// Where it lands is the earliest moment that far on (the end of the working minute before):
     /// a successor's earliest start or finish.
-    fn after(&self, off: i64, lag: Lag, finish: bool) -> i64 {
+    fn after(&self, off: i64, lag: Lag<'_>, finish: bool) -> i64 {
         self.shift(off, lag, finish, false)
     }
 
-    /// The offset `lag` working minutes of the project calendar before the point at offset `off`,
+    /// The offset `lag` working minutes of the lag's calendar before the point at offset `off`,
     /// landing on the latest moment that far back (the start of the next working minute): a
     /// predecessor's latest finish.
-    fn before(&self, off: i64, lag: Lag, finish: bool) -> i64 {
+    fn before(&self, off: i64, lag: Lag<'_>, finish: bool) -> i64 {
         self.shift(off, Lag { minutes: lag.minutes.saturating_neg(), ..lag }, finish, true)
     }
 
@@ -472,7 +493,7 @@ impl Lags<'_> {
 
     /// [`Lags::after`] as a point: an elapsed lag that ends outside working time, or as it starts,
     /// is the start of the next working minute; otherwise the side is `side`.
-    fn point(&self, off: i64, lag: Lag, side: bool) -> Point {
+    fn point(&self, off: i64, lag: Lag<'_>, side: bool) -> Point {
         let k = self.after(off, lag, !side);
         if !lag.elapsed || lag.minutes == 0 {
             return (k, side);
@@ -480,15 +501,16 @@ impl Lags<'_> {
         (k, self.elapsed(off, lag.minutes, !side) != moment_at(self.line, self.r, k, false))
     }
 
-    fn shift(&self, off: i64, lag: Lag, finish: bool, late: bool) -> i64 {
-        let Lag { minutes: lag, elapsed } = lag;
+    fn shift(&self, off: i64, lag: Lag<'_>, finish: bool, late: bool) -> i64 {
+        let Lag { minutes: lag, elapsed, on } = lag;
         if elapsed && lag != 0 {
             return self.elapsed(off, lag, finish).map_or(off.saturating_add(lag), |m| count_to(self.line, self.r, m));
         }
-        let Some(pc) = self.project.filter(|_| lag != 0) else { return off.saturating_add(lag) };
+        let Some(pc) = on.filter(|_| lag != 0) else { return off.saturating_add(lag) };
         let Some(from) = moment_at(self.line, self.r, off, !(finish && off > 0)) else { return off.saturating_add(lag) };
         let k = count_to(pc, self.r, from).saturating_add(lag);
-        if k <= 0 {
+        // The latest moment nothing before is the calendar's first opening, which can be after the line's.
+        if k < 0 || (k == 0 && !late) {
             return k;
         }
         moment_at(pc, self.r, k, late).map_or(off.saturating_add(lag), |m| count_to(self.line, self.r, m))
@@ -498,7 +520,7 @@ impl Lags<'_> {
 /// The offset of the start of `cd`'s working time (on a day off, the next working day's): where a
 /// task constrained to start on `cd` begins; at its time if it has one. Before the project start, 0.
 fn start_offset(o: &Days, cd: ConstraintDate) -> i64 {
-    o.times.get(&cd).copied().unwrap_or_else(|| if cd.date <= o.start { 0 } else { o.at.get(&cd.date).map_or(0, |x| x.0) })
+    o.times.get(&cd).copied().unwrap_or_else(|| if cd.date < o.start { 0 } else { o.at.get(&cd.date).map_or(0, |x| x.0) })
 }
 
 /// The offset of the end of `cd`'s working time (on a day off, the previous working day's): where
@@ -567,7 +589,7 @@ fn link_start(t: &Task, o: &Days, index: &RowOf, es: &[i64], ef: &[i64], back: &
         }
         let Some(j) = index.get(l.pred) else { continue };
         let (pes, pef) = (es.get(j).copied().unwrap_or(0), ef.get(j).copied().unwrap_or(0));
-        let lag = o.lag(l, j, (pes, pef));
+        let lag = o.lag(t, l, j, (pes, pef));
         let s = match l.kind {
             LinkKind::FS => o.lags.after(pef, lag, true),
             LinkKind::SS => o.lags.after(pes, lag, false),
@@ -624,7 +646,8 @@ fn constrain(
         _ => start,
     };
     let undelayed = natural;
-    let natural = if delay > 0 { o.lags.after(natural, Lag { minutes: delay.min(MAX_MINUTES), elapsed: false }, false) } else { natural };
+    let natural =
+        if delay > 0 { o.lags.after(natural, Lag { minutes: delay.min(MAX_MINUTES), elapsed: false, on: o.lags.project }, false) } else { natural };
     let must = matches!(c, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_));
     let held = match c {
         Constraint::StartNoLaterThan(_) | Constraint::FinishNoLaterThan(_) if soft => natural,
@@ -888,7 +911,7 @@ impl Pass<'_> {
         for l in &t.preds {
             let Some(j) = self.index.get(l.pred) else { continue };
             let (pes, pef) = (self.f.es.get(j).copied().unwrap_or(0), self.f.ef.get(j).copied().unwrap_or(0));
-            let lag = o.lag(l, j, (pes, pef));
+            let lag = o.lag(t, l, j, (pes, pef));
             match l.kind {
                 LinkKind::FS | LinkKind::SS => {
                     let x = if l.kind == LinkKind::FS { o.lags.after(pef, lag, true) } else { o.lags.after(pes, lag, false) };
@@ -1038,7 +1061,7 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
             for l in &t.preds {
                 let Some(j) = index.get(l.pred) else { continue };
                 let (Some(&ps), Some(&pf)) = (start.get(j), finish.get(j)) else { continue };
-                let lag = o.lag(l, j, (ps.0, pf.0));
+                let lag = o.lag(t, l, j, (ps.0, pf.0));
                 // Only with no lag: a lag or lead is working time counted from the moment, so the
                 // finish it gives is the end of a working minute, as a file from M1 schedules
                 // (issue #60).
@@ -1081,7 +1104,7 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
         for l in &t.preds {
             let Some(j) = index.get(l.pred) else { continue };
             let (Some(&ps), Some(&pf)) = (start.get(j), finish.get(j)) else { continue };
-            let lag = o.lag(l, j, (ps.0, pf.0));
+            let lag = o.lag(t, l, j, (ps.0, pf.0));
             let (pf, ps) = (o.lags.point(pf.0, lag, pf.1), o.lags.point(ps.0, lag, ps.1));
             m = m.max(match l.kind {
                 LinkKind::FS => pf,
@@ -2066,7 +2089,7 @@ fn cap_summary_preds(t: &Task, o: &Days, index: &RowOf, tree: &Tree, cap: &mut [
         if tree.summary(j).is_none() {
             continue;
         }
-        let lag = o.lag(l, j, span(j));
+        let lag = o.lag(t, l, j, span(j));
         let bound = match l.kind {
             LinkKind::SS => o.lags.before(my_ls, lag, false),
             LinkKind::SF => o.lags.before(my_lf, lag, true),
@@ -2176,7 +2199,7 @@ fn bound_preds(
 ) {
     for l in &t.preds {
         let Some(j) = index.get(l.pred) else { continue };
-        let lag = o.lag(l, j, span(j));
+        let lag = o.lag(t, l, j, span(j));
         let bound = match l.kind {
             LinkKind::FS => o.lags.before(my_ls, lag, false),
             LinkKind::SS => o.lags.before(my_ls, lag, false) + d(j),
@@ -2340,6 +2363,73 @@ mod tests {
         assert_eq!(s.tasks[&ids[4]].start_at, at("2026-01-12", 8, 0));
         // The late dates come back over the same weekend: no slack on the way.
         assert_eq!((s.finish, s.tasks[&ids[0]].slack >= 0), (date("2026-01-13"), true));
+    }
+
+    /// A day alone is the project's hours on the project's first day too, whoever starts earlier.
+    #[test]
+    fn a_start_date_on_the_first_day_is_the_projects_opening_time() {
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        let early = p.add_calendar("Early", crate::NewCalendar::Standard).unwrap();
+        for wd in 0..5 {
+            p.base_calendar_mut(early).unwrap().set_weekday_times(wd, vec![crate::WorkingTime { from: 6 * 60, to: 14 * 60 }]).unwrap();
+        }
+        let ids: Vec<TaskId> = ["Today", "Tomorrow"].into_iter().map(|n| p.add_task(n, 60).unwrap()).collect();
+        for (id, day) in ids.iter().zip(["2026-01-05", "2026-01-06"]) {
+            p.set_task_calendar(*id, Some(early), false).unwrap();
+            p.task_mut(*id).unwrap().constraint = Constraint::StartNoEarlierThan(day.parse().unwrap());
+        }
+        let s = schedule(&p).unwrap();
+        assert_eq!(ids.iter().map(|id| s.tasks[id].start_at.minute).collect::<Vec<_>>(), [480, 480]);
+    }
+
+    /// A lag counts on the successor's task calendar, as in Microsoft Project: 24 hours on a
+    /// calendar of every hour is the same time the next day, and 8 on one
+    /// of 18:00 to 23:00 from Friday at 17:00 is Monday at 21:00.
+    #[test]
+    fn a_lag_counts_on_the_successors_task_calendar() {
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        let all = p.add_calendar("Curing", crate::NewCalendar::AllHours).unwrap();
+        let evening = p.add_calendar("Evening", crate::NewCalendar::Standard).unwrap();
+        let hours = [crate::WorkingTime { from: 18 * 60, to: 23 * 60 }];
+        for wd in 0..5 {
+            p.base_calendar_mut(evening).unwrap().set_weekday_times(wd, hours.to_vec()).unwrap();
+        }
+        let at = |d: &str, h: u16, m: u16| Moment { date: d.parse().unwrap(), minute: h * 60 + m };
+        let ids: Vec<TaskId> = [("Pour", 150), ("Cured", 0), ("Plain", 0), ("Dig", 5 * 480), ("Night check", 0)]
+            .into_iter()
+            .map(|(name, d)| p.add_task(name, d).unwrap())
+            .collect();
+        let link = |pred, kind, h: i64| vec![crate::Link { pred, kind, lag: h * 60, lag_unit: crate::DurationUnit::Hours }];
+        p.set_preds(ids[1], link(ids[0], LinkKind::FS, 24)).unwrap();
+        p.set_preds(ids[2], link(ids[0], LinkKind::FS, 24)).unwrap();
+        p.set_preds(ids[4], link(ids[3], LinkKind::FF, 8)).unwrap();
+        p.set_task_calendar(ids[1], Some(all), false).unwrap();
+        p.set_task_calendar(ids[4], Some(evening), false).unwrap();
+        let s = schedule(&p).unwrap();
+        assert_eq!(s.tasks[&ids[0]].finish_at, at("2026-01-05", 10, 30));
+        assert_eq!(s.tasks[&ids[1]].finish_at, at("2026-01-06", 10, 30));
+        assert_eq!(s.tasks[&ids[2]].finish_at, at("2026-01-08", 10, 30));
+        // Dig ends on Friday at 17:00: five of the hours are that evening, three are Monday's.
+        assert_eq!(s.tasks[&ids[4]].finish_at, at("2026-01-12", 21, 0));
+        // Back over all the lag's evening is that evening's start: the predecessor can end by 17:00.
+        let mut q = p.clone();
+        q.tasks.retain(|t| t.id == ids[0]);
+        let check = q.add_task("Evening check", 0).unwrap();
+        q.set_preds(check, link(ids[0], LinkKind::FS, 5)).unwrap();
+        q.set_task_calendar(check, Some(evening), false).unwrap();
+        assert_eq!(schedule(&q).unwrap().tasks[&ids[0]].slack, 330);
+        // A summary's calendar doesn't count: its subtask finishes a working day after, not on
+        // the Saturday, when it can't.
+        let mut q = p.clone();
+        let (over, under) = (q.add_task("Over", 480).unwrap(), q.add_task("Under", 480).unwrap());
+        q.indent(&[under]).unwrap();
+        q.set_preds(over, link(ids[3], LinkKind::FF, 8)).unwrap();
+        q.set_task_calendar(over, Some(all), false).unwrap();
+        assert_eq!(schedule(&q).unwrap().tasks[&over].finish_at, at("2026-01-12", 17, 0));
+        // The predecessor's late finish counts back the same lag.
+        let mut q = p.clone();
+        q.tasks.retain(|t| t.id == ids[0] || t.id == ids[1]);
+        assert_eq!(schedule(&q).unwrap().tasks[&ids[0]].slack, 0);
     }
 
     #[test]
