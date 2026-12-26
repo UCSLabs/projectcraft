@@ -3350,6 +3350,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "baseline": on("Baseline under each bar"),
                     "links": on("lines for the links"),
                     "slippage": on("a line from where the baseline shown starts to where the task does"),
+                    "rollUp": on("the bars and milestones of a folded summary's subtasks on its own bar"),
                     "baselineShown": {"type": "integer", "minimum": 0, "maximum": model::BASELINE_SLOTS - 1, "description": "which baseline the bars and the Tracking Gantt show: 0 is Baseline; absent: as it is"},
                     "barText": {"type": "string", "enum": model::BarText::NAMES, "description": "what to write beside each bar; absent: as it is"},
                 }),
@@ -3365,6 +3366,7 @@ const COMMANDS: &[CommandSpec] = &[
                 ("baseline", &mut g.baseline),
                 ("links", &mut g.links),
                 ("slippage", &mut g.slippage),
+                ("rollUp", &mut g.roll_up),
             ] {
                 *part = v.get(key).and_then(Value::as_bool).unwrap_or(*part);
             }
@@ -4625,7 +4627,7 @@ mod tests {
             ],
             "project.startOver" => vec![json!({"date": "2027-01-04"})],
             "view.setGanttFormat" => vec![
-                json!({"baselineShown": 3, "slippage": true}),
+                json!({"baselineShown": 3, "slippage": true, "rollUp": true}),
                 json!({"critical": false, "slack": true, "barText": "Task Name"}),
                 json!({"links": false}),
             ],

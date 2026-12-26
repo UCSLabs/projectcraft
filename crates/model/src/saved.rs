@@ -34,7 +34,7 @@ pub struct SavedView {
 
 impl SavedView {
     /// The views there are, by name.
-    pub const KINDS: [&'static str; 12] = [
+    pub const KINDS: [&'static str; 15] = [
         "Gantt Chart",
         "Tracking Gantt",
         "Calendar",
@@ -47,6 +47,9 @@ impl SavedView {
         "Fever Chart",
         "Leveling Gantt",
         "Multiple Baselines Gantt",
+        "Task Sheet",
+        "Descriptive Network Diagram",
+        "Relationship Diagram",
     ];
 }
 

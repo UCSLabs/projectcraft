@@ -34,7 +34,8 @@ impl App {
             crate::View::TaskUsage => Printout::TaskUsage,
             crate::View::ResourceGraph => Printout::ResourceGraph,
             crate::View::TeamPlanner => Printout::TeamPlanner,
-            crate::View::Network => Printout::NetworkDiagram,
+            // lean: the plain diagram of the whole plan; boxes with more in them when printing them is asked for.
+            crate::View::Network | crate::View::DescriptiveNetwork | crate::View::Relationships => Printout::NetworkDiagram,
             crate::View::Calendar => Printout::Calendar,
             _ => Printout::Tasks,
         }

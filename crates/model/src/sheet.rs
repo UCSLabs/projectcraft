@@ -154,6 +154,11 @@ impl<'a> SheetText<'a> {
         self.outline.level(row)
     }
 
+    /// The outline its rows are in.
+    pub fn outline(&self) -> &Outline {
+        &self.outline
+    }
+
     /// Whether a row (0-based) is a summary task.
     pub fn is_summary(&self, row: usize) -> bool {
         self.outline.is_summary(row)

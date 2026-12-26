@@ -346,6 +346,8 @@ pub enum View {
     LevelingGantt,
     /// The task sheet with each bar over its first three baselines.
     MultipleBaselines,
+    /// The task sheet by itself.
+    TaskSheet,
     ResourceSheet,
     /// Resources with their assignments and their work on the timescale.
     ResourceUsage,
@@ -357,6 +359,10 @@ pub enum View {
     Calendar,
     /// Tasks as boxes joined by their links.
     Network,
+    /// The same with more about each task in its box.
+    DescriptiveNetwork,
+    /// One task between those it follows and those that follow it.
+    Relationships,
     /// Each work resource's assignments as bars, to drag.
     TeamPlanner,
     /// A critical chain's buffers: what is used of them against what is done.
@@ -366,17 +372,21 @@ pub enum View {
 impl View {
     /// The Gantt Chart or another of its kind: the task sheet with its bars.
     pub fn is_gantt(self) -> bool {
-        matches!(self, View::GanttChart | View::TrackingGantt | View::LevelingGantt | View::MultipleBaselines)
+        matches!(self, View::GanttChart | View::TrackingGantt | View::LevelingGantt | View::MultipleBaselines | View::TaskSheet)
     }
 
     /// Whether it shows tasks as the task sheet arranges them.
     pub(crate) fn shows_tasks(self) -> bool {
-        self.is_gantt() || matches!(self, View::TaskUsage | View::Calendar | View::Network)
+        self.is_gantt() || matches!(self, View::TaskUsage | View::Calendar) || self.is_network()
+    }
+
+    fn is_network(self) -> bool {
+        matches!(self, View::Network | View::DescriptiveNetwork | View::Relationships)
     }
 
     /// Whether it has a timescale to zoom.
     fn is_timed(self) -> bool {
-        self.is_gantt() || self.is_usage()
+        (self.is_gantt() && self != View::TaskSheet) || self.is_usage()
     }
 
     /// Work over time: it has a timescale of its own, and no cells.
@@ -832,15 +842,15 @@ impl App {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::both().show(ui, |ui| match self.view {
-                View::GanttChart | View::TrackingGantt | View::LevelingGantt | View::MultipleBaselines => self.sheet(ui),
                 View::ResourceSheet => self.resource_sheet(ui),
                 View::ResourceUsage => self.usage_view(ui, false),
                 View::TaskUsage => self.usage_view(ui, true),
                 View::ResourceGraph => self.resource_graph(ui),
                 View::Calendar => self.calendar_view(ui),
-                View::Network => self.network_diagram(ui),
                 View::TeamPlanner => self.team_planner(ui),
                 View::FeverChart => self.fever_chart(ui),
+                view if view.is_network() => self.network_diagram(ui),
+                _ => self.sheet(ui),
             });
         });
         self.change_working_time(&ctx);
@@ -1294,7 +1304,8 @@ impl App {
         let reach = p.tasks.iter().filter_map(|t| t.deadline).chain(p.status_date).chain(baselines);
         let finish = reach.filter(|d| timescale::in_range(scale, *d)).fold(finish, Date::max);
         // At least as wide as the view, so the shading reaches its right edge.
-        let chart_w = timescale::chart_width(scale, finish, ui.clip_rect().width());
+        let sheet_only = self.view == View::TaskSheet;
+        let chart_w = if sheet_only { 0.0 } else { timescale::chart_width(scale, finish, ui.clip_rect().width()) };
         let calendar = self.session.project.calendar.clone();
         let status = self.session.project.status_date;
         let chart = Chart {
@@ -1372,7 +1383,11 @@ impl App {
                 }
             }
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
-            timescale::header(ui, header, scale);
+            if sheet_only {
+                (self.reveal_days, self.zoom_to, self.reveal_date) = (None, None, None);
+            } else {
+                timescale::header(ui, header, scale);
+            }
             if let Some((from, to)) = self.reveal_days.take() {
                 let x = header.left() + scale.x(from).clamp(0.0, chart_w)..=header.left() + (scale.x(to) + 2.0 * scale.day_w).clamp(0.0, chart_w);
                 ui.scroll_to_rect(egui::Rect::from_x_y_ranges(x, ui.clip_rect().y_range()), None);
@@ -1518,6 +1533,10 @@ impl App {
                             _ => [None; 3],
                         },
                         parts: parts.get(&id).map_or(&[], Vec::as_slice),
+                        rolled: match &self.session.schedule {
+                            Ok(s) if summary => self.session.project.rolled_up_bars(&outline, i, s),
+                            _ => Vec::new(),
+                        },
                     },
                 );
                 if let Some(e) = drawn {
@@ -1526,7 +1545,7 @@ impl App {
                 ui.end_row();
             }
             // The links last, when every bar has its place.
-            if chart.format.links {
+            if chart.format.links && !sheet_only {
                 let (clip, line) = (ui.clip_rect().y_range(), Tokens::get(ui.ctx()).text_dim);
                 for (task, to) in self.session.project.tasks.iter().filter_map(|t| Some((t, *ends.get(&t.id)?))) {
                     for l in &task.preds {
@@ -1730,6 +1749,7 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
         baseline: None,
         first_baselines: [None; 3],
         parts: &[],
+        rolled: Vec::new(),
     };
     gantt_bar(ui, chart, &bar);
 }
@@ -1841,6 +1861,8 @@ struct RowBar<'a> {
     buffer: Option<projectcraft_engine::model::Zone>,
     /// A split task's stretches; empty for a task worked straight through.
     parts: &'a [(Moment, Moment)],
+    /// The tasks below a folded summary, to draw on its bar.
+    rolled: Vec<(usize, &'a projectcraft_engine::model::TaskDates)>,
 }
 
 /// A diamond centred on `c`, `r` from centre to each point.
@@ -1869,6 +1891,9 @@ fn summary_bar(p: &egui::Painter, left: f32, right: f32, top: f32, h: f32, colou
 /// (bar, summary bar or diamond) in the bottom half; a task without a Baseline shows only its bar.
 fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(chart.w, ROW_H), Sense::hover());
+    if chart.w <= 0.0 {
+        return None;
+    }
     // Through the gaps between rows too, so the shading and the status line run top to bottom unbroken.
     let full = rect.expand2(Vec2::new(0.0, ui.spacing().item_spacing.y / 2.0));
     if chart.format.shade_days_off {
@@ -1986,6 +2011,16 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
                 p.rect_stroke(bar, 1.0, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
             }
             gaps(p, &parts, bar.center().y, colour);
+        }
+    }
+    let bar_y = if chart.tracking { top + 5.5 } else { top + 9.5 };
+    for (_, d) in &row.rolled {
+        let own = if d.critical && chart.format.critical { styled(kinds.critical, t.bar_critical) } else { styled(kinds.task, t.bar) };
+        let (from, to) = (x(d.start_at), x(d.finish_at));
+        if d.milestone {
+            diamond(p, egui::pos2(from, bar_y), 5.0, own, Stroke::new(1.0, t.surface));
+        } else {
+            p.rect_filled(egui::Rect::from_x_y_ranges(from..=to.max(from + 1.5), bar_y - 3.5..=bar_y + 3.5), 1.0, own);
         }
     }
     // A manually scheduled task: a square bracket at each end of its bar.
@@ -2466,6 +2501,41 @@ mod tests {
         let mut s = projectcraft_engine::sample();
         s.project.columns = Columns::new(Column::IN_FILES);
         s
+    }
+
+    /// The Relationship Diagram has the selected task's own neighbours, and follows a click to
+    /// another; the Task Sheet has cells and no bars.
+    #[test]
+    fn relationships_and_the_sheet_alone() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let shown = |h: &Harness<App>| -> Vec<u32> {
+            let p = &h.state().session.project;
+            let boxes = p.tasks.iter().filter(|t| h.query_all_by_role_and_label(egui::accesskit::Role::Button, &t.name).count() > 0);
+            boxes.map(|t| t.id.0).collect()
+        };
+        let p = h.state().session.project.clone();
+        let near = |id: u32| -> Vec<u32> {
+            let own = p.task(TaskId(id)).unwrap();
+            let after = |t: &&projectcraft_engine::model::Task| t.preds.iter().any(|l| l.pred.0 == id);
+            let is_near = |t: &&projectcraft_engine::model::Task| t.id.0 == id || own.preds.iter().any(|l| l.pred == t.id) || after(t);
+            p.tasks.iter().filter(is_near).map(|t| t.id.0).collect()
+        };
+        h.state_mut().sel.select_only(TaskId(3));
+        h.state_mut().set_view(View::Relationships);
+        h.run_steps(3);
+        assert_eq!(shown(&h), near(3));
+        let next = near(3).into_iter().find(|id| *id > 3).unwrap();
+        let name = p.task(TaskId(next)).unwrap().name.clone();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &name).click();
+        h.run_steps(3);
+        assert_eq!(shown(&h), near(next));
+        h.state_mut().set_view(View::DescriptiveNetwork);
+        h.run_steps(3);
+        assert_eq!(shown(&h).len(), p.tasks.len());
+        h.state_mut().set_view(View::TaskSheet);
+        h.run_steps(3);
+        h.get_by_label(&name);
+        assert!(h.state().view.is_gantt() && !h.state().view.is_timed());
     }
 
     /// The Gantt Chart opens with room for its bars, in a small window too.
@@ -4475,6 +4545,7 @@ mod tests {
         assert_eq!(app.session.unlevelled()[&TaskId(2)].0.date.to_string(), "2026-01-05");
         click(&mut h, "View", Modifiers::NONE);
         for (name, view) in [("Leveling Gantt", View::LevelingGantt), ("Multiple Baselines Gantt", View::MultipleBaselines)] {
+            click(&mut h, "Other Views", Modifiers::NONE);
             click(&mut h, name, Modifiers::NONE);
             assert_eq!(h.state().view, view);
             assert!(h.query_by_label("B").is_some());

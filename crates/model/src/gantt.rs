@@ -152,6 +152,9 @@ pub struct GanttFormat {
     #[serde(skip_serializing_if = "crate::is_false")]
     pub row_lines: bool,
     pub shade_days_off: bool,
+    /// A folded summary's bar has its subtasks' bars and milestones on it.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub roll_up: bool,
 }
 
 impl Default for GanttFormat {
@@ -171,6 +174,7 @@ impl Default for GanttFormat {
             highlights: TextColours::default(),
             row_lines: false,
             shade_days_off: true,
+            roll_up: false,
         }
     }
 }
@@ -182,6 +186,21 @@ impl GanttFormat {
 }
 
 impl crate::Project {
+    /// The rows whose bars show on the folded summary at `row`: the tasks below it with dates and a
+    /// bar of their own.
+    pub fn rolled_up_bars<'a>(&'a self, outline: &crate::Outline, row: usize, s: &'a crate::Schedule) -> Vec<(usize, &'a TaskDates)> {
+        let folded = self.tasks.get(row).is_some_and(|t| self.arrangement.collapsed.contains(&t.id));
+        if !self.gantt.roll_up || !folded {
+            return Vec::new();
+        }
+        let below = row.saturating_add(1)..outline.subtree_end(row);
+        let own = below.filter(|r| !outline.is_summary(*r)).filter_map(|r| {
+            let t = self.tasks.get(r).filter(|t| !t.details.hide_bar)?;
+            Some((r, s.tasks.get(&t.id).filter(|d| !d.inactive)?))
+        });
+        own.collect()
+    }
+
     /// The colour of a task's text: its own, else its kind's, as the bars choose theirs.
     pub fn text_colour(&self, t: &crate::Task, dates: Option<&TaskDates>, summary: bool) -> Option<MarkColour> {
         let c = &self.gantt.text_colours;
@@ -227,6 +246,27 @@ impl TaskDates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Build: Dig, and Sign off; only when folded, and only what has a bar.
+    #[test]
+    fn a_folded_summary_has_its_subtasks_bars() {
+        let mut p = crate::Project::new("t", "2026-01-05".parse().unwrap());
+        for (name, minutes) in [("Build", 480), ("Dig", 960), ("Sign off", 0), ("After", 480)] {
+            p.add_task(name, minutes).unwrap();
+        }
+        p.tasks[1].outline_level = 2;
+        p.tasks[2].outline_level = 2;
+        let s = crate::schedule(&p).unwrap();
+        let rows = |p: &crate::Project| -> Vec<usize> { p.rolled_up_bars(&crate::Outline::of(p), 0, &s).iter().map(|x| x.0).collect() };
+        p.gantt.roll_up = true;
+        assert!(rows(&p).is_empty(), "open: they have rows of their own");
+        p.arrangement.collapsed.insert(p.tasks[0].id);
+        assert_eq!(rows(&p), [1, 2]);
+        p.tasks[1].details.hide_bar = true;
+        assert_eq!(rows(&p), [2]);
+        p.gantt.roll_up = false;
+        assert!(rows(&p).is_empty());
+    }
 
     #[test]
     fn a_row_s_text_takes_its_kind_s_colour_unless_it_has_its_own() {
