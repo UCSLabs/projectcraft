@@ -12,7 +12,7 @@ use crate::{CmdError, Session};
 /// What runs there: what [`model::Project::keep_external`] would refuse here, and what the next
 /// update would lose. The rest, such as a row's colours and notes, is this plan's own.
 /// lean: not work moved from one resource to another; that is done in the plan's own window.
-const THERE: [&str; 34] = [
+const THERE: [&str; 35] = [
     "task.rename",
     "task.setDuration",
     "task.setProgress",
@@ -28,6 +28,7 @@ const THERE: [&str; 34] = [
     "task.split",
     "task.removeSplits",
     "task.insert",
+    "task.insertSummary",
     "task.insertRecurring",
     "task.indent",
     "task.outdent",
@@ -331,6 +332,14 @@ mod tests {
     }
 
     const SAVE: &str = "project.saveInserted";
+
+    #[test]
+    fn a_summary_goes_over_an_inserted_plans_tasks_there() {
+        let (mut s, _) = master("summary");
+        s.run("task.insertSummary", &json!({"ids": [id(&s, "Steel"), id(&s, "Bolts")], "name": "Frame up"})).unwrap();
+        assert_eq!(names(&s), ["Order", "Frame", "Frame up", "Steel", "Bolts", "Clad"]);
+        assert_eq!(s.project.held_plans(), ["Frame.projectcraft"]);
+    }
 
     #[test]
     fn an_inserted_plan_is_changed_here_and_saved_to_its_file() {

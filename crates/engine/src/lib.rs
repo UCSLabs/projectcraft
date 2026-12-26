@@ -368,7 +368,11 @@ impl Session {
             if p == self.project {
                 return Default::default();
             }
-            model::schedule(&p).map(|s| s.tasks.iter().map(|(id, d)| (*id, (d.start_at, d.finish_at))).collect()).unwrap_or_default()
+            // Without its delays a plan scheduled from its finish starts later.
+            p.settle_start()
+                .and_then(|()| model::schedule(&p))
+                .map(|s| s.tasks.iter().map(|(id, d)| (*id, (d.start_at, d.finish_at))).collect())
+                .unwrap_or_default()
         })
     }
 
@@ -1068,7 +1072,11 @@ fn level_options(v: &Value) -> Result<model::LevelOptions, CmdError> {
         to: day("finish")?,
         within_slack: on("withinSlack"),
         resources: ids.filter_map(Value::as_u64).map(|n| model::ResourceId(u32::try_from(n).unwrap_or(u32::MAX))).collect(),
-        tasks: if v.get("tasks").is_some() { ids_at(v, "tasks")? } else { Vec::new() },
+        // None named is not every task.
+        tasks: match v.get("tasks").map(|_| ids_at(v, "tasks")).transpose()? {
+            Some(ids) if ids.is_empty() => return Err(CmdError::Params("`tasks` names none: leave it out to level them all".into())),
+            ids => ids.unwrap_or_default(),
+        },
         proposed: on("proposed"),
         keep_delays: on("keepDelays"),
         whole_tasks: off("individualAssignments"),

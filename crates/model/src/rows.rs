@@ -59,11 +59,15 @@ impl Project {
             .map(|(_, t)| t.id)
             .collect();
         // Not a link of the chain its subtasks are in.
-        let autolink = std::mem::take(&mut self.options.autolink);
+        let (autolink, next_id) = (std::mem::take(&mut self.options.autolink), self.next_id);
         let made = under.first().copied().ok_or(ModelError::Invalid("select tasks first".into())).and_then(|above| {
             let day = self.days_to_minutes(1)?;
             let id = self.insert_task(Some(above), name, day)?;
-            self.indent(&under)?;
+            if let Err(e) = self.indent(&under) {
+                self.tasks.retain(|t| t.id != id);
+                self.next_id = next_id;
+                return Err(e);
+            }
             Ok(id)
         });
         self.options.autolink = autolink;
@@ -282,11 +286,16 @@ impl Project {
     /// Marks the rows of each named task and its subtasks. Any unknown task refuses the lot.
     pub(crate) fn subtree_rows(&self, outline: &Outline, ids: &[TaskId]) -> Result<Vec<bool>, ModelError> {
         let mut marked = vec![false; self.tasks.len()];
-        for &id in ids.iter().take(MAX_TASKS) {
-            let row = self.row_index(id)?;
-            for m in marked.iter_mut().take(outline.subtree_end(row)).skip(row) {
+        let row_of: std::collections::HashMap<TaskId, usize> = self.tasks.iter().enumerate().map(|(row, t)| (t.id, row)).collect();
+        let rows = ids.iter().take(MAX_TASKS).map(|id| row_of.get(id).copied().ok_or(ModelError::NoTask(*id)));
+        // Down the rows, each marked once, however many summaries it is under.
+        let mut done = 0;
+        for row in rows.collect::<Result<std::collections::BTreeSet<usize>, _>>()? {
+            let end = outline.subtree_end(row);
+            for m in marked.iter_mut().take(end).skip(row.max(done)) {
                 *m = true;
             }
+            done = done.max(end);
         }
         Ok(marked)
     }
@@ -327,6 +336,12 @@ mod tests {
         // One under another summary than the other: refused, as nothing chosen is.
         assert!(p.insert_summary(&[ids[2], ids[4]], "No").is_err());
         assert!(p.insert_summary(&[], "No").is_err());
+        // Nor one that can't go a level deeper, and it leaves nothing behind.
+        let levels: Vec<u32> = (1..=crate::MAX_OUTLINE_LEVEL).collect();
+        let (mut p, ids) = project(&levels);
+        let before = p.clone();
+        assert!(p.insert_summary(&ids[ids.len() - 1..], "No").is_err());
+        assert!(p == before);
     }
 
     #[test]
