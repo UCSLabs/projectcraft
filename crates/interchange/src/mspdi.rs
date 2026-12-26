@@ -349,6 +349,8 @@ struct FileDefinition {
     /// `RollupType`, and whether summaries show it.
     rollup: Option<i64>,
     rolls_up: bool,
+    /// `AutoRollDown`.
+    rolls_down: bool,
 }
 
 const TASK: &[&str] = &["Project", "Tasks", "Task"];
@@ -499,6 +501,7 @@ impl Visitor for FileProject {
                     "Formula" => text.trim().clone_into(&mut d.formula),
                     "Ltuid" => d.table = text.trim().to_lowercase(),
                     "RollupType" => d.rollup = int(text),
+                    "AutoRollDown" => d.rolls_down = matches!(text.trim(), "1" | "true"),
                     "CalculationType" => (d.rolls_up, d.formula_on_summaries) = (text.trim() == "1", text.trim() == "2"),
                     "RestrictValues" => d.list.restrict(text),
                     _ => {}
@@ -1045,6 +1048,10 @@ impl FileProject {
                 if table == FieldTable::Resource || rollup.is_none() || p.set_rollup(field, rollup).is_err() {
                     unrolled += 1;
                 }
+            }
+            if let Some((FieldTable::Task, field)) = d.id.and_then(field_of).filter(|_| d.rolls_down) {
+                // An outline code's isn't held; no assignment here has one to lose.
+                let _ = p.set_roll_down(field, true);
             }
             let list = self.tables.named(&d.table).or(Some(&d.list).filter(|l| !l.is_empty()));
             if let Some(((table, field), list)) = d.id.and_then(field_of).zip(list) {

@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M138: the rest of Resource Information) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M139: custom fields on assignments) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -487,6 +487,12 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] The name, type, initials, group, material label, maximum units and base calendar, and when its costs accrue
 - [x] Its own calendar, a button away
 
+## M139 — Custom fields on assignments
+- [x] Values of their own for the tasks' custom fields, typed in Assign Resources ▸ Details
+- [x] A field can roll down: an assignment with no value of its own shows its task's
+- [x] Microsoft Project XML keeps them both ways
+- [ ] The same in a `.mpp` (the export report says they are dropped)
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -758,6 +764,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M137: File › Export offers Microsoft Project's own `.mpp`. It is still experimental, so it asks before every one, even with nothing on its report: check the file in Microsoft Project and keep a copy in another format. Task Mode is among the columns a plan opens with, as in Microsoft Project, and so in every plan whose columns were never changed. |
 | 2026-12-26 | Fixed: a lag that is a percentage of the predecessor's duration, such as `29FS-75%`, was read from and written to Microsoft Project's files as a tenth or ten times of it, so the tasks after it had other dates. The files hold whole percents: a finer one is rounded, and the export report says so. A Microsoft Project XML or `.mpp` file with such a lag that an earlier version wrote for another program is best exported again. |
 | 2026-12-26 | M138: Resource Information has what only the Resource Sheet had: name, type, initials, group, material label, maximum units, base calendar and when costs accrue; and a button to the resource's own calendar. The dates of its rates show as every other date does. |
+| 2026-12-26 | M139: an assignment has its own values of the tasks' custom fields (`assignment.setField`), which an import used to drop, and a field can roll its task's value down to them (`project.setFieldRollDown`). Microsoft Project XML keeps them both ways. An assignment has no outline codes yet, and a `.mpp` has neither; the reports say so. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -992,3 +999,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M137: `.mpp` in File › Export; Task Mode from the start |
 | 2026-12-26 | patch | Percentage lags in Microsoft Project's files |
 | 2026-12-26 | minor | M138: the rest of Resource Information |
+| 2026-12-26 | minor | M139: custom fields on assignments |

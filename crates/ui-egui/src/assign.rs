@@ -109,13 +109,15 @@ pub(crate) struct AssignForm {
     pub units: BTreeMap<ResourceId, String>,
     /// The assignment whose details are open, with its delay, overtime, notes and actual cost as typed.
     pub details: Option<(ResourceId, String, String, String, String, projectcraft_engine::model::Hyperlink)>,
+    /// That assignment's own custom fields, as typed.
+    fields: Option<crate::custom_fields::FieldRows>,
 }
 
 impl AssignForm {
     /// Each row the focused task has shows its units; the others start empty (the default).
     fn read(project: &Project, task: TaskId, tasks: Vec<TaskId>) -> AssignForm {
         let units = project.assignments_of(task).map(|a| (a.resource, project.units_text_full(a))).collect();
-        AssignForm { task, tasks, units, details: None }
+        AssignForm { task, tasks, units, details: None, fields: None }
     }
 
     /// The params naming the tasks and the resource: `task` for one, `tasks` for a selection.
@@ -147,6 +149,7 @@ pub(crate) fn default_hint(project: &Project, id: ResourceId) -> String {
         hyperlink: Default::default(),
         actual_cost: None,
         actual_work: None,
+        custom: Default::default(),
         actual_cost_days: Default::default(),
     };
     project.units_text_full(&a)
@@ -188,6 +191,8 @@ impl App {
         let error = self.status.clone();
         let t = Tokens::get(ctx);
         let mut command: Option<(&'static str, Value)> = None;
+        // Custom fields, each a command of its own.
+        let mut more: Vec<(&'static str, Value)> = Vec::new();
         let mut close = false;
         let assigned: Vec<Assignment> = p.assignments_of(form.task).cloned().collect();
         // Who is on any of the selected tasks: none of them can take another's place.
@@ -227,7 +232,8 @@ impl App {
                         .color(t.text_dim),
                 );
             }
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            let most = if form.details.is_some() { 200.0 } else { 360.0 };
+            egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
                 egui::Grid::new("assign_rows").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
                     for h in ["", "Resource Name", "Type", "Units", "Work", "Contour", "Rates", ""] {
                         ui.label(RichText::new(tl!(h)).strong());
@@ -338,6 +344,7 @@ impl App {
                                 let open = form.details.as_ref().is_some_and(|(r, ..)| r == id);
                                 if ui.selectable_label(open, tl!("Details")).clicked() {
                                     let delay = projectcraft_engine::model::duration_text(a.delay, DurationUnit::Days, &p.options);
+                                    form.fields = Some(crate::custom_fields::FieldRows::of_assignment(&p, self.session.schedule.as_ref().ok(), a));
                                     form.details = (!open)
                                         .then(|| (*id, delay, work_text(a.overtime, &p), a.notes.clone(), spent(a.resource), a.hyperlink.clone()));
                                 }
@@ -367,28 +374,38 @@ impl App {
                 if let Some((_, delay, overtime, notes, cost, link)) = &mut form.details {
                     ui.separator();
                     ui.label(RichText::new(crate::i18n::fmt(tl!("{name} on this task"), &[("name", &r.name)])).strong());
-                    egui::Grid::new("assignment_details").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                        let l = ui.label(tl!("Delay"));
-                        ui.add_enabled(r.kind == ResourceType::Work, egui::TextEdit::singleline(delay).desired_width(90.0))
-                            .labelled_by(l.id)
-                            .on_hover_text(tl!("How long to wait after the task starts, such as 2d"));
-                        ui.end_row();
-                        let l = ui.label(tl!("Overtime Work"));
-                        ui.add_enabled(r.kind == ResourceType::Work, egui::TextEdit::singleline(overtime).desired_width(90.0))
-                            .labelled_by(l.id)
-                            .on_hover_text(tl!("How much of the work is overtime, such as 8h"));
-                        ui.end_row();
-                        let l = ui.label(tl!("Actual Cost"));
-                        ui.add_enabled(can_spend, egui::TextEdit::singleline(cost).desired_width(90.0))
-                            .labelled_by(l.id)
-                            .on_hover_text(tl!("What was really spent, once the task is complete or where you type actual costs"));
-                        ui.end_row();
-                        let l = ui.label(tl!("Notes"));
-                        ui.add(egui::TextEdit::multiline(notes).desired_rows(2).desired_width(420.0)).labelled_by(l.id);
-                        ui.end_row();
+                    egui::ScrollArea::vertical().id_salt("assignment").max_height(300.0).show(ui, |ui| {
+                        egui::Grid::new("assignment_details").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                            let l = ui.label(tl!("Delay"));
+                            ui.add_enabled(r.kind == ResourceType::Work, egui::TextEdit::singleline(delay).desired_width(90.0))
+                                .labelled_by(l.id)
+                                .on_hover_text(tl!("How long to wait after the task starts, such as 2d"));
+                            ui.end_row();
+                            let l = ui.label(tl!("Overtime Work"));
+                            ui.add_enabled(r.kind == ResourceType::Work, egui::TextEdit::singleline(overtime).desired_width(90.0))
+                                .labelled_by(l.id)
+                                .on_hover_text(tl!("How much of the work is overtime, such as 8h"));
+                            ui.end_row();
+                            let l = ui.label(tl!("Actual Cost"));
+                            ui.add_enabled(can_spend, egui::TextEdit::singleline(cost).desired_width(90.0))
+                                .labelled_by(l.id)
+                                .on_hover_text(tl!("What was really spent, once the task is complete or where you type actual costs"));
+                            ui.end_row();
+                            let l = ui.label(tl!("Notes"));
+                            ui.add(egui::TextEdit::multiline(notes).desired_rows(2).desired_width(420.0)).labelled_by(l.id);
+                            ui.end_row();
+                        });
+                        crate::tracking::link_fields(ui, link, t.text_dim);
+                        if let Some(fields) = &mut form.fields {
+                            ui.collapsing(tl!("Custom Fields"), |ui| fields.show(ui, &p, t.text_dim));
+                        }
                     });
-                    crate::tracking::link_fields(ui, link, t.text_dim);
                     if ui.button(tl!("Apply")).clicked() {
+                        for (f, value) in form.fields.iter().flat_map(|x| x.changes()) {
+                            let mut params = target.clone();
+                            (params["field"], params["value"]) = (json!(f.name()), json!(value));
+                            more.push(("assignment.setField", params));
+                        }
                         let mut params = target;
                         if r.kind == ResourceType::Work {
                             params["delay"] = json!(delay.trim());
@@ -428,6 +445,7 @@ impl App {
             });
         });
         if let Some((cmd, params)) = command
+            && more.into_iter().all(|(cmd, params)| self.run(cmd, params))
             && self.run(cmd, params)
         {
             // Show the assignments as they now are.
@@ -449,6 +467,37 @@ mod tests {
 
     use super::rate_text;
     use crate::App;
+
+    /// An assignment's own fields are typed in its details; one that rolls down shows the task's
+    /// value until then.
+    #[test]
+    fn an_assignment_has_custom_fields_of_its_own() {
+        let mut s = projectcraft_engine::sample();
+        s.run("task.setField", &json!({"ids": [1], "field": "Text1", "value": "Task A"})).unwrap();
+        s.run("project.setFieldRollDown", &json!({"field": "Text1", "on": true})).unwrap();
+        let who = s.project.assignments_of(TaskId(1)).next().unwrap().clone();
+        let rows = crate::custom_fields::FieldRows::of_assignment(&s.project, None, &who);
+        assert_eq!(rows.down.values().collect::<Vec<_>>(), [&projectcraft_engine::model::FieldValue::Text("Task A".into())]);
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(s, None));
+        h.state_mut().sel.select_only(TaskId(1));
+        h.state_mut().open_assign_resources();
+        h.run_steps(3);
+        // The assigned one is the first row.
+        h.get_all_by_label("Details").last().unwrap().click();
+        h.run_steps(3);
+        h.get_by_label("Custom Fields").click();
+        h.run_steps(12);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Text1").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("Assigned A".into()));
+        h.run_steps(2);
+        h.get_by_label("Apply").click();
+        h.run_steps(3);
+        let p = &h.state().session.project;
+        let mine = p.assignments.iter().find(|a| (a.task, a.resource) == (who.task, who.resource)).unwrap();
+        let text: Vec<_> = mine.custom.iter().map(|(f, v)| (f.name(), p.field_text(v))).collect();
+        assert_eq!(text, [("Text1", "Assigned A".to_owned())], "{}", h.state().status());
+    }
 
     #[test]
     fn a_resource_is_replaced_on_every_selected_task() {

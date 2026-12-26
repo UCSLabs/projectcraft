@@ -353,6 +353,7 @@ impl Project {
                 }
             }
             let details = p.tasks.iter_mut().map(|t| &mut t.details.custom).chain(p.resources.iter_mut().map(|r| &mut r.details.custom));
+            let details = details.chain(p.assignments.iter_mut().map(|a| &mut a.custom));
             let lists =
                 p.task_fields.values_mut().chain(p.resource_fields.values_mut()).flat_map(|s| s.lookup.values.iter_mut().map(|v| &mut v.value));
             for v in details.flat_map(|c| c.values_mut()).chain(lists) {
@@ -514,6 +515,7 @@ mod tests {
                 hyperlink: Default::default(),
                 actual_cost: None,
                 actual_work: None,
+                custom: Default::default(),
                 actual_cost_days: Default::default(),
             },
             180,

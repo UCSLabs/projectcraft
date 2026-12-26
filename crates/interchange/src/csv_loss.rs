@@ -177,11 +177,11 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     if p.resources.iter().any(|r| !r.details.custom.is_empty()) || !p.task_fields.is_empty() || !p.resource_fields.is_empty() {
         lines.push(line("Resource custom fields, field names and lookup tables", "Project", "a CSV has a row a task, none for these"));
     }
-    if p.assignments
-        .iter()
-        .any(|a| !a.is_even() || a.rate_table > 0 || a.offset() > 0 || a.overtime > 0 || !a.notes.is_empty() || !a.hyperlink.is_empty())
-    {
-        let why = "work contours, cost rate tables, delays, overtime, notes and hyperlinks: a CSV has a row a task, none for assignments";
+    if p.assignments.iter().any(|a| {
+        !a.is_even() || a.rate_table > 0 || a.offset() > 0 || a.overtime > 0 || !a.notes.is_empty() || !a.hyperlink.is_empty() || !a.custom.is_empty()
+    }) {
+        let why =
+            "work contours, cost rate tables, delays, overtime, notes, hyperlinks and custom fields: a CSV has a row a task, none for assignments";
         lines.push(line("Assignment details", "Project", why));
     }
     if p.assignments.iter().any(|a| !a.baselines.is_empty()) {

@@ -45,6 +45,9 @@ const RESOURCE_CUSTOM: &[&str] = &["Project", "Resources", "Resource", "Extended
 const RATE: &[&str] = &["Project", "Resources", "Resource", "Rates", "Rate"];
 const AVAILABILITY: &[&str] = &["Project", "Resources", "Resource", "AvailabilityPeriods", "AvailabilityPeriod"];
 const ASSIGNMENT: &[&str] = &["Project", "Assignments", "Assignment"];
+const ASSIGNMENT_CUSTOM: &[&str] = &["Project", "Assignments", "Assignment", "ExtendedAttribute"];
+/// Where Microsoft Project writes an assignment's custom fields, its own or not.
+const ASSIGNMENT_ENTERPRISE: &[&str] = &["Project", "Assignments", "Assignment", "EnterpriseExtendedAttribute"];
 const ASSIGNMENT_BASELINE: &[&str] = &["Project", "Assignments", "Assignment", "Baseline"];
 
 /// Rates kept of one resource: five full tables.
@@ -128,8 +131,9 @@ struct FileAssignment {
     /// How many of `worked` are work done.
     done_count: usize,
     hyperlink: crate::model::Hyperlink,
-    /// It has custom fields.
-    custom: bool,
+    /// Its custom field values, the one open last, and whether there were more than it can have.
+    custom: Vec<FileValue>,
+    custom_over: bool,
     /// Its `Delay`, and its `LevelingDelay` with the unit it shows in, in tenths of a minute.
     delay: Option<String>,
     start: Option<Moment>,
@@ -230,9 +234,12 @@ impl Reader {
                     r.custom.push(FileValue::default());
                 }
             }
-        } else if child(path, ASSIGNMENT) == Some("ExtendedAttribute") {
+        } else if is(path, ASSIGNMENT_CUSTOM) || is(path, ASSIGNMENT_ENTERPRISE) {
             if let Some(a) = self.assignment.as_mut() {
-                a.custom = true;
+                a.custom_over |= a.custom.len() >= super::MAX_CUSTOM;
+                if !a.custom_over {
+                    a.custom.push(FileValue::default());
+                }
             }
         } else if is(path, RATE) {
             self.rate = Some(FileRate::default());
@@ -295,6 +302,10 @@ impl Reader {
             }
         } else if let Some(name) = child(path, RESOURCE_CUSTOM).or_else(|| child(path, RESOURCE_CODE)) {
             if let Some(v) = self.resource.as_mut().filter(|r| !r.custom_over).and_then(|r| r.custom.last_mut()) {
+                v.read(name, text);
+            }
+        } else if let Some(name) = child(path, ASSIGNMENT_CUSTOM).or_else(|| child(path, ASSIGNMENT_ENTERPRISE)) {
+            if let Some(v) = self.assignment.as_mut().filter(|a| !a.custom_over).and_then(|a| a.custom.last_mut()) {
                 v.read(name, text);
             }
         } else if let Some(name) = child(path, RESOURCE) {
@@ -680,7 +691,11 @@ impl AsgNote {
                 "Assignment baselines",
                 "a baseline numbered outside 0 to 10 or repeated, an interim plan, one without a start and finish that can be read in order (dropped), timephased values (dropped), or an amount out of range (brought within it)",
             ),
-            AsgNote::CustomFields => (Dropped, "Assignment custom fields", "ProjectCraft holds custom fields for tasks and resources only"),
+            AsgNote::CustomFields => (
+                Dropped,
+                "Assignment custom fields",
+                "enterprise fields, outline codes, and values that can't be read or don't fit (a longer text is cut, a finer number rounded)",
+            ),
             AsgNote::Hyperlink => (Converted, "Assignment hyperlinks", "longer than ProjectCraft holds; cut to fit"),
             AsgNote::Timephased => (Dropped, "Assignment timephased data", "ProjectCraft works out each day's work, actual and remaining, itself"),
         };
@@ -1313,10 +1328,28 @@ fn assign(
         if ((drives && told) || !own.is_empty()) && splits.get(&row).is_none_or(|(l, _)| rank > *l) {
             splits.insert(row, (rank, own));
         }
+        let mut custom = crate::model::FieldValues::new();
+        let mut fields_kept = !a.custom_over;
+        for v in &a.custom {
+            // By the assignment's own number, or by the task's.
+            let theirs = |id| crate::custom::field_of(id).filter(|(t, _)| *t == crate::model::FieldTable::Task).map(|(_, f)| f);
+            let field = v.id.and_then(|id| crate::custom::assignment_field(id).or_else(|| theirs(id)));
+            let Some(field) = field.filter(|f| f.kind() != crate::model::FieldKind::OutlineCode) else {
+                fields_kept = false;
+                continue;
+            };
+            // Worked out again, not read.
+            if v.value.is_empty() || p.formula(field).is_some() {
+                continue;
+            }
+            let (value, whole) = v.value_of(p, field);
+            fields_kept &= whole;
+            custom.extend(value.filter(|v| v.check(field).is_ok()).map(|v| (field, v)));
+        }
         let (baselines, noted) = super::tracking::assignment_baselines(&a.baselines, res.kind, p.currency.digits);
         for (flag, x) in [
             (a.odd_overtime, AsgNote::Overtime),
-            (a.custom, AsgNote::CustomFields),
+            (!fields_kept, AsgNote::CustomFields),
             (noted, AsgNote::Baseline),
             (a.timephased, AsgNote::Timephased),
             (a.hyperlink.fit(), AsgNote::Hyperlink),
@@ -1352,6 +1385,7 @@ fn assign(
             notes: crate::model::clean_notes(&a.notes).chars().take(crate::model::MAX_NOTES).collect(),
             actual_cost: None,
             actual_work: None,
+            custom,
             actual_cost_days: Default::default(),
         });
         notes.push(n);

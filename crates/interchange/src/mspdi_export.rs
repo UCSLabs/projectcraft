@@ -586,7 +586,7 @@ fn constraint(p: &Project, c: Constraint) -> (u8, Option<Moment>) {
 /// The text field ProjectCraft's own values go in: the last one the project's tasks don't use;
 /// none when they use all thirty.
 pub(crate) fn own_field(p: &Project) -> Option<CustomField> {
-    let used: std::collections::BTreeSet<CustomField> = p.tasks.iter().flat_map(|t| t.details.custom.keys().copied()).collect();
+    let used: std::collections::BTreeSet<CustomField> = p.custom_values(FieldTable::Task).flat_map(|c| c.keys().copied()).collect();
     let mut texts = (1..=FieldKind::Text.count()).rev().filter_map(|n| CustomField::new(FieldKind::Text, n));
     texts.find(|f| !used.contains(f) && !p.task_fields.contains_key(f))
 }
@@ -599,7 +599,7 @@ fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
     let own = own_field(p).filter(|_| named_so.is_some() || own.iter().any(Option::is_some));
     let mut rows: Vec<(FieldTable, CustomField, &str)> = own.map(|f| (FieldTable::Task, f, name.as_str())).into_iter().collect();
     for (table, custom) in [
-        (FieldTable::Task, p.tasks.iter().map(|t| &t.details.custom).collect::<Vec<_>>()),
+        (FieldTable::Task, p.custom_values(FieldTable::Task).collect::<Vec<_>>()),
         (FieldTable::Resource, p.resources.iter().map(|r| &r.details.custom).collect()),
     ] {
         let named = p.fields(table);
@@ -618,6 +618,14 @@ fn definitions(w: &mut Writer, p: &Project, own: &[Option<String>]) {
         w.field("FieldName", field);
         if !name.is_empty() {
             w.field("Alias", text(name));
+        }
+        let down = p.task_fields.get(&field).is_some_and(|s| s.roll_down);
+        let on_assignments = table == FieldTable::Task && (down || p.assignments.iter().any(|a| a.custom.contains_key(&field)));
+        if let Some(id) = custom::assignment_id(field).filter(|_| on_assignments) {
+            w.field("SecondaryPID", id);
+            if down {
+                w.flag("AutoRollDown", true);
+            }
         }
         if p.lookup(table, field).is_some() {
             w.field("Ltuid", list_guid(table, field, 0));
@@ -1212,6 +1220,20 @@ fn assignments(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             }
             // Said, or Microsoft Project takes it for a day's and prices that.
             Units::Cost(_) => w.field("Work", self::duration(0)),
+        }
+        // As Microsoft Project writes them: its own enterprise fields' way, under the assignment's numbers.
+        for (field, value) in &a.custom {
+            let Some(id) = custom::assignment_id(*field) else { continue };
+            let (hex, value) = (format!("{id:x}"), custom::value_text(p, *field, value, |d| day_bounds(p, d)));
+            w.field(&hex, text(&value));
+            w.open("EnterpriseExtendedAttribute");
+            w.field("FieldIDInHex", &hex);
+            w.field("FieldID", id);
+            w.field("Value", text(&value));
+            if let Some(FieldValue::Duration(_, unit)) = a.custom.get(field) {
+                w.field("DurationFormat", format_code(*unit));
+            }
+            w.close("EnterpriseExtendedAttribute");
         }
         for b in &a.baselines {
             w.open("Baseline");

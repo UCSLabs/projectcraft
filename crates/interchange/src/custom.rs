@@ -50,6 +50,28 @@ pub(crate) fn field_id(table: FieldTable, field: CustomField) -> i64 {
     base + at.unwrap_or(0)
 }
 
+/// An assignment's number for one of the tasks' fields, which a definition has as `SecondaryPID`;
+/// none for an outline code. Seen in files Microsoft Project saved: not among the published ones.
+pub(crate) fn assignment_id(field: CustomField) -> Option<i64> {
+    let first = match field.kind() {
+        FieldKind::Date => 0,
+        FieldKind::Flag => 10,
+        FieldKind::Cost => 30,
+        FieldKind::Duration => 40,
+        FieldKind::Finish => 50,
+        FieldKind::Number => 60,
+        FieldKind::Start => 90,
+        FieldKind::Text => 100,
+        FieldKind::OutlineCode => return None,
+    };
+    Some(0x0F40_4000 + first + i64::from(field.number()) - 1)
+}
+
+/// The tasks' field an assignment's number names.
+pub(crate) fn assignment_field(id: i64) -> Option<CustomField> {
+    CustomField::all().find(|f| assignment_id(*f) == Some(id))
+}
+
 /// The field a `FieldID` names; none for an enterprise field or a built-in one.
 pub(crate) fn field_of(id: i64) -> Option<(FieldTable, CustomField)> {
     use std::collections::HashMap;
@@ -142,6 +164,18 @@ pub(crate) fn value_text(p: &Project, field: CustomField, value: &FieldValue, da
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_assignments_fields_have_numbers_of_their_own() {
+        for (name, id) in [("Text1", 255_869_028), ("Text30", 255_869_057), ("Number1", 255_868_988), ("Flag20", 255_868_957), ("Date1", 255_868_928)]
+        {
+            let f = CustomField::from_name(name).unwrap();
+            assert_eq!((assignment_id(f), assignment_field(id)), (Some(id), Some(f)), "{name}");
+        }
+        let ids: std::collections::BTreeSet<i64> = CustomField::all().filter_map(assignment_id).collect();
+        assert_eq!(ids.len(), 120);
+        assert_eq!(assignment_field(field_id(FieldTable::Task, CustomField::from_name("Text1").unwrap())), None);
+    }
 
     #[test]
     fn every_field_has_a_number_of_its_own() {
