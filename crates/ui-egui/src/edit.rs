@@ -56,7 +56,17 @@ impl App {
             if button(ui, icons::GO_TO, sheet, tl!("Go To…"), "", Some(&GO_TO)) {
                 self.open_go_to();
             }
+            let count = self.selected().len();
+            if button(ui, icons::SCROLL_TO, sheet && count > 0, tl!("Scroll to Task"), tl!("Show the selected task's bar"), None) {
+                self.scroll_to_task();
+            }
         });
+    }
+
+    fn scroll_to_task(&mut self) {
+        let first = self.selected().first().copied();
+        let dates = first.and_then(|id| self.session.schedule.as_ref().ok()?.tasks.get(&id).copied());
+        (self.reveal, self.reveal_date) = (first, dates.map(|d| d.start));
     }
 
     pub(crate) fn colours_group(&mut self, ui: &mut egui::Ui) {
@@ -143,6 +153,7 @@ impl App {
     /// Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D on the task sheet, with no cell being typed in.
     pub(crate) fn clipboard_keys(&mut self, ctx: &egui::Context) {
         self.font_keys(ctx);
+        self.link_keys(ctx);
         let (mut copy, mut cut, mut paste) = (false, false, None);
         let fill = ctx.input_mut(|i| {
             i.events.retain(|e| {

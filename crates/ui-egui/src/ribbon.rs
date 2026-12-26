@@ -14,6 +14,8 @@ const FOLD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F1
 /// Buttons in a column of a group.
 const ROWS: usize = 3;
 const ROW_H: f32 = 22.0;
+const LINK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F2);
+const UNLINK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::F2);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -49,6 +51,7 @@ impl Tab {
                 ("Insert", App::insert_group),
                 ("Text and Bars", App::colours_group),
                 ("Schedule", App::schedule_group),
+                ("Tasks", App::tasks_group),
                 ("Details", App::task_group),
                 ("Progress", App::progress_group),
                 ("Find", App::find_group),
@@ -427,7 +430,70 @@ impl App {
         });
     }
 
+    /// Indent, Outdent, Link, Unlink, and Move.
+    fn tasks_group(&mut self, ui: &mut Ui) {
+        let (can, ids) = (self.has_tasks(), self.ids());
+        let several = can && ids.len() > 1;
+        ui.vertical(|ui| {
+            let keys = |key| KeyboardShortcut::new(Modifiers::ALT | Modifiers::SHIFT, key);
+            if button(ui, icons::OUTDENT, can, tl!("Outdent"), tl!("Out from under its summary"), Some(&keys(Key::ArrowLeft))) {
+                self.run("task.outdent", json!({"ids": ids}));
+            }
+            if button(ui, icons::INDENT, can, tl!("Indent"), tl!("Under the task above, which becomes a summary"), Some(&keys(Key::ArrowRight))) {
+                self.run("task.indent", json!({"ids": ids}));
+            }
+            menu(ui, icons::MOVE_TASK, tl!("Move"), |ui| {
+                ui.add_enabled_ui(can, |ui| self.move_menu(ui, &ids));
+            });
+        });
+        ui.vertical(|ui| {
+            if button(ui, icons::LINK, several, tl!("Link Tasks"), tl!("Each selected task starts when the one above it finishes"), Some(&LINK)) {
+                self.run("task.link", json!({"ids": ids}));
+            }
+            let tip = tl!("Take away the links between the selected tasks, or every link of one alone");
+            if button(ui, icons::UNLINK, can, tl!("Unlink Tasks"), tip, Some(&UNLINK)) {
+                self.run("task.unlink", json!({"ids": ids}));
+            }
+        });
+    }
+
+    fn move_menu(&mut self, ui: &mut Ui, ids: &[u32]) {
+        for (heading, sign) in [("Later by", 1), ("Earlier by", -1)] {
+            ui.label(egui::RichText::new(tl!(heading)).strong());
+            for (label, unit, n) in [("1 day", "days", 1), ("1 week", "weeks", 1), ("4 weeks", "weeks", 4)] {
+                // Both headings have the same three: read aloud with theirs.
+                let r = ui.button(tl!(label));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}", tl!(heading), tl!(label))));
+                if r.clicked() {
+                    self.run("task.shift", json!({"ids": ids, unit: n * sign}));
+                    ui.close();
+                }
+            }
+        }
+    }
+
+    /// Ctrl+F2 links the selected tasks, and Ctrl+Shift+F2 unlinks them, as in Microsoft Project.
+    pub(crate) fn link_keys(&mut self, ctx: &egui::Context) {
+        // With Shift first: the plain one would match it too.
+        let (unlink, link) = ctx.input_mut(|i| (i.consume_shortcut(&UNLINK), i.consume_shortcut(&LINK)));
+        if let Some(command) = unlink.then_some("task.unlink").or(link.then_some("task.link")).filter(|_| self.has_tasks()) {
+            self.run(command, json!({"ids": self.ids()}));
+        }
+    }
+
     fn progress_group(&mut self, ui: &mut Ui) {
+        for some in [0, 25, 50, 75, 100].chunks(ROWS) {
+            ui.vertical(|ui| {
+                for percent in some {
+                    let name = i18n::fmt(tl!("{percent}% complete"), &[("percent", &percent.to_string())]);
+                    let r = ui.add_enabled(self.has_tasks(), Button::new(format!("{percent}%")).min_size(Vec2::new(0.0, ROW_H))).on_hover_text(&name);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), &name));
+                    if r.clicked() {
+                        self.run("task.setPercent", json!({"ids": self.ids(), "percent": percent}));
+                    }
+                }
+            });
+        }
         ui.vertical(|ui| {
             let ids = self.ids();
             let ready = self.session.project.status_date.is_some() && self.has_tasks();

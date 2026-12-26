@@ -315,6 +315,23 @@ impl App {
                                 if ui.button(tl!("Remove")).clicked() {
                                     command = Some(("assignment.remove", form.target(*id)));
                                 }
+                                let others = p.resources.iter().filter(|o| {
+                                    let free = o.kind == ResourceType::Work && !o.details.inactive;
+                                    free && r.kind == ResourceType::Work && !assigned.iter().any(|a| a.resource == o.id)
+                                });
+                                let others: Vec<_> = others.collect();
+                                ui.add_enabled_ui(!others.is_empty(), |ui| {
+                                    ui.menu_button(tl!("Replace"), |ui| {
+                                        for o in others {
+                                            if ui.button(&o.name).clicked() {
+                                                let mut params = form.target(*id);
+                                                params["to"] = json!(o.id.0);
+                                                command = Some(("assignment.move", params));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                });
                                 let open = form.details.as_ref().is_some_and(|(r, ..)| r == id);
                                 if ui.selectable_label(open, tl!("Details")).clicked() {
                                     let delay = projectcraft_engine::model::duration_text(a.delay, DurationUnit::Days, &p.options);

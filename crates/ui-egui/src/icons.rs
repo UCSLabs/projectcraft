@@ -131,6 +131,23 @@ pub(crate) const OVERALLOCATED: Icon = Icon::Own(
     &[Block(6.5, 2.0, 9.5, 14.0)],
 );
 pub(crate) const CLEAR_LEVEL: Icon = Icon::Own(&[Line(&[(1.5, 14.5), (8.0, 14.5)]), Block(2.0, 7.0, 5.0, 14.0), Block(6.5, 3.0, 9.5, 8.5)], &CROSS);
+pub(crate) const INDENT: Icon = Icon::Own(
+    &[Line(&[(1.5, 3.0), (14.5, 3.0)]), Line(&[(8.0, 8.0), (14.5, 8.0)]), Line(&[(1.5, 13.0), (14.5, 13.0)])],
+    &[Line(&[(1.5, 5.8), (4.5, 8.0), (1.5, 10.2)])],
+);
+pub(crate) const OUTDENT: Icon = Icon::Own(
+    &[Line(&[(1.5, 3.0), (14.5, 3.0)]), Line(&[(8.0, 8.0), (14.5, 8.0)]), Line(&[(1.5, 13.0), (14.5, 13.0)])],
+    &[Line(&[(4.5, 5.8), (1.5, 8.0), (4.5, 10.2)])],
+);
+pub(crate) const LINK: Icon = Icon::Own(
+    &[Block(1.0, 2.0, 8.0, 5.0), Block(8.0, 11.0, 15.0, 14.0)],
+    &[Line(&[(8.0, 3.5), (11.5, 3.5), (11.5, 9.0)]), Line(&[(9.7, 7.3), (11.5, 9.2), (13.3, 7.3)])],
+);
+pub(crate) const UNLINK: Icon =
+    Icon::Own(&[Block(1.0, 2.0, 8.0, 5.0), Block(1.0, 11.0, 8.0, 14.0)], &[Line(&[(10.0, 6.0), (14.5, 10.5)]), Line(&[(14.5, 6.0), (10.0, 10.5)])]);
+pub(crate) const MOVE_TASK: Icon =
+    Icon::Own(&[Block(1.0, 5.5, 7.0, 10.5)], &[Line(&[(8.5, 8.0), (14.5, 8.0)]), Line(&[(12.0, 5.5), (14.5, 8.0), (12.0, 10.5)])]);
+pub(crate) const SCROLL_TO: Icon = Icon::Own(&[Frame(1.5, 2.0, 14.5, 14.0), Line(&[(1.5, 5.5), (14.5, 5.5)])], &[Block(6.0, 8.0, 10.0, 11.0)]);
 pub(crate) const LEVEL_SELECTION: Icon =
     Icon::Own(&[Line(&[(1.5, 5.0), (14.5, 5.0)]), Block(2.0, 7.0, 5.0, 14.0), Block(11.0, 7.0, 14.0, 14.0)], &[Frame(6.3, 7.0, 9.7, 14.0)]);
 pub(crate) const LEVEL_RESOURCE: Icon = Icon::Own(

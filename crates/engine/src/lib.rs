@@ -1849,6 +1849,65 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "task.link",
+        label: "Link Tasks",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({"ids": ids_for("each to start when the one before it in this list finishes; those linked already stay as they are")}),
+                &["ids"],
+            )
+        },
+        run: |p, v| Ok(p.link_tasks(&ids_param(v)?)?),
+    },
+    CommandSpec {
+        id: "task.unlink",
+        label: "Unlink Tasks",
+        effect: Effect::Edit,
+        schema: || object(json!({"ids": ids_for("the links between them go; for one alone, every link to and from it")}), &["ids"]),
+        run: |p, v| Ok(p.unlink_tasks(&ids_param(v)?)?),
+    },
+    CommandSpec {
+        id: "task.shift",
+        label: "Move Task",
+        effect: Effect::Edit,
+        schema: || {
+            let by = |what: &str| json!({"type": "integer", "minimum": -model::MAX_MOVE, "maximum": model::MAX_MOVE, "description": format!("{what} later, or earlier when negative")});
+            object(
+                json!({
+                    "ids": ids_for("to start later or earlier: they take a Start No Earlier Than constraint, or, manually scheduled, new dates. Summaries and tasks already begun stay"),
+                    "days": by("working days"),
+                    "weeks": by("weeks"),
+                }),
+                &["ids"],
+            )
+        },
+        run: |p, v| {
+            let by = |k: &str| if v.get(k).is_some() { int_param(v, k) } else { Ok(0) };
+            let (days, weeks) = (by("days")?, by("weeks")?);
+            if (days, weeks) == (0, 0) {
+                return Err(CmdError::Params("give `days` or `weeks`".into()));
+            }
+            let s = model::schedule(p)?;
+            Ok(p.move_dates(&ids_param(v)?, days, weeks, &s)?)
+        },
+    },
+    CommandSpec {
+        id: "task.setPercent",
+        label: "Percent Complete",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "ids": ids_for("a summary's are its subtasks; a task of no duration takes only 0 and 100"),
+                    "percent": {"type": "integer", "minimum": 0, "maximum": 100, "description": "as `task.setProgress` takes it"},
+                }),
+                &["ids", "percent"],
+            )
+        },
+        run: |p, v| Ok(p.set_percent(&ids_param(v)?, int_param(v, "percent")?)?),
+    },
+    CommandSpec {
         id: "task.setConstraint",
         label: "Constraint",
         effect: Effect::Edit,
@@ -4674,6 +4733,10 @@ mod tests {
             "task.insertSummary" => vec![json!({"ids": [2, 3]}), json!({"ids": [4], "name": "Phase"})],
             "task.copyFormat" => vec![json!({"from": 2, "ids": [4, 5]})],
             "task.clear" => vec![json!({"ids": [2], "what": "Notes"}), json!({"ids": [2, 4], "what": "All"})],
+            "task.link" => vec![json!({"ids": [2, 4]})],
+            "task.unlink" => vec![json!({"ids": [2]}), json!({"ids": [4, 5, 6, 7]})],
+            "task.shift" => vec![json!({"ids": [2, 6], "days": 3}), json!({"ids": [5], "weeks": -1})],
+            "task.setPercent" => vec![json!({"ids": [2, 4], "percent": 25}), json!({"ids": [4], "percent": 100})],
             "task.setWbs" => vec![json!({"id": 4, "code": "FIT-1"})],
             "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],
             "resource.setBaseCalendar" => vec![json!({"id": 2, "calendar": 2})],
