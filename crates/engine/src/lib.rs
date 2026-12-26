@@ -3315,6 +3315,42 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.setColumnLook",
+        label: "Column Width and Side",
+        effect: Effect::Edit,
+        schema: || {
+            let (least, most) = (model::ColumnLook::MIN_WIDTH, model::ColumnLook::MAX_WIDTH);
+            object(
+                json!({
+                    "column": {"type": "string", "description": "a task sheet column's heading, \"Task Name\" or a custom field's own name (Text1)"},
+                    "width": {"type": "integer", "minimum": least, "maximum": most, "description": "in points; absent: as it is"},
+                    "align": {"type": "string", "enum": model::Align::NAMES, "description": "the side its text is on; absent: as it is"},
+                    "usual": {"type": "boolean", "description": "first put its width and side back to the usual ones"},
+                }),
+                &["column"],
+            )
+        },
+        run: |p, v| {
+            let heading = str_param(v, "column")?.trim();
+            let name = if heading.eq_ignore_ascii_case("Task Name") {
+                "Task Name"
+            } else {
+                let known = interchange::SheetColumn::from_name(heading).map(interchange::SheetColumn::name);
+                known.ok_or_else(|| CmdError::Params(format!("the task sheet has no column {:?}", heading.chars().take(60).collect::<String>())))?
+            };
+            let usual = v.get("usual").and_then(Value::as_bool).unwrap_or(false);
+            let mut look = p.column_looks.get(name).filter(|_| !usual).copied().unwrap_or_default();
+            if v.get("width").is_some() {
+                look.width = Some(u16::try_from(int_param(v, "width")?).unwrap_or(0));
+            }
+            if v.get("align").is_some() {
+                let side = str_param(v, "align")?;
+                look.align = Some(model::Align::from_name(side).ok_or_else(|| CmdError::Params("`align` is left, centre or right".into()))?);
+            }
+            Ok(p.set_column_look(name, look)?)
+        },
+    },
+    CommandSpec {
         id: "view.setResourceColumns",
         label: "Resource Sheet Columns",
         effect: Effect::Edit,
@@ -4618,6 +4654,11 @@ mod tests {
             "project.setFinish" => vec![json!({"date": "2026-12-18"})],
             "project.setStatusDate" => vec![json!({"date": "2026-11-09"})],
             "project.move" => vec![json!({"date": "2026-12-01"}), json!({"date": "2026-10-05", "deadlines": true})],
+            "view.setColumnLook" => vec![
+                json!({"column": "Task Name", "width": 300}),
+                json!({"column": "cost", "align": "centre"}),
+                json!({"column": "Text1", "usual": true, "width": 90}),
+            ],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
             "view.setBarStyles" => vec![
                 json!({"ordinary": "Green", "summary": "Grey"}),

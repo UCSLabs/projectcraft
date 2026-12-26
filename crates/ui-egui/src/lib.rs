@@ -12,7 +12,7 @@
 use egui::{Key, Modifiers, RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::interchange::{SheetColumn, TrackingColumn};
 use projectcraft_engine::model::{
-    BarText, Column, Columns, EarnedColumn, GanttFormat, LinkKind, Moment, Outline, Project, Schedule, SheetText, ShownRow, TaskId, TaskType,
+    Align, BarText, Column, Columns, EarnedColumn, GanttFormat, LinkKind, Moment, Outline, Project, Schedule, SheetText, ShownRow, TaskId, TaskType,
 };
 use projectcraft_engine::model::{CustomField, FieldKind, FieldTable, Figure};
 use projectcraft_engine::{Session, time::Date};
@@ -226,6 +226,11 @@ impl Field {
             Field::Start | Field::Finish | Field::Deadline => true,
             _ => matches!(self, Field::ActualStart | Field::ActualFinish | Field::BaselineStart | Field::BaselineFinish),
         }
+    }
+
+    /// What its column is called, by [`projectcraft_engine::model::ColumnLooks`] too.
+    pub(crate) fn heading(self) -> &'static str {
+        self.usual_column().0
     }
 
     /// Its heading and width.
@@ -553,6 +558,8 @@ pub struct App {
     /// Days for the Gantt Chart to be zoomed to when next drawn, then to be scrolled to.
     zoom_to: Option<(Date, Date)>,
     reveal_days: Option<(Date, Date)>,
+    /// The column whose edge is dragged, and its width so far.
+    column_drag: Option<(Field, f32)>,
     /// Where Next Overallocation got to.
     overbooked: Option<(Date, TaskId, projectcraft_engine::model::ResourceId)>,
     /// What a PDF holds: chosen in the Print dialog, or the view showing.
@@ -672,6 +679,7 @@ impl App {
             reveal_date: None,
             zoom_to: None,
             reveal_days: None,
+            column_drag: None,
             overbooked: None,
             printout: Default::default(),
             team_pull: Vec2::ZERO,
@@ -798,6 +806,7 @@ impl App {
         }
         // Undo, redo or a file opened can hide the focused column.
         let fields = self.fields();
+        self.column_drag.take_if(|(f, _)| !fields.contains(f));
         if !fields.contains(&self.field) {
             self.field = Field::Name;
         }
@@ -1358,28 +1367,32 @@ impl App {
             ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
             ui.add_sized([IND_W, ROW_H], egui::Label::new(""));
             let fields = self.fields();
-            for &field in &fields {
-                let (h, width) = field.column();
+            let looks: Vec<(f32, Align)> = fields.iter().map(|f| self.look_of(*f)).collect();
+            let mut fit: Option<(Field, String)> = None;
+            for (&field, &(width, align)) in fields.iter().zip(&looks) {
+                let h = field.heading();
                 // A custom field's own name, if it has one.
                 let named = match field {
                     Field::Custom(f) => Some(self.session.project.field_name(FieldTable::Task, f)),
                     _ => None,
                 };
                 let text = named.as_deref().unwrap_or(tl!(h));
-                if field.amount() {
-                    // Over the amounts, on the right as they are.
-                    let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-                    arrange = arrange.take().or(self.heading_menu(&r, field));
-                    let font = egui::TextStyle::Body.resolve(ui.style());
-                    let colour = ui.visuals().strong_text_color();
-                    ui.painter().with_clip_rect(rect).text(rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, text, font, colour);
-                } else {
-                    let r = ui.add(egui::Label::new(RichText::new(text).strong()).truncate().sense(Sense::click()));
-                    arrange = arrange.take().or(self.heading_menu(&r, field));
-                    if named.is_some() {
-                        r.on_hover_text(h);
-                    }
+                // Over the cells, on their side.
+                let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::click());
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+                arrange = arrange.take().or(self.heading_menu(&r, field));
+                let (at, side) = beside(rect, align);
+                let short = egui::WidgetText::from(RichText::new(text).strong());
+                let galley = short.into_galley(ui, Some(egui::TextWrapMode::Truncate), width - 8.0, egui::TextStyle::Body);
+                let at = side.anchor_size(at, galley.size()).min;
+                ui.painter().galley(at, galley, ui.visuals().strong_text_color());
+                if named.is_some() {
+                    r.on_hover_text(h);
+                }
+                match self.resize(ui, rect, field, text) {
+                    Some(Resized::To(w)) => arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": w}))),
+                    Some(Resized::Fit) => fit = Some((field, text.to_owned())),
+                    None => {}
                 }
             }
             let (header, _) = ui.allocate_exact_size(Vec2::new(chart_w, timescale::TIER_H * 2.0), Sense::hover());
@@ -1424,7 +1437,8 @@ impl App {
                 (shown.tasks().map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect(), whole)
             };
             if let Some(d) = project_row {
-                project_summary(ui, &self.session.project, &d, &fields, &earned, &chart);
+                let columns: Vec<_> = fields.iter().copied().zip(looks.iter().copied()).collect();
+                project_summary(ui, &self.session.project, &d, &columns, &earned, &chart);
                 ui.end_row();
             }
             let outline = Outline::of(&self.session.project);
@@ -1434,6 +1448,21 @@ impl App {
             let gutter = if (0..ids.len()).any(|i| outline.is_summary(i)) { FOLD_W } else { 0.0 };
             let collapsed = self.session.project.arrangement.collapsed.clone();
             let grouped = !self.session.project.arrangement.group.is_empty();
+            if let Some((field, heading)) = fit
+                && let Some(k) = fields.iter().position(|f| *f == field)
+            {
+                // What is left of each cell's text: an indented name's fold button, or a mark.
+                let lead = |row: usize| match field {
+                    Field::Name if grouped => gutter,
+                    Field::Name => outline.level(row).saturating_sub(1).min(20) as f32 * INDENT_W + gutter,
+                    Field::Custom(_) => indicator::MARK_W,
+                    _ => 0.0,
+                };
+                let whole = project_row.map(|d| (0.0, project_text(&self.session.project, &d, field, earned.get(k).map_or("", String::as_str))));
+                let rows = shown.tasks().zip(&cells).filter_map(|(row, c)| Some((lead(row), c.get(k)?.0.as_str())));
+                let width = fitting(ui, &heading, rows.chain(whole.iter().map(|(lead, text)| (*lead, text.as_str()))));
+                arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": width.min(MOST_W) as u32})));
+            }
             let mut cells = cells.into_iter();
             let mut ends: std::collections::HashMap<TaskId, Ends> = std::collections::HashMap::new();
             for r in &shown.rows {
@@ -1471,14 +1500,13 @@ impl App {
                 if let Some(c) = p.task(id).ok().and_then(|task| p.highlight(task, dates.as_ref(), summary)) {
                     // All along the table: an indented name leaves no gap.
                     let gap = ui.spacing().item_spacing;
-                    let wide: f32 = fields.iter().map(|f| f.column().1 + gap.x).sum();
+                    let wide: f32 = looks.iter().map(|(w, _)| w + gap.x).sum();
                     let from = ui.cursor().left() - gap.x / 2.0;
                     let rect = egui::Rect::from_x_y_ranges(from..=from + wide, r.rect.y_range().expand(gap.y / 2.0));
                     ui.painter().rect_filled(rect, 0.0, indicator::fill(&t, c).gamma_multiply(0.25));
                 }
                 let indent = if grouped { 0.0 } else { (outline.level(i).saturating_sub(1).min(20) as f32) * INDENT_W };
-                for (k, &field) in fields.iter().enumerate() {
-                    let width = field.column().1;
+                for (k, (&field, &(width, align))) in fields.iter().zip(&looks).enumerate() {
                     let name = field == Field::Name;
                     let mark = match field {
                         Field::Custom(f) => self.session.schedule.as_ref().ok().and_then(|s| s.fields.as_ref()?.marks.get(&(i, f)).copied()),
@@ -1498,7 +1526,7 @@ impl App {
                                 arrange = Some(("view.setOutline", json!({key: [id.0]})));
                             }
                         }
-                        self.cell(ui, id, field, &shown, width - lead, editable)
+                        self.cell(ui, id, field, &shown, (width - lead).max(4.0), align, editable)
                     });
                     if let Some(text) = inner.inner {
                         edits.push((id, field, text));
@@ -1608,7 +1636,8 @@ impl App {
 
     /// A cell: its text, outlined when it has the focus; an editor while it's being edited, which
     /// returns the new text once when editing ends (Escape cancels).
-    fn cell(&mut self, ui: &mut egui::Ui, id: TaskId, field: Field, value: &str, width: f32, editable: bool) -> Option<String> {
+    #[allow(clippy::too_many_arguments)]
+    fn cell(&mut self, ui: &mut egui::Ui, id: TaskId, field: Field, value: &str, width: f32, align: Align, editable: bool) -> Option<String> {
         if let Some((_, _, text)) = self.editing.as_mut().filter(|(i, f, _)| *i == id && *f == field) {
             // `min_size`: a grid cell offers only last frame's column width, which `desired_width` would shrink to.
             let r = ui.add(egui::TextEdit::singleline(text).desired_width(width).min_size(Vec2::new(width, 0.0)));
@@ -1648,11 +1677,11 @@ impl App {
         let font = egui::TextStyle::Body.resolve(ui.style());
         // Amounts sit on the right, so their digits line up.
         let painter = ui.painter().with_clip_rect(rect);
-        let drawn = if field.amount() {
-            bar_styles::write(&painter, rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER, value, font, colour, style)
-        } else {
-            bar_styles::write(&painter, rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, value, font, colour, style)
-        };
+        let (at, side) = beside(rect, align);
+        // An amount cut short would read as another.
+        let cut = field.amount() && too_wide(ui, value, &font, width);
+        let value = if cut { "###" } else { value };
+        let drawn = bar_styles::write(&painter, at, side, value, font, colour, style);
         if inactive && !value.is_empty() {
             painter.hline(drawn.x_range(), drawn.center().y, Stroke::new(1.0, colour));
         }
@@ -1674,6 +1703,78 @@ impl App {
         };
         self.take_click(ui, &r, id, Some(field));
         None
+    }
+}
+
+/// The widest a column is.
+const MOST_W: f32 = projectcraft_engine::model::ColumnLook::MAX_WIDTH as f32;
+
+/// Where text is in a cell, and which part of it is there.
+fn beside(rect: egui::Rect, align: Align) -> (egui::Pos2, egui::Align2) {
+    match align {
+        Align::Left => (rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER),
+        Align::Centre => (rect.center(), egui::Align2::CENTER_CENTER),
+        Align::Right => (rect.right_center() - Vec2::new(4.0, 0.0), egui::Align2::RIGHT_CENTER),
+    }
+}
+
+/// Whether a cell of `width` has no room for `text`.
+fn too_wide(ui: &egui::Ui, text: &str, font: &egui::FontId, width: f32) -> bool {
+    // No letter is wider than the font is high: most cells need no measuring.
+    let most = font.size * text.chars().count() as f32;
+    most > width - 6.0 && ui.painter().layout_no_wrap(text.to_owned(), font.clone(), theme::Colour::PLACEHOLDER).size().x > width - 6.0
+}
+
+/// The width that shows a column's heading and every cell whole; each cell with what is left of it.
+fn fitting<'a>(ui: &egui::Ui, heading: &str, cells: impl Iterator<Item = (f32, &'a str)>) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let wide = |text: &str| ui.painter().layout_no_wrap(text.chars().take(400).collect(), font.clone(), theme::Colour::PLACEHOLDER).size().x;
+    let widest = cells.fold(wide(heading), |most, (lead, text)| {
+        // No letter is near twice as wide as the font is high: most of 100,000 rows need no measuring.
+        let bound = lead + 2.0 * font.size * text.chars().count() as f32;
+        if bound > most { most.max(lead + wide(text)) } else { most }
+    });
+    (widest + 10.0).ceil()
+}
+
+/// What was done to the edge of a heading.
+enum Resized {
+    To(u32),
+    Fit,
+}
+
+impl App {
+    /// A column's width, while its edge is dragged too, and the side its text is on.
+    fn look_of(&self, field: Field) -> (f32, Align) {
+        let look = self.session.project.column_looks.get(field.heading()).copied().unwrap_or_default();
+        let width = self.column_drag.filter(|(f, _)| *f == field).map(|(_, w)| w).or(look.width.map(f32::from));
+        // Amounts sit on the right, so their digits line up.
+        let usual = if field.amount() { Align::Right } else { Align::Left };
+        (width.unwrap_or(field.column().1), look.align.unwrap_or(usual))
+    }
+
+    /// The right edge of a heading: dragged for the column's width, double-clicked for the one that fits.
+    fn resize(&mut self, ui: &egui::Ui, heading: egui::Rect, field: Field, name: &str) -> Option<Resized> {
+        let edge = egui::Rect::from_x_y_ranges(heading.right() - 3.0..=heading.right() + 4.0, heading.y_range());
+        let r = ui.interact(edge, ui.scope_id().with(("width", field.heading())), Sense::click_and_drag());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, i18n::fmt(tl!("Width of {column}"), &[("column", name)])));
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            ui.painter().vline(heading.right(), heading.y_range(), Stroke::new(1.5, Tokens::get(ui.ctx()).accent));
+        }
+        if r.double_clicked() {
+            self.column_drag = None;
+            return Some(Resized::Fit);
+        }
+        let least = f32::from(projectcraft_engine::model::ColumnLook::MIN_WIDTH);
+        if r.dragged()
+            && let Some(at) = r.interact_pointer_pos()
+        {
+            self.column_drag = Some((field, (at.x - heading.left()).clamp(least, MOST_W)));
+        }
+        // Kept as one step when it is let go.
+        let (_, w) = self.column_drag.take_if(|(f, _)| *f == field && r.drag_stopped())?;
+        Some(Resized::To(w.round() as u32))
     }
 }
 
@@ -1713,28 +1814,35 @@ fn group_heading(ui: &mut egui::Ui, title: &str, level: usize, columns: usize) {
     ui.end_row();
 }
 
+/// A cell of the project summary task's row; `earned` is its earned value or other figure.
+fn project_text(p: &Project, d: &projectcraft_engine::model::TaskDates, f: Field, earned: &str) -> String {
+    let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.to_owned() } else { tracking::project_cell(p, d, f) };
+    if f.is_date() { dates::restyle(text) } else { text }
+}
+
 /// The project summary task's row: the project's name, dates and totals, none of them typed here.
-fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::model::TaskDates, fields: &[Field], earned: &[String], chart: &Chart) {
+fn project_summary(
+    ui: &mut egui::Ui,
+    p: &Project,
+    d: &projectcraft_engine::model::TaskDates,
+    columns: &[(Field, (f32, Align))],
+    earned: &[String],
+    chart: &Chart,
+) {
     let t = Tokens::get(ui.ctx());
-    let mut label = |width: f32, text: &str, align: egui::Align2| {
+    let mut label = |width: f32, text: &str, align: Align, amount: bool| {
         let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-        let at = match align {
-            egui::Align2::CENTER_CENTER => rect.center(),
-            egui::Align2::RIGHT_CENTER => rect.right_center() - Vec2::new(4.0, 0.0),
-            _ => rect.left_center() + Vec2::new(4.0, 0.0),
-        };
+        let (at, side) = beside(rect, align);
         let font = egui::TextStyle::Body.resolve(ui.style());
-        ui.painter().with_clip_rect(rect).text(at, align, text, font, t.text);
+        let text = if amount && too_wide(ui, text, &font, width) { "###" } else { text };
+        ui.painter().with_clip_rect(rect).text(at, side, text, font, t.text);
         r.on_hover_text(tl!("The whole project, worked out from its tasks"));
     };
-    label(ID_W, "0", egui::Align2::CENTER_CENTER);
-    label(IND_W, "", egui::Align2::CENTER_CENTER);
-    for (&f, earned) in fields.iter().zip(earned) {
-        let align = if f.amount() { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER };
-        let text = if matches!(f, Field::Earned(_) | Field::Figure(_)) { earned.clone() } else { tracking::project_cell(p, d, f) };
-        let text = if f.is_date() { dates::restyle(text) } else { text };
-        label(f.column().1, &text, align);
+    label(ID_W, "0", Align::Centre, false);
+    label(IND_W, "", Align::Centre, false);
+    for (&(f, (width, align)), earned) in columns.iter().zip(earned) {
+        label(width, &project_text(p, d, f, earned), align, f.amount());
     }
     let bar = RowBar {
         path: None,
@@ -2501,6 +2609,71 @@ mod tests {
         let mut s = projectcraft_engine::sample();
         s.project.columns = Columns::new(Column::IN_FILES);
         s
+    }
+
+    /// An edge dragged is one step to undo; a double click fits the column; the menu sets its side.
+    #[test]
+    fn columns_are_resized_by_their_edges_and_aligned() {
+        // Steps short enough for two clicks to be a double one.
+        let build = Harness::builder().with_step_dt(0.02).with_size(egui::vec2(1600.0, 900.0));
+        let mut h = build.build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(projectcraft_engine::sample(), None));
+        h.run_steps(3);
+        let width = |h: &Harness<App>| h.state().look_of(Field::Duration).0;
+        let (usual, before) = (width(&h), h.state().session.project.clone());
+        let next = h.get_by_label("Start").rect().left();
+        let edge = h.get_by_label("Width of Duration").rect().center();
+        h.hover_at(edge);
+        h.run_steps(1);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        h.event(button(edge, true));
+        h.run_steps(1);
+        for step in 1..=4 {
+            h.event(egui::Event::PointerMoved(edge + Vec2::new(10.0 * step as f32, 0.0)));
+            h.run_steps(1);
+        }
+        assert_eq!(h.state().session.project, before, "not a step until it is let go");
+        h.event(button(edge + Vec2::new(40.0, 0.0), false));
+        h.run_steps(3);
+        assert!((width(&h) - usual - 40.0).abs() < 6.0, "{usual} {}", width(&h));
+        assert!((h.get_by_label("Start").rect().left() - next - 40.0).abs() < 6.0, "the next column moves along");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        assert_eq!(h.state().session.project, before);
+        // Task names, longer than the column.
+        let long = "A task with a name a good deal longer than its column is wide at first";
+        h.state_mut().run("task.rename", json!({"id": 1, "name": long}));
+        h.run_steps(3);
+        let edge = h.get_by_label("Width of Task Name").rect().center();
+        for _ in 0..2 {
+            h.event(egui::Event::PointerMoved(edge));
+            h.event(button(edge, true));
+            h.event(button(edge, false));
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        let fitted = h.state().session.project.column_looks["Task Name"].width.unwrap();
+        assert!(fitted > 300, "{fitted}");
+        // An indented name, and the project's own, count too.
+        h.state_mut().run("task.indent", json!({"ids": [2]}));
+        h.state_mut().session.project.name = "W".repeat(60);
+        h.state_mut().run("view.setProjectSummary", json!({"show": true}));
+        // Long enough for the next clicks not to count as a third and fourth.
+        h.run_steps(60);
+        let edge = h.get_by_label("Width of Task Name").rect().center();
+        for _ in 0..2 {
+            h.event(egui::Event::PointerMoved(edge));
+            h.event(button(edge, true));
+            h.event(button(edge, false));
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert!(h.state().session.project.column_looks["Task Name"].width.unwrap() > fitted + 100);
+        // Every heading there is, is one the command knows.
+        for field in COLUMNS.iter().map(|c| c.0).chain(Figure::ALL.map(Field::Figure)) {
+            let done = h.state_mut().session.run("view.setColumnLook", &json!({"column": field.heading(), "align": "centre"}));
+            assert!(done.is_ok(), "{field:?}: {done:?}");
+            assert_eq!(h.state().look_of(field).1, Align::Centre, "{field:?}");
+        }
     }
 
     /// The Relationship Diagram has the selected task's own neighbours, and follows a click to

@@ -2,7 +2,7 @@
 //! heading, and the Arrange Rows dialog, where they are set in full. Each runs a `view.*` command.
 
 use egui::RichText;
-use projectcraft_engine::model::{Column, Compare, Figure, Filter, MAX_KEYS, MAX_TESTS, Project, RowField, RowKey, SheetText, TaskId};
+use projectcraft_engine::model::{Align, Column, Compare, Figure, Filter, MAX_KEYS, MAX_TESTS, Project, RowField, RowKey, SheetText, TaskId};
 use serde_json::{Value, json};
 
 use crate::ribbon::{button, menu};
@@ -228,13 +228,25 @@ impl App {
         }
     }
 
-    /// A column heading's menu: sort and group by it, or show one of its values.
+    /// A column heading's menu: its side and usual width, sort and group by it, or show one of its values.
     pub(crate) fn heading_menu(&self, r: &egui::Response, field: Field) -> Option<(&'static str, Value)> {
-        let f = row_field(field)?;
         let mut run = None;
         egui::Popup::menu(r).show(|ui| {
             ui.set_min_width(180.0);
             let p = &self.session.project;
+            ui.horizontal(|ui| {
+                let (column, side) = (field.heading(), self.look_of(field).1);
+                for (align, label) in Align::ALL.into_iter().zip(["Left", "Centre", "Right"]) {
+                    if ui.selectable_label(side == align, tl!(label)).clicked() {
+                        run = Some(("view.setColumnLook", json!({"column": column, "align": label.to_lowercase()})));
+                    }
+                }
+                if ui.add_enabled(p.column_looks.contains_key(column), egui::Button::new(tl!("Usual"))).clicked() {
+                    run = Some(("view.setColumnLook", json!({"column": column, "usual": true})));
+                }
+            });
+            ui.separator();
+            let Some(f) = row_field(field) else { return };
             let keep = !p.arrangement.flat;
             for (label, down) in [("Sort Ascending", false), ("Sort Descending", true)] {
                 if ui.button(tl!(label)).clicked() {

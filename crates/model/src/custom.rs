@@ -361,6 +361,7 @@ impl Project {
         self.wbs.check()?;
         self.arrangement.check()?;
         self.check_saved()?;
+        self.check_column_looks()?;
         for table in [FieldTable::Task, FieldTable::Resource] {
             check_fields(self.fields(table))?;
             if table == FieldTable::Resource && self.fields(table).values().any(|s| s.rollup.is_some()) {

@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M131: three more views, and folded summaries that show their subtasks' bars) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M132: the widths and sides of the sheet's columns) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -452,6 +452,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Task Sheet, without the chart
 - [x] Folded summaries can show their subtasks' bars and milestones on their own bar
 
+## M132 — Column widths
+- [x] A heading's edge is dragged for the column's width, and double-clicked for the width that fits
+- [x] Text on the left, in the centre or on the right of a column, on screen and on paper
+- [x] An amount with no room for all of it shows as ###
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -715,6 +720,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M129: the Task tab links the selected tasks one after another and unlinks them, indents and outdents, moves them later or earlier (a constraint, or new dates on a manually scheduled task), and marks them 0 to 100% complete; Scroll to Task shows a task's bar, and Assign Resources has Replace. New commands `task.link`, `task.unlink`, `task.shift` and `task.setPercent` |
 | 2026-12-26 | M130: nine more reports: Burndown (work and tasks left), Cash Flow and Earned Value draw what is planned, what is done and the baseline over time, by day, week, month, quarter or year, with the figures in a table under the chart; Work Overview, Cost Overruns, Resource Cost Overview, Task Cost Overview, Overallocated Resources and Slipping Tasks. A baseline's work and cost are spread evenly between its dates, as earned value has them. The Report tab groups all sixteen in four menus. Linking tens of thousands of selected tasks is quicker. |
 | 2026-12-26 | M131: View › Other Views has the Task Sheet by itself, the Descriptive Network Diagram (% complete, resources and cost in each box) and the Relationship Diagram, which follows a click to the next task; the Leveling Gantt and Multiple Baselines Gantt moved there too. Format › Roll Up Folded Summaries (`view.setGanttFormat` `rollUp`) draws the subtasks' bars and milestones on a folded summary's bar, on screen and on paper. The two new diagrams print as the Network Diagram. |
+| 2026-12-26 | M132: the task sheet's columns are as wide as you drag them (one step to undo), or as wide as their longest cell with a double click, and each has its text on the side chosen in its heading's menu; `view.setColumnLook`. Kept with the project, not in files for other programs, which the export report says. A heading with no room ends in dots, and an amount shows as ###, never cut to a smaller one. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -941,3 +947,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M129: linking, moving and percentages for several tasks |
 | 2026-12-26 | minor | M130: nine more reports, with charts over time |
 | 2026-12-26 | minor | M131: three more views; rolled-up bars |
+| 2026-12-26 | minor | M132: column widths and sides |
