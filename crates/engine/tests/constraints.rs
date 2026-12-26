@@ -4,7 +4,7 @@
 //! `hard_constraints.rs`.
 
 use projectcraft_engine::Session;
-use projectcraft_engine::model::{Constraint, Date, Project, TaskDates, TaskId};
+use projectcraft_engine::model::{Constraint, Date, Moment, Project, TaskDates, TaskId};
 use serde_json::json;
 
 fn date(s: &str) -> Date {
@@ -46,7 +46,7 @@ fn worked_example_05_snet_later_than_the_predecessor_finish_wins() {
     assert_eq!(start_finish(&s, 2), (date("2026-01-08"), date("2026-01-09")));
 
     s.run("task.setConstraint", &json!({"id": 2, "type": "SNET", "date": "2026-01-12"})).unwrap();
-    assert_eq!(s.project.task(TaskId(2)).unwrap().constraint, Constraint::StartNoEarlierThan(date("2026-01-12")));
+    assert_eq!(s.project.task(TaskId(2)).unwrap().constraint, Constraint::StartNoEarlierThan(date("2026-01-12").into()));
     assert_eq!(start_finish(&s, 2), (date("2026-01-12"), date("2026-01-13")));
     // B now drives the finish; A has the gap as slack (Thu 8, Fri 9: 2 days).
     assert!(dates(&s, 2).critical);
@@ -115,7 +115,7 @@ fn worked_example_14_a_constraint_date_on_a_non_working_day_moves_to_a_working_d
     assert_eq!(start_finish(&s, 1), (date("2026-01-15"), date("2026-01-16")));
 
     // The stored date is what was typed; only the schedule moves it.
-    assert_eq!(s.project.task(TaskId(1)).unwrap().constraint, Constraint::FinishNoEarlierThan(date("2026-01-19")));
+    assert_eq!(s.project.task(TaskId(1)).unwrap().constraint, Constraint::FinishNoEarlierThan(date("2026-01-19").into()));
 }
 
 /// Worked example 15: typing a Start sets Start No Earlier Than, typing a Finish sets Finish No
@@ -131,18 +131,18 @@ fn worked_example_15_typing_a_start_or_finish_sets_snet_or_fnet() {
 
     // Typed Start, later than the link allows: B starts on it.
     s.run("task.setConstraint", &json!({"id": 2, "type": "SNET", "date": "2026-01-14"})).unwrap();
-    assert_eq!(s.project.task(TaskId(2)).unwrap().constraint, Constraint::StartNoEarlierThan(date("2026-01-14")));
+    assert_eq!(s.project.task(TaskId(2)).unwrap().constraint, Constraint::StartNoEarlierThan(date("2026-01-14").into()));
     assert_eq!(start_finish(&s, 2), (date("2026-01-14"), date("2026-01-15")));
 
     // Typed Start, earlier than the link allows: the constraint is kept, but the shown Start is
     // the scheduler's, after A.
     s.run("task.setConstraint", &json!({"id": 2, "type": "SNET", "date": "2026-01-05"})).unwrap();
-    assert_eq!(s.project.task(TaskId(2)).unwrap().constraint, Constraint::StartNoEarlierThan(date("2026-01-05")));
+    assert_eq!(s.project.task(TaskId(2)).unwrap().constraint, Constraint::StartNoEarlierThan(date("2026-01-05").into()));
     assert_eq!(start_finish(&s, 2), (date("2026-01-08"), date("2026-01-09")));
 
     // Typed Finish Friday 16: B finishes then, starting Thursday 15 (duration kept).
     s.run("task.setConstraint", &json!({"id": 2, "type": "FNET", "date": "2026-01-16"})).unwrap();
-    assert_eq!(s.project.task(TaskId(2)).unwrap().constraint, Constraint::FinishNoEarlierThan(date("2026-01-16")));
+    assert_eq!(s.project.task(TaskId(2)).unwrap().constraint, Constraint::FinishNoEarlierThan(date("2026-01-16").into()));
     assert_eq!(start_finish(&s, 2), (date("2026-01-15"), date("2026-01-16")));
     assert_eq!(s.project.task(TaskId(2)).unwrap().duration, 2 * 480);
 }
@@ -172,5 +172,52 @@ fn far_and_early_constraint_dates_never_panic() {
         for ty in ["SNET", "FNET", "SNLT", "FNLT", "MSO", "MFO"] {
             let _ = s.run("task.setConstraint", &json!({"id": 2, "type": ty, "date": d}));
         }
+    }
+}
+
+/// A constraint with a time of day holds the task to that minute; without one, to the day.
+#[test]
+fn a_constraint_can_have_a_time_of_day() {
+    let dates = |kind: &str, date: &str| {
+        // One day of work, 8:00 to 12:00 and 13:00 to 17:00, in a plan from Monday 5 January.
+        let mut s = Session::new(Project::new("Fit-out", "2026-01-05".parse().unwrap()));
+        s.run("task.add", &json!({"name": "Wire", "duration": 1})).unwrap();
+        s.run("task.setConstraint", &json!({"id": 1, "type": kind, "date": date})).unwrap();
+        let t = s.schedule.as_ref().unwrap().tasks[&TaskId(1)];
+        let text = |m: Moment| format!("{} {:02}:{:02}", &m.date.to_string()[8..], m.minute / 60, m.minute % 60);
+        let saved = Session::load_json(&s.save_json().unwrap()).unwrap();
+        assert_eq!(saved.project, s.project);
+        (text(t.start_at), text(t.finish_at))
+    };
+    let at = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    for kind in ["SNET", "MSO"] {
+        assert_eq!(dates(kind, "2026-01-07 13:00"), at("07 13:00", "08 12:00"));
+        assert_eq!(dates(kind, "2026-01-07T10:30"), at("07 10:30", "08 10:30"));
+        assert_eq!(dates(kind, "2026-01-07"), at("07 08:00", "07 17:00"));
+        assert_eq!(dates(kind, "2026-01-07 12:00"), at("07 13:00", "08 12:00"), "in the break, after it");
+        assert_eq!(dates(kind, "2026-01-07 18:00"), at("08 08:00", "08 17:00"), "after work, the next day");
+    }
+    for kind in ["FNET", "MFO"] {
+        assert_eq!(dates(kind, "2026-01-07 12:00"), at("06 13:00", "07 12:00"));
+        assert_eq!(dates(kind, "2026-01-07"), at("07 08:00", "07 17:00"));
+    }
+    // Neither holds back a task that can start before it, nor moves one before the plan's start.
+    assert_eq!(dates("SNLT", "2026-01-07 13:00"), at("05 08:00", "05 17:00"));
+    assert_eq!(dates("MSO", "2026-01-02 13:00"), at("05 08:00", "05 17:00"));
+}
+
+/// The time a constraint would have anyway is the day alone; a time that isn't one is refused.
+#[test]
+fn a_constraints_usual_time_is_the_day_alone() {
+    let mut s = Session::new(Project::new("Fit-out", "2026-01-05".parse().unwrap()));
+    s.run("task.add", &json!({"name": "Wire", "duration": 1})).unwrap();
+    let mut set = |kind: &str, date: &str| {
+        s.run("task.setConstraint", &json!({"id": 1, "type": kind, "date": date})).map(|_| s.project.tasks[0].constraint.at().unwrap().to_string())
+    };
+    assert_eq!(set("SNET", "2026-01-07 08:00").unwrap(), "2026-01-07");
+    assert_eq!(set("SNET", "2026-01-07 17:00").unwrap(), "2026-01-07T17:00");
+    assert_eq!(set("FNLT", "2026-01-07 17:00").unwrap(), "2026-01-07");
+    for junk in ["2026-01-07 25:00", "2026-01-07 24:01", "2026-01-07 9:5", "2026-01-07T", "2026-01-07 :", "13:00", "", "2026-01-07 99999:00"] {
+        assert!(set("SNET", junk).is_err(), "{junk}");
     }
 }

@@ -2,8 +2,8 @@
 //! percentage complete for them all.
 
 use crate::{
-    Calendar, Constraint, Date, DurationUnit, Link, LinkKind, ModelError, Moment, Outline, Progress, Project, ResourceType, Schedule, Task, TaskId,
-    schedule,
+    Calendar, Constraint, ConstraintDate, Date, DurationUnit, Link, LinkKind, ModelError, Moment, Outline, Progress, Project, ResourceType, Schedule,
+    Task, TaskId, schedule,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
@@ -148,6 +148,8 @@ impl Project {
             let to = to.ok_or_else(far)?;
             p.check_actual(Moment { date: to, minute: 0 }).map(|()| to)
         };
+        // At the time of day it has.
+        let at = |p: &Project, m: Moment, start| Ok::<_, ModelError>(ConstraintDate::of(Moment { date: on(p, m.date)?, ..m }, start, &p.calendar));
         let mut moved = false;
         for row in 0..self.tasks.len() {
             let Some(t) = self.tasks.get(row).filter(|t| these.contains(&t.id)) else { continue };
@@ -166,9 +168,9 @@ impl Project {
                 }
                 self.check_manual(m)?;
             } else if self.finish.is_some() {
-                constraint = Constraint::FinishNoLaterThan(on(self, dates.finish)?);
+                constraint = Constraint::FinishNoLaterThan(at(self, dates.finish_at, false)?);
             } else {
-                constraint = Constraint::StartNoEarlierThan(on(self, dates.start)?);
+                constraint = Constraint::StartNoEarlierThan(at(self, dates.start_at, true)?);
             }
             if let Some(t) = self.tasks.get_mut(row) {
                 // Where it is now is with its levelling delay: that isn't added again.

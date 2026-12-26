@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M139: custom fields on assignments) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M140: constraints at a time of day) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -63,7 +63,7 @@ Imports open as a new project, dates recomputed by ProjectCraft's scheduler, wit
 - [x] Acceptance (#105): parity fixtures in `crates/interchange/tests/fixtures/parity/`, each with the Start and Finish dates Microsoft Project works out written in it and a `.expected` list of the "Dates differ" lines accepted as gaps below (any other difference fails the test, and so does a listed one that stops happening); a fixture made in Microsoft Project, ProjectLibre or GanttProject with invented tasks is added by dropping it and its `.expected` in the folder, with an `ATTRIBUTION.md` row. Three hand-written from Microsoft's published schema and scheduling rules: summaries, all four link types with lags and a lead, every constraint type, a deadline, holidays and a working Saturday morning (dates all match); resources on their own calendars, assignments, each task type and costs (dates all match); and each conversion below that moves dates (five accepted differences; As Late As Possible, the sixth, matches since #122). Every import fixture also round-trips through export. `cargo xtask perf` gates importing a 2,000-task Microsoft Project XML file under 1 s (about 20 ms)
 
 Import gaps, until later work closes them (each is a line in the import report):
-- Converted, and the task's dates can differ from the file's: elapsed leveling delays become the same number of working units (`3ed` is `3d`); a constraint is held to the day, its time of day left (a start constraint starts at the day's first working minute, a finish constraint ends at its last; reported when that moves the task); contours other than flat become flat (a contoured assignment may finish sooner); a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's
+- Converted, and the task's dates can differ from the file's: elapsed leveling delays become the same number of working units (`3ed` is `3d`); contours other than flat become flat (a contoured assignment may finish sooner); a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's
 - Converted, dates unaffected: a variable-rate material becomes a fixed quantity; an assignment on rate table B–E is costed at table A; budget resources become ordinary resources; inserted projects come in as ordinary tasks; a deadline is held to the day
 - Dropped: rate tables B–E, rates and availability that change over time, overtime work, assignment delays, fixed-cost accrual at the start or end, timephased data
 - Dropped since tracking (M3): interim plans, timephased actuals and baselines, Physical % Complete, actual overtime; actual work and cost are worked out by ProjectCraft and compared (a Converted line where the file's differ); a summary's progress comes from its subtasks; a baseline's saved date and a Milestone mark, which MSPDI has no field for, travel in a custom field of ProjectCraft's own (Text30, aliased ProjectCraft), so ProjectCraft round trips keep them
@@ -493,6 +493,11 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Microsoft Project XML keeps them both ways
 - [ ] The same in a `.mpp` (the export report says they are dropped)
 
+## M140 — Constraints at a time of day
+- [x] A constraint date with a time holds the task to that minute; without one, to the day
+- [x] Typed in Task Information and the sheet; moving a task by days keeps its time
+- [x] Microsoft Project XML and `.mpp` keep it both ways
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -765,6 +770,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | Fixed: a lag that is a percentage of the predecessor's duration, such as `29FS-75%`, was read from and written to Microsoft Project's files as a tenth or ten times of it, so the tasks after it had other dates. The files hold whole percents: a finer one is rounded, and the export report says so. A Microsoft Project XML or `.mpp` file with such a lag that an earlier version wrote for another program is best exported again. |
 | 2026-12-26 | M138: Resource Information has what only the Resource Sheet had: name, type, initials, group, material label, maximum units, base calendar and when costs accrue; and a button to the resource's own calendar. The dates of its rates show as every other date does. |
 | 2026-12-26 | M139: an assignment has its own values of the tasks' custom fields (`assignment.setField`), which an import used to drop, and a field can roll its task's value down to them (`project.setFieldRollDown`). Microsoft Project XML keeps them both ways. An assignment has no outline codes yet, and a `.mpp` has neither; the reports say so. |
+| 2026-12-26 | M140: a constraint can have a time of day (`task.setConstraint` with `YYYY-MM-DD HH:MM`, or typed after the date in Task Information, or as a Start or Finish in the sheet), and a task is held to that minute. Without one it is the day, as before. Microsoft Project XML and `.mpp` files keep it both ways; an import used to leave it, and the task could finish up to a day sooner. Moving a task by days or weeks keeps its time of day. The file format is version 6. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1000,3 +1006,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | patch | Percentage lags in Microsoft Project's files |
 | 2026-12-26 | minor | M138: the rest of Resource Information |
 | 2026-12-26 | minor | M139: custom fields on assignments |
+| 2026-12-26 | minor | M140: constraints at a time of day |

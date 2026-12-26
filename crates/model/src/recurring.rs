@@ -43,7 +43,7 @@ impl Project {
         let mut new = vec![self.new_task(rule.name.clone(), duration, level)?];
         for (i, day) in days.into_iter().enumerate() {
             let mut t = self.new_task(format!("{} {}", rule.name, i.saturating_add(1)), duration, level.saturating_add(1))?;
-            t.constraint = Constraint::from_code("SNET", Some(day))?;
+            t.constraint = Constraint::from_code("SNET", Some(day.into()))?;
             // A date to keep to, whatever new tasks are.
             t.manual = None;
             new.push(t);

@@ -49,7 +49,7 @@ impl Project {
         // Nothing already dated may fall before the start.
         let fixed = self.tasks.iter().flat_map(|t| {
             let must = match t.constraint {
-                Constraint::MustStartOn(d) => Some(d),
+                Constraint::MustStartOn(d) => Some(d.date),
                 _ => None,
             };
             [t.actual_start.map(|m| m.date), t.manual.and_then(|m| m.start).map(|m| m.date), must]
@@ -122,7 +122,7 @@ mod tests {
         assert_eq!((p.start, schedule(&p).unwrap().tasks[&new].start), (d("2026-01-22"), d("2026-01-30")));
 
         // A task that must start after the finish can't be helped: the plan ends when it does.
-        p.task_mut(new).unwrap().constraint = Constraint::MustStartOn(d("2026-02-04"));
+        p.task_mut(new).unwrap().constraint = Constraint::MustStartOn(d("2026-02-04").into());
         p.settle_start().unwrap();
         assert_eq!(schedule(&p).unwrap().finish, d("2026-02-04"));
 

@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use projectcraft_engine::model::{CustomField, Date, DateFormat, RowField};
+use projectcraft_engine::model::{ConstraintDate, CustomField, Date, DateFormat, RowField};
 
 use crate::App;
 
@@ -50,8 +50,19 @@ pub(crate) fn read(text: &str) -> Option<Date> {
     current().read(text)
 }
 
-/// Typed text for a command: a date as it takes them, anything else as typed, for it to refuse.
+/// A constraint's date, with its time if it has one.
+pub(crate) fn show_at(at: ConstraintDate) -> String {
+    at.minute.map_or_else(|| show(at.date), |m| format!("{} {:02}:{:02}", show(at.date), m / 60, m % 60))
+}
+
+/// Typed text for a command: a date (and a time after it) as it takes them, anything else as typed,
+/// for it to refuse.
 pub(crate) fn typed(text: &str) -> String {
+    if let Some((date, time)) = text.trim().rsplit_once(' ').filter(|(_, time)| time.contains(':'))
+        && let Some(date) = read(date)
+    {
+        return format!("{date} {time}");
+    }
     read(text).map_or_else(|| text.trim().to_owned(), |d| d.to_string())
 }
 

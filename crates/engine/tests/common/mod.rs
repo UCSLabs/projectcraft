@@ -4,8 +4,8 @@
 
 use projectcraft_engine::Session;
 use projectcraft_engine::model::{
-    self, AccrueAt, Constraint, Currency, Date, DurationUnit, Link, LinkKind, Moment, Outline, Progress, Project, ResourceId, ResourceType, TaskId,
-    TaskType, Units, WorkingTime, schedule,
+    self, AccrueAt, Constraint, ConstraintDate, Currency, Date, DurationUnit, Link, LinkKind, Moment, Outline, Progress, Project, ResourceId,
+    ResourceType, TaskId, TaskType, Units, WorkingTime, schedule,
 };
 
 /// A small linear congruential generator: the same seed, the same project.
@@ -104,13 +104,18 @@ pub fn generated(seed: u64) -> Session {
         levels.push(level);
         let id = p.add_task(text(&mut rng), (rng.below(20) as i64) * 60 * rng.below(9) as i64).unwrap();
         let near = |rng: &mut Lcg| start.add_days(rng.signed(30) + 20).unwrap();
+        // Some at a time of day, without another draw: the plans of the seeds stay as they are.
+        let timed = |date: Date| ConstraintDate {
+            date,
+            minute: [None, None, Some(13 * 60), Some(10 * 60 + 30)][date.days_since(start).rem_euclid(4) as usize],
+        };
         let constraint = match rng.below(9) {
-            0 => Constraint::MustStartOn(near(&mut rng)),
-            1 => Constraint::MustFinishOn(near(&mut rng)),
-            2 => Constraint::StartNoEarlierThan(near(&mut rng)),
-            3 => Constraint::StartNoLaterThan(near(&mut rng)),
-            4 => Constraint::FinishNoEarlierThan(near(&mut rng)),
-            5 => Constraint::FinishNoLaterThan(near(&mut rng)),
+            0 => Constraint::MustStartOn(timed(near(&mut rng))),
+            1 => Constraint::MustFinishOn(timed(near(&mut rng))),
+            2 => Constraint::StartNoEarlierThan(timed(near(&mut rng))),
+            3 => Constraint::StartNoLaterThan(timed(near(&mut rng))),
+            4 => Constraint::FinishNoEarlierThan(timed(near(&mut rng))),
+            5 => Constraint::FinishNoLaterThan(timed(near(&mut rng))),
             6 => Constraint::AsLateAsPossible,
             _ => Constraint::Asap,
         };
@@ -424,6 +429,14 @@ pub fn generated(seed: u64) -> Session {
     if !near.is_empty() {
         p.remove_splits(&near).unwrap();
         let _ = p.settle_start();
+    }
+    // The time a day alone has is not said, as `task.setConstraint` has it.
+    let calendar = p.calendar.clone();
+    for t in &mut p.tasks {
+        if let Some(ConstraintDate { date, minute: Some(minute) }) = t.constraint.at() {
+            let start = !t.constraint.code().contains('F');
+            t.constraint = Constraint::from_code(t.constraint.code(), Some(ConstraintDate::of(Moment { date, minute }, start, &calendar))).unwrap();
+        }
     }
     let s = Session::new(p);
     Session::load_json(&s.save_json().unwrap()).unwrap()

@@ -80,12 +80,12 @@ fn every_constraint_type_is_imported_and_scheduled() {
         [
             Constraint::Asap,
             Constraint::Asap,
-            Constraint::MustStartOn(d(2026, 3, 10)),
-            Constraint::MustFinishOn(d(2026, 3, 13)),
-            Constraint::StartNoEarlierThan(d(2026, 3, 5)),
-            Constraint::StartNoLaterThan(d(2026, 3, 5)),
-            Constraint::FinishNoEarlierThan(d(2026, 3, 11)),
-            Constraint::FinishNoLaterThan(d(2026, 3, 4)),
+            Constraint::MustStartOn(d(2026, 3, 10).into()),
+            Constraint::MustFinishOn(d(2026, 3, 13).into()),
+            Constraint::StartNoEarlierThan(d(2026, 3, 5).into()),
+            Constraint::StartNoLaterThan(d(2026, 3, 5).into()),
+            Constraint::FinishNoEarlierThan(d(2026, 3, 11).into()),
+            Constraint::FinishNoLaterThan(d(2026, 3, 4).into()),
         ]
     );
     assert!(others(&i).is_empty(), "every constraint is imported as it is: {:#?}", others(&i));
@@ -239,8 +239,8 @@ fn hostile_constraints_deadlines_and_types_are_reported_never_an_error() {
     let t = |uid: u32| i.project.task(TaskId(uid)).unwrap();
     let start = d(2026, 3, 2);
     assert!([1, 2, 3, 10, 11].iter().all(|&u| t(u).constraint.is_asap()));
-    assert_eq!(t(4).constraint, Constraint::MustStartOn(start.add_days(MAX_DAYS).unwrap()));
-    assert_eq!(t(5).constraint, Constraint::MustFinishOn(start.add_days(-MAX_DAYS).unwrap()));
+    assert_eq!(t(4).constraint, Constraint::MustStartOn(start.add_days(MAX_DAYS).unwrap().into()));
+    assert_eq!(t(5).constraint, Constraint::MustFinishOn(start.add_days(-MAX_DAYS).unwrap().into()));
     assert_eq!(t(6).deadline, None);
     assert_eq!(t(7).deadline, start.add_days(MAX_DAYS));
     assert_eq!((t(8).task_type, t(11).task_type), (TaskType::FixedUnits, TaskType::FixedUnits));
@@ -447,23 +447,28 @@ proptest::proptest! {
     }
 }
 
-/// Regression: a constraint's time of day was left without a word, so a task held to Start No
-/// Earlier Than 13:00 finished a day sooner than in the file with nothing in the report to say
-/// why. The day is still what ProjectCraft holds; now the report says the time was left.
+/// Regression: a task held to Start No Earlier Than 13:00 finished a day sooner than in the file, as
+/// the constraint was held to its day. Its time comes in, and goes out; one it would have anyway,
+/// or midnight, is the day alone.
 #[test]
-fn a_constraint_time_of_day_that_moves_the_task_is_reported() {
+fn a_constraint_keeps_its_time_of_day() {
     let i = mspdi(&plan(&[
         (1, "Mulch the rows", 8, &constraint(4, "2026-03-04T13:00:00")),
         (2, "Water the rows", 8, &constraint(7, "2026-03-06T12:00:00")),
         (3, "Rake the paths", 8, &constraint(2, "2026-03-04T08:00:00")),
         (4, "Sweep the yard", 8, &constraint(3, "2026-03-05T17:00:00")),
         (5, "Fill the trough", 8, &constraint(6, "2026-03-05T00:00:00")),
+        (6, "Coil the hoses", 8, &constraint(4, "2026-03-07T08:00:00")),
     ]));
-    let l = find(&i, "Constraint time of day");
-    assert_eq!((l.outcome, l.place.as_str()), (Outcome::Converted, "ID 1 Mulch the rows, ID 2 Water the rows"));
-    assert_eq!(i.project.tasks[0].constraint, Constraint::StartNoEarlierThan(d(2026, 3, 4)), "the day is kept");
+    let at: Vec<String> = i.project.tasks.iter().map(|t| t.constraint.at().unwrap().to_string()).collect();
+    assert_eq!(at, ["2026-03-04T13:00", "2026-03-06T12:00", "2026-03-04", "2026-03-05", "2026-03-05", "2026-03-07"]);
     let s = model::schedule(&i.project).unwrap();
-    assert_eq!((s.tasks[&TaskId(1)].start, s.tasks[&TaskId(1)].finish), (d(2026, 3, 4), d(2026, 3, 4)));
+    assert_eq!((s.tasks[&TaskId(1)].start, s.tasks[&TaskId(1)].finish), (d(2026, 3, 4), d(2026, 3, 5)));
+    for format in [Format::Mspdi, Format::Mpp] {
+        let file = projectcraft_interchange::export(format, &i.project, Some(&s)).unwrap();
+        let back = import(format, &file.bytes).unwrap().project;
+        assert!(back.tasks.iter().zip(&i.project.tasks).all(|(a, b)| a.constraint == b.constraint), "{format:?}");
+    }
 }
 
 /// An outline code's table as Project writes it: the tree, its restrictions, and each task's code by

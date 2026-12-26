@@ -85,8 +85,8 @@ impl Project {
                 started.push(t.id);
             } else if t.actual_start.is_none() && d.start_at < end_of(after) {
                 match t.constraint {
-                    Constraint::Asap => t.constraint = Constraint::StartNoEarlierThan(next),
-                    Constraint::StartNoEarlierThan(d) if d < next => t.constraint = Constraint::StartNoEarlierThan(next),
+                    Constraint::Asap => t.constraint = Constraint::StartNoEarlierThan(next.into()),
+                    Constraint::StartNoEarlierThan(d) if d.date < next => t.constraint = Constraint::StartNoEarlierThan(next.into()),
                     _ => {}
                 }
             }
@@ -108,7 +108,7 @@ impl Project {
             if t.actual_duration > 0 {
                 started.push(t.id);
             } else if !completed && t.actual_start.is_none() && matches!(t.constraint, Constraint::Asap | Constraint::StartNoEarlierThan(_)) {
-                t.constraint = Constraint::StartNoEarlierThan(next);
+                t.constraint = Constraint::StartNoEarlierThan(next.into());
             }
         }
         for id in started {
@@ -172,7 +172,7 @@ mod tests {
     fn half_done(start: &str, o: StatusMoves, whole: bool) -> [String; 3] {
         let mut p = Project::new("t", d("2026-01-01"));
         let id = p.add_task("Dig", 4 * 480).unwrap();
-        p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(d(start));
+        p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(d(start).into());
         p.status_date = Some(d("2026-01-07"));
         (p.options.status_moves, p.options.whole_in_progress) = (o, whole);
         p.set_progress(id, &Progress { percent: Some(50), ..Progress::default() }).unwrap();
@@ -225,7 +225,7 @@ mod tests {
         ] {
             let mut p = Project::new("t", d("2026-01-01"));
             let (id, idle) = (p.add_task("Dig", 4 * 480).unwrap(), p.add_task("Idle", 480).unwrap());
-            p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(d(start));
+            p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(d(start).into());
             p.set_progress(id, &Progress { percent: Some(50), ..Progress::default() }).unwrap();
             assert!(p.move_to_status(&[id], completed).is_err(), "no status date");
             p.status_date = Some(d("2026-01-07"));
@@ -244,8 +244,8 @@ mod tests {
         let ids: Vec<TaskId> = ["Done", "Begun", "Waiting", "Fixed", "Later"].iter().map(|n| p.add_task(*n, 4 * 480).unwrap()).collect();
         p.set_progress(ids[0], &Progress { percent: Some(100), ..Progress::default() }).unwrap();
         p.set_progress(ids[1], &Progress { percent: Some(25), ..Progress::default() }).unwrap();
-        p.task_mut(ids[3]).unwrap().constraint = Constraint::MustStartOn(d("2026-01-05"));
-        p.task_mut(ids[4]).unwrap().constraint = Constraint::StartNoEarlierThan(d("2026-02-02"));
+        p.task_mut(ids[3]).unwrap().constraint = Constraint::MustStartOn(d("2026-01-05").into());
+        p.task_mut(ids[4]).unwrap().constraint = Constraint::StartNoEarlierThan(d("2026-02-02").into());
         let s = schedule(&p).unwrap();
         p.reschedule_after(&s, None, d("2026-01-07")).unwrap();
         let s = schedule(&p).unwrap();

@@ -1,7 +1,7 @@
 //! Move Project: the whole plan to another date, with the dates typed on its tasks, which would
 //! otherwise stay behind.
 
-use crate::{Constraint, Date, ModelError, Moment, Project};
+use crate::{Constraint, ConstraintDate, Date, ModelError, Moment, Project};
 
 impl Project {
     /// Moves the project to start on `date`, or to finish on it when it is scheduled from its
@@ -11,17 +11,18 @@ impl Project {
     pub fn move_to(&mut self, date: Date, deadlines: bool) -> Result<(), ModelError> {
         let days = date.days_since(self.finish.unwrap_or(self.start));
         let by = |d: Date| d.add_days(days).ok_or_else(|| ModelError::Invalid(format!("moving {d} by {days} days leaves the calendar")));
+        let on = |d: ConstraintDate| Ok::<_, ModelError>(ConstraintDate { date: by(d.date)?, ..d });
         let at = |m: Option<Moment>| m.map(|m| Ok(Moment { date: by(m.date)?, ..m })).transpose();
         // A task of another plan is where that plan has it.
         for t in self.tasks.iter_mut().filter(|t| !t.is_external()) {
             t.constraint = match t.constraint {
                 c @ (Constraint::Asap | Constraint::AsLateAsPossible) => c,
-                Constraint::StartNoEarlierThan(d) => Constraint::StartNoEarlierThan(by(d)?),
-                Constraint::FinishNoEarlierThan(d) => Constraint::FinishNoEarlierThan(by(d)?),
-                Constraint::StartNoLaterThan(d) => Constraint::StartNoLaterThan(by(d)?),
-                Constraint::FinishNoLaterThan(d) => Constraint::FinishNoLaterThan(by(d)?),
-                Constraint::MustStartOn(d) => Constraint::MustStartOn(by(d)?),
-                Constraint::MustFinishOn(d) => Constraint::MustFinishOn(by(d)?),
+                Constraint::StartNoEarlierThan(d) => Constraint::StartNoEarlierThan(on(d)?),
+                Constraint::FinishNoEarlierThan(d) => Constraint::FinishNoEarlierThan(on(d)?),
+                Constraint::StartNoLaterThan(d) => Constraint::StartNoLaterThan(on(d)?),
+                Constraint::FinishNoLaterThan(d) => Constraint::FinishNoLaterThan(on(d)?),
+                Constraint::MustStartOn(d) => Constraint::MustStartOn(on(d)?),
+                Constraint::MustFinishOn(d) => Constraint::MustFinishOn(on(d)?),
             };
             if let Some(m) = t.manual.as_mut() {
                 (m.start, m.finish) = (at(m.start)?, at(m.finish)?);
@@ -104,7 +105,7 @@ mod tests {
         let started = Moment { date: d("2026-01-05"), minute: 480 };
         p.task_mut(a).unwrap().actual_start = Some(started);
         let t = p.task_mut(b).unwrap();
-        (t.constraint, t.deadline) = (Constraint::StartNoEarlierThan(d("2026-01-14")), Some(d("2026-01-16")));
+        (t.constraint, t.deadline) = (Constraint::StartNoEarlierThan(d("2026-01-14").into()), Some(d("2026-01-16")));
         let mut kept = p.clone();
         p.move_to(d("2026-02-02"), true).unwrap();
         let s = schedule(&p).unwrap();

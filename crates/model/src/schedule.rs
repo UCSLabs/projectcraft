@@ -8,8 +8,8 @@
 //! resource works) is no slack, so the late dates are then never before the early ones.
 //!
 //! Constraints: Start No Earlier Than raises the early start to its date, Finish No Earlier Than
-//! the early finish (ES = max(ES, CD), EF = max(EF, CD)). A constraint date is a day: a start type
-//! means the start of that day's working time, a finish type its end. On a non-working day that is
+//! the early finish (ES = max(ES, CD), EF = max(EF, CD)). A constraint date without a time is a day:
+//! a start type means the start of that day's working time, a finish type its end. On a non-working day that is
 //! the start of the next working day for a start type and the end of the previous one for a finish
 //! type.
 //!
@@ -119,7 +119,10 @@ use crate::base_calendar::Worked;
 use crate::per_assignment::PerAssignment;
 use crate::resource_calendar::{Counted, OnProject, ResView, Work, count_to, counts_to, moment_at, moment_from, plan_time};
 use crate::row_of::RowOf;
-use crate::{Amounts, Calendar, Constraint, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Project, ResourceId, Task, TaskId, Units, Variance};
+use crate::{
+    Amounts, Calendar, Constraint, ConstraintDate, Date, LinkKind, MAX_MINUTES, ModelError, Outline, Project, ResourceId, Task, TaskId, Units,
+    Variance,
+};
 
 /// A point in time on the calendar: a date and a minute of that day (0 is midnight, 1440 the
 /// midnight after). A task starts at the start of a working minute and finishes at the end of one.
@@ -376,6 +379,8 @@ struct Days<'a> {
     start: Date,
     /// Date on or after the start → (start of its working time, end of its working time).
     at: HashMap<Date, (i64, i64)>,
+    /// Constraint dates with a time, on or after the start.
+    times: HashMap<ConstraintDate, i64>,
     lags: Lags<'a>,
     /// By row: a task's duration, for percent lags; `None` for a summary.
     lengths: Vec<Option<i64>>,
@@ -392,8 +397,10 @@ impl<'a> Days<'a> {
                 (start, start + lags.line.cal.minutes_on(cd))
             });
         }
+        let timed = p.tasks.iter().filter_map(|t| t.constraint.at()).filter(|at| at.date >= p.start);
+        let times = timed.filter_map(|at| Some((at, count_to(lags.line, p.start, Moment { date: at.date, minute: at.minute? })))).collect();
         let lengths = p.tasks.iter().enumerate().map(|(i, t)| tree.summary(i).is_none().then_some(t.duration)).collect();
-        Days { start: p.start, at, lags, lengths }
+        Days { start: p.start, at, times, lags, lengths }
     }
 
     /// The lag of a link from row `j`, which runs over `span`: a percent lag is its share of the
@@ -483,15 +490,16 @@ impl Lags<'_> {
 }
 
 /// The offset of the start of `cd`'s working time (on a day off, the next working day's): where a
-/// task constrained to start on `cd` begins. Before the project start, 0.
-fn start_offset(o: &Days, cd: Date) -> i64 {
-    if cd <= o.start { 0 } else { o.at.get(&cd).map_or(0, |x| x.0) }
+/// task constrained to start on `cd` begins; at its time if it has one. Before the project start, 0.
+fn start_offset(o: &Days, cd: ConstraintDate) -> i64 {
+    o.times.get(&cd).copied().unwrap_or_else(|| if cd.date <= o.start { 0 } else { o.at.get(&cd.date).map_or(0, |x| x.0) })
 }
 
 /// The offset of the end of `cd`'s working time (on a day off, the previous working day's): where
-/// a task constrained to finish on `cd` ends. Before the project start, 0.
-fn finish_offset(o: &Days, cd: Date) -> i64 {
-    if cd < o.start { 0 } else { o.at.get(&cd).map_or(0, |x| x.1) }
+/// a task constrained to finish on `cd` ends; at its time if it has one. Before the project start, 0.
+fn finish_offset(o: &Days, cd: impl Into<ConstraintDate>) -> i64 {
+    let cd = cd.into();
+    o.times.get(&cd).copied().unwrap_or_else(|| if cd.date < o.start { 0 } else { o.at.get(&cd.date).map_or(0, |x| x.1) })
 }
 
 /// Where an actual start or typed dates pin a task, as offsets: its start, and its finish once
@@ -1067,8 +1075,8 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
         if let Some(&h) = tree.parent(i).and_then(|up| hold.get(up)) {
             m = m.max(h);
         }
-        let on = |cd: Date| (start_offset(o, cd), true);
-        let by = |cd: Date| back(finish_offset(o, cd) - dur, false, dur);
+        let on = |cd: ConstraintDate| (start_offset(o, cd), true);
+        let by = |cd: ConstraintDate| back(finish_offset(o, cd) - dur, false, dur);
         m = match t.constraint {
             Constraint::StartNoEarlierThan(cd) => m.max(on(cd)),
             Constraint::FinishNoEarlierThan(cd) => m.max(by(cd)),
@@ -2340,7 +2348,7 @@ mod tests {
         let m = p.add_task("M", 0).unwrap();
         let k = p.add_task("K", 0).unwrap();
         p.set_preds(m, parse_preds("1", &crate::Options::default()).unwrap()).unwrap();
-        p.task_mut(k).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-01-12"));
+        p.task_mut(k).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-01-12").into());
         let s = schedule(&p).unwrap();
         assert_eq!((s.tasks[&a].start_at, s.tasks[&a].finish_at), (at("2026-01-05", 8, 0), at("2026-01-07", 17, 0)));
         assert_eq!((s.tasks[&m].start_at, s.tasks[&m].finish_at), (at("2026-01-07", 17, 0), at("2026-01-07", 17, 0)));
@@ -2373,7 +2381,7 @@ mod tests {
         p.calendar.set_weekday_times(4, vec![crate::parse_working_time("8:00-12:00").unwrap()]).unwrap();
         let a = p.add_task("A", 2 * D).unwrap();
         let b = p.add_task("B", D).unwrap();
-        p.task_mut(b).unwrap().constraint = Constraint::FinishNoLaterThan(date("2026-01-10"));
+        p.task_mut(b).unwrap().constraint = Constraint::FinishNoLaterThan(date("2026-01-10").into());
         let s = schedule(&p).unwrap();
         assert_eq!((s.tasks[&a].start_at, s.tasks[&a].finish_at), (at("2026-01-08", 8, 0), at("2026-01-12", 12, 0)));
         assert_eq!(s.tasks[&b].late_finish, date("2026-01-09"));
@@ -2393,7 +2401,7 @@ mod tests {
         let a = p.add_task("A", D).unwrap();
         let b = p.add_task("B", D).unwrap();
         p.task_mut(a).unwrap().outline_level = 2;
-        p.task_mut(m).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-01-10"));
+        p.task_mut(m).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-01-10").into());
         p.set_preds(s, parse_preds("1FF", &crate::Options::default()).unwrap()).unwrap();
         p.set_preds(b, parse_preds("2FF", &crate::Options::default()).unwrap()).unwrap();
         let sch = schedule(&p).unwrap();
@@ -2414,7 +2422,7 @@ mod tests {
     fn a_lag_after_a_milestone_at_the_start_of_a_day_ends_at_the_end_of_working_time() {
         let mut p = Project::new("t", date("2026-01-05"));
         let m = p.add_task("M", 0).unwrap();
-        p.task_mut(m).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-01-07"));
+        p.task_mut(m).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-01-07").into());
         let cases = [
             ("1FF+1d", "2026-01-07", 8, "2026-01-07", 17),
             ("1SF+1d", "2026-01-07", 8, "2026-01-07", 17),
@@ -2446,7 +2454,7 @@ mod tests {
         let sum = p.add_task("T0", 0).unwrap();
         let sub = p.add_task("T1", 0).unwrap();
         p.task_mut(sub).unwrap().outline_level = 2;
-        p.task_mut(sum).unwrap().constraint = Constraint::MustStartOn(date("2026-01-06"));
+        p.task_mut(sum).unwrap().constraint = Constraint::MustStartOn(date("2026-01-06").into());
         for n in ["Ann", "Bob", "Cat"] {
             p.add_resource(Some(n), crate::ResourceType::Work, None).unwrap();
         }
@@ -2500,7 +2508,7 @@ mod tests {
                 }
             }
             for (row, ty, day) in constraints {
-                let d = date("2026-01-01").add_days(day).unwrap();
+                let d = timed(date("2026-01-01").add_days(day).unwrap(), day);
                 let c = [Constraint::Asap, Constraint::StartNoEarlierThan(d), Constraint::FinishNoEarlierThan(d), Constraint::StartNoLaterThan(d),
                     Constraint::FinishNoLaterThan(d), Constraint::MustStartOn(d), Constraint::MustFinishOn(d), Constraint::AsLateAsPossible][usize::from(ty)];
                 if let Some(&id) = ids.get(row) {
@@ -2575,7 +2583,7 @@ mod tests {
                 }
             }
             for (row, ty, day) in constraints {
-                let d = date("2026-01-01").add_days(day).unwrap();
+                let d = timed(date("2026-01-01").add_days(day).unwrap(), day);
                 let c = [Constraint::Asap, Constraint::StartNoEarlierThan(d), Constraint::FinishNoEarlierThan(d), Constraint::StartNoLaterThan(d),
                     Constraint::FinishNoLaterThan(d), Constraint::MustStartOn(d), Constraint::MustFinishOn(d), Constraint::AsLateAsPossible][usize::from(ty)];
                 if let Some(&id) = ids.get(row) {
@@ -2615,7 +2623,7 @@ mod tests {
                 }
             }
             for (row, ty, day) in constraints {
-                let d = date("2026-01-01").add_days(day).unwrap();
+                let d = timed(date("2026-01-01").add_days(day).unwrap(), day);
                 let c = [Constraint::Asap, Constraint::StartNoEarlierThan(d), Constraint::FinishNoEarlierThan(d), Constraint::StartNoLaterThan(d),
                     Constraint::FinishNoLaterThan(d), Constraint::MustStartOn(d), Constraint::MustFinishOn(d), Constraint::AsLateAsPossible][usize::from(ty)];
                 if let Some(&id) = ids.get(row) {
@@ -2698,20 +2706,20 @@ mod tests {
             let id = p.add_task(format!("S{l}"), D).unwrap();
             let t = p.task_mut(id).unwrap();
             t.outline_level = l + 1;
-            t.constraint = Constraint::FinishNoEarlierThan(date("2026-03-02").add_days(i64::from(depth - l)).unwrap());
+            t.constraint = Constraint::FinishNoEarlierThan(date("2026-03-02").add_days(i64::from(depth - l)).unwrap().into());
         }
         let a = p.add_task("A", 2 * D).unwrap();
         let b = p.add_task("B", 3 * D).unwrap();
         for id in [a, b] {
             p.task_mut(id).unwrap().outline_level = depth + 1;
         }
-        p.task_mut(a).unwrap().constraint = Constraint::MustStartOn(date("2026-01-05"));
+        p.task_mut(a).unwrap().constraint = Constraint::MustStartOn(date("2026-01-05").into());
         p.set_preds(b, parse_preds(&a.0.to_string(), &crate::Options::default()).unwrap()).unwrap();
         let first = schedule(&p).unwrap();
         assert_eq!(first, schedule(&p).unwrap());
         let outer = p.tasks[0].id;
         let cd = date("2026-03-02").add_days(i64::from(depth)).unwrap();
-        assert_eq!(p.tasks[0].constraint, Constraint::FinishNoEarlierThan(cd));
+        assert_eq!(p.tasks[0].constraint, Constraint::FinishNoEarlierThan(cd.into()));
         assert_eq!(first.tasks[&outer].finish, workday_back(&p, cd));
     }
 
@@ -2740,7 +2748,7 @@ mod tests {
                 }
             }
             for (row, ty, day) in constraints {
-                let d = date("2026-01-01").add_days(day).unwrap();
+                let d = timed(date("2026-01-01").add_days(day).unwrap(), day);
                 if let Some(&id) = ids.get(row) {
                     p.task_mut(id).unwrap().constraint =
                         if ty == 0 { Constraint::StartNoEarlierThan(d) } else { Constraint::FinishNoEarlierThan(d) };
@@ -2752,9 +2760,9 @@ mod tests {
             for t in p.tasks.iter().filter(|t| p.is_summary(t.id)) {
                 let finish = sch.tasks[&t.id].finish;
                 if let Constraint::FinishNoEarlierThan(cd) = t.constraint
-                    && cd >= p.start
+                    && cd.date >= p.start
                 {
-                    proptest::prop_assert!(finish >= workday_back(&p, cd), "{} finishes {finish:?} before {cd:?}", t.name);
+                    proptest::prop_assert!(finish >= workday_back(&p, cd.date), "{} finishes {finish:?} before {cd:?}", t.name);
                 }
                 for l in t.preds.iter().filter(|l| l.kind == LinkKind::FF && l.lag == 0) {
                     let Some(pd) = sch.tasks.get(&l.pred) else { continue };
@@ -2762,6 +2770,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `date`, on some days with a time.
+    fn timed(date: Date, day: i64) -> ConstraintDate {
+        let minute = match day.rem_euclid(4) {
+            0 => Some(780),
+            1 => Some(1439),
+            _ => None,
+        };
+        ConstraintDate { date, minute }
     }
 
     /// The plan scheduled twice: as it is, and with Ann's own `weekday` set to exactly the
@@ -2787,7 +2805,7 @@ mod tests {
         let pre = p.add_task("P", D).unwrap();
         let a = p.add_task("A", 3 * D).unwrap();
         p.set_preds(a, parse_preds("1", &crate::Options::default()).unwrap()).unwrap();
-        p.task_mut(a).unwrap().constraint = Constraint::FinishNoLaterThan(date("2026-03-03"));
+        p.task_mut(a).unwrap().constraint = Constraint::FinishNoLaterThan(date("2026-03-03").into());
         let ann = p.add_resource(Some("Ann"), crate::ResourceType::Work, None).unwrap();
         p.assign(a, ann, Some(crate::Units::Work(10_000))).unwrap();
         let (plain, own) = with_and_without_own_weekday(&p, ann, tuesday());
@@ -2818,7 +2836,7 @@ mod tests {
     fn a_finish_held_to_the_start_of_a_day_is_that_moment_on_a_resource_calendar() {
         let mut p = Project::new("t", date("2026-03-02"));
         let m = p.add_task("M", 0).unwrap();
-        p.task_mut(m).unwrap().constraint = Constraint::MustStartOn(date("2026-03-04"));
+        p.task_mut(m).unwrap().constraint = Constraint::MustStartOn(date("2026-03-04").into());
         let b = p.add_task("B", D).unwrap();
         p.set_preds(b, parse_preds("1SF", &crate::Options::default()).unwrap()).unwrap();
         let ann = p.add_resource(Some("Ann"), crate::ResourceType::Work, None).unwrap();
@@ -2838,12 +2856,12 @@ mod tests {
     fn a_milestone_with_no_slack_keeps_its_late_dates_on_its_day_beside_a_resource_saturday() {
         let mut p = Project::new("t", date("2026-03-02"));
         let s = p.add_task("S", 0).unwrap();
-        p.task_mut(s).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-03-09"));
+        p.task_mut(s).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-03-09").into());
         let m = p.add_task("M", 0).unwrap();
         p.task_mut(m).unwrap().outline_level = 2;
         let b = p.add_task("B", 120).unwrap();
         p.set_preds(b, parse_preds("1", &crate::Options::default()).unwrap()).unwrap();
-        p.task_mut(b).unwrap().constraint = Constraint::StartNoLaterThan(date("2026-03-07"));
+        p.task_mut(b).unwrap().constraint = Constraint::StartNoLaterThan(date("2026-03-07").into());
         let cat = p.add_resource(Some("Cat"), crate::ResourceType::Work, None).unwrap();
         p.set_resource_weekday_times(cat, 5, Some(vec![crate::parse_working_time("8:00-12:00").unwrap()])).unwrap();
         p.assign(b, cat, Some(crate::Units::Work(10_000))).unwrap();
@@ -2865,12 +2883,12 @@ mod tests {
     fn a_late_start_before_the_start_only_by_a_resources_own_time_is_no_slack() {
         let mut p = Project::new("t", date("2026-03-02"));
         let s = p.add_task("S", 0).unwrap();
-        p.task_mut(s).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-03-09"));
+        p.task_mut(s).unwrap().constraint = Constraint::StartNoEarlierThan(date("2026-03-09").into());
         let a = p.add_task("A", 60).unwrap();
         p.task_mut(a).unwrap().outline_level = 2;
         let b = p.add_task("B", 0).unwrap();
         p.set_preds(b, parse_preds("1SS", &crate::Options::default()).unwrap()).unwrap();
-        p.task_mut(b).unwrap().constraint = Constraint::StartNoLaterThan(date("2026-03-07"));
+        p.task_mut(b).unwrap().constraint = Constraint::StartNoLaterThan(date("2026-03-07").into());
         let cat = p.add_resource(Some("Cat"), crate::ResourceType::Work, None).unwrap();
         p.set_resource_weekday_times(cat, 5, Some(vec![crate::parse_working_time("8:00-12:00").unwrap()])).unwrap();
         p.assign(a, cat, Some(crate::Units::Work(10_000))).unwrap();
@@ -2915,7 +2933,7 @@ mod tests {
                 }
             }
             for (row, ty, day) in constraints {
-                let d = start.add_days(day).unwrap();
+                let d = timed(start.add_days(day).unwrap(), day);
                 let c = [Constraint::Asap, Constraint::StartNoEarlierThan(d), Constraint::FinishNoEarlierThan(d), Constraint::StartNoLaterThan(d),
                     Constraint::FinishNoLaterThan(d), Constraint::MustStartOn(d), Constraint::MustFinishOn(d), Constraint::AsLateAsPossible][usize::from(ty)];
                 if let Some(&id) = ids.get(row) {
@@ -3002,7 +3020,7 @@ mod tests {
             }
             for (row, day) in snet {
                 if let Some(&id) = ids.get(row) {
-                    p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(start.add_days(day).unwrap());
+                    p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(start.add_days(day).unwrap().into());
                 }
             }
             for (row, day) in deadlines {

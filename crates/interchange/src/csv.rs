@@ -895,7 +895,7 @@ fn constraint(r: &Row, note: &mut impl FnMut(Note)) -> Constraint {
     };
     let words = kind.split_whitespace().collect::<Vec<_>>().join(" ");
     let code = Constraint::CODES.into_iter().find(|&c| {
-        c.eq_ignore_ascii_case(&words) || Constraint::from_code(c, Some(Date::EPOCH)).is_ok_and(|k| k.name().eq_ignore_ascii_case(&words))
+        c.eq_ignore_ascii_case(&words) || Constraint::from_code(c, Some(Date::EPOCH.into())).is_ok_and(|k| k.name().eq_ignore_ascii_case(&words))
     });
     let Some(code) = code else {
         note(Note::BadConstraintType);
@@ -914,7 +914,7 @@ fn constraint(r: &Row, note: &mut impl FnMut(Note)) -> Constraint {
             note(Note::BadConstraintDate);
             Constraint::Asap
         }
-        Some(Ok(d)) => Constraint::from_code(code, Some(d)).unwrap_or_default(),
+        Some(Ok(d)) => Constraint::from_code(code, Some(d.into())).unwrap_or_default(),
     }
 }
 
@@ -1297,8 +1297,8 @@ mod tests {
         };
         let mut n = 0u32;
         let d = Date::from_ymd(2026, 3, 2).unwrap();
-        assert_eq!(constraint(&row("snet", "2026-03-02"), &mut |x| n |= x.bit()), Constraint::StartNoEarlierThan(d));
-        assert_eq!(constraint(&row("Must  Finish On", "2026-03-02"), &mut |x| n |= x.bit()), Constraint::MustFinishOn(d));
+        assert_eq!(constraint(&row("snet", "2026-03-02"), &mut |x| n |= x.bit()), Constraint::StartNoEarlierThan(d.into()));
+        assert_eq!(constraint(&row("Must  Finish On", "2026-03-02"), &mut |x| n |= x.bit()), Constraint::MustFinishOn(d.into()));
         assert_eq!(constraint(&row("As Soon As Possible", "NA"), &mut |x| n |= x.bit()), Constraint::Asap);
         assert_eq!(n, 0);
     }

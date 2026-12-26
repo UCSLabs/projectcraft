@@ -199,9 +199,69 @@ pub struct Link {
     pub lag_unit: DurationUnit,
 }
 
+/// When a [`Constraint`] is for: a day, or a time on it. A day alone is the start of its working
+/// time for a start type and the end of it for a finish type. Text is `2026-01-12`, or
+/// `2026-01-12T13:00` (also read with a space).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ConstraintDate {
+    pub date: Date,
+    /// Minutes from midnight, to 1440.
+    pub minute: Option<u16>,
+}
+
+impl ConstraintDate {
+    /// `m`, as the day alone when that is the time a start (or finish) type has on `cal`.
+    pub fn of(m: Moment, start: bool, cal: &Calendar) -> ConstraintDate {
+        let times = cal.times_on(m.date);
+        let usual = if start { times.first().map_or(480, |t| t.from) } else { times.last().map_or(1020, |t| t.to) };
+        ConstraintDate { date: m.date, minute: Some(m.minute).filter(|x| *x != usual) }
+    }
+}
+
+impl From<Date> for ConstraintDate {
+    fn from(date: Date) -> ConstraintDate {
+        ConstraintDate { date, minute: None }
+    }
+}
+
+impl From<ConstraintDate> for String {
+    fn from(at: ConstraintDate) -> String {
+        at.to_string()
+    }
+}
+
+impl TryFrom<String> for ConstraintDate {
+    type Error = ModelError;
+    fn try_from(text: String) -> Result<ConstraintDate, ModelError> {
+        text.parse()
+    }
+}
+
+impl std::fmt::Display for ConstraintDate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.minute {
+            Some(m) => write!(f, "{}T{:02}:{:02}", self.date, m / 60, m % 60),
+            None => write!(f, "{}", self.date),
+        }
+    }
+}
+
+impl std::str::FromStr for ConstraintDate {
+    type Err = ModelError;
+    fn from_str(text: &str) -> Result<ConstraintDate, ModelError> {
+        let day = |d: &str| d.parse::<Date>().map_err(|e| ModelError::Invalid(e.to_string()));
+        match text.trim().split_once(['T', ' ']) {
+            Some((d, time)) => Ok(ConstraintDate { date: day(d)?, minute: Some(parse_clock(time)?) }),
+            None => day(text.trim()).map(Into::into),
+        }
+    }
+}
+
 /// A date rule on a task's start or finish, as Microsoft Project's Constraint Type field.
 /// Constraints win over links. Written to the file as `"ASAP"`, `"ALAP"` or
-/// `{"SNET": "2026-01-12"}`; a file without one is As Soon As Possible.
+/// `{"SNET": "2026-01-12"}`, `{"SNET": "2026-01-12T13:00"}` with a time; a file without one is As
+/// Soon As Possible.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Constraint {
     /// No constraint: as early as the links allow.
@@ -209,17 +269,17 @@ pub enum Constraint {
     #[serde(rename = "ASAP")]
     Asap,
     #[serde(rename = "SNET")]
-    StartNoEarlierThan(Date),
+    StartNoEarlierThan(ConstraintDate),
     #[serde(rename = "FNET")]
-    FinishNoEarlierThan(Date),
+    FinishNoEarlierThan(ConstraintDate),
     #[serde(rename = "SNLT")]
-    StartNoLaterThan(Date),
+    StartNoLaterThan(ConstraintDate),
     #[serde(rename = "FNLT")]
-    FinishNoLaterThan(Date),
+    FinishNoLaterThan(ConstraintDate),
     #[serde(rename = "MSO")]
-    MustStartOn(Date),
+    MustStartOn(ConstraintDate),
     #[serde(rename = "MFO")]
-    MustFinishOn(Date),
+    MustFinishOn(ConstraintDate),
     /// As late as it can without delaying its successors or the project finish: it takes its
     /// late dates (see the `schedule` module's notes). No date.
     #[serde(rename = "ALAP")]
@@ -232,9 +292,9 @@ impl Constraint {
 
     /// Builds a constraint from its short code (any case) and date. ASAP and ALAP take no date and
     /// ignore one given.
-    pub fn from_code(code: &str, date: Option<Date>) -> Result<Constraint, ModelError> {
+    pub fn from_code(code: &str, date: Option<ConstraintDate>) -> Result<Constraint, ModelError> {
         let code = code.trim().to_ascii_uppercase();
-        let make: fn(Date) -> Constraint = match code.as_str() {
+        let make: fn(ConstraintDate) -> Constraint = match code.as_str() {
             "ASAP" => return Ok(Constraint::Asap),
             "ALAP" => return Ok(Constraint::AsLateAsPossible),
             "SNET" => Constraint::StartNoEarlierThan,
@@ -248,7 +308,7 @@ impl Constraint {
                 return Err(ModelError::Invalid(format!("unknown constraint type `{code}`; expected one of {}", Constraint::CODES.join(", "))));
             }
         };
-        date.map(make).ok_or_else(|| ModelError::Invalid(format!("{} needs a date", make(Date::EPOCH).name())))
+        date.map(make).ok_or_else(|| ModelError::Invalid(format!("{} needs a date", make(Date::EPOCH.into()).name())))
     }
 
     pub fn code(self) -> &'static str {
@@ -278,8 +338,13 @@ impl Constraint {
         }
     }
 
-    /// The constraint date; `None` for ASAP and ALAP.
+    /// The day of the constraint date; `None` for ASAP and ALAP.
     pub fn date(self) -> Option<Date> {
+        self.at().map(|at| at.date)
+    }
+
+    /// The constraint date, with its time if it has one; `None` for ASAP and ALAP.
+    pub fn at(self) -> Option<ConstraintDate> {
         match self {
             Constraint::Asap | Constraint::AsLateAsPossible => None,
             Constraint::StartNoEarlierThan(d)
@@ -1307,13 +1372,13 @@ mod tests {
 
     #[test]
     fn constraints_from_codes() {
-        let d = Date::from_ymd(2026, 1, 12);
+        let d = Date::from_ymd(2026, 1, 12).map(ConstraintDate::from);
         assert_eq!(Constraint::from_code("asap", None).unwrap(), Constraint::Asap);
         assert_eq!(Constraint::from_code("ASAP", d).unwrap(), Constraint::Asap);
         for code in Constraint::CODES {
             let c = Constraint::from_code(code, d).unwrap();
             assert_eq!(c.code(), code);
-            assert_eq!(c.date(), if matches!(code, "ASAP" | "ALAP") { None } else { d });
+            assert_eq!(c.at(), if matches!(code, "ASAP" | "ALAP") { None } else { d });
         }
         assert!(Constraint::from_code("SNET", None).unwrap_err().to_string().contains("Start No Earlier Than needs a date"));
         assert_eq!(Constraint::from_code("alap", None).unwrap(), Constraint::AsLateAsPossible);

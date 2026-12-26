@@ -48,8 +48,8 @@ use std::fmt::Write as _;
 
 use crate::custom;
 use crate::model::{
-    AccrueAt, CalendarException, Constraint, DayItem, DurationUnit, LinkKind, MINUTES_IN_DAY, Moment, Nth, Outline, Project, Recurrence, Resource,
-    ResourceCalendar, ResourceType, Rules, Schedule, TaskDates, TaskType, Units, WorkWeek, WorkingTime, assignment_work,
+    AccrueAt, CalendarException, Constraint, ConstraintDate, DayItem, DurationUnit, LinkKind, MINUTES_IN_DAY, Moment, Nth, Outline, Project,
+    Recurrence, Resource, ResourceCalendar, ResourceType, Rules, Schedule, TaskDates, TaskType, Units, WorkWeek, WorkingTime, assignment_work,
 };
 use crate::model::{CustomField, FieldKind, FieldTable, FieldValue, FieldValues};
 use crate::mspdi::{NAMESPACE, own};
@@ -564,12 +564,12 @@ fn link_code(kind: LinkKind) -> u8 {
     }
 }
 
-/// `ConstraintType` code and date, with the time of day Project gives it: a start constraint at
-/// the day's first working minute, a finish constraint at its last.
-fn constraint(p: &Project, c: Constraint) -> (u8, Option<Moment>) {
-    let at = |d, start: bool| {
-        let (from, to) = day_bounds(p, d);
-        Some(Moment { date: d, minute: if start { from } else { to } })
+/// `ConstraintType` code and date, with its time of day: without one of its own, a start
+/// constraint is at the day's first working minute and a finish constraint at its last.
+pub(crate) fn constraint(p: &Project, c: Constraint) -> (u8, Option<Moment>) {
+    let at = |d: ConstraintDate, start: bool| {
+        let (from, to) = day_bounds(p, d.date);
+        Some(Moment { date: d.date, minute: d.minute.unwrap_or(if start { from } else { to }) })
     };
     match c {
         Constraint::Asap => (0, None),

@@ -1000,7 +1000,7 @@ impl Project {
             t.leveling_delay = b.leveling_delay;
             let put_back = match t.constraint {
                 Constraint::AsLateAsPossible => true,
-                Constraint::StartNoEarlierThan(day) => held.contains(&(id, day)),
+                Constraint::StartNoEarlierThan(day) => held.contains(&(id, day.date)),
                 _ => false,
             };
             if put_back {
@@ -1120,7 +1120,7 @@ impl Project {
                     for t in b.chain.iter().filter_map(|id| rows.get(id)) {
                         let Some(t) = self.tasks.get_mut(*t) else { continue };
                         if t.constraint == Constraint::AsLateAsPossible && t.actual_start.is_none() {
-                            t.constraint = Constraint::StartNoEarlierThan(b.start.date);
+                            t.constraint = Constraint::StartNoEarlierThan(b.start.date.into());
                             freed = true;
                         }
                     }
@@ -1459,7 +1459,7 @@ mod tests {
         let [long, one, two, end] = [("Long", 20), ("One", 6), ("Two", 6), ("End", 0)].map(|(n, d)| p.add_task(n, d * DAY).unwrap());
         for id in [one, two] {
             p.set_resource_names(id, "Ann").unwrap();
-            p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(p.start);
+            p.task_mut(id).unwrap().constraint = Constraint::StartNoEarlierThan(p.start.into());
         }
         p.set_preds(end, [long, one, two].map(fs).to_vec()).unwrap();
         let before = p.clone();

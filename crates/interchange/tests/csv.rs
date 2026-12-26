@@ -62,8 +62,8 @@ fn a_file_with_a_bom_and_semicolons_imports() {
     assert_eq!(t4.preds.len(), 1);
     assert_eq!((t4.preds[0].pred, t4.preds[0].kind, t4.preds[0].lag), (TaskId(3), LinkKind::FS, 480));
     assert_eq!(p.tasks[5].preds[0].pred, TaskId(5));
-    assert_eq!(p.tasks[2].constraint, Constraint::StartNoEarlierThan(date(2026, 11, 9)));
-    assert_eq!(p.tasks[5].constraint, Constraint::MustFinishOn(date(2026, 12, 4)));
+    assert_eq!(p.tasks[2].constraint, Constraint::StartNoEarlierThan(date(2026, 11, 9).into()));
+    assert_eq!(p.tasks[5].constraint, Constraint::MustFinishOn(date(2026, 12, 4).into()));
     assert_eq!(t4.deadline, Some(date(2026, 11, 20)));
     // Resource Names make work resources, once each, and assign them with their units.
     let res: Vec<&str> = p.resources.iter().map(|r| r.name.as_str()).collect();

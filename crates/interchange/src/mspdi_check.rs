@@ -856,6 +856,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
     }
     let mut rounded = Vec::new();
     for (row, (u, t)) in b.tasks.iter_mut().zip(&p.tasks).enumerate() {
+        // The time a day alone has, said or not.
+        if crate::mspdi_export::constraint(p, u.constraint) == crate::mspdi_export::constraint(p, t.constraint) {
+            u.constraint = t.constraint;
+        }
         for (x, l) in u.preds.iter_mut().zip(&t.preds).filter(|(x, l)| l.lag_unit.is_percent() && x.lag_unit == l.lag_unit && x.lag != l.lag) {
             if (x.lag - l.lag).abs() <= 5 {
                 x.lag = l.lag;
