@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-25 · **Change list:** patch (M117, M126: linked plans, work under way and field names in Microsoft Project) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-25 · **Change list:** minor (M128: more of the everyday commands, two more Gantt views) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -429,6 +429,12 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Focused and safe durations and buffers in Microsoft Project XML and `.mpp`, in custom fields that bring the critical chain back
 - [x] Microsoft Project shows the buffers and the fields of such a file (confirmed 2026-12-25, XML and `.mpp`)
 
+## M128 — More of the everyday commands
+- [x] Level Selection and Level Resource, beside Level All
+- [x] Insert a summary over the selected tasks, and a milestone
+- [x] Format Painter, Clear (formatting, notes, hyperlinks) and Fill Up
+- [x] Leveling Gantt and Multiple Baselines Gantt
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -688,6 +694,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | M125: the critical chain. Tasks take their focused durations, those sharing a resource follow one another, and the time taken out goes in buffers that protect the finish: the project's, one where each other chain joins, and before milestones chosen. Buffers are striped on the Gantt Chart and followed on a fever chart; Simulate Finish says how likely each finish date is. A file from Microsoft Project with ProjectCraft's fields turns it back on (#145) |
 | 2026-12-25 | M117, M126: checked in Microsoft Project: a plan linked to one of our `.mpp` files opens by itself and follows a change, and a plan inserted in another shows its tasks, work and cost. Microsoft Project XML now tells it to keep the units, dates and days of work already under way, where it used to work them out afresh. Work done and work left are written apart for split tasks, contours and overtime under way; a contour that has begun goes out as each day's work, which the report says. The values are those Microsoft Project was seen to read rightly, for overtime not begun, under way, done, on a split and on a bell. It shares the overtime left out evenly, so a day with less work than its share has some of the other days', which the report says. All of it is confirmed in Microsoft Project; it shapes a bell with overtime that hasn't begun a little differently by day. In a `.mpp`, custom fields keep their names whichever fields are named |
 | 2026-12-25 | M127: the Gantt Chart opens with Duration, Start, Finish, Predecessors and Resource Names, so its bars show in a small window too. The other columns are in View › Columns…, a plan with columns of its own keeps them, and a CSV, text file or workbook still has them all. |
+| 2026-12-25 | M128: Level Selection moves only the selected tasks and their subtasks, and Level Resource only looks at one person; Summary puts the selected tasks under a new one, and Milestone adds a task of no duration; Format Painter gives the next task clicked the first one's colours and font, Clear takes away formatting, notes or links, and Fill Up copies the last selected cell upwards. Two more views: Leveling Gantt, with where each task would be without levelling under its bar, and Multiple Baselines Gantt, with the first three baselines. New commands `task.insertSummary`, `task.copyFormat` and `task.clear`; `project.level` takes `tasks` |
 
 ## Revision history
 | Date | Change | Summary |
@@ -910,3 +917,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | minor | M125: the critical chain |
 | 2026-12-25 | patch | M117, M126: linked plans open in Microsoft Project; work under way in its XML; names of custom fields in a `.mpp` |
 | 2026-12-25 | patch | M127: fewer columns at first, so the chart's bars show |
+| 2026-12-25 | minor | M128: more of the everyday commands, two more Gantt views |

@@ -36,6 +36,44 @@ impl Project {
         Ok(id)
     }
 
+    /// Insert Summary: a new summary task over these tasks and those between them, at their level;
+    /// they go under it with their subtasks, and keep their links.
+    pub fn insert_summary(&mut self, ids: &[TaskId], name: impl Into<String>) -> Result<TaskId, ModelError> {
+        let row_of: std::collections::BTreeMap<TaskId, usize> = self.tasks.iter().enumerate().map(|(row, t)| (t.id, row)).collect();
+        let rows = ids.iter().map(|id| row_of.get(id).copied().ok_or(ModelError::NoTask(*id))).collect::<Result<Vec<usize>, _>>()?;
+        let (Some(first), Some(last)) = (rows.iter().min().copied(), rows.iter().max().copied()) else {
+            return Err(ModelError::Invalid("select the tasks to put under a summary".into()));
+        };
+        let outline = Outline::of(self);
+        let level = outline.level(first);
+        if (first..=last).any(|row| outline.level(row) < level) {
+            return Err(ModelError::Invalid("the tasks to put under a summary are under different ones now".into()));
+        }
+        let under: Vec<TaskId> = self
+            .tasks
+            .iter()
+            .enumerate()
+            .take(last.saturating_add(1))
+            .skip(first)
+            .filter(|(row, _)| outline.level(*row) == level)
+            .map(|(_, t)| t.id)
+            .collect();
+        // Not a link of the chain its subtasks are in.
+        let (autolink, next_id) = (std::mem::take(&mut self.options.autolink), self.next_id);
+        let made = under.first().copied().ok_or(ModelError::Invalid("select tasks first".into())).and_then(|above| {
+            let day = self.days_to_minutes(1)?;
+            let id = self.insert_task(Some(above), name, day)?;
+            if let Err(e) = self.indent(&under) {
+                self.tasks.retain(|t| t.id != id);
+                self.next_id = next_id;
+                return Err(e);
+            }
+            Ok(id)
+        });
+        self.options.autolink = autolink;
+        made
+    }
+
     /// The siblings above and below the rows `first` to `last`, themselves siblings, when the one
     /// below follows the one above by a Finish-to-Start link.
     fn chain_around(&self, outline: &Outline, first: usize, last: usize) -> Option<(TaskId, usize)> {
@@ -248,11 +286,16 @@ impl Project {
     /// Marks the rows of each named task and its subtasks. Any unknown task refuses the lot.
     pub(crate) fn subtree_rows(&self, outline: &Outline, ids: &[TaskId]) -> Result<Vec<bool>, ModelError> {
         let mut marked = vec![false; self.tasks.len()];
-        for &id in ids.iter().take(MAX_TASKS) {
-            let row = self.row_index(id)?;
-            for m in marked.iter_mut().take(outline.subtree_end(row)).skip(row) {
+        let row_of: std::collections::HashMap<TaskId, usize> = self.tasks.iter().enumerate().map(|(row, t)| (t.id, row)).collect();
+        let rows = ids.iter().take(MAX_TASKS).map(|id| row_of.get(id).copied().ok_or(ModelError::NoTask(*id)));
+        // Down the rows, each marked once, however many summaries it is under.
+        let mut done = 0;
+        for row in rows.collect::<Result<std::collections::BTreeSet<usize>, _>>()? {
+            let end = outline.subtree_end(row);
+            for m in marked.iter_mut().take(end).skip(row.max(done)) {
                 *m = true;
             }
+            done = done.max(end);
         }
         Ok(marked)
     }
@@ -279,6 +322,26 @@ mod tests {
 
     fn rows(p: &Project) -> Vec<(u32, u32)> {
         p.tasks.iter().map(|t| (t.id.0, t.outline_level)).collect()
+    }
+
+    #[test]
+    fn a_new_summary_takes_the_tasks_chosen_and_those_between() {
+        let (mut p, ids) = project(&[1, 1, 2, 1, 1]);
+        p.task_mut(ids[3]).unwrap().preds = parse_preds("1", &p.options).unwrap().into();
+        // Tasks 2 (with 3 under it) and 4.
+        let s = p.insert_summary(&[ids[3], ids[1]], "Phase").unwrap();
+        assert_eq!(rows(&p), [(1, 1), (s.0, 1), (2, 2), (3, 3), (4, 2), (5, 1)]);
+        assert_eq!(p.task(ids[3]).unwrap().preds.len(), 1);
+        assert!(p.task(s).unwrap().preds.is_empty());
+        // One under another summary than the other: refused, as nothing chosen is.
+        assert!(p.insert_summary(&[ids[2], ids[4]], "No").is_err());
+        assert!(p.insert_summary(&[], "No").is_err());
+        // Nor one that can't go a level deeper, and it leaves nothing behind.
+        let levels: Vec<u32> = (1..=crate::MAX_OUTLINE_LEVEL).collect();
+        let (mut p, ids) = project(&levels);
+        let before = p.clone();
+        assert!(p.insert_summary(&ids[ids.len() - 1..], "No").is_err());
+        assert!(p == before);
     }
 
     #[test]

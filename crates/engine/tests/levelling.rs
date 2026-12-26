@@ -44,6 +44,7 @@ fn level_all_delays_the_task_with_slack_in_one_undo_step() {
     let waits: Vec<i64> = s.project.assignments.iter().filter(|a| a.task == TaskId(2)).map(|a| a.leveling_delay).collect();
     assert_eq!((waits, s.project.task(TaskId(2)).unwrap().leveling_delay), (vec![480, 0], 0));
     s.run("edit.undo", &json!({})).unwrap();
+    assert!(s.run("project.level", &json!({"tasks": []})).is_err(), "none named is not all of them");
     s.run("project.level", &json!({"individualAssignments": false})).unwrap();
     assert!(over(&s).is_empty());
     assert_eq!(dates(&s, 3), ("2026-11-04".into(), "2026-11-04".into()), "the critical task stays");
@@ -115,4 +116,24 @@ fn a_plan_that_cannot_be_levelled_says_so_and_changes_nothing() {
     assert_eq!(s.can_undo(), undo);
     let text = s.level_report().unwrap().text(&s.project);
     assert_eq!(text, "Levelling delayed no task. Still overallocated: Priya Shah (from 2026-11-04), Tom Okafor (from 2026-11-09).");
+}
+
+/// Two days ending on Friday 9 January, delayed a day, and an As Soon As Possible day beside them: the
+/// plan starts on Wednesday, and without the delay on Thursday.
+#[test]
+fn the_plan_without_levelling_starts_where_clearing_it_would() {
+    let mut p = projectcraft_engine::model::Project::new("t", "2026-01-05".parse().unwrap());
+    let long = p.add_task("Long", 960).unwrap();
+    let short = p.add_task("Short", 480).unwrap();
+    let mut s = projectcraft_engine::Session::new(p);
+    s.run("project.setFinish", &json!({"date": "2026-01-09"})).unwrap();
+    s.run("task.setConstraint", &json!({"id": short.0, "type": "ASAP"})).unwrap();
+    s.run("task.setLevelingDelay", &json!({"id": long.0, "delay": "1d"})).unwrap();
+    let shown = s.unlevelled().clone();
+    let levelled = s.project.start;
+    s.run("project.clearLeveling", &json!({})).unwrap();
+    assert_eq!((levelled.to_string(), s.project.start.to_string()), ("2026-01-07".into(), "2026-01-08".into()));
+    for (id, d) in &s.schedule.as_ref().unwrap().tasks {
+        assert_eq!(shown[id], (d.start_at, d.finish_at), "{id}");
+    }
 }

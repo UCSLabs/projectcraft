@@ -342,6 +342,10 @@ pub enum View {
     GanttChart,
     /// The task sheet with each bar over its Baseline, progress filled in.
     TrackingGantt,
+    /// The task sheet with each bar over where it would be without levelling.
+    LevelingGantt,
+    /// The task sheet with each bar over its first three baselines.
+    MultipleBaselines,
     ResourceSheet,
     /// Resources with their assignments and their work on the timescale.
     ResourceUsage,
@@ -360,9 +364,9 @@ pub enum View {
 }
 
 impl View {
-    /// The Gantt Chart or the Tracking Gantt: the task sheet with its bars.
+    /// The Gantt Chart or another of its kind: the task sheet with its bars.
     pub fn is_gantt(self) -> bool {
-        matches!(self, View::GanttChart | View::TrackingGantt)
+        matches!(self, View::GanttChart | View::TrackingGantt | View::LevelingGantt | View::MultipleBaselines)
     }
 
     /// Whether it shows tasks as the task sheet arranges them.
@@ -545,6 +549,8 @@ pub struct App {
     printout: projectcraft_engine::interchange::Printout,
     /// How far the Team Planner's bar being dragged has come.
     team_pull: Vec2,
+    /// The Format Painter's task, until another is clicked.
+    painter: Option<TaskId>,
     /// Move Project, while open.
     move_project: Option<tracking::MoveForm>,
     /// Split Task, while open.
@@ -623,6 +629,7 @@ impl App {
             project_dates: None,
             properties: None,
             split: None,
+            painter: None,
             move_project: None,
             level_form: Default::default(),
             chain_form: None,
@@ -825,7 +832,7 @@ impl App {
         }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::both().show(ui, |ui| match self.view {
-                View::GanttChart | View::TrackingGantt => self.sheet(ui),
+                View::GanttChart | View::TrackingGantt | View::LevelingGantt | View::MultipleBaselines => self.sheet(ui),
                 View::ResourceSheet => self.resource_sheet(ui),
                 View::ResourceUsage => self.usage_view(ui, false),
                 View::TaskUsage => self.usage_view(ui, true),
@@ -1295,7 +1302,7 @@ impl App {
             w: chart_w,
             calendar: &calendar,
             status_x: status.and_then(|d| timescale::end_of_day_x(scale, d, chart_w)),
-            tracking: self.view == View::TrackingGantt,
+            tracking: self.view != View::GanttChart,
             format: self.session.project.gantt,
             status,
         };
@@ -1304,7 +1311,11 @@ impl App {
             .project
             .tasks
             .iter()
-            .map(|t| t.baselines.iter().find(|b| b.slot == chart.format.baseline_shown).map(|b| (b.start, b.finish)))
+            .map(|t| match self.view {
+                View::LevelingGantt => self.session.unlevelled().get(&t.id).copied(),
+                View::MultipleBaselines => None,
+                _ => t.baselines.iter().find(|b| b.slot == chart.format.baseline_shown).map(|b| (b.start, b.finish)),
+            })
             .collect();
         let shown = self.session.rows().clone();
         let ids: Vec<TaskId> = self.session.project.tasks.iter().map(|t| t.id).collect();
@@ -1500,6 +1511,12 @@ impl App {
                         hidden: self.session.project.task(id).is_ok_and(|t| t.details.hide_bar),
                         buffer: self.session.buffers().get(&id).map(|b| b.zone),
                         baseline: baselines.get(i).copied().flatten(),
+                        first_baselines: match self.session.project.task(id) {
+                            Ok(t) if self.view == View::MultipleBaselines => {
+                                [0, 1, 2].map(|slot| t.baselines.iter().find(|b| b.slot == slot).map(|b| (b.start, b.finish)))
+                            }
+                            _ => [None; 3],
+                        },
                         parts: parts.get(&id).map_or(&[], Vec::as_slice),
                     },
                 );
@@ -1537,6 +1554,9 @@ impl App {
                 self.commit(eid, efield, text);
             }
             self.sel.click(id, &self.order(), mods.shift, mods.command);
+            if let Some(from) = self.painter.take() {
+                self.run("task.copyFormat", json!({"from": from.0, "ids": [id.0]}));
+            }
             if let Some(f) = field {
                 self.field = f;
                 if double {
@@ -1708,6 +1728,7 @@ fn project_summary(ui: &mut egui::Ui, p: &Project, d: &projectcraft_engine::mode
         hidden: false,
         buffer: None,
         baseline: None,
+        first_baselines: [None; 3],
         parts: &[],
     };
     gantt_bar(ui, chart, &bar);
@@ -1808,6 +1829,8 @@ struct RowBar<'a> {
     name: &'a str,
     names: &'a str,
     baseline: Option<(Moment, Moment)>,
+    /// Baseline, Baseline 1 and Baseline 2, each a strip under the bar: on Multiple Baselines Gantt.
+    first_baselines: [Option<(Moment, Moment)>; 3],
     /// Its own colour, over any other.
     colour: Option<projectcraft_engine::model::MarkColour>,
     /// Its colour on the selected task's path, over that.
@@ -1899,6 +1922,14 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     }
     if let Some((b0, b1)) = base.filter(|_| chart.format.baseline && !chart.tracking) {
         p.rect_filled(egui::Rect::from_x_y_ranges(b0..=b1, rect.bottom() - 4.0..=rect.bottom() - 1.0), 0.0, baseline);
+    }
+    use projectcraft_engine::model::MarkColour;
+    let marks = [None, Some(MarkColour::Green), Some(MarkColour::Amber)];
+    for ((times, mark), y) in row.first_baselines.iter().zip(marks).zip([top + 12.0, top + 15.0, top + 18.0]) {
+        if let Some((s, f)) = times {
+            let (from, to) = (x(*s), x(*f).max(x(*s) + 3.0));
+            p.rect_filled(egui::Rect::from_x_y_ranges(from..=to, y..=y + 2.0), 0.0, styled(mark, baseline));
+        }
     }
     match (row.shape, chart.tracking) {
         // An inactive task: an outline, no progress.
@@ -4419,5 +4450,61 @@ mod tests {
         h.state_mut().commit(TaskId(2), Field::Name, "Survey".into());
         h.run_steps(3);
         assert!(h.query_by_label("Survey").is_some());
+    }
+
+    /// Leveling Gantt has where a task was before it was levelled; both new views draw.
+    #[test]
+    fn the_other_gantts_show_the_plan_before_levelling_and_three_baselines() {
+        let mut p = projectcraft_engine::model::Project::new("t", "2026-01-05".parse().unwrap());
+        let ann = p.add_resource(Some("Ann"), projectcraft_engine::model::ResourceType::Work, None).unwrap();
+        for name in ["A", "B"] {
+            let t = p.add_task(name, 480).unwrap();
+            p.assign(t, ann, None).unwrap();
+        }
+        let mut s = Session::new(p);
+        assert!(s.unlevelled().is_empty(), "nothing is levelled");
+        s.run("baseline.set", &json!({"slot": 0})).unwrap();
+        s.run("baseline.set", &json!({"slot": 2})).unwrap();
+        let mut h = sheet(s);
+        h.state_mut().sel.select_only(TaskId(2));
+        click(&mut h, "Resource", Modifiers::NONE);
+        click(&mut h, "Level Selection", Modifiers::NONE);
+        let app = h.state();
+        assert_eq!(app.session.schedule.as_ref().unwrap().tasks[&TaskId(2)].start.to_string(), "2026-01-06", "{}", app.status);
+        assert_eq!(app.session.unlevelled()[&TaskId(2)].0.date.to_string(), "2026-01-05");
+        click(&mut h, "View", Modifiers::NONE);
+        for (name, view) in [("Leveling Gantt", View::LevelingGantt), ("Multiple Baselines Gantt", View::MultipleBaselines)] {
+            click(&mut h, name, Modifiers::NONE);
+            assert_eq!(h.state().view, view);
+            assert!(h.query_by_label("B").is_some());
+        }
+    }
+
+    #[test]
+    fn a_tasks_look_is_painted_on_and_cleared_and_cells_fill_up() {
+        let mut h = sheet(projectcraft_engine::sample());
+        h.state_mut().sel.select_only(TaskId(2));
+        assert!(h.state_mut().run("task.setColours", json!({"ids": [2], "colour": "Blue"})));
+        click(&mut h, "Format Painter", Modifiers::NONE);
+        click(&mut h, "Agree the brief", Modifiers::NONE);
+        h.state_mut().painter = Some(TaskId(2));
+        h.state_mut().clicked = Some((TaskId(4), None, Modifiers::NONE, false));
+        h.run_steps(3);
+        let colour = |h: &Harness<'static, App>, id| h.state().session.project.task(TaskId(id)).unwrap().details.text_colour;
+        assert_eq!(colour(&h, 4), Some(projectcraft_engine::model::MarkColour::Blue));
+        assert!(h.state().painter.is_none(), "for one task only");
+        assert!(h.state_mut().run("task.clear", json!({"ids": [4], "what": "Formatting"})));
+        assert_eq!(colour(&h, 4), None);
+        let order = h.state().order();
+        h.state_mut().sel.select_all(&order[1..4]);
+        h.state_mut().field = Field::Name;
+        let last = h.state().session.project.task(order[3]).unwrap().name.clone();
+        click(&mut h, "Fill Up", Modifiers::NONE);
+        assert!(order[1..4].iter().all(|id| h.state().session.project.task(*id).unwrap().name == last));
+        // The three under a summary, and a milestone above the first.
+        let n = order.len();
+        click(&mut h, "Summary", Modifiers::NONE);
+        click(&mut h, "Milestone", Modifiers::NONE);
+        assert_eq!(h.state().session.project.tasks.len(), n + 2, "{}", h.state().status);
     }
 }
