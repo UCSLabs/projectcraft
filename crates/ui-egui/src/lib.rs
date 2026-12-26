@@ -1812,6 +1812,30 @@ enum Resized {
     Fit,
 }
 
+/// The right edge of a heading: dragged for the column's width, double-clicked for the one that fits.
+fn resize<K: Copy + PartialEq>(ui: &egui::Ui, heading: egui::Rect, column: K, id: &str, name: &str, drag: &mut Option<(K, f32)>) -> Option<Resized> {
+    let edge = egui::Rect::from_x_y_ranges(heading.right() - 3.0..=heading.right() + 4.0, heading.y_range());
+    let r = ui.interact(edge, ui.scope_id().with(("width", id)), Sense::click_and_drag());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, i18n::fmt(tl!("Width of {column}"), &[("column", name)])));
+    if r.hovered() || r.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        ui.painter().vline(heading.right(), heading.y_range(), Stroke::new(1.5, Tokens::get(ui.ctx()).accent));
+    }
+    if r.double_clicked() {
+        *drag = None;
+        return Some(Resized::Fit);
+    }
+    let least = f32::from(projectcraft_engine::model::ColumnLook::MIN_WIDTH);
+    if r.dragged()
+        && let Some(at) = r.interact_pointer_pos()
+    {
+        *drag = Some((column, (at.x - heading.left()).clamp(least, MOST_W)));
+    }
+    // Kept as one step when it is let go.
+    let (_, w) = drag.take_if(|(c, _)| *c == column && r.drag_stopped())?;
+    Some(Resized::To(w.round() as u32))
+}
+
 impl App {
     /// A column's width, while its edge is dragged too, and the side its text is on.
     fn look_of(&self, field: Field) -> (f32, Align) {
@@ -1822,28 +1846,8 @@ impl App {
         (width.unwrap_or(field.column().1), look.align.unwrap_or(usual))
     }
 
-    /// The right edge of a heading: dragged for the column's width, double-clicked for the one that fits.
     fn resize(&mut self, ui: &egui::Ui, heading: egui::Rect, field: Field, name: &str) -> Option<Resized> {
-        let edge = egui::Rect::from_x_y_ranges(heading.right() - 3.0..=heading.right() + 4.0, heading.y_range());
-        let r = ui.interact(edge, ui.scope_id().with(("width", field.heading())), Sense::click_and_drag());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, i18n::fmt(tl!("Width of {column}"), &[("column", name)])));
-        if r.hovered() || r.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            ui.painter().vline(heading.right(), heading.y_range(), Stroke::new(1.5, Tokens::get(ui.ctx()).accent));
-        }
-        if r.double_clicked() {
-            self.column_drag = None;
-            return Some(Resized::Fit);
-        }
-        let least = f32::from(projectcraft_engine::model::ColumnLook::MIN_WIDTH);
-        if r.dragged()
-            && let Some(at) = r.interact_pointer_pos()
-        {
-            self.column_drag = Some((field, (at.x - heading.left()).clamp(least, MOST_W)));
-        }
-        // Kept as one step when it is let go.
-        let (_, w) = self.column_drag.take_if(|(f, _)| *f == field && r.drag_stopped())?;
-        Some(Resized::To(w.round() as u32))
+        resize(ui, heading, field, field.heading(), name, &mut self.column_drag)
     }
 }
 
@@ -2841,6 +2845,38 @@ mod tests {
         press(&mut h, on(6.5), egui::PointerButton::Primary, false);
         h.run_steps(2);
         assert_eq!(h.state().session.project, before);
+    }
+
+    /// The Resource Sheet's columns have widths of their own, dragged and double-clicked the same way.
+    #[test]
+    fn resource_columns_are_resized_by_their_edges() {
+        let build = Harness::builder().with_step_dt(0.02).with_size(egui::vec2(1600.0, 900.0));
+        let mut h = build.build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(projectcraft_engine::sample(), None));
+        h.state_mut().view = View::ResourceSheet;
+        h.run_steps(3);
+        let before = h.state().session.project.clone();
+        let next = |h: &Harness<App>| h.get_by_label("Initials").rect().left();
+        let was = next(&h);
+        let edge = h.get_by_label("Width of Material").rect().center();
+        drag(&mut h, edge, edge + Vec2::new(40.0, 0.0));
+        assert!((next(&h) - was - 40.0).abs() < 6.0, "{was} {}", next(&h));
+        assert!(h.state().session.project.resource_widths.contains_key("Material"));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        assert_eq!(h.state().session.project, before);
+        h.state_mut().run("resource.rename", json!({"id": 1, "name": "A person with a name a good deal longer than its column"}));
+        h.run_steps(60);
+        let edge = h.get_by_label("Width of Resource Name").rect().center();
+        for _ in 0..2 {
+            h.event(egui::Event::PointerMoved(edge));
+            press(&mut h, edge, egui::PointerButton::Primary, true);
+            press(&mut h, edge, egui::PointerButton::Primary, false);
+        }
+        h.run_steps(3);
+        let fitted = h.state().session.project.resource_widths["Resource Name"];
+        assert!(fitted > 250, "{fitted} {}", h.state().status);
+        h.state_mut().run("view.setResourceColumnWidth", json!({"column": "resource name"}));
+        assert_eq!(h.state().session.project.resource_widths, before.resource_widths);
     }
 
     /// Rows dragged by their numbers go where they are let go, in one step to undo.

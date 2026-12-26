@@ -3421,6 +3421,25 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.setResourceColumnWidth",
+        label: "Resource Sheet Column Width",
+        effect: Effect::Edit,
+        schema: || {
+            let (least, most) = (model::ColumnLook::MIN_WIDTH, model::ColumnLook::MAX_WIDTH);
+            object(
+                json!({
+                    "column": {"type": "string", "description": "a Resource Sheet column's heading, \"Std. Rate\" or a custom field's own name (Text1)"},
+                    "width": {"type": "integer", "minimum": least, "maximum": most, "description": "in points; absent: back to the usual one"},
+                }),
+                &["column"],
+            )
+        },
+        run: |p, v| {
+            let width = if v.get("width").is_some() { Some(u16::try_from(int_param(v, "width")?).unwrap_or(0)) } else { None };
+            Ok(p.set_resource_width(str_param(v, "column")?, width)?)
+        },
+    },
+    CommandSpec {
         id: "view.setResourceColumns",
         label: "Resource Sheet Columns",
         effect: Effect::Edit,
@@ -4731,6 +4750,7 @@ mod tests {
                 json!({"column": "cost", "align": "centre"}),
                 json!({"column": "Text1", "usual": true, "width": 90}),
             ],
+            "view.setResourceColumnWidth" => vec![json!({"column": "std. rate", "width": 120})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
             "view.setBarStyles" => vec![
                 json!({"ordinary": "Green", "summary": "Grey"}),
