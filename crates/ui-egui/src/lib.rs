@@ -2709,7 +2709,7 @@ mod tests {
         // Its progress, from none to half.
         let r = bar(&h, "Agree the brief");
         let none = egui::pos2(r.left() + 1.0, r.center().y);
-        drag(&mut h, none, none + Vec2::new(r.width() / 2.0, 0.0));
+        drag(&mut h, none, none + Vec2::new((r.width() - 5.0) / 2.0, 0.0));
         let done = h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(1)].percent_complete;
         assert!((45..=55).contains(&done), "{done}");
         // One bar on to another; on to nothing, nothing.
@@ -2719,6 +2719,25 @@ mod tests {
         assert_eq!(h.state().session.project, project);
         drag(&mut h, from, to);
         assert!(h.state().session.project.task(TaskId(5)).unwrap().preds.iter().any(|l| l.pred == TaskId(3)));
+        // All done, its progress is still held inside the bar and its finish outside it.
+        h.state_mut().run("task.setPercent", json!({"ids": [2], "percent": 100}));
+        h.run_steps(3);
+        let r = bar(&h, "Survey the new floor");
+        // The bar's rectangle has the grip past its end.
+        let end = egui::pos2(r.right() - 5.0, r.center().y);
+        drag(&mut h, end - Vec2::new(2.0, 0.0), end - Vec2::new(day + 2.0, 0.0));
+        let done = h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(2)].percent_complete;
+        assert!((60..=70).contains(&done), "{done}");
+        // Held by its finish alone, it is its finish that moves.
+        h.state_mut().run("task.setMode", json!({"ids": [7], "manual": true}));
+        h.state_mut().session.project.task_mut(TaskId(7)).unwrap().manual.as_mut().unwrap().start = None;
+        h.state_mut().run("task.setPriority", json!({"id": 7, "priority": 501}));
+        h.run_steps(3);
+        let (was, r) = (start(&h, 7), bar(&h, "Move day"));
+        let end = egui::pos2(r.right() - 2.0, r.center().y);
+        drag(&mut h, end, end + Vec2::new(3.0 * day, 0.0));
+        let d = h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(7)];
+        assert_eq!((d.start.to_string(), d.finish.to_string()), (was, "2026-11-23".to_owned()), "{}", h.state().status);
         // Escape part way leaves it be.
         let project = h.state().session.project.clone();
         let from = bar(&h, "Order furniture").center();
@@ -2754,6 +2773,16 @@ mod tests {
         assert_eq!(ids(&h), [3, 4, 5, 6, 7, 8, 1, 2]);
         h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         h.run_steps(3);
+        // Let go where it was, an indented row keeps its level.
+        h.state_mut().run("task.indent", json!({"ids": [3]}));
+        h.run_steps(3);
+        let (level, here) = (h.state().session.project.tasks[2].outline_level, at(&h, "Order furniture"));
+        drag(&mut h, here, here + Vec2::new(8.0, 8.0));
+        assert_eq!((h.state().session.project.tasks[2].outline_level, level), (2, 2));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        click(&mut h, "Agree the brief", Modifiers::NONE);
+        click(&mut h, "Survey the new floor", Modifiers::SHIFT);
         // On to themselves, nothing; sorted rows aren't in the plan's order.
         drag(&mut h, one, two);
         assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7, 8]);
@@ -2797,6 +2826,12 @@ mod tests {
         h.run_steps(2);
         let names: Vec<_> = h.state().session.project.tasks[count..].iter().map(|t| t.name.clone()).collect();
         assert_eq!(names, ["Snag list", "Hand back the keys"]);
+        assert!(h.state().adding.is_none());
+        // Half typed, it is a change to save, and saving or leaving the view keeps it.
+        h.state_mut().adding = Some("Return the van".into());
+        assert!(h.state().is_dirty());
+        h.state_mut().set_view(View::Calendar);
+        assert_eq!(h.state().session.project.tasks.last().unwrap().name, "Return the van");
         assert!(h.state().adding.is_none());
     }
 

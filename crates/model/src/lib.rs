@@ -618,6 +618,21 @@ impl Calendar {
         before as f32 / total as f32
     }
 
+    /// The moment `share` of the way through `d`: [`Calendar::share_of_day`] the other way round.
+    pub fn moment_in(&self, d: Date, share: f32) -> Moment {
+        let share = if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.0 };
+        let times = self.times_on(d);
+        let mut left = (share * working_time::minutes_of(times) as f32).round() as u16;
+        for t in times {
+            let long = t.to.saturating_sub(t.from);
+            if left <= long {
+                return Moment { date: d, minute: t.from.saturating_add(left) };
+            }
+            left -= long;
+        }
+        Moment { date: d, minute: (share * 1440.0) as u16 }
+    }
+
     /// Sets the working weekdays (Monday first). Refuses a week with no working day, even when
     /// working exceptions exist: such a calendar would run out of days after its last exception.
     /// A weekday made working gets the default times; one made non-working loses its times.

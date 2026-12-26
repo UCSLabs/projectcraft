@@ -967,10 +967,12 @@ impl Project {
             let (id, back) = (t.id, cut.remove(&t.id).unwrap_or_default());
             if t.preds.iter().any(|l| gone.contains(&l.pred) || tied.contains(&(id, l.pred))) || !back.is_empty() {
                 t.preds.retain(|l| !gone.contains(&l.pred) && !tied.contains(&(id, l.pred)));
-                // One typed since stands for the one cut; two cut to the one task both go back.
-                let since: Vec<_> = t.preds.iter().map(|x| (x.pred, x.kind)).collect();
+                // One typed since stands for one that was cut; the others go back.
+                let mut since: Vec<_> = t.preds.iter().map(|x| (x.pred, x.kind)).collect();
                 for (at, l) in back {
-                    if !since.contains(&(l.pred, l.kind)) {
+                    if let Some(i) = since.iter().position(|x| *x == (l.pred, l.kind)) {
+                        since.swap_remove(i);
+                    } else {
                         let at = at.min(t.preds.len());
                         t.preds.insert(at, l);
                     }
@@ -1542,6 +1544,14 @@ mod tests {
         assert!(!of(&p, BufferKind::Feeding).is_empty());
         p.stop_chain().unwrap();
         assert_eq!(p.task(last).unwrap().preds, before.task(last).unwrap().preds);
+        // One typed meanwhile takes the place of one of them, not of both.
+        on(&mut p, ChainSettings::default());
+        let mut now = p.task(last).unwrap().preds.to_vec();
+        now.push(Link { lag: 60, ..fs(side) });
+        p.set_preds(last, now).unwrap();
+        p.stop_chain().unwrap();
+        let lags: Vec<i64> = p.task(last).unwrap().preds.iter().filter(|l| l.pred == side).map(|l| l.lag).collect();
+        assert_eq!((lags.len(), lags.contains(&60), lags.contains(&120)), (2, true, true), "{lags:?}");
     }
 
     /// A lag that is a percent stays one of the task it follows, not of the buffer.

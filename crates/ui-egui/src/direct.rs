@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use egui::{CursorIcon, Key, Pos2, Rect, Sense, Stroke, Vec2};
-use projectcraft_engine::model::{Align, TaskId, duration_text, parse_duration};
+use projectcraft_engine::model::{Align, Calendar, Moment, TaskId, duration_text, parse_duration};
 use projectcraft_engine::time::Date;
 use serde_json::json;
 
@@ -34,8 +34,10 @@ pub(crate) struct Pull {
 /// How near its end a bar is held by it.
 const GRIP: f32 = 5.0;
 
-/// What dropping a bar now would do: the command, and it in words.
+/// What dropping a bar now would do: the command, it in words, and where the bar would be.
+#[derive(Default)]
 struct Outcome {
+    bar: Option<(f32, f32)>,
     says: String,
     run: Option<(&'static str, serde_json::Value)>,
 }
@@ -44,21 +46,41 @@ fn part_at(e: Ends, shape: Bar, x: f32) -> Part {
     // A short bar is all middle, so it can be moved at any zoom.
     if shape != Bar::Task || e.x1 - e.x0 < 3.0 * GRIP {
         Part::Whole
-    } else if x > e.x1 - GRIP {
+    } else if x > e.x1 {
         Part::Finish
     } else if (x - e.done).abs() < GRIP {
+        // Before the end inside the bar: one all done has both there.
         Part::Progress
+    } else if x > e.x1 - GRIP {
+        Part::Finish
     } else {
         Part::Whole
     }
+}
+
+/// `d`, or the nearest working day `step` days at a time from it.
+fn workday(calendar: &Calendar, d: Date, step: i64) -> Date {
+    let near = (0..366).filter_map(|k| d.add_days(k * step)).find(|d| calendar.is_workday(*d));
+    near.unwrap_or(d)
+}
+
+fn moment(chart: &Chart, m: Moment) -> f32 {
+    timescale::moment_x(chart.scale, chart.calendar, m)
 }
 
 impl App {
     /// A task's bar, to click, right-click and drag. A summary's is its subtasks', so only clicked.
     pub(crate) fn hold_bar(&mut self, ui: &egui::Ui, id: TaskId, e: Ends, shape: Bar) {
         let half = if shape == Bar::Milestone { ROW_H * 0.3 } else { 0.0 };
-        let bar = Rect::from_x_y_ranges(e.x0 - half..=e.x1.max(e.x0 + 4.0) + half, e.y - ROW_H * 0.35..=e.y + ROW_H * 0.35);
+        // Past its end too, where its finish is held.
+        let past = if shape == Bar::Task { GRIP } else { half };
+        let bar = Rect::from_x_y_ranges(e.x0 - half..=e.x1.max(e.x0 + 4.0) + past, e.y - ROW_H * 0.35..=e.y + ROW_H * 0.35);
         if !ui.is_rect_visible(bar) {
+            // Dragged, and scrolled out of view: it can still be let go.
+            if let Some(pull) = self.bar_pull.as_mut().filter(|p| p.task == id) {
+                pull.by = ui.input(|i| i.pointer.latest_pos()).map_or(pull.by, |at| at - pull.from);
+                pull.dropped = ui.input(|i| i.pointer.primary_released());
+            }
             return;
         }
         let Ok(task) = self.session.project.task(id) else { return };
@@ -119,15 +141,14 @@ impl App {
             }
             self.linked(pull.task, to.map(|(id, _)| *id))
         } else {
-            let (from, to, outcome) = match pull.part {
-                Part::Whole => (e.x0 + days * chart.scale.day_w, e.x1 + days * chart.scale.day_w, self.moved(pull.task, days as i64)),
-                Part::Finish => (e.x0, (e.x1 + days * chart.scale.day_w).max(e.x0), self.stretched(pull.task, days as i64)),
-                Part::Progress => {
-                    let to = (e.done + pull.by.x).clamp(e.x0, e.x1);
-                    (e.x0, to, self.done_to(pull.task, chart, to - e.x0, e.x1 - e.x0))
-                }
+            let outcome = match pull.part {
+                Part::Whole => self.moved(pull.task, chart, e, days as i64),
+                Part::Finish => self.stretched(pull.task, chart, e, days as i64),
+                Part::Progress => self.done_to(pull.task, chart, e, (e.done + pull.by.x).clamp(e.x0, e.x1)),
             };
-            ui.painter().rect_stroke(Rect::from_x_y_ranges(from..=to.max(from + 2.0), band), 2.0, line, egui::StrokeKind::Outside);
+            if let Some((from, to)) = outcome.bar {
+                ui.painter().rect_stroke(Rect::from_x_y_ranges(from..=to.max(from + 2.0), band), 2.0, line, egui::StrokeKind::Outside);
+            }
             outcome
         };
         if !pull.dropped {
@@ -145,73 +166,73 @@ impl App {
             Some(to) => Outcome {
                 says: i18n::fmt(tl!("{task} starts when {before} finishes"), &[("task", name(to)), ("before", name(from))]),
                 run: Some(("task.link", json!({"ids": [from.0, to.0]}))),
+                bar: None,
             },
-            None => Outcome { says: tl!("Drop on another task's bar to link them").to_owned(), run: None },
+            None => Outcome { says: tl!("Drop on another task's bar to link them").to_owned(), ..Default::default() },
         }
     }
 
-    fn day_of(&self, id: TaskId, start: bool) -> Option<Date> {
-        let d = self.session.schedule.as_ref().ok()?.tasks.get(&id)?;
-        Some(if start { d.start } else { d.finish })
-    }
-
-    fn moved(&self, id: TaskId, days: i64) -> Outcome {
-        let calendar = &self.session.project.calendar;
-        let start = self.day_of(id, true);
-        let Some((start, to)) = start.and_then(|s| Some((s, s.add_days(days)?))) else { return Outcome { says: String::new(), run: None } };
+    fn moved(&self, id: TaskId, chart: &Chart, e: Ends, days: i64) -> Outcome {
+        let calendar = chart.calendar;
+        let Some(d) = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id)) else { return Outcome::default() };
+        let Some(to) = d.start.add_days(days) else { return Outcome::default() };
         // The command counts working days; one dropped on a day off goes to the next working day.
-        let on = |from: Date, n: i64| (0..n).filter_map(|k| from.add_days(k)).filter(|d| calendar.is_workday(*d)).count() as i64;
-        let n = if days < 0 { -on(to, -days) } else { on(start, days) };
-        let (mut lands, mut left) = (to, 366);
-        while !calendar.is_workday(lands) && left > 0 {
-            let Some(next) = lands.add_days(1) else { break };
-            (lands, left) = (next, left - 1);
+        let worked = |from: Date, n: i64| (0..n).filter_map(|k| from.add_days(k)).filter(|d| calendar.is_workday(*d)).count() as i64;
+        let n = if days < 0 { -worked(to, -days) } else { worked(d.start, days) };
+        let lands = workday(calendar, to, 1);
+        // As many working days on from there as it has now.
+        let mut finish = lands;
+        for _ in 0..worked(d.start, d.finish.days_since(d.start).min(3_660)) {
+            finish = finish.add_days(1).map_or(finish, |next| workday(calendar, next, 1));
         }
+        let by = |from: Date, to: Date| chart.scale.x(to) - chart.scale.x(from);
         Outcome {
             says: i18n::fmt(tl!("Start: {date}"), &[("date", &dates::show(lands))]),
             run: (n != 0).then(|| ("task.shift", json!({"ids": [id.0], "days": n}))),
+            bar: Some((e.x0 + by(d.start, lands), e.x1 + by(d.finish, finish))),
         }
     }
 
-    fn stretched(&self, id: TaskId, days: i64) -> Outcome {
+    fn stretched(&self, id: TaskId, chart: &Chart, e: Ends, days: i64) -> Outcome {
         let p = &self.session.project;
-        let to = self.day_of(id, false).and_then(|d| d.add_days(days)).zip(self.day_of(id, true)).map(|(to, start)| to.max(start));
-        let (Some(to), Ok(s), Ok(t)) = (to, &self.session.schedule, p.task(id)) else { return Outcome { says: String::new(), run: None } };
+        let (Ok(s), Ok(t)) = (&self.session.schedule, p.task(id)) else { return Outcome::default() };
+        let Some(d) = s.tasks.get(&id) else { return Outcome::default() };
+        let Some(to) = d.finish.add_days(days).map(|to| workday(chart.calendar, to.max(d.start), -1).max(d.start)) else { return Outcome::default() };
+        let bar = Some((e.x0, if days == 0 { e.x1 } else { e.x0 - moment(chart, d.start_at) + chart.scale.x(to) + chart.scale.day_w }));
         match p.duration_to(id, to, s) {
             Ok(n) => {
                 let mut text = duration_text(n, t.duration_unit, &p.options);
+                let says = i18n::fmt(tl!("Finish: {date}, duration {duration}"), &[("date", &dates::show(to)), ("duration", &text)]);
                 // 2⅔ days, shown as 2.67, would end a minute into the next: in minutes it is exact.
                 if parse_duration(&text, &p.options) != Ok((n, t.duration_unit)) {
                     text = format!("{n}{}", if t.duration_unit.is_elapsed() { "em" } else { "m" });
                 }
-                Outcome {
-                    says: i18n::fmt(tl!("Finish: {date}, duration {duration}"), &[("date", &dates::show(to)), ("duration", &text)]),
-                    run: (days != 0).then(|| ("task.setDuration", json!({"id": id.0, "duration": text}))),
-                }
+                // One held only by its finish would start earlier instead.
+                let run = if t.manual.is_some_and(|m| m.start.is_none()) {
+                    let start = format!("{} {:02}:{:02}", d.start_at.date, d.start_at.minute / 60, d.start_at.minute % 60);
+                    ("task.setDates", json!({"id": id.0, "start": start, "finish": to.to_string()}))
+                } else {
+                    ("task.setDuration", json!({"id": id.0, "duration": text}))
+                };
+                Outcome { says, run: (days != 0).then_some(run), bar }
             }
-            Err(e) => Outcome { says: e.to_string(), run: None },
+            Err(e) => Outcome { says: e.to_string(), run: None, bar },
         }
     }
 
-    /// Progress to `x` along a bar `wide`.
-    fn done_to(&self, id: TaskId, chart: &Chart, x: f32, wide: f32) -> Outcome {
-        let was = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&id));
-        let percent = was.map_or(0, |d| {
-            // Of its working time: days off, which the bar crosses, are none of it.
-            let start = timescale::moment_x(chart.scale, chart.calendar, d.start_at);
-            let worked = |x: f32| -> f32 {
-                let Some(day) = chart.scale.date_at(start + x) else { return 0.0 };
-                let part = ((start + x - chart.scale.x(day)) / chart.scale.day_w).clamp(0.0, 1.0);
-                chart.calendar.minutes_between(d.start_at.date, day) as f32 + part * chart.calendar.minutes_on(day) as f32
-            };
-            let (none, all) = (worked(0.0), worked(wide - 0.01));
-            if x >= wide || all <= none { 100 } else { ((worked(x) - none) / (all - none) * 100.0).round().clamp(0.0, 100.0) as i64 }
-        });
+    /// Progress to `x` on the chart.
+    fn done_to(&self, id: TaskId, chart: &Chart, e: Ends, x: f32) -> Outcome {
+        let Ok(s) = &self.session.schedule else { return Outcome::default() };
+        let Some(d) = s.tasks.get(&id) else { return Outcome::default() };
+        // Where the bar starts on the screen is where it starts on the chart.
+        let on = moment(chart, d.start_at) + x - e.x0;
+        let Some(day) = chart.scale.date_at(on) else { return Outcome::default() };
+        let at = chart.calendar.moment_in(day, (on - chart.scale.x(day)) / chart.scale.day_w);
+        let percent = if x >= e.x1 { 100 } else { self.session.project.percent_at(id, at, s).unwrap_or(0) };
         Outcome {
             says: i18n::fmt(tl!("{percent}% complete"), &[("percent", &percent.to_string())]),
-            run: was
-                .is_some_and(|d| i64::from(d.percent_complete) != percent)
-                .then(|| ("task.setPercent", json!({"ids": [id.0], "percent": percent}))),
+            run: (i64::from(d.percent_complete) != percent).then(|| ("task.setPercent", json!({"ids": [id.0], "percent": percent}))),
+            bar: Some((e.x0, x)),
         }
     }
 
@@ -250,7 +271,12 @@ impl App {
             return;
         }
         let ids = self.sel.ids(&self.order());
-        if to.is_some_and(|(id, _)| ids.contains(id)) {
+        // Where they are already, together: nothing, though a new place would take that place's level.
+        let held = |(id, _): &(TaskId, Rect)| ids.contains(id);
+        let (first, last) = (rows.iter().position(held), rows.iter().rposition(held));
+        let together = first.zip(last).is_some_and(|(a, b)| b - a + 1 == ids.len());
+        let next = last.and_then(|b| rows.get(b.saturating_add(1)));
+        if to.is_some_and(held) || (together && next.map(|n| n.0) == to.map(|t| t.0)) {
             return;
         }
         let mut params = json!({"ids": ids.iter().map(|t| t.0).collect::<Vec<_>>()});
@@ -388,11 +414,22 @@ impl App {
         gantt_bar(ui, chart, &RowBar::default());
         ui.end_row();
         if let Some((name, more)) = add
-            && self.run("task.add", json!({"name": name.trim()}))
+            && self.add_named(&name)
             && more
         {
             self.adding = Some(String::new());
             self.focus_editor = true;
+        }
+    }
+
+    fn add_named(&mut self, name: &str) -> bool {
+        !name.trim().is_empty() && self.run("task.add", json!({"name": name.trim()}))
+    }
+
+    /// Keeps the name being typed in the empty row: before a save, a close or another view.
+    pub(crate) fn settle_added(&mut self) {
+        if let Some(name) = self.adding.take() {
+            self.add_named(&name);
         }
     }
 }
