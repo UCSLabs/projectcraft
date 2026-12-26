@@ -146,6 +146,16 @@ fn tracked_round_trip(seed: u64) -> Result<(), TestCaseError> {
 }
 
 /// 1079 of 1080 minutes done shows as all of it, at 99%.
+/// Found by fuzzing: a material's label with control characters made the whole file unreadable.
+#[test]
+fn control_characters_in_a_material_label_are_left_out() {
+    for (cell, label) in [("Crew[270%\0\0]", "%"), ("Sand[3 to\u{1}ns]", "tons")] {
+        let s = Session::import(Format::Txt, format!("Task Name\tResource Names\nMove\t{cell}\n").as_bytes()).unwrap();
+        assert_eq!(s.project.resources[0].material_label, label);
+        assert!(Session::load_json(&s.save_json().unwrap()).unwrap().project == s.project);
+    }
+}
+
 #[test]
 fn a_task_all_but_done_round_trips() {
     tracked_round_trip(14465095297519029668).unwrap();

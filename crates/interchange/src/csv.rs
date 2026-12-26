@@ -1033,7 +1033,7 @@ fn resources(p: &mut Project, rows: &[Row], notes: &mut [u32]) -> Vec<(usize, St
                 let (kind, label) = kind_of(units.as_deref(), &own.currency);
                 if let Ok(new) = own.add_resource(Some(&name), kind, None) {
                     if let Some(res) = own.resources.iter_mut().find(|r| r.id == new) {
-                        res.material_label = label;
+                        res.material_label = crate::model::clean(&label);
                     }
                     made.push(new);
                 }

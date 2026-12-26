@@ -3,7 +3,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use projectcraft_engine::Session;
-use projectcraft_engine::interchange::{Format, detect, import};
+use projectcraft_engine::interchange::{Format, detect};
 
 fuzz_target!(|bytes: &[u8]| {
     let formats = match detect(bytes) {
@@ -12,9 +12,8 @@ fuzz_target!(|bytes: &[u8]| {
         None => vec![Format::Csv, Format::Txt],
     };
     for format in formats {
-        if let Ok(read) = import(format, bytes) {
-            // What was read is scheduled, and saves and opens again.
-            let session = Session::new(read.project);
+        // As the app imports: read, checked and scheduled. It saves then, and opens again.
+        if let Ok(session) = Session::import(format, bytes) {
             let _ = session.usage();
             let saved = session.save_json().expect("an imported plan saves");
             Session::load_json(&saved).expect("a saved plan opens");
