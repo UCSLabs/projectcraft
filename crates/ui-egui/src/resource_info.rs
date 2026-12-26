@@ -1,20 +1,25 @@
-//! Resource Information: what the Resource Sheet has no column for. General holds the contact
-//! details, marks and availability, Costs the five cost rate tables, Notes the notes and hyperlink. OK runs one
-//! `resource.set` with what changed and a `resource.setRates` for each table that did.
+//! Resource Information. General holds the name and the Resource Sheet's other cells, the contact
+//! details, marks and availability, Costs the five cost rate tables and when they are spent, Notes
+//! the notes and hyperlink. OK runs what the sheet would for each cell changed, one `resource.set`
+//! with the details that were and a `resource.setRates` for each table that was.
 
 use egui::RichText;
 use projectcraft_engine::model::{
-    Currency, Date, MAX_AVAILABILITY, MAX_TABLE_RATES, RATE_TABLES, Resource, ResourceDetails, ResourceId, ResourceType, UnitsFormat, parse_units_as,
-    units_text_as,
+    AccrueAt, Currency, Date, MAX_AVAILABILITY, MAX_TABLE_RATES, Project, RATE_TABLES, Resource, ResourceDetails, ResourceId, ResourceType,
+    UnitsFormat, parse_units_as, units_text_as,
 };
 use serde_json::{Map, Value, json};
 
 use crate::App;
+use crate::resource_sheet::{RField, cell_text, typed};
 use crate::theme::Tokens;
 
 pub(crate) struct ResourceInfo {
     resource: ResourceId,
     tab: Tab,
+    /// The Resource Sheet's cells it has, as typed.
+    cells: Vec<(RField, String)>,
+    kind: ResourceType,
     details: ResourceDetails,
     /// A budget resource's amount, as typed.
     budget: String,
@@ -34,6 +39,32 @@ enum Tab {
     Custom,
 }
 
+/// The Resource Sheet's cells shown here, in order; one a resource of its type hasn't is left out.
+const CELLS: [(RField, &str); 7] = [
+    (RField::Name, "Resource name"),
+    (RField::Initials, "Initials"),
+    (RField::Group, "Group"),
+    (RField::Material, "Material label"),
+    (RField::MaxUnits, "Max. Units"),
+    (RField::BaseCalendar, "Base calendar"),
+    (RField::AccrueAt, "Costs accrue"),
+];
+
+fn cells_of(p: &Project, r: &Resource) -> Vec<(RField, String)> {
+    CELLS.into_iter().filter_map(|(f, _)| Some((f, cell_text(r, f, p)?))).collect()
+}
+
+/// One of `names` in place of `now`.
+fn choice(ui: &mut egui::Ui, label: &str, now: &mut String, names: &[&str]) {
+    let l = ui.label(tl!(label));
+    let combo = egui::ComboBox::from_id_salt(("resource", label)).selected_text(now.as_str()).width(150.0).show_ui(ui, |ui| {
+        for name in names {
+            ui.selectable_value(now, (*name).to_owned(), *name);
+        }
+    });
+    combo.response.labelled_by(l.id);
+}
+
 /// A rate row as typed: the date it takes effect (not the first's), then the rates.
 #[derive(Clone, Default, PartialEq)]
 struct RateText {
@@ -49,7 +80,7 @@ fn rate_texts(r: &Resource, c: &Currency) -> Vec<Vec<RateText>> {
         .take(RATE_TABLES.len())
         .map(|t| {
             let row = |x: projectcraft_engine::model::RateRow| RateText {
-                from: x.from.map(|d| d.to_string()).unwrap_or_default(),
+                from: x.from.map(crate::dates::show).unwrap_or_default(),
                 standard: c.format(x.standard_rate),
                 overtime: c.format(x.overtime_rate),
                 per_use: c.format(x.cost_per_use),
@@ -147,6 +178,8 @@ impl App {
         self.resource_info = Some(ResourceInfo {
             resource: r.id,
             tab: Tab::General,
+            cells: cells_of(&self.session.project, r),
+            kind: r.kind,
             details: r.details.clone(),
             budget: self.session.project.budget_text(r),
             table: 0,
@@ -163,12 +196,14 @@ impl App {
         let had_budget = self.session.project.budget_text(r);
         let (name, kind, had) = (r.name.clone(), r.kind, r.details.clone());
         let currency = self.session.project.currency.clone();
+        let had_cells = cells_of(&self.session.project, r);
         let had_rates = rate_texts(r, &currency);
         let format = self.session.project.options.units_format;
         let had_periods = period_texts(r, format);
         let max_units = units_text_as(self.session.project.max_units(r), format);
         let t = Tokens::get(ctx);
-        let (mut ok, mut cancel) = (false, false);
+        let (mut ok, mut cancel, mut calendar) = (false, false, false);
+        let calendars: Vec<&str> = self.session.project.calendar_names().map(|(_, n)| n).collect();
         let modal = egui::Modal::new(egui::Id::unique("resource_information")).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.heading(tl!("Resource Information"));
@@ -184,6 +219,10 @@ impl App {
                 form.custom.show(ui, &self.session.project, t.text_dim);
             } else if form.tab == Tab::Costs {
                 costs(ui, &mut form.table, &mut form.rates, kind, t.text_dim);
+                if let Some((_, now)) = form.cells.iter_mut().find(|(f, _)| *f == RField::AccrueAt) {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| choice(ui, "Costs accrue", now, &AccrueAt::NAMES));
+                }
             } else if form.tab == Tab::Notes {
                 let label = ui.label(tl!("Notes"));
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
@@ -193,6 +232,26 @@ impl App {
                 crate::tracking::link_fields(ui, &mut d.hyperlink, t.text_dim);
             } else {
                 egui::Grid::new("resource_information_general").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for (field, text) in form.cells.iter_mut().filter(|(f, _)| *f != RField::AccrueAt) {
+                        let label = CELLS.iter().find(|(f, _)| f == field).map_or("", |c| c.1);
+                        if *field == RField::BaseCalendar {
+                            choice(ui, label, text, &calendars);
+                        } else {
+                            let l = ui.label(tl!(label));
+                            ui.add(egui::TextEdit::singleline(text).desired_width(230.0)).labelled_by(l.id);
+                        }
+                        ui.end_row();
+                        if *field == RField::Name {
+                            let l = ui.label(tl!("Type"));
+                            let combo = egui::ComboBox::from_id_salt("resource type").selected_text(tl!(form.kind.name())).show_ui(ui, |ui| {
+                                for kind in [ResourceType::Work, ResourceType::Material, ResourceType::Cost] {
+                                    ui.selectable_value(&mut form.kind, kind, tl!(kind.name()));
+                                }
+                            });
+                            combo.response.labelled_by(l.id);
+                            ui.end_row();
+                        }
+                    }
                     for (label, text, on) in [("Email", &mut d.email, kind != ResourceType::Material), ("Code", &mut d.code, true)] {
                         let l = ui.label(tl!(label));
                         ui.add_enabled(on, egui::TextEdit::singleline(text).desired_width(230.0)).labelled_by(l.id);
@@ -227,6 +286,7 @@ impl App {
                         d.no_leveling = !can;
                     }
                     availability(ui, &mut form.periods, &max_units, t.text_dim);
+                    calendar = ui.button(tl!("Change Working Time…")).on_hover_text(tl!("Its own calendar; closes this first, as OK does")).clicked();
                 }
             }
             ui.add_space(8.0);
@@ -241,11 +301,17 @@ impl App {
         if cancel || modal.should_close() {
             return;
         }
-        if ok {
+        if ok || calendar {
             // Every table is read before anything is changed.
             let id = form.resource.0;
             let mut runs: Vec<(&str, Value)> = Vec::new();
             let mut bad = None;
+            for ((field, now), _) in form.cells.iter().zip(&had_cells).filter(|(now, had)| now != had) {
+                match typed(form.resource, *field, now, &self.session.project) {
+                    Ok(run) => runs.push(run),
+                    Err(e) => bad = Some(e),
+                }
+            }
             for ((rows, _), table) in form.rates.iter().zip(&had_rates).zip(RATE_TABLES).filter(|((now, had), _)| now != had) {
                 match rate_params(rows, kind == ResourceType::Work, &currency) {
                     Ok(rates) => runs.push(("resource.setRates", json!({"id": id, "table": table, "rates": rates}))),
@@ -270,6 +336,13 @@ impl App {
             if let Some(e) = bad {
                 self.status = e;
             } else if runs.into_iter().all(|(cmd, v)| self.run(cmd, v)) {
+                // Last, as the rest is for the type it had: it asks before it drops any assignments.
+                if form.kind != kind {
+                    self.commit_resource(form.resource, RField::Type, form.kind.name().to_owned());
+                }
+                if calendar {
+                    self.working_time_of(form.resource);
+                }
                 return;
             }
         }

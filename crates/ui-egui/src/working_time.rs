@@ -454,6 +454,11 @@ impl App {
         self.status.clear();
     }
 
+    /// The same, on a resource's own calendar.
+    pub(crate) fn working_time_of(&mut self, resource: projectcraft_engine::model::ResourceId) {
+        self.working_time = Some(WorkingTimeForm { shown: Some(CalendarOf::Resource(resource)), ..Default::default() });
+    }
+
     pub(crate) fn change_working_time(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.working_time.take() else { return };
         let project = &self.session.project;
