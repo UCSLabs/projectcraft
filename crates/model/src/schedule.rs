@@ -393,6 +393,9 @@ struct Days<'a> {
     /// Summaries with a calendar of their own: the lags of links to them stay on the project's.
     /// lean: what Microsoft Project does with those isn't known.
     summaries: BTreeSet<TaskId>,
+    /// By row: the actual or typed date of a milestone that has one, whatever the working time.
+    /// Lags after it count from that moment.
+    entered: BTreeMap<usize, Moment>,
 }
 
 impl<'a> Days<'a> {
@@ -424,7 +427,15 @@ impl<'a> Days<'a> {
             }
         }
         let summaries = p.tasks.iter().enumerate().filter(|(i, t)| t.calendar.is_some() && tree.summary(*i).is_some()).map(|(_, t)| t.id).collect();
-        Days { start: p.start, at, times, lags, lengths, own, summaries }
+        let entered = |(i, t): (usize, &Task)| {
+            let typed = || t.manual.and_then(|m| m.start.or(m.finish));
+            // One of an inserted plan is at its dates there (see the pins).
+            let there = t.is_inserted() && t.manual.is_some() && t.actual_finish.is_none();
+            let at = t.actual_start.filter(|_| !there).or_else(typed).filter(|m| m.date >= p.start)?;
+            (t.duration == 0 && tree.summary(i).is_none()).then_some((i, at))
+        };
+        let entered = p.tasks.iter().enumerate().filter_map(entered).collect();
+        Days { start: p.start, at, times, lags, lengths, own, summaries, entered }
     }
 
     /// The lag of link `l` of task `t` from row `j`, which runs over `span`: a percent lag is
@@ -443,6 +454,7 @@ impl<'a> Days<'a> {
         Lag {
             minutes: minutes.clamp(-MAX_MINUTES, MAX_MINUTES),
             elapsed: l.lag_unit.is_elapsed(),
+            from: self.entered.get(&j).copied(),
             on: t.calendar.filter(|_| !self.summaries.contains(&t.id)).and_then(|id| self.own.get(&id)).or(self.lags.project),
         }
     }
@@ -464,6 +476,8 @@ struct Lags<'a> {
 struct Lag<'a> {
     minutes: i64,
     elapsed: bool,
+    /// The moment it counts from, when that isn't where the offset it follows is.
+    from: Option<Moment>,
     /// The calendar it counts on, when that isn't the line.
     on: Option<&'a Counted<'a>>,
 }
@@ -482,14 +496,19 @@ impl Lags<'_> {
     /// landing on the latest moment that far back (the start of the next working minute): a
     /// predecessor's latest finish.
     fn before(&self, off: i64, lag: Lag<'_>, finish: bool) -> i64 {
-        self.shift(off, Lag { minutes: lag.minutes.saturating_neg(), ..lag }, finish, true)
+        self.shift(off, Lag { minutes: lag.minutes.saturating_neg(), from: None, ..lag }, finish, true)
+    }
+
+    /// The moment a lag after offset `off` counts from.
+    fn from(&self, off: i64, lag: Lag<'_>, finish: bool) -> Option<Moment> {
+        lag.from.or_else(|| moment_at(self.line, self.r, off, !(finish && off > 0)))
     }
 
     /// Where an elapsed lag from offset `off` ends on the clock.
-    fn elapsed(&self, off: i64, minutes: i64, finish: bool) -> Option<Moment> {
-        let from = moment_at(self.line, self.r, off, !(finish && off > 0))?;
+    fn elapsed(&self, off: i64, lag: Lag<'_>, finish: bool) -> Option<Moment> {
+        let from = self.from(off, lag, finish)?;
         let day = i64::from(crate::MINUTES_IN_DAY);
-        let total = i64::from(from.minute).saturating_add(minutes);
+        let total = i64::from(from.minute).saturating_add(lag.minutes);
         let date = from.date.add_days(total.div_euclid(day))?;
         Some(Moment { date, minute: u16::try_from(total.rem_euclid(day)).unwrap_or(0) })
     }
@@ -501,16 +520,16 @@ impl Lags<'_> {
         if !lag.elapsed || lag.minutes == 0 {
             return (k, side);
         }
-        (k, self.elapsed(off, lag.minutes, !side) != moment_at(self.line, self.r, k, false))
+        (k, self.elapsed(off, lag, !side) != moment_at(self.line, self.r, k, false))
     }
 
     fn shift(&self, off: i64, lag: Lag<'_>, finish: bool, late: bool) -> i64 {
-        let Lag { minutes: lag, elapsed, on } = lag;
+        let (whole, Lag { minutes: lag, elapsed, on, .. }) = (lag, lag);
         if elapsed && lag != 0 {
-            return self.elapsed(off, lag, finish).map_or(off.saturating_add(lag), |m| count_to(self.line, self.r, m));
+            return self.elapsed(off, whole, finish).map_or(off.saturating_add(lag), |m| count_to(self.line, self.r, m));
         }
         let Some(pc) = on.filter(|_| lag != 0) else { return off.saturating_add(lag) };
-        let Some(from) = moment_at(self.line, self.r, off, !(finish && off > 0)) else { return off.saturating_add(lag) };
+        let Some(from) = self.from(off, whole, finish) else { return off.saturating_add(lag) };
         let k = count_to(pc, self.r, from).saturating_add(lag);
         // The latest moment nothing before is the calendar's first opening, which can be after the line's.
         if k < 0 || (k == 0 && !late) {
@@ -867,7 +886,7 @@ impl Pass<'_> {
             let begins = self.opening(t, from, why);
             let begins = crews.fwd(i, begins).map_or(begins, |(s, _)| s);
             let lags = &self.o.lags;
-            let lag = Lag { minutes: t.leveling_delay.min(MAX_MINUTES), elapsed: t.leveling_elapsed, on: lags.project };
+            let lag = Lag { minutes: t.leveling_delay.min(MAX_MINUTES), elapsed: t.leveling_elapsed, from: None, on: lags.project };
             let to = lags.after(if t.leveling_elapsed { begins } else { from }, lag, false);
             // A milestone put off by working time is at the end of it, not the next start of work.
             let on = t.leveling_elapsed || d > 0;
@@ -1079,7 +1098,6 @@ fn moments(
     ef: &[i64],
     d: &impl Fn(usize) -> i64,
     delays: &BTreeMap<TaskId, (Moment, i64)>,
-    pins: &[Option<Pin>],
 ) -> (Vec<Point>, Vec<Point>) {
     let n = p.tasks.len();
     let index = RowOf::new(&p.tasks);
@@ -1192,10 +1210,8 @@ fn moments(
             after(true) == Some(*minutes) && after(false) != Some(t.leveling_delay)
         });
         // One with an actual or typed date is on the side that date is.
-        let given =
-            pins.get(i).copied().flatten().and_then(|pin| if pin.manual { t.manual.and_then(|m| m.start.or(m.finish)) } else { t.actual_start });
-        let m = match given {
-            Some(g) => (at, moment_at(o.lags.line, o.start, at, false) != Some(g)),
+        let m = match o.entered.get(&i) {
+            Some(g) => (at, moment_at(o.lags.line, o.start, at, false) != Some(*g)),
             None if m.0 == at => m,
             None => (at, late),
         };
@@ -1724,7 +1740,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
             }
             let span = |i: usize| fw.ef.get(i).copied().unwrap_or(0) - fw.es.get(i).copied().unwrap_or(0);
             let d = |i: usize| if summary(i).is_some() || crews.has(i) { span(i) } else { dur.get(i).copied().unwrap_or(0) };
-            let (s, f) = moments(p, o, &tree, &order, &fw.es, &fw.ef, &d, &fw.delays, &pins);
+            let (s, f) = moments(p, o, &tree, &order, &fw.es, &fw.ef, &d, &fw.delays);
             let sides: Vec<(bool, bool)> = s.iter().zip(&f).map(|(s, f)| (s.1, f.1)).collect();
             if lagged.iter().all(|&j| sides.get(j) == Some(fw.sides.get(j).unwrap_or(&(true, false)))) {
                 break;
@@ -1834,7 +1850,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     // end of minute s-1 (it sits on its predecessor's finish) or the start of minute s (a
     // start-type constraint's date), as in Microsoft Project: see `moments`.
     let last = |s: i64, f: i64| day(if f > s { f - 1 } else { s - 1 });
-    let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d, &delays, &pins);
+    let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d, &delays);
     let free = free_finishes(p, o, &tree, &index, &es, &ef, &d, &done, end, &rests);
     let mut tasks = HashMap::with_capacity(n);
     let mut assignments = Vec::with_capacity(crews.crew.len());
@@ -2572,12 +2588,13 @@ mod tests {
         assert_eq!(s.tasks[&n].start_at, Moment { date: date("2026-01-06"), minute: 540 });
     }
 
-    /// So does one after a milestone with an actual or a typed date, at either side of the night.
+    /// One after a milestone with an actual or a typed date counts from that date, in the night too.
     #[test]
     fn an_elapsed_lag_counts_from_a_milestone_s_own_date() {
         let monday = Moment { date: date("2026-01-12"), minute: 480 };
         let friday = Moment { date: date("2026-01-09"), minute: 1_020 };
-        for (at, want) in [(monday, "2026-01-14"), (friday, "2026-01-12")] {
+        let evening = Moment { minute: 1_080, ..friday };
+        for (at, want) in [(monday, "2026-01-14"), (friday, "2026-01-12"), (evening, "2026-01-12")] {
             for (kind, typed) in [(LinkKind::SS, false), (LinkKind::SS, true), (LinkKind::FS, false), (LinkKind::FS, true)] {
                 let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
                 let (m, n) = (p.add_task("M", 0).unwrap(), p.add_task("N", 60).unwrap());
