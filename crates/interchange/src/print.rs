@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::csv_export::Cells;
-use crate::model::{BarText, Column, Date, DateFormat, Font, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
+use crate::model::{Align, BarText, Column, Date, DateFormat, Font, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
 use crate::page::{Page, Rgb, link_path, text_width};
 use crate::report::PathShown;
 use crate::table::{SheetColumn, TrackingColumn};
@@ -50,11 +50,11 @@ struct Line {
     whole: bool,
 }
 
-/// A column: its heading, where it starts, its width, and whether it holds amounts.
+/// A column: where it starts, its width, and which side its text is on.
 pub(crate) struct Place {
     pub x: f32,
     pub width: f32,
-    pub right: bool,
+    pub align: Align,
 }
 
 pub(crate) fn amounts(c: SheetColumn) -> bool {
@@ -126,8 +126,11 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
         if i > 1 && x + w > left + room + 0.5 {
             break;
         }
-        let right = i.checked_sub(2).and_then(|i| columns.get(i)).is_some_and(|c| amounts(*c));
-        places.push(Place { x, width: w, right });
+        let column = i.checked_sub(2).and_then(|i| columns.get(i));
+        let name = if i == 1 { Some("Task Name") } else { column.map(|c| c.name()) };
+        let usual = if column.is_some_and(|c| amounts(*c)) { Align::Right } else { Align::Left };
+        let align = name.and_then(|n| p.column_looks.get(n)?.align).unwrap_or(usual);
+        places.push(Place { x, width: w, align });
         x += w;
     }
     let left_off = headings.iter().skip(places.len()).map(|h| (*h).to_owned()).collect();
@@ -196,7 +199,12 @@ pub(crate) fn cell(page: &mut Page, at: &Place, y: f32, size: f32, bold: bool, i
 
 fn cell_in(page: &mut Page, at: &Place, (y, size): (f32, f32), font: Font, indent: f32, colour: Rgb, text: &str) {
     let room = at.width - 6.0 - indent;
-    let x = if at.right { at.x + (at.width - 3.0 - text_width(text, size, font.bold)).max(3.0) } else { at.x + 3.0 + indent };
+    let spare = || at.width - 3.0 - text_width(text, size, font.bold);
+    let x = match at.align {
+        Align::Left => at.x + 3.0 + indent,
+        Align::Centre => at.x + (spare() / 2.0).max(3.0 + indent),
+        Align::Right => at.x + spare().max(3.0 + indent),
+    };
     page.written((x, y), room, size, font, colour, text);
 }
 

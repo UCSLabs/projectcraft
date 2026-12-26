@@ -27,6 +27,7 @@ mod manual;
 pub use manual::Manual;
 mod arrange;
 mod clipboard;
+mod column_look;
 mod compare;
 mod figures;
 mod find;
@@ -107,6 +108,7 @@ pub use by_day::{ByDay, DayAmounts, DayFigure, day_amounts};
 pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
 pub use chain::{Buffer, BufferKind, BufferStatus, Chain, ChainPlan, ChainSettings, Estimates, MAX_BUFFERS, Reading, Sizing, Zone};
 pub use chain_sim::{MAX_RUNS, Outcome, Simulation, Spread};
+pub use column_look::{Align, ColumnLook, ColumnLooks};
 pub use cost::{
     Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, SymbolPosition, assignment_cost, div_half_even,
 };
@@ -779,6 +781,9 @@ pub struct Project {
     /// The task sheet's columns after ID and Task Name. A file without them shows every column.
     #[serde(default, skip_serializing_if = "Columns::is_default")]
     pub columns: Columns,
+    /// The widths and sides of the task sheet's columns that aren't the usual ones.
+    #[serde(default, skip_serializing_if = "ColumnLooks::is_empty")]
+    pub column_looks: ColumnLooks,
     /// Whether the task sheet shows the project summary task, the whole project as row 0.
     #[serde(default, skip_serializing_if = "is_false")]
     pub show_summary: bool,
@@ -861,6 +866,7 @@ impl Project {
             page_text: PageText::default(),
             properties: Properties::default(),
             resource_columns: BTreeSet::new(),
+            column_looks: ColumnLooks::new(),
             arrangement: Arrangement::default(),
             saved_tables: Vec::new(),
             saved_views: Vec::new(),

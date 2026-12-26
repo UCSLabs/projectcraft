@@ -5,7 +5,8 @@
 use crate::csv_export::Cells;
 use crate::curves::{Curve, Curves};
 use crate::model::{
-    Amounts, Column, Date, DateFormat, DayFigure, EarnedColumn, Figure, ModelError, Project, ResourceFigure, ResourceType, Schedule, duration_text,
+    Align, Amounts, Column, Date, DateFormat, DayFigure, EarnedColumn, Figure, ModelError, Project, ResourceFigure, ResourceType, Schedule,
+    duration_text,
 };
 use crate::page::{Page, Rgb, text_width};
 use crate::print::{BAR, CRITICAL, DIM, HEADING, INK, Place, Printed, RULE, SHADE, SIZE, SUMMARY, WHITE, cell, sheet};
@@ -883,7 +884,7 @@ fn columns(headings: &[String], rights: &[usize], rows: &[Vec<String>], left: f3
         if x + w > right + 0.5 {
             break;
         }
-        places.push(Place { x, width: w, right: rights.contains(&i) });
+        places.push(Place { x, width: w, align: if rights.contains(&i) { Align::Right } else { Align::Left } });
         x += w + spare;
     }
     (places, scale)

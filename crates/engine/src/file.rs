@@ -763,6 +763,7 @@ mod tests {
         };
         p.properties = model::Properties { author: "Ann".into(), company: "Sheds".into(), ..Default::default() };
         p.page_text = model::PageText { header: ["Draft", "", "[View]"].map(str::to_owned), ..Default::default() };
+        p.set_column_look("Cost", model::ColumnLook { width: Some(90), align: Some(model::Align::Centre) }).unwrap();
         p.resource_columns = [model::CustomField::all().next().unwrap()].into();
         p.arrangement = model::Arrangement {
             filter: model::Filter::built_in().into_iter().nth(3),
