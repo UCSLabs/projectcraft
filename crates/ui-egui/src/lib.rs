@@ -574,6 +574,8 @@ pub struct App {
     row_menu: Option<egui::Pos2>,
     /// The name being typed in the empty row under the tasks.
     adding: Option<String>,
+    /// The plan as it was when a file to put in its place was asked for.
+    asked_over: Option<Project>,
     /// Where Next Overallocation got to.
     overbooked: Option<(Date, TaskId, projectcraft_engine::model::ResourceId)>,
     /// What a PDF holds: chosen in the Print dialog, or the view showing.
@@ -698,6 +700,7 @@ impl App {
             row_pull: None,
             row_menu: None,
             adding: None,
+            asked_over: None,
             overbooked: None,
             printout: Default::default(),
             team_pull: Vec2::ZERO,
