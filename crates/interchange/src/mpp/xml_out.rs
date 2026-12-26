@@ -843,8 +843,12 @@ fn tasks(o: &mut Out, s: &Storage) {
             o.el("Stop", stop.iso());
             o.el("Resume", resume.iso());
         }
-        o.el("ConstraintType", u16_at(f, l.constraint).unwrap_or(0));
-        o.stamp("ConstraintDate", stamp_at(f, l.constraint_date));
+        let kind = u16_at(f, l.constraint).unwrap_or(0);
+        o.el("ConstraintType", kind);
+        if let Some(at) = stamp_at(f, l.constraint_date).map(|s| s.iso()) {
+            // A finish in a day's last minute is at its end (see `write::Dates::on_day`).
+            o.el("ConstraintDate", if matches!(kind, 3 | 6 | 7) { at.replace("T23:59", "T24:00") } else { at });
+        }
         o.stamp("Deadline", stamp_at(f, l.deadline));
         if let Some(d) = l.leveling_delay.and_then(|at| i32_at(f, at)).filter(|&d| d > 0) {
             o.el("LevelingDelay", d);

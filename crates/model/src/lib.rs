@@ -212,7 +212,10 @@ pub struct ConstraintDate {
 
 impl ConstraintDate {
     /// `m`, as the day alone when that is the time a start (or finish) type has on `cal`.
+    /// A finish at midnight is at the end of the day before.
     pub fn of(m: Moment, start: bool, cal: &Calendar) -> ConstraintDate {
+        let before = m.date.add_days(-1).filter(|_| m.minute == 0 && !start);
+        let m = before.map_or(m, |date| Moment { date, minute: MINUTES_IN_DAY });
         let times = cal.times_on(m.date);
         let usual = if start { times.first().map_or(480, |t| t.from) } else { times.last().map_or(1020, |t| t.to) };
         ConstraintDate { date: m.date, minute: Some(m.minute).filter(|x| *x != usual) }

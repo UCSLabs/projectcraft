@@ -172,11 +172,11 @@ pub(super) fn apply(f: &TaskFields, t: &mut Task, start: Date, digits: u32, cale
                 if moved {
                     note(Note::FarConstraintDate);
                 }
-                // Midnight, or no time, is the day alone; a day's last minute is its end, as a `.mpp` has it.
+                // Midnight, or no time, is the day alone.
                 let begins = matches!(code, 2 | 4 | 5);
                 let time = f.constraint_date.as_deref().and_then(time_of).filter(|t| *t != 0 && !moved);
-                let time = time.map(|t| if t == MINUTES_IN_DAY - 1 && !begins { MINUTES_IN_DAY } else { t.min(MINUTES_IN_DAY) });
-                let d = time.map_or(d.into(), |minute| ConstraintDate::of(Moment { date: d, minute }, begins, calendar));
+                let at = |t: u16| ConstraintDate::of(Moment { date: d, minute: t.min(MINUTES_IN_DAY) }, begins, calendar);
+                let d = time.map_or(d.into(), at);
                 match code {
                     2 => Constraint::MustStartOn(d),
                     3 => Constraint::MustFinishOn(d),

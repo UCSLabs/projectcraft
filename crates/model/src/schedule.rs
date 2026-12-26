@@ -393,6 +393,12 @@ impl<'a> Days<'a> {
         let mut at = HashMap::new();
         for cd in p.tasks.iter().flat_map(|t| t.constraint.date().into_iter().chain(t.deadline)).chain(p.finish).filter(|cd| *cd >= p.start) {
             at.entry(cd).or_insert_with(|| {
+                // The project's own hours, whatever else a resource works that day.
+                let times = p.calendar.times_on(cd);
+                if let (Some(first), Some(last)) = (times.first(), times.last()) {
+                    let to = |minute| count_to(lags.line, p.start, Moment { date: cd, minute });
+                    return (to(first.from), to(last.to));
+                }
                 let start = lags.line.minutes_between(p.start, cd);
                 (start, start + lags.line.cal.minutes_on(cd))
             });
@@ -1076,7 +1082,12 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
             m = m.max(h);
         }
         let on = |cd: ConstraintDate| (start_offset(o, cd), true);
-        let by = |cd: ConstraintDate| back(finish_offset(o, cd) - dur, false, dur);
+        let by = |cd: ConstraintDate| {
+            let k = finish_offset(o, cd);
+            // A milestone asked for at the start of working time is there, not at the end before it.
+            let opens = |minute| moment_at(o.lags.line, o.start, k, true) == Some(Moment { date: cd.date, minute });
+            back(k - dur, dur == 0 && cd.minute.is_some_and(opens), dur)
+        };
         m = match t.constraint {
             Constraint::StartNoEarlierThan(cd) => m.max(on(cd)),
             Constraint::FinishNoEarlierThan(cd) => m.max(by(cd)),

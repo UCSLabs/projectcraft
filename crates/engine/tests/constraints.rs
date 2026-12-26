@@ -4,7 +4,7 @@
 //! `hard_constraints.rs`.
 
 use projectcraft_engine::Session;
-use projectcraft_engine::model::{Constraint, Date, Moment, Project, TaskDates, TaskId};
+use projectcraft_engine::model::{Constraint, Date, Moment, Project, TaskDates, TaskId, WorkingTime};
 use serde_json::json;
 
 fn date(s: &str) -> Date {
@@ -217,7 +217,29 @@ fn a_constraints_usual_time_is_the_day_alone() {
     assert_eq!(set("SNET", "2026-01-07 08:00").unwrap(), "2026-01-07");
     assert_eq!(set("SNET", "2026-01-07 17:00").unwrap(), "2026-01-07T17:00");
     assert_eq!(set("FNLT", "2026-01-07 17:00").unwrap(), "2026-01-07");
+    assert_eq!(set("FNLT", "2026-01-07 00:00").unwrap(), "2026-01-06T24:00", "midnight is the end of the day before");
     for junk in ["2026-01-07 25:00", "2026-01-07 24:01", "2026-01-07 9:5", "2026-01-07T", "2026-01-07 :", "13:00", "", "2026-01-07 99999:00"] {
         assert!(set("SNET", junk).is_err(), "{junk}");
     }
+}
+
+/// A day alone is the project's working time on it, however late a resource works; a milestone
+/// asked for at the start of a day's work is there.
+#[test]
+fn a_day_alone_is_the_projects_hours() {
+    let mut s = Session::new(Project::new("Fit-out", "2026-01-05".parse().unwrap()));
+    s.run("task.add", &json!({"name": "Wire", "duration": "4h"})).unwrap();
+    s.run("resource.add", &json!({"name": "Ann"})).unwrap();
+    let ann = s.project.resources[0].id;
+    s.project.set_resource_exception(ann, date("2026-01-07"), vec![WorkingTime { from: 480, to: 1320 }]).unwrap();
+    s.project.assign(TaskId(1), ann, None).unwrap();
+    for by in ["2026-01-07", "2026-01-07 17:00"] {
+        s.run("task.setConstraint", &json!({"id": 1, "type": "MFO", "date": by})).unwrap();
+        let t = s.schedule.as_ref().unwrap().tasks[&TaskId(1)];
+        assert_eq!((t.finish_at.date, t.finish_at.minute), (date("2026-01-07"), 1020), "{by}");
+    }
+    s.run("task.add", &json!({"name": "Handover", "duration": 0})).unwrap();
+    s.run("task.setConstraint", &json!({"id": 2, "type": "MFO", "date": "2026-01-08 08:00"})).unwrap();
+    let t = s.schedule.as_ref().unwrap().tasks[&TaskId(2)];
+    assert_eq!((t.finish_at.date, t.finish_at.minute), (date("2026-01-08"), 480));
 }

@@ -1000,7 +1000,8 @@ impl Project {
             t.leveling_delay = b.leveling_delay;
             let put_back = match t.constraint {
                 Constraint::AsLateAsPossible => true,
-                Constraint::StartNoEarlierThan(day) => held.contains(&(id, day.date)),
+                // Its own had no time: one with a time was typed since.
+                Constraint::StartNoEarlierThan(day) => day.minute.is_none() && held.contains(&(id, day.date)),
                 _ => false,
             };
             if put_back {
