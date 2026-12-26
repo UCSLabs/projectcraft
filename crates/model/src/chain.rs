@@ -967,8 +967,10 @@ impl Project {
             let (id, back) = (t.id, cut.remove(&t.id).unwrap_or_default());
             if t.preds.iter().any(|l| gone.contains(&l.pred) || tied.contains(&(id, l.pred))) || !back.is_empty() {
                 t.preds.retain(|l| !gone.contains(&l.pred) && !tied.contains(&(id, l.pred)));
+                // One typed since stands for the one cut; two cut to the one task both go back.
+                let since: Vec<_> = t.preds.iter().map(|x| (x.pred, x.kind)).collect();
                 for (at, l) in back {
-                    if t.preds.iter().all(|x| (x.pred, x.kind) != (l.pred, l.kind)) {
+                    if !since.contains(&(l.pred, l.kind)) {
                         let at = at.min(t.preds.len());
                         t.preds.insert(at, l);
                     }
@@ -1526,6 +1528,20 @@ mod tests {
         p.stop_chain().unwrap();
         assert_eq!(work(&p), 10 * DAY);
         assert_eq!(p.assignments.iter().find(|a| a.task == design).unwrap().notes, "Ring first");
+    }
+
+    /// Two links to the one task, each with its own lag, are both there again when it goes.
+    #[test]
+    fn two_links_to_one_task_both_come_back() {
+        let mut p = Project::new("t", "2026-01-05".parse().unwrap());
+        let [side, long, last] = ["Side", "Long", "Last"].map(|n| p.add_task(n, 2 * DAY).unwrap());
+        p.set_duration(long, 9 * DAY, DurationUnit::Days).unwrap();
+        p.set_preds(last, vec![Link { lag: -120, ..fs(side) }, Link { lag: 120, ..fs(side) }, fs(long)]).unwrap();
+        let before = p.clone();
+        on(&mut p, ChainSettings::default());
+        assert!(!of(&p, BufferKind::Feeding).is_empty());
+        p.stop_chain().unwrap();
+        assert_eq!(p.task(last).unwrap().preds, before.task(last).unwrap().preds);
     }
 
     /// A lag that is a percent stays one of the task it follows, not of the buffer.
