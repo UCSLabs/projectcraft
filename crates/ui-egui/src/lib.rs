@@ -56,6 +56,7 @@ mod print;
 mod recurring;
 mod start;
 mod status_bar;
+mod task_info;
 mod team_planner;
 mod timeline;
 mod wbs_codes;

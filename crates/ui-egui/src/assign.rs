@@ -128,7 +128,7 @@ impl AssignForm {
 }
 
 /// A resource's default units, as the empty units field's hint: `100%`, `1 boxes`, `£0.00`.
-fn default_hint(project: &Project, id: ResourceId) -> String {
+pub(crate) fn default_hint(project: &Project, id: ResourceId) -> String {
     let Ok(r) = project.resource(id) else { return String::new() };
     let a = Assignment {
         task: TaskId(0),
