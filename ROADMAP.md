@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M134: the status bar's tools, today on the chart, and a Task Mode column) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M135: lists beside Undo and Redo) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -470,6 +470,9 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A dashed line on the chart where today begins
 - [x] A Task Mode column: manually or automatically scheduled, read and typed on the sheet
 
+## M135 — Undo and Redo lists
+- [x] What there is to undo and redo, by name, to go back or on several steps at once
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -736,6 +739,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M132: the task sheet's columns are as wide as you drag them (one step to undo), or as wide as their longest cell with a double click, and each has its text on the side chosen in its heading's menu; `view.setColumnLook`. Kept with the project, not in files for other programs, which the export report says. A heading with no room ends in dots, and an amount shows as ###, never cut to a smaller one. |
 | 2026-12-26 | M133: a plan is changed where it is drawn. A bar's middle is dragged to move the task (working days, as Move Task), its right end to finish on another day, the end of its progress for its % complete, and on to another bar to link them; what it would do is said as it goes, Escape lets go, and each is one step to undo. Right-clicked tasks have a menu, a bar double-clicked opens Task Information, a name typed in the row under the last task is a new one, and rows dragged by their numbers go elsewhere in the plan with their subtasks. |
 | 2026-12-26 | M134: the status bar says whether new tasks are scheduled automatically or by hand, and changes it; has a button each for the Gantt Chart, Task Usage, Team Planner and Resource Sheet; and a slider for the zoom. The Gantt Charts have a dashed line where today begins (on screen: paper stays the same whenever it is printed). A Task Mode column, to sort, group and filter by too. |
+| 2026-12-26 | M135: a list beside Undo, and one beside Redo, names each step, the next first; choosing one goes that far at once. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -965,3 +969,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M132: column widths and sides |
 | 2026-12-26 | minor | M133: editing on the chart |
 | 2026-12-26 | minor | M134: the status bar; today's line |
+| 2026-12-26 | minor | M135: Undo and Redo lists |

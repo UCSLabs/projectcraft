@@ -310,7 +310,7 @@ impl Session {
             new.save_to(&path)?;
         }
         self.found(&path);
-        for p in self.undo.iter_mut().chain(&mut self.redo).chain([&mut self.project]) {
+        for p in self.undo.iter_mut().chain(&mut self.redo).map(|(_, p)| p).chain([&mut self.project]) {
             let of = |x: &&mut model::External| x.held.is_some() && x.plan == plan;
             for x in p.tasks.iter_mut().filter_map(|t| t.details.external.as_mut()).filter(of) {
                 x.held.iter_mut().for_each(|h| h.base = saved);

@@ -2863,6 +2863,32 @@ mod tests {
         assert_eq!(h.state().view, View::GanttChart);
     }
 
+    /// The lists beside Undo and Redo go back, and on, as many steps as chosen.
+    #[test]
+    fn several_steps_are_undone_and_redone_at_once() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let before = h.state().session.project.clone();
+        h.state_mut().run("task.rename", json!({"id": 1, "name": "Agree it"}));
+        h.state_mut().run("task.setPriority", json!({"id": 1, "priority": 700}));
+        h.state_mut().run("task.setDuration", json!({"id": 1, "duration": "4d"}));
+        let after = h.state().session.project.clone();
+        h.run_steps(2);
+        // In the list, over a column's heading of the same name.
+        let choose = |h: &mut Harness<App>, label: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, label).click();
+            h.run_steps(3);
+        };
+        click(&mut h, "Undo Several", Modifiers::NONE);
+        choose(&mut h, "Task Name");
+        assert_eq!(h.state().session.project, before);
+        click(&mut h, "Redo Several", Modifiers::NONE);
+        choose(&mut h, "Priority");
+        assert_eq!(h.state().session.steps(true).collect::<Vec<_>>().len(), 2);
+        click(&mut h, "Redo Several", Modifiers::NONE);
+        choose(&mut h, "Duration");
+        assert_eq!(h.state().session.project, after);
+    }
+
     #[test]
     fn tasks_have_a_menu_and_a_row_to_type_the_next_in() {
         let mut h = sheet(projectcraft_engine::sample());

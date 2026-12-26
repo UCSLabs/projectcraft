@@ -111,8 +111,9 @@ pub struct Session {
     comparison: Option<Vec<model::Difference>>,
     /// The tasks last copied or cut, and the text they were given to the system's clipboard as.
     clipboard: Option<(String, model::Clip)>,
-    undo: Vec<Project>,
-    redo: Vec<Project>,
+    /// The plan before each step, and what the step was.
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     today: Option<model::Date>,
     /// This plan's folder, and where the other plans looked at are, by file name ([`Session::plan_path`]).
     folder: Option<std::path::PathBuf>,
@@ -125,8 +126,11 @@ pub struct Session {
 #[must_use = "the undo history is kept here until the group ends"]
 pub struct Group {
     before: Project,
-    undo: Vec<Project>,
+    undo: Vec<Step>,
 }
+
+/// A command's label, and the plan on its other side.
+type Step = (&'static str, Project);
 
 /// The tasks a command's params name.
 fn named_tasks(params: &Value) -> Vec<TaskId> {
@@ -267,6 +271,19 @@ impl Session {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// The commands Undo takes back, the last first; or the ones Redo does again, the next first.
+    pub fn steps(&self, undo: bool) -> impl Iterator<Item = &'static str> + '_ {
+        (if undo { &self.undo } else { &self.redo }).iter().rev().map(|(label, _)| *label)
+    }
+
+    /// Keeps `before` as the step `label` was.
+    fn keep_step(&mut self, label: &'static str, before: Project) {
+        self.undo.push((label, before));
+        if self.undo.len() > UNDO_DEPTH {
+            self.undo.remove(0);
+        }
     }
 
     /// Runs a command. On error, or if it panics, the project is left exactly as it was.
@@ -412,10 +429,7 @@ impl Session {
         .unwrap_or_else(|_| Err(CmdError::Params(format!("{id} failed unexpectedly; nothing was changed"))));
         match result {
             Ok(()) if self.project != before => {
-                self.undo.push(before);
-                if self.undo.len() > UNDO_DEPTH {
-                    self.undo.remove(0);
-                }
+                self.keep_step(COMMANDS.iter().find(|c| c.id == id).map_or("", |c| c.label), before);
                 self.redo.clear();
                 Ok(())
             }
@@ -490,19 +504,17 @@ impl Session {
     }
 
     pub fn end_group(&mut self, group: Group) {
+        let label = self.steps(true).next().unwrap_or("");
         self.undo = group.undo;
         if self.project != group.before {
-            self.undo.push(group.before);
-            if self.undo.len() > UNDO_DEPTH {
-                self.undo.remove(0);
-            }
+            self.keep_step(label, group.before);
         }
     }
 
     fn step(&mut self, undo: bool) -> Result<(), CmdError> {
         let (from, to) = if undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        if let Some(p) = from.pop() {
-            to.push(std::mem::replace(&mut self.project, p));
+        if let Some((label, p)) = from.pop() {
+            to.push((label, std::mem::replace(&mut self.project, p)));
             self.rescheduled();
         }
         Ok(())
@@ -4223,7 +4235,9 @@ mod tests {
         assert_eq!(s.project.columns.shown(), &[Column::Start, Column::Finish, Column::ResourceNames]);
         let round = Session::load_json(&s.save_json().unwrap()).unwrap();
         assert_eq!(round.project.columns, s.project.columns);
+        assert_eq!((s.steps(true).next(), s.steps(false).count()), (Some("Columns"), 0));
         s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!((s.steps(true).count(), s.steps(false).next()), (0, Some("Columns")));
         assert_eq!(s.project, before, "one undo step");
         let err = s.run("view.setColumns", &json!({"columns": ["Start", "Colour"]})).unwrap_err().to_string();
         assert!(err.contains("not a column"), "{err}");
