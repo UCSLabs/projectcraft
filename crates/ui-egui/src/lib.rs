@@ -99,6 +99,7 @@ enum Field {
     /// Working time its start is put off by; Level All sets it.
     LevelingDelay,
     Wbs,
+    Mode,
     // The Tracking table's ([`tracking::Table`]): typed, each is one `task.setProgress`; a
     // summary's are rolled up, and Actual Cost and Actual Work are always worked out.
     ActualStart,
@@ -127,7 +128,7 @@ enum Field {
 }
 
 /// The columns, left to right: each field, its heading and its width.
-const COLUMNS: [(Field, &str, f32); 32] = [
+const COLUMNS: [(Field, &str, f32); 33] = [
     (Field::Name, "Task Name", NAME_W),
     (Field::Duration, "Duration", 60.0),
     (Field::Work, "Work", 60.0),
@@ -143,6 +144,7 @@ const COLUMNS: [(Field, &str, f32); 32] = [
     (Field::Priority, "Priority", 60.0),
     (Field::LevelingDelay, "Leveling Delay", 100.0),
     (Field::Wbs, "WBS", 90.0),
+    (Field::Mode, "Task Mode", 136.0),
     (Field::ActualStart, "Actual Start", 90.0),
     (Field::ActualFinish, "Actual Finish", 90.0),
     (Field::PercentComplete, "% Complete", 84.0),
@@ -180,6 +182,7 @@ impl Field {
             Column::Priority => Field::Priority,
             Column::LevelingDelay => Field::LevelingDelay,
             Column::Wbs => Field::Wbs,
+            Column::Mode => Field::Mode,
             Column::Custom(f) => Field::Custom(f),
         }
     }
@@ -277,11 +280,12 @@ pub(crate) fn shown_cell(sheet: &SheetText, project: &Project, schedule: Option<
         None => tracking::cell(sheet, project, schedule, row, field),
         Some(c) => {
             let text = sheet.cell(row, c);
-            let text = if matches!(c, Column::Type | Column::EffortDriven) || matches!(c, Column::Custom(f) if f.kind() == FieldKind::Flag) {
-                tl!(text.as_str()).to_owned()
-            } else {
-                text
-            };
+            let text =
+                if matches!(c, Column::Type | Column::EffortDriven | Column::Mode) || matches!(c, Column::Custom(f) if f.kind() == FieldKind::Flag) {
+                    tl!(text.as_str()).to_owned()
+                } else {
+                    text
+                };
             (text, sheet.editable(row, c))
         }
     };
@@ -1186,6 +1190,16 @@ impl App {
                 }
                 Err(_) => self.status = tl!("Type a priority from 0 to 1000.").to_owned(),
             },
+            // Either name, or the start of it.
+            Field::Mode => {
+                let t = text.trim().to_lowercase();
+                let is = |manual| projectcraft_engine::model::mode_name(manual).to_lowercase().starts_with(&t);
+                if t.is_empty() || !(is(true) || is(false)) {
+                    self.status = tl!("Type Manually Scheduled or Auto Scheduled").to_owned();
+                } else {
+                    self.run("task.setMode", json!({"ids": [id.0], "manual": is(true)}));
+                }
+            }
             Field::Wbs => {
                 self.run("task.setWbs", json!({"id": id.0, "code": text}));
             }
@@ -1729,6 +1743,7 @@ impl App {
             Field::Type | Field::EffortDriven if !editable => {
                 r.on_hover_text(tl!("A summary task is scheduled as Fixed Duration and is never effort-driven"))
             }
+            Field::Mode if !editable => r.on_hover_text(tl!("A summary task's dates come from its subtasks")),
             Field::LevelingDelay if !editable => r.on_hover_text(tl!("Levelling delays a summary task's subtasks, never the summary")),
             _ if !editable => {
                 r.on_hover_text(tracking::read_only_reason(field).unwrap_or(tl!("A summary task's duration is rolled up from its subtasks")))
@@ -2824,6 +2839,16 @@ mod tests {
         assert!(h.state().day_w > was);
         click(&mut h, "Narrow the Days", Modifiers::NONE);
         assert_eq!(h.state().day_w, was);
+        // Each task's own, in its column.
+        h.state_mut().run("view.setColumns", json!({"columns": ["Task Mode", "Start"]}));
+        let mode = |h: &Harness<App>, id| h.state().cell_text(TaskId(id), Field::Mode).unwrap();
+        assert_eq!((mode(&h, 1), mode(&h, 9)), ("Auto Scheduled".to_owned(), "Manually Scheduled".to_owned()));
+        h.state_mut().commit(TaskId(1), Field::Mode, "man".into());
+        assert!(h.state().session.project.tasks[0].manual.is_some());
+        h.state_mut().commit(TaskId(1), Field::Mode, "Auto Scheduled".into());
+        assert!(h.state().session.project.tasks[0].manual.is_none());
+        h.state_mut().commit(TaskId(1), Field::Mode, "often".into());
+        assert!(h.state().status.starts_with("Type Manually"));
         // The slider's ends are the zoom's.
         let r = h.get_by_label("Zoom").rect();
         drag(&mut h, r.center(), egui::pos2(r.right() + 50.0, r.center().y));

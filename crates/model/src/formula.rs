@@ -1077,6 +1077,8 @@ impl Row<'_> {
                     Column::FixedCost => money(t.fixed_cost),
                     Column::Deadline => on(t.deadline, true),
                     Column::EffortDriven => read_flag(&sheet.cell(self.row, c)).map(V::Bool),
+                    // Yes for a manually scheduled one, as the field is in Microsoft Project's list.
+                    Column::Mode => Some(V::Bool(t.manual.is_some())),
                     Column::Priority => whole(i64::from(t.priority)),
                     Column::LevelingDelay => whole(t.leveling_delay),
                     Column::Predecessors | Column::ResourceNames | Column::Type | Column::Wbs => Some(V::Text(sheet.cell(self.row, c))),

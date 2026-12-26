@@ -22,12 +22,13 @@ pub enum Column {
     Priority,
     LevelingDelay,
     Wbs,
+    Mode,
     Custom(CustomField),
 }
 
 impl Column {
     /// Every column but the custom fields, left to right as the task sheet shows them.
-    pub const ALL: [Column; 14] = [
+    pub const ALL: [Column; 15] = [
         Column::Duration,
         Column::Work,
         Column::Start,
@@ -42,10 +43,11 @@ impl Column {
         Column::Priority,
         Column::LevelingDelay,
         Column::Wbs,
+        Column::Mode,
     ];
 
     /// The columns a CSV, a text file or a workbook has of a plan whose columns were never changed:
-    /// all but Priority, Leveling Delay and WBS. Nothing is left out of a file for not being on show.
+    /// all but Priority, Leveling Delay, WBS and Task Mode. Nothing is left out of a file for not being on show.
     pub const IN_FILES: [Column; 11] = [
         Column::Duration,
         Column::Work,
@@ -81,6 +83,7 @@ impl Column {
             Column::Priority => "Priority",
             Column::LevelingDelay => "Leveling Delay",
             Column::Wbs => "WBS",
+            Column::Mode => "Task Mode",
             Column::Custom(f) => f.name(),
         }
     }

@@ -94,7 +94,7 @@ impl RowField {
             RowField::Column(Column::EffortDriven) => Kind::YesNo,
             RowField::Column(Column::Cost | Column::FixedCost) => Kind::Money,
             RowField::Column(Column::Custom(f)) => Kind::Custom(f),
-            RowField::Name | RowField::Column(Column::Predecessors | Column::ResourceNames | Column::Type | Column::Wbs) => Kind::Text,
+            RowField::Name | RowField::Column(Column::Predecessors | Column::ResourceNames | Column::Type | Column::Wbs | Column::Mode) => Kind::Text,
         }
     }
 }
@@ -469,7 +469,7 @@ impl SheetText<'_> {
                 Column::LevelingDelay => n(t.leveling_delay),
                 Column::EffortDriven => yes(self.cell(row, c) == yes_no(true)),
                 Column::Custom(f) => custom_value(f, self.custom(row, f)),
-                Column::Predecessors | Column::ResourceNames | Column::Type | Column::Wbs => text_value(&self.cell(row, c)),
+                Column::Predecessors | Column::ResourceNames | Column::Type | Column::Wbs | Column::Mode => text_value(&self.cell(row, c)),
             },
         }
     }
