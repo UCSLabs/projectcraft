@@ -1740,9 +1740,8 @@ impl App {
         // With no room for its words, a mode is an icon.
         let sign = field == Field::Mode && !value.is_empty() && too_wide(ui, value, &font, width);
         if sign {
-            let manual = value == projectcraft_engine::model::mode_name(true);
             let place = egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0));
-            icons::paint(&painter, place, if manual { icons::MANUAL } else { icons::AUTO }, Stroke::new(1.3, colour));
+            icons::paint(&painter, place, if self.is_manual(id) { icons::MANUAL } else { icons::AUTO }, Stroke::new(1.3, colour));
         }
         let value = if cut { "###" } else { value };
         let drawn = bar_styles::write(&painter, at, side, if sign { "" } else { value }, font, colour, style);
@@ -1760,7 +1759,7 @@ impl App {
                 r.on_hover_text(tl!("A summary task is scheduled as Fixed Duration and is never effort-driven"))
             }
             Field::Mode if !editable => r.on_hover_text(tl!("A summary task's dates come from its subtasks")),
-            Field::Mode if sign => r.on_hover_text(tl!(value)),
+            Field::Mode if sign => r.on_hover_text(value),
             Field::LevelingDelay if !editable => r.on_hover_text(tl!("Levelling delays a summary task's subtasks, never the summary")),
             _ if !editable => {
                 r.on_hover_text(tracking::read_only_reason(field).unwrap_or(tl!("A summary task's duration is rolled up from its subtasks")))

@@ -47,8 +47,8 @@ impl Column {
     ];
 
     /// The columns a CSV, a text file or a workbook has of a plan whose columns were never changed:
-    /// all but Priority, Leveling Delay, WBS and Task Mode. Nothing is left out of a file for not being on show, and an export says which tasks are
-    /// manually scheduled.
+    /// all but Priority, Leveling Delay, WBS and Task Mode. Nothing is left out of a file for not being on show; which tasks are
+    /// manually scheduled is in the export's report, not in the file.
     pub const IN_FILES: [Column; 11] = [
         Column::Duration,
         Column::Work,
