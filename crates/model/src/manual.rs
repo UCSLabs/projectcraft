@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::resource_calendar::{Counted, count_to};
-use crate::{Constraint, ModelError, Moment, Project, Schedule, Task, TaskId, schedule};
+use crate::resource_calendar::{Counted, Work, count_to};
+use crate::{Constraint, Date, ModelError, Moment, Project, Schedule, Task, TaskId, schedule};
 
 /// A manually scheduled task's dates. With a start alone it runs its duration from there; with a
 /// finish alone, its duration up to there; with neither the scheduler places it.
@@ -57,6 +57,26 @@ impl Project {
         }
         self.task_mut(id)?.manual = Some(new);
         Ok(())
+    }
+
+    /// Adds a task worked from `start` to `finish`, both days included, at the end. One scheduled
+    /// automatically starts no earlier than `start`; a manual one has it as its start.
+    pub fn add_task_on(&mut self, name: impl Into<String>, start: Date, finish: Date) -> Result<TaskId, ModelError> {
+        let minutes = finish.add_days(1).map_or(0, |end| Counted::new(&self.calendar).minutes_between(start, end));
+        if minutes <= 0 {
+            return Err(ModelError::Invalid(format!("there is no working time from {start} to {finish}")));
+        }
+        let opening = self.calendar.times_on(start).first().map_or(0, |t| t.from);
+        let id = self.add_task(name, minutes)?;
+        let t = self.task_mut(id)?;
+        match &mut t.manual {
+            Some(m) => m.start = Some(Moment { date: start, minute: opening }),
+            None => t.constraint = Constraint::StartNoEarlierThan(start.into()),
+        }
+        if let Some(m) = self.task(id)?.manual {
+            self.check_manual(&m)?;
+        }
+        Ok(id)
     }
 
     /// Moves manually scheduled tasks to where their links put them. Summaries keep their dates.

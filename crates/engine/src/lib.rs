@@ -1552,8 +1552,16 @@ const COMMANDS: &[CommandSpec] = &[
         id: "task.add",
         label: "New Task",
         effect: Effect::Edit,
-        schema: || object(json!({"name": {"type": "string"}, "duration": duration()}), &[]),
+        schema: || {
+            let day = |what: &str| json!({"type": "string", "format": "date", "description": format!("YYYY-MM-DD: the {what} day it is worked; both together set its duration, whatever `duration` says")});
+            object(json!({"name": {"type": "string"}, "duration": duration(), "start": day("first"), "finish": day("last")}), &[])
+        },
         run: |p, v| {
+            if v.get("start").or(v.get("finish")).is_some() {
+                let n = v.get("name").and_then(Value::as_str).map_or_else(|| "New task".to_owned(), name);
+                p.add_task_on(n, date_param(v, "start")?, date_param(v, "finish")?)?;
+                return Ok(());
+            }
             let n = v.get("name").and_then(Value::as_str).map_or_else(|| "New task".to_owned(), name);
             let (duration, unit) = duration_param(p, v, Some(1))?;
             let id = p.add_task(n, duration)?;

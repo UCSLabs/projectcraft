@@ -569,6 +569,8 @@ pub struct App {
     column_drag: Option<(Field, f32)>,
     /// The Gantt bar being dragged.
     bar_pull: Option<direct::Pull>,
+    /// Where on the chart a new task's bar is being drawn from.
+    drawing: Option<f32>,
     /// The selected rows are dragged by their numbers; true once let go.
     row_pull: Option<bool>,
     /// Where the selected tasks' menu was asked for.
@@ -698,6 +700,7 @@ impl App {
             reveal_days: None,
             column_drag: None,
             bar_pull: None,
+            drawing: None,
             row_pull: None,
             row_menu: None,
             adding: None,
@@ -2797,6 +2800,47 @@ mod tests {
         press(&mut h, from + Vec2::new(3.0 * day, 0.0), egui::PointerButton::Primary, false);
         h.run_steps(2);
         assert_eq!(h.state().session.project, project);
+    }
+
+    /// A bar drawn under the last task is a new one on those working days, in one step to undo.
+    #[test]
+    fn a_new_task_is_drawn_on_the_chart() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let day = h.state().day_w;
+        let before = h.state().session.project.clone();
+        // "Agree the brief" starts on Monday 2 November.
+        let monday = h.get_by_label("Bar of Agree the brief").rect().left();
+        let y = h.get_by_label("Drag to draw a new task").rect().top() + 10.0;
+        let on = |days: f32| egui::pos2(monday + days * day, y);
+        let drawn = |h: &Harness<App>| {
+            let t = h.state().session.project.tasks.last().unwrap();
+            let d = h.state().session.schedule.as_ref().unwrap().tasks[&t.id];
+            (t.duration, d.start.to_string(), d.finish.to_string())
+        };
+        // Wednesday to the Saturday after next, and the same from right to left.
+        for (from, to) in [(2.5, 12.5), (12.5, 2.5)] {
+            drag(&mut h, on(from), on(to));
+            assert_eq!(h.state().session.project.tasks.len(), before.tasks.len() + 1, "{}", h.state().status);
+            assert_eq!(drawn(&h), (8 * 480, "2026-11-04".to_owned(), "2026-11-13".to_owned()));
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            h.run_steps(3);
+            assert_eq!(h.state().session.project, before);
+        }
+        // On a weekend alone: the Monday after.
+        drag(&mut h, on(5.2), on(6.2));
+        assert_eq!(drawn(&h), (480, "2026-11-09".to_owned(), "2026-11-09".to_owned()));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        // Escape part way: nothing.
+        h.hover_at(on(2.5));
+        press(&mut h, on(2.5), egui::PointerButton::Primary, true);
+        h.event(egui::Event::PointerMoved(on(6.5)));
+        h.run_steps(1);
+        h.key_press(Key::Escape);
+        h.run_steps(1);
+        press(&mut h, on(6.5), egui::PointerButton::Primary, false);
+        h.run_steps(2);
+        assert_eq!(h.state().session.project, before);
     }
 
     /// Rows dragged by their numbers go where they are let go, in one step to undo.
