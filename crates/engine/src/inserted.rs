@@ -163,6 +163,11 @@ impl Session {
         if !THERE.contains(&id) {
             return None;
         }
+        if matches!(id, "task.link" | "task.unlink")
+            && let Some(e) = self.links_of_two_plans(params)
+        {
+            return Some(Err(e));
+        }
         let (mut theirs, mut at) = (params.clone(), None);
         for (_, v) in theirs.as_object_mut()?.iter_mut().filter(|(k, _)| matches!(k.as_str(), "id" | "ids" | "before" | "to" | "task" | "tasks")) {
             let each = match v {
@@ -187,6 +192,21 @@ impl Session {
             *v = json!(who);
         }
         Some(self.change_there(top, id, params, theirs))
+    }
+
+    /// Links between two tasks of an inserted plan are in it, and those to other tasks here: a
+    /// selection with both would be changed in only one of them.
+    fn links_of_two_plans(&self, params: &Value) -> Option<CmdError> {
+        let ids = crate::ids_param(params).ok()?;
+        let of: Vec<Option<TaskId>> = ids.iter().map(|id| self.project.inserted_task(*id).map(|(top, ..)| top)).collect();
+        let first = of.first()?;
+        if of.iter().all(|top| top == first) {
+            return None;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let twice = of.iter().flatten().find(|top| !seen.insert(**top))?;
+        let name = self.project.task(*twice).map(|t| t.name.clone()).unwrap_or_default();
+        Some(CmdError::Params(format!("select tasks of {name} alone, or one of them with tasks outside it")))
     }
 
     fn change_there(&mut self, top: TaskId, id: &str, params: &Value, mut theirs: Value) -> Result<(), CmdError> {
@@ -249,6 +269,10 @@ impl Session {
             p.change_inserted(top, (&there.project, s), held)?;
             if let Some((task, links)) = follows {
                 p.set_preds(task, links)?;
+            }
+            // One alone loses its links with this plan's own tasks too.
+            if let ("task.unlink", Ok([one])) = (id, crate::ids_param(params).as_deref()) {
+                p.unlink_tasks(&[*one])?;
             }
             Ok(())
         })
@@ -356,6 +380,17 @@ mod tests {
         s.run("task.link", &json!({"ids": both})).unwrap();
         s.run("task.setPercent", &json!({"ids": [both[0]], "percent": 50})).unwrap();
         assert_eq!(s.project.task(TaskId(both[0])).unwrap().actual_duration, 480);
+        // With one of this plan's own: one of theirs, or none is changed.
+        let clad = id(&s, "Clad");
+        let before = s.project.clone();
+        for command in ["task.link", "task.unlink"] {
+            let e = s.run(command, &json!({"ids": [both[0], both[1], clad]})).unwrap_err().to_string();
+            assert!(e.contains("Frame") && s.project == before, "{e}");
+        }
+        s.run("task.link", &json!({"ids": [both[1], clad]})).unwrap();
+        assert_eq!(s.project.task(TaskId(clad)).unwrap().preds.len(), 1);
+        s.run("task.unlink", &json!({"ids": [both[1]]})).unwrap();
+        assert!([both[1], clad].iter().all(|t| s.project.task(TaskId(*t)).unwrap().preds.is_empty()));
         assert_eq!(s.project.held_plans(), ["Frame.projectcraft"]);
     }
 

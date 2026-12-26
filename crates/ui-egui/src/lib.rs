@@ -4493,7 +4493,7 @@ mod tests {
         key(&mut h, Modifiers::COMMAND, Key::F2);
         assert_eq!(start(&h, 3), "2026-01-07");
         key(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F2);
-        assert_eq!(start(&h, 3), "2026-01-05");
+        assert!(h.state().session.project.tasks.iter().all(|t| t.preds.is_empty()));
         click(&mut h, "Link Tasks", Modifiers::NONE);
         assert_eq!(start(&h, 3), "2026-01-07");
         h.state_mut().sel.select_only(TaskId(3));
@@ -4501,6 +4501,7 @@ mod tests {
         click(&mut h, "Later by 1 week", Modifiers::NONE);
         assert_eq!(start(&h, 3), "2026-01-14", "{}", h.state().status);
         click(&mut h, "Unlink Tasks", Modifiers::NONE);
+        assert!(h.state().session.project.task(TaskId(3)).unwrap().preds.is_empty());
         assert_eq!(start(&h, 3), "2026-01-14", "held there by its constraint");
         click(&mut h, "Indent", Modifiers::NONE);
         assert!(h.state().session.project.is_summary(TaskId(2)));

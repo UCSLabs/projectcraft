@@ -105,13 +105,15 @@ impl Project {
                 for at in [&mut m.start, &mut m.finish].into_iter().flatten() {
                     at.date = on(self, at.date)?;
                 }
+                self.check_manual(m)?;
             } else if self.finish.is_some() {
                 constraint = Constraint::FinishNoLaterThan(on(self, dates.finish)?);
             } else {
                 constraint = Constraint::StartNoEarlierThan(on(self, dates.start)?);
             }
             if let Some(t) = self.tasks.get_mut(row) {
-                (t.manual, t.constraint) = (manual, constraint);
+                // Where it is now is with its levelling delay: that isn't added again.
+                (t.manual, t.constraint, t.leveling_delay) = (manual, constraint, 0);
                 moved = true;
             }
         }
@@ -189,6 +191,16 @@ mod tests {
         p.set_manual(&[t[1]], true, &s).unwrap();
         go(&mut p, t[1], 1, 0).unwrap();
         assert_eq!((start(&p, t[1]).as_str(), p.task(t[1]).unwrap().constraint), ("2026-01-06", Constraint::Asap));
+        // From where levelling put it, once.
+        p.task_mut(t[3]).unwrap().leveling_delay = 960;
+        assert_eq!(start(&p, t[3]), "2026-01-07");
+        go(&mut p, t[3], 1, 0).unwrap();
+        assert_eq!(start(&p, t[3]), "2026-01-08");
+        // Dates typed over a weekend that would end up the wrong way round.
+        let at = |date: &str, minute| Some(Moment { date: date.parse().unwrap(), minute });
+        let mut q = p.clone();
+        q.task_mut(t[1]).unwrap().manual = Some(crate::Manual { start: at("2026-01-10", 1020), finish: at("2026-01-11", 480) });
+        assert!(go(&mut q, t[1], 1, 0).is_err());
         // Begun already, too far, or nowhere to go.
         p.set_percent(&[t[2]], 50).unwrap();
         assert!(go(&mut p, t[2], 1, 0).is_err());

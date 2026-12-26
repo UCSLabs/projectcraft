@@ -3050,13 +3050,13 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Reassign Work",
         effect: Effect::Edit,
         schema: || {
-            object(
+            assignment_schema(
+                "each of which `resource` is on and `to` isn't",
                 json!({
-                    "task": task_id(),
                     "resource": resource_id("who has the work now; "),
                     "to": resource_id("the work resource that takes it over, with the same units and work; "),
                 }),
-                &["task", "resource", "to"],
+                &["resource", "to"],
             )
         },
         run: |p, v| {
@@ -4804,7 +4804,7 @@ mod tests {
                 json!({"task": 5, "resource": 2, "date": "2026-11-12", "work": 0}),
                 json!({"task": 5, "resource": 2, "date": "2026-11-18", "work": "90m"}),
             ],
-            "assignment.move" => vec![json!({"task": 1, "resource": 1, "to": 2})],
+            "assignment.move" => vec![json!({"task": 1, "resource": 1, "to": 2}), json!({"tasks": [1, 3], "resource": 1, "to": 2})],
             "assignment.remove" => vec![json!({"task": 1, "resource": 1}), json!({"tasks": [1, 2, 3], "resource": 1})],
             "task.setResourceNames" => vec![json!({"id": 4, "text": "Priya Shah[50%], Packing boxes[2 boxes/d], Travel[£20], New person"})],
             "project.takeResources" => {
