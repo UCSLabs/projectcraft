@@ -190,6 +190,9 @@ impl App {
         let mut command: Option<(&'static str, Value)> = None;
         let mut close = false;
         let assigned: Vec<Assignment> = p.assignments_of(form.task).cloned().collect();
+        // Who is on any of the selected tasks: none of them can take another's place.
+        let chosen: std::collections::HashSet<TaskId> = form.tasks.iter().copied().collect();
+        let taken: std::collections::HashSet<ResourceId> = p.assignments.iter().filter(|a| chosen.contains(&a.task)).map(|a| a.resource).collect();
         // The focused task's resources first, then those other selected tasks have, then the rest.
         let held: BTreeMap<ResourceId, usize> = p.resources.iter().map(|r| (r.id, held_by(&p, &form.tasks, r.id))).collect();
         let count_of = |id: ResourceId| held.get(&id).copied().unwrap_or(0);
@@ -315,6 +318,23 @@ impl App {
                                 if ui.button(tl!("Remove")).clicked() {
                                     command = Some(("assignment.remove", form.target(*id)));
                                 }
+                                let others = p.resources.iter().filter(|o| {
+                                    let works = o.kind == ResourceType::Work && !o.details.inactive && !o.details.budget;
+                                    works && r.kind == ResourceType::Work && !taken.contains(&o.id)
+                                });
+                                let others: Vec<_> = others.collect();
+                                ui.add_enabled_ui(!others.is_empty(), |ui| {
+                                    ui.menu_button(tl!("Replace"), |ui| {
+                                        for o in others {
+                                            if ui.button(&o.name).clicked() {
+                                                let mut params = form.target(*id);
+                                                params["to"] = json!(o.id.0);
+                                                command = Some(("assignment.move", params));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                });
                                 let open = form.details.as_ref().is_some_and(|(r, ..)| r == id);
                                 if ui.selectable_label(open, tl!("Details")).clicked() {
                                     let delay = projectcraft_engine::model::duration_text(a.delay, DurationUnit::Days, &p.options);
@@ -429,6 +449,29 @@ mod tests {
 
     use super::rate_text;
     use crate::App;
+
+    #[test]
+    fn a_resource_is_replaced_on_every_selected_task() {
+        let mut s = projectcraft_engine::sample();
+        s.run("assignment.add", &json!({"task": 4, "resource": 1})).unwrap();
+        s.run("resource.add", &json!({"name": "Hours held", "type": "Work"})).unwrap();
+        let held = s.project.resources.last().unwrap().id;
+        s.run("resource.set", &json!({"id": held.0, "budget": true})).unwrap();
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(s, None));
+        h.state_mut().sel.select_all(&[TaskId(3), TaskId(4)]);
+        h.run_steps(3);
+        h.key_press_modifiers(Modifiers::ALT, Key::F10);
+        h.run_steps(3);
+        let budget = h.query_all_by_label("Hours held").count();
+        h.get_all_by_label("Replace").next().unwrap().click();
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label("Hours held").count(), budget, "a budget resource is on no task");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Tom Okafor").click();
+        h.run_steps(3);
+        let p = &h.state().session.project;
+        assert_eq!([3, 4].map(|t| p.resource_names(TaskId(t))), ["Tom Okafor", "Tom Okafor"], "{}", h.state().status());
+        assert!(h.state_mut().session.run("assignment.move", &json!({"task": 3, "resource": 2, "to": held.0})).is_err());
+    }
 
     /// With several tasks selected, a summary among them, Assign, new units and Remove each act on
     /// all of them as one command, so one undo step each; the dialog says the selection is mixed.

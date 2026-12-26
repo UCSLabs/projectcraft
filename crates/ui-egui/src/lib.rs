@@ -4231,7 +4231,7 @@ mod tests {
         let list = field_list::ListForm::new(&h.state().session.project, FieldTable::Task, field);
         h.state_mut().field_names.as_mut().unwrap().list = Some(list);
         h.run_steps(3);
-        assert!(h.query_by_label("Value 2").is_some() && h.query_all_by_label("Indent").count() == 2);
+        assert!(h.query_by_label("Value 2").is_some() && h.query_all_by_label("Indent").count() == 3, "the ribbon's and one a value");
         click(&mut h, "Add Level", Modifiers::NONE);
         click(&mut h, "Take only values in this list", Modifiers::NONE);
         click(&mut h, "OK", Modifiers::NONE);
@@ -4270,6 +4270,7 @@ mod tests {
         assert!(h.state_mut().run("project.setStatusDate", json!({"date": "2026-11-06"})));
         h.state_mut().sel.select_only(TaskId(1));
         h.run();
+        click(&mut h, "Progress", Modifiers::NONE);
         click(&mut h, "Incomplete Parts to Status Date", Modifiers::NONE);
         let s = h.state().session.schedule.as_ref().unwrap();
         assert_eq!(s.tasks[&TaskId(1)].start_at.date, Date::from_ymd(2026, 11, 9).unwrap());
@@ -4478,6 +4479,39 @@ mod tests {
             assert_eq!(h.state().view, view);
             assert!(h.query_by_label("B").is_some());
         }
+    }
+
+    #[test]
+    fn selected_tasks_are_linked_moved_and_done_together() {
+        let mut p = projectcraft_engine::model::Project::new("t", "2026-01-05".parse().unwrap());
+        for name in ["A", "B", "C"] {
+            p.add_task(name, 480).unwrap();
+        }
+        let mut h = sheet(Session::new(p));
+        let start = |h: &Harness<'static, App>, id| h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(id)].start.to_string();
+        h.state_mut().sel.select_all(&[1, 2, 3].map(TaskId));
+        key(&mut h, Modifiers::COMMAND, Key::F2);
+        assert_eq!(start(&h, 3), "2026-01-07");
+        key(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F2);
+        assert!(h.state().session.project.tasks.iter().all(|t| t.preds.is_empty()));
+        click(&mut h, "Link Tasks", Modifiers::NONE);
+        assert_eq!(start(&h, 3), "2026-01-07");
+        h.state_mut().sel.select_only(TaskId(3));
+        click(&mut h, "Move", Modifiers::NONE);
+        click(&mut h, "Later by 1 week", Modifiers::NONE);
+        assert_eq!(start(&h, 3), "2026-01-14", "{}", h.state().status);
+        click(&mut h, "Unlink Tasks", Modifiers::NONE);
+        assert!(h.state().session.project.task(TaskId(3)).unwrap().preds.is_empty());
+        assert_eq!(start(&h, 3), "2026-01-14", "held there by its constraint");
+        click(&mut h, "Indent", Modifiers::NONE);
+        assert!(h.state().session.project.is_summary(TaskId(2)));
+        click(&mut h, "Outdent", Modifiers::NONE);
+        assert!(!h.state().session.project.is_summary(TaskId(2)));
+        if h.query_by_label("50% complete").is_none() {
+            click(&mut h, "Progress", Modifiers::NONE);
+        }
+        click(&mut h, "50% complete", Modifiers::NONE);
+        assert_eq!(h.state().session.project.task(TaskId(3)).unwrap().actual_duration, 240);
     }
 
     #[test]

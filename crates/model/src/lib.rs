@@ -56,6 +56,7 @@ mod inserted_crew;
 pub use arrange::{Arrangement, Compare, Filter, MAX_KEYS, MAX_TESTS, RowField, RowKey, RowTest, ShownRow, ShownRows};
 pub use inserted_crew::ResourceFrom;
 mod level;
+mod linking;
 mod lookup;
 pub use earned::{EarnedBy, EarnedColumn, EarnedValue};
 mod rollup;
@@ -115,6 +116,7 @@ pub use duration::{
 };
 pub use external::{External, ExternalChange, Held, file_name, same_plan};
 pub use level::{DEFAULT_PRIORITY, LevelBasis, LevelOptions, LevelOrder, LevelReport, MAX_LEVEL_ROUNDS, MAX_PRIORITY, check_priority};
+pub use linking::MAX_MOVE;
 pub use outline::{CIRCULAR_OUTLINE, MAX_OUTLINE_LEVEL, Outline};
 pub use progress::{MAX_ACTUAL_DAYS, Progress};
 pub use projectcraft_time::{Date, DateFormat};
