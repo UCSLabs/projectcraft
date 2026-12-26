@@ -855,8 +855,9 @@ impl Pass<'_> {
             let lags = &self.o.lags;
             let lag = Lag { minutes: t.leveling_delay.min(MAX_MINUTES), elapsed: t.leveling_elapsed, on: lags.project };
             let to = lags.after(if t.leveling_elapsed { begins } else { from }, lag, false);
-            let at = |k| moment_at(lags.line, lags.r, k, true);
-            if let Some((from, to)) = at(begins).zip(at(to)) {
+            // A milestone put off by working time is at the end of it, not the next start of work.
+            let on = t.leveling_elapsed || d > 0;
+            if let Some((from, to)) = moment_at(lags.line, lags.r, begins, true).zip(moment_at(lags.line, lags.r, to, on)) {
                 self.f.delays.insert(t.id, (from, crate::level::minutes_between(from, to).max(0)));
             }
             to
@@ -1058,7 +1059,16 @@ type Point = (i64, bool);
 /// time, a link from a start or a start-type constraint at the start of it, so a milestone after a
 /// task shows the task's finish and one constrained to start on a date shows that date, as in
 /// Microsoft Project. The offsets are the forward pass's: only the side is worked out here.
-fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: &[i64], d: &impl Fn(usize) -> i64) -> (Vec<Point>, Vec<Point>) {
+fn moments(
+    p: &Project,
+    o: &Days,
+    tree: &Tree,
+    order: &[usize],
+    es: &[i64],
+    ef: &[i64],
+    d: &impl Fn(usize) -> i64,
+    delays: &BTreeMap<TaskId, (Moment, i64)>,
+) -> (Vec<Point>, Vec<Point>) {
     let n = p.tasks.len();
     let index = RowOf::new(&p.tasks);
     let mut start: Vec<Point> = es.iter().map(|&s| (s, true)).collect();
@@ -1163,7 +1173,13 @@ fn moments(p: &Project, o: &Days, tree: &Tree, order: &[usize], es: &[i64], ef: 
         }
         // A milestone: where the forward pass put it, on the side of the day worked out here.
         let at = es.get(i).copied().unwrap_or(0);
-        let m = if m.0 == at { m } else { (at, false) };
+        // One delayed in calendar time is there if that is the end of the day's work, else at the
+        // next start of work.
+        let late = delays.get(&t.id).filter(|_| t.leveling_elapsed).is_some_and(|(from, minutes)| {
+            let after = |start| moment_at(o.lags.line, o.start, at, start).map(|m| crate::level::minutes_between(*from, m));
+            after(true) == Some(*minutes) && after(false) != Some(t.leveling_delay)
+        });
+        let m = if m.0 == at { m } else { (at, late) };
         if let (Some(a), Some(b)) = (start.get_mut(i), finish.get_mut(i)) {
             (*a, *b) = (m, m);
         }
@@ -1771,7 +1787,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     // end of minute s-1 (it sits on its predecessor's finish) or the start of minute s (a
     // start-type constraint's date), as in Microsoft Project: see `moments`.
     let last = |s: i64, f: i64| day(if f > s { f - 1 } else { s - 1 });
-    let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d);
+    let (start_m, finish_m) = moments(p, o, &tree, &order, &es, &ef, &d, &delays);
     let free = free_finishes(p, o, &tree, &index, &es, &ef, &d, &done, end, &rests);
     let mut tasks = HashMap::with_capacity(n);
     let mut assignments = Vec::with_capacity(crews.crew.len());
@@ -2448,6 +2464,33 @@ mod tests {
             assert!(e.task(id).unwrap().leveling_elapsed);
             assert_eq!(schedule(&e).unwrap().tasks, s.tasks);
         }
+    }
+
+    /// A milestone put off to the end of a day's work is there, not at the next day's start, as one
+    /// after a task is; put off into the night, it is at the next start of work.
+    #[test]
+    fn a_milestone_delayed_to_the_end_of_a_day_is_on_that_day() {
+        for (delay, elapsed, want) in [
+            (540, true, ("2026-01-05", 1_020)),
+            (600, true, ("2026-01-06", 480)),
+            (1_440, true, ("2026-01-06", 480)),
+            (240, true, ("2026-01-05", 720)),
+        ] {
+            let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+            let id = p.add_task("Handover", 0).unwrap();
+            let t = p.task_mut(id).unwrap();
+            (t.leveling_delay, t.leveling_elapsed) = (delay, elapsed);
+            let d = schedule(&p).unwrap().tasks[&id];
+            assert_eq!((d.start_at.date.to_string().as_str(), d.start_at.minute), want, "{delay}");
+            assert_eq!(d.finish_at, d.start_at);
+        }
+        // Held by a No Later Than date, the delay doesn't place it.
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        let id = p.add_task("Handover", 0).unwrap();
+        let t = p.task_mut(id).unwrap();
+        (t.leveling_delay, t.leveling_elapsed) = (5 * 1_440, true);
+        t.constraint = Constraint::FinishNoLaterThan(date("2026-01-06").into());
+        assert_eq!(schedule(&p).unwrap().tasks[&id].finish_at, Moment { date: date("2026-01-06"), minute: 1_020 });
     }
 
     /// An elapsed delay counts from when the task's own work would begin, whatever hours another
