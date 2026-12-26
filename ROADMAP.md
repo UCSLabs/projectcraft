@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** patch (links through inactive tasks; Must dates where links win) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M141: custom fields on assignments read from a `.mpp`) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -491,7 +491,8 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Values of their own for the tasks' custom fields, typed in Assign Resources ▸ Details
 - [x] A field can roll down: an assignment with no value of its own shows its task's
 - [x] Microsoft Project XML keeps them both ways
-- [ ] The same in a `.mpp` (the export report says they are dropped)
+- [x] Read from a `.mpp` (M141), but for flags
+- [ ] Written to a `.mpp` (the export report says they are dropped)
 
 ## M140 — Constraints at a time of day
 - [x] A constraint date with a time holds the task to that minute; without one, to the day
@@ -773,6 +774,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M140: a constraint can have a time of day (`task.setConstraint` with `YYYY-MM-DD HH:MM`, or typed after the date in Task Information, or as a Start or Finish in the sheet), and a task is held to that minute. Without one it is the day, as before. Microsoft Project XML and `.mpp` files keep it both ways; an import used to leave it, and the task could finish up to a day sooner. Moving a task by days or weeks keeps its time of day. The file format is version 6. |
 | 2026-12-26 | Fixed: whether a plan's constraint dates win over its links was read from and written to Microsoft Project's files the wrong way round: `HonorConstraints` 0 is its own default, constraints honoured. An imported plan with a constraint against a link could have other dates, and a plan exported here had the option turned off there. Import such a plan, or export one, again. |
 | 2026-12-26 | Fixed: a task after an inactive one follows what the inactive task follows, with the lag of that link, as in Microsoft Project; it used to lose its link and go back to the project's start. And in a plan where links win over constraint dates, a Must Start On or Must Finish On date of a task with links sets only its late dates: it used to hold the task back to a later date. |
+| 2026-12-26 | M141: a Microsoft Project `.mpp` file's own values of custom fields on its assignments come in, but for flags. An export to `.mpp` still leaves them out, and says so. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1011,3 +1013,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M140: constraints at a time of day |
 | 2026-12-26 | patch | Whether constraints are honoured, in Microsoft Project's files |
 | 2026-12-26 | patch | Links through inactive tasks; Must dates where links win |
+| 2026-12-26 | minor | M141: custom fields on assignments read from a `.mpp` |
