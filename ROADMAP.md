@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-25 · **Change list:** minor (M128: more of the everyday commands, two more Gantt views) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M129: linking, moving and percentages for several tasks) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -435,6 +435,12 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Format Painter, Clear (formatting, notes, hyperlinks) and Fill Up
 - [x] Leveling Gantt and Multiple Baselines Gantt
 
+## M129 — Several tasks at once
+- [x] Link and unlink the selected tasks (Ctrl+F2, Ctrl+Shift+F2), and buttons to indent and outdent
+- [x] Move tasks later or earlier by a day, a week or four weeks
+- [x] 0%, 25%, 50%, 75% and 100% complete, on a summary's subtasks too
+- [x] Scroll to a task's bar; replace one resource with another in Assign Resources
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -695,6 +701,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | M117, M126: checked in Microsoft Project: a plan linked to one of our `.mpp` files opens by itself and follows a change, and a plan inserted in another shows its tasks, work and cost. Microsoft Project XML now tells it to keep the units, dates and days of work already under way, where it used to work them out afresh. Work done and work left are written apart for split tasks, contours and overtime under way; a contour that has begun goes out as each day's work, which the report says. The values are those Microsoft Project was seen to read rightly, for overtime not begun, under way, done, on a split and on a bell. It shares the overtime left out evenly, so a day with less work than its share has some of the other days', which the report says. All of it is confirmed in Microsoft Project; it shapes a bell with overtime that hasn't begun a little differently by day. In a `.mpp`, custom fields keep their names whichever fields are named |
 | 2026-12-25 | M127: the Gantt Chart opens with Duration, Start, Finish, Predecessors and Resource Names, so its bars show in a small window too. The other columns are in View › Columns…, a plan with columns of its own keeps them, and a CSV, text file or workbook still has them all. |
 | 2026-12-25 | M128: Level Selection moves only the selected tasks and their subtasks, and Level Resource only looks at one person; Summary puts the selected tasks under a new one, and Milestone adds a task of no duration; Format Painter gives the next task clicked the first one's colours and font, Clear takes away formatting, notes or links, and Fill Up copies the last selected cell upwards. Two more views: Leveling Gantt, with where each task would be without levelling under its bar, and Multiple Baselines Gantt, with the first three baselines. New commands `task.insertSummary`, `task.copyFormat` and `task.clear`; `project.level` takes `tasks` |
+| 2026-12-26 | M129: the Task tab links the selected tasks one after another and unlinks them, indents and outdents, moves them later or earlier (a constraint, or new dates on a manually scheduled task), and marks them 0 to 100% complete; Scroll to Task shows a task's bar, and Assign Resources has Replace. New commands `task.link`, `task.unlink`, `task.shift` and `task.setPercent` |
 
 ## Revision history
 | Date | Change | Summary |
@@ -918,3 +925,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-25 | patch | M117, M126: linked plans open in Microsoft Project; work under way in its XML; names of custom fields in a `.mpp` |
 | 2026-12-25 | patch | M127: fewer columns at first, so the chart's bars show |
 | 2026-12-25 | minor | M128: more of the everyday commands, two more Gantt views |
+| 2026-12-26 | minor | M129: linking, moving and percentages for several tasks |

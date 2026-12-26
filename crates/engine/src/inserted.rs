@@ -12,7 +12,7 @@ use crate::{CmdError, Session};
 /// What runs there: what [`model::Project::keep_external`] would refuse here, and what the next
 /// update would lose. The rest, such as a row's colours and notes, is this plan's own.
 /// lean: not work moved from one resource to another; that is done in the plan's own window.
-const THERE: [&str; 35] = [
+const THERE: [&str; 39] = [
     "task.rename",
     "task.setDuration",
     "task.setProgress",
@@ -20,6 +20,10 @@ const THERE: [&str; 35] = [
     "task.setWork",
     "task.setType",
     "task.setPredecessors",
+    "task.link",
+    "task.unlink",
+    "task.shift",
+    "task.setPercent",
     "task.setConstraint",
     "task.setActive",
     "task.setMode",
@@ -338,6 +342,20 @@ mod tests {
         let (mut s, _) = master("summary");
         s.run("task.insertSummary", &json!({"ids": [id(&s, "Steel"), id(&s, "Bolts")], "name": "Frame up"})).unwrap();
         assert_eq!(names(&s), ["Order", "Frame", "Frame up", "Steel", "Bolts", "Clad"]);
+        assert_eq!(s.project.held_plans(), ["Frame.projectcraft"]);
+    }
+
+    #[test]
+    fn an_inserted_plans_tasks_are_unlinked_moved_and_done_there() {
+        let (mut s, _) = master("several");
+        let both = [id(&s, "Steel"), id(&s, "Bolts")];
+        s.run("task.unlink", &json!({"ids": both})).unwrap();
+        assert_eq!(finish(&s, "Bolts"), "2026-01-05");
+        s.run("task.shift", &json!({"ids": [both[1]], "weeks": 1})).unwrap();
+        assert_eq!(finish(&s, "Bolts"), "2026-01-12");
+        s.run("task.link", &json!({"ids": both})).unwrap();
+        s.run("task.setPercent", &json!({"ids": [both[0]], "percent": 50})).unwrap();
+        assert_eq!(s.project.task(TaskId(both[0])).unwrap().actual_duration, 480);
         assert_eq!(s.project.held_plans(), ["Frame.projectcraft"]);
     }
 
