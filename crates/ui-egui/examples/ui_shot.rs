@@ -17,8 +17,8 @@
 //! browser as when no system dialog can be shown, `{"open": "/abs/file"}` opens a file as Open
 //! does (a `.xml` is imported, with its report), `{"pick": "/abs/file"}` answers the file dialog
 //! a click asked for, `{"export": "/abs/file.csv"}` exports as a
-//! picked File › Export name does (`.csv` as CSV, else Microsoft Project XML; a lossy one asks
-//! first), `{"recover": "/abs/dir"}` turns on the
+//! picked File › Export name does (`.csv`, `.txt`, `.xlsx`, `.pdf` or `.mpp`, else Microsoft
+//! Project XML; a lossy one and every `.mpp` ask first, for `{"click": "Save Anyway"}`), `{"recover": "/abs/dir"}` turns on the
 //! recovery copy with `dir` as the untitled folder (an `untitled.projectcraft.recovery` there is
 //! offered back), `{"today": "YYYY-MM-DD"}` sets the day the shell's clock would give (the
 //! Status Date picker's start, a baseline's saved date). The window is 1280×720 pt at 2× (override with

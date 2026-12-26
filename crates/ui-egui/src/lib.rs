@@ -1751,6 +1751,8 @@ impl App {
         if self.sel.cursor == Some(id) && self.field == field {
             ui.painter().rect_stroke(rect.shrink(1.0), 2.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
         }
+        // The words its icon stands for, over whatever else there is to say.
+        let r = if sign { r.on_hover_text(value) } else { r };
         let r = match field {
             _ if other.is_some() => r.on_hover_text(i18n::fmt(tl!("A task of {file}: change it there"), &[("file", &other.unwrap_or_default())])),
             Field::Work => r.on_hover_text(assign::work_lines(&self.session.project, id)),
@@ -1759,7 +1761,6 @@ impl App {
                 r.on_hover_text(tl!("A summary task is scheduled as Fixed Duration and is never effort-driven"))
             }
             Field::Mode if !editable => r.on_hover_text(tl!("A summary task's dates come from its subtasks")),
-            Field::Mode if sign => r.on_hover_text(value),
             Field::LevelingDelay if !editable => r.on_hover_text(tl!("Levelling delays a summary task's subtasks, never the summary")),
             _ if !editable => {
                 r.on_hover_text(tracking::read_only_reason(field).unwrap_or(tl!("A summary task's duration is rolled up from its subtasks")))
