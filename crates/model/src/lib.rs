@@ -132,7 +132,7 @@ pub use saved::{MAX_SAVED, MAX_TABLE_COLUMNS, SavedTable, SavedView};
 pub use schedule::{Driver, Moment, Schedule, TaskDates, schedule, schedule_own};
 pub use shape::{MAX_STRETCHES, Shape};
 pub use shared::Shared;
-pub use sheet::{SheetText, work_text};
+pub use sheet::{SheetText, mode_name, work_text};
 pub use status_moves::StatusMoves;
 pub use task_type::{MAX_WORK, TaskType};
 pub use tracking::{Amounts, Variance, work_gone};

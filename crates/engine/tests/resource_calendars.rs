@@ -106,6 +106,8 @@ fn worked_example_rc3_two_calendars_on_one_task_span_both() {
     // To finish on Friday it is five of Bob's mornings long.
     let to = s.project.duration_to(TaskId(1), "2026-01-09".parse().unwrap(), s.schedule.as_ref().unwrap());
     assert_eq!(to, Ok(5 * 240));
+    // By Tuesday noon Bob has done two of his four mornings.
+    assert_eq!(s.project.percent_at(TaskId(1), at("2026-01-06", 12, 0), s.schedule.as_ref().unwrap()), Ok(50));
     // Report, on the project calendar, follows at 13:00 the same day.
     assert_eq!(span(&s, 2), (at("2026-01-08", 13, 0), at("2026-01-09", 12, 0)));
     // Back on the project's times, Bob's mornings go: the task is two days again.
@@ -278,6 +280,7 @@ fn worked_example_rc7_an_assignment_at_0_percent_doesnt_hold_the_task() {
     run(&mut s, "task.setResourceNames", json!({"id": 1, "text": "Ann, Bob[0%]"}));
     assert_eq!(span(&s, 1), (at("2026-01-05", 8, 0), at("2026-01-06", 17, 0)));
     assert!(!s.schedule.as_ref().unwrap().assignments.contains_key(&(TaskId(1), BOB)), "no work, nothing to schedule");
+    assert_eq!(s.project.duration_to(TaskId(1), "2026-01-07".parse().unwrap(), s.schedule.as_ref().unwrap()), Ok(3 * 480));
 }
 
 #[test]

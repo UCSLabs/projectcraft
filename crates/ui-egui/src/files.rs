@@ -63,9 +63,9 @@ pub(crate) enum Then {
     Close,
     /// Open this file, or ask which with the Open dialog.
     Open(Option<PathBuf>),
-    /// Start an empty project, or one from the file picked.
+    /// Start an empty project, or one from this file, or from the one picked.
     New,
-    NewFrom,
+    NewFrom(Option<PathBuf>),
     /// Start one from the template at this place in the list.
     Template(usize),
 }
@@ -105,7 +105,12 @@ impl App {
     /// not saved yet.
     pub fn is_dirty(&self) -> bool {
         let typed = self.adding.as_ref().is_some_and(|n| !n.trim().is_empty());
-        typed || self.unsaved_import || self.session.project != self.saved
+        typed || self.is_changed()
+    }
+
+    /// The same of the plan alone, without a name still being typed.
+    pub(crate) fn is_changed(&self) -> bool {
+        self.unsaved_import || self.session.project != self.saved
     }
 
     /// Whether the owner is being asked which file, or what becomes of this plan: an assistant's change
@@ -141,7 +146,7 @@ impl App {
     /// could be shown).
     pub fn file_picked(&mut self, request: FileRequest, path: Option<PathBuf>) {
         match (request, path) {
-            (FileRequest::Open, Some(p)) => self.open_path(&p),
+            (FileRequest::Open, Some(p)) => self.replace_with(Then::Open(Some(p))),
             (FileRequest::SaveAs, Some(p)) if is_import(&p) => {
                 // Never write a project over (or as) another program's file.
                 self.after_save = None;
@@ -168,7 +173,7 @@ impl App {
                     }
                 }
             }
-            (FileRequest::NewFrom, Some(p)) => self.new_from(&p),
+            (FileRequest::NewFrom, Some(p)) => self.replace_with(Then::NewFrom(Some(p))),
             (FileRequest::NewWindow, Some(p)) => self.open_in_new_window(&p),
             (FileRequest::Compare, Some(p)) => self.compare_with(&p),
             (FileRequest::Pool, Some(p)) => self.take_from_pool(&p),
@@ -563,10 +568,10 @@ impl App {
     }
 
     /// Keeps what is being typed in a cell. False when that asks something first (a resource's new
-    /// type): the owner answers, and saves or closes again.
+    /// type), or a new task is refused: the owner answers, and saves or closes again.
     fn settle_editing(&mut self) -> bool {
         self.commit_editing();
-        self.resources.retype.is_none()
+        self.resources.retype.is_none() && self.adding.is_none()
     }
 
     /// Opening another file or closing: asks first when there are unsaved changes.
@@ -606,8 +611,9 @@ impl App {
         match then {
             Then::Close => self.closing = true,
             Then::Open(Some(p)) => self.open_path(&p),
-            Then::Open(None) => self.file_request = Some(FileRequest::Open),
-            Then::NewFrom => self.file_request = Some(FileRequest::NewFrom),
+            Then::NewFrom(Some(p)) => self.new_from(&p),
+            Then::Open(None) => self.ask_over(FileRequest::Open),
+            Then::NewFrom(None) => self.ask_over(FileRequest::NewFrom),
             Then::Template(i) => self.new_from_template(i),
             Then::New => {
                 let start = self.today.unwrap_or(self.session.project.start);
@@ -615,6 +621,20 @@ impl App {
                 self.status = tl!("Started a new project").to_owned();
             }
         }
+    }
+
+    /// Asks for the file to put in place of this plan, whose changes are saved or given up as it is now.
+    fn ask_over(&mut self, request: FileRequest) {
+        self.asked_over = Some(self.session.project.clone());
+        self.file_request = Some(request);
+    }
+
+    /// Puts the file picked in place of this plan; asks again when it was changed meanwhile, as it can
+    /// be while a browser's file picker is open.
+    fn replace_with(&mut self, then: Then) {
+        let settled = self.settle_editing();
+        let as_asked = self.asked_over.take().is_none_or(|p| p == self.session.project);
+        if settled && as_asked { self.proceed(then) } else { self.request(then) }
     }
 
     /// The window's close button: held back while there are unsaved changes, until the owner answers.
@@ -719,7 +739,7 @@ impl App {
             }
             let why = tl!("A new project with another's tasks and resources, or a template's: no progress, starting today");
             if ui.button((icons::atom(icons::FROM_EXISTING), tl!("New from Existing…"))).on_hover_text(why).clicked() {
-                self.request(Then::NewFrom);
+                self.request(Then::NewFrom(None));
             }
             if ui.add(egui::Button::new((icons::atom(icons::OPEN), tl!("Open…"))).shortcut_text(ui.ctx().format_shortcut(&OPEN))).clicked() {
                 self.request(Then::Open(None));
@@ -874,7 +894,7 @@ mod tests {
         s.save_to(&file).unwrap();
         let mut a = App::new(projectcraft_engine::sample(), Some(dir.join("other.projectcraft")));
         a.today = "2027-01-04".parse().ok();
-        a.request(Then::NewFrom);
+        a.request(Then::NewFrom(None));
         assert_eq!(a.take_file_request(), Some(FileRequest::NewFrom));
         a.file_picked(FileRequest::NewFrom, Some(file.clone()));
         let p = &a.session.project;
@@ -1021,6 +1041,32 @@ mod tests {
         a.run("task.add", json!({}));
         a.run("edit.undo", json!({}));
         assert!(!a.is_dirty());
+    }
+
+    /// A change made while the file is picked, as in a browser, is asked about before the file
+    /// takes its place; changes already given up aren't asked about twice.
+    #[test]
+    fn a_change_while_a_file_is_picked_is_asked_about() {
+        let file = tmp("picked").join("other.projectcraft");
+        let mut other = app();
+        other.run("task.add", json!({"name": "Other"}));
+        assert!(other.save_to(&file));
+        let first = |a: &App| a.session.project.tasks.first().map(|t| t.name.clone());
+        for request in [FileRequest::Open, FileRequest::NewFrom] {
+            let then = |p| if request == FileRequest::Open { Then::Open(p) } else { Then::NewFrom(p) };
+            let mut a = app();
+            a.run("task.add", json!({"name": "Mine"}));
+            // Don't Save, then the file: no second question.
+            a.proceed(then(None));
+            a.file_picked(request, Some(file.clone()));
+            assert_eq!((first(&a).as_deref(), a.prompt.is_none()), (Some("Other"), true));
+            // Typed in while the picker is open.
+            let mut a = app();
+            a.request(then(None));
+            a.adding = Some("Mine".into());
+            a.file_picked(request, Some(file.clone()));
+            assert_eq!((first(&a).as_deref(), a.prompt.clone()), (Some("Mine"), Some(then(Some(file.clone())))));
+        }
     }
 
     #[test]

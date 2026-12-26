@@ -55,6 +55,7 @@ mod options;
 mod print;
 mod recurring;
 mod start;
+mod status_bar;
 mod team_planner;
 mod timeline;
 mod wbs_codes;
@@ -98,6 +99,7 @@ enum Field {
     /// Working time its start is put off by; Level All sets it.
     LevelingDelay,
     Wbs,
+    Mode,
     // The Tracking table's ([`tracking::Table`]): typed, each is one `task.setProgress`; a
     // summary's are rolled up, and Actual Cost and Actual Work are always worked out.
     ActualStart,
@@ -126,7 +128,7 @@ enum Field {
 }
 
 /// The columns, left to right: each field, its heading and its width.
-const COLUMNS: [(Field, &str, f32); 32] = [
+const COLUMNS: [(Field, &str, f32); 33] = [
     (Field::Name, "Task Name", NAME_W),
     (Field::Duration, "Duration", 60.0),
     (Field::Work, "Work", 60.0),
@@ -142,6 +144,7 @@ const COLUMNS: [(Field, &str, f32); 32] = [
     (Field::Priority, "Priority", 60.0),
     (Field::LevelingDelay, "Leveling Delay", 100.0),
     (Field::Wbs, "WBS", 90.0),
+    (Field::Mode, "Task Mode", 136.0),
     (Field::ActualStart, "Actual Start", 90.0),
     (Field::ActualFinish, "Actual Finish", 90.0),
     (Field::PercentComplete, "% Complete", 84.0),
@@ -179,6 +182,7 @@ impl Field {
             Column::Priority => Field::Priority,
             Column::LevelingDelay => Field::LevelingDelay,
             Column::Wbs => Field::Wbs,
+            Column::Mode => Field::Mode,
             Column::Custom(f) => Field::Custom(f),
         }
     }
@@ -276,11 +280,12 @@ pub(crate) fn shown_cell(sheet: &SheetText, project: &Project, schedule: Option<
         None => tracking::cell(sheet, project, schedule, row, field),
         Some(c) => {
             let text = sheet.cell(row, c);
-            let text = if matches!(c, Column::Type | Column::EffortDriven) || matches!(c, Column::Custom(f) if f.kind() == FieldKind::Flag) {
-                tl!(text.as_str()).to_owned()
-            } else {
-                text
-            };
+            let text =
+                if matches!(c, Column::Type | Column::EffortDriven | Column::Mode) || matches!(c, Column::Custom(f) if f.kind() == FieldKind::Flag) {
+                    tl!(text.as_str()).to_owned()
+                } else {
+                    text
+                };
             (text, sheet.editable(row, c))
         }
     };
@@ -569,6 +574,8 @@ pub struct App {
     row_menu: Option<egui::Pos2>,
     /// The name being typed in the empty row under the tasks.
     adding: Option<String>,
+    /// The plan as it was when a file to put in its place was asked for.
+    asked_over: Option<Project>,
     /// Where Next Overallocation got to.
     overbooked: Option<(Date, TaskId, projectcraft_engine::model::ResourceId)>,
     /// What a PDF holds: chosen in the Print dialog, or the view showing.
@@ -693,6 +700,7 @@ impl App {
             row_pull: None,
             row_menu: None,
             adding: None,
+            asked_over: None,
             overbooked: None,
             printout: Default::default(),
             team_pull: Vec2::ZERO,
@@ -740,7 +748,12 @@ impl App {
     /// One zoom step in (wider days) or out, of the view showing.
     pub fn zoom(&mut self, zoom_in: bool) {
         let w = self.timescale_w();
-        let w = if zoom_in { timescale::zoom_in(w) } else { timescale::zoom_out(w) };
+        self.set_day_w(if zoom_in { timescale::zoom_in(w) } else { timescale::zoom_out(w) });
+    }
+
+    /// The day width of the view showing, as the zoom slider has it.
+    fn set_day_w(&mut self, w: f32) {
+        let w = timescale::clamp_day_w(w);
         if self.view.is_usage() {
             self.usage_day_w = w;
         } else {
@@ -854,6 +867,7 @@ impl App {
                 {
                     self.open_export_report();
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.status_tools(ui));
             });
         });
         if self.details_open {
@@ -1179,6 +1193,16 @@ impl App {
                 }
                 Err(_) => self.status = tl!("Type a priority from 0 to 1000.").to_owned(),
             },
+            // Either name, or the start of it.
+            Field::Mode => {
+                let t = text.trim().to_lowercase();
+                let is = |manual| projectcraft_engine::model::mode_name(manual).to_lowercase().starts_with(&t);
+                if t.is_empty() || !(is(true) || is(false)) {
+                    self.status = tl!("Type Manually Scheduled or Auto Scheduled").to_owned();
+                } else {
+                    self.run("task.setMode", json!({"ids": [id.0], "manual": is(true)}));
+                }
+            }
             Field::Wbs => {
                 self.run("task.setWbs", json!({"id": id.0, "code": text}));
             }
@@ -1335,6 +1359,7 @@ impl App {
             w: chart_w,
             calendar: &calendar,
             status_x: status.and_then(|d| timescale::end_of_day_x(scale, d, chart_w)),
+            today_x: self.today.filter(|d| timescale::in_range(scale, *d)).map(|d| scale.x(d)).filter(|x| *x <= chart_w),
             tracking: self.view != View::GanttChart,
             format: self.session.project.gantt,
             status,
@@ -1721,6 +1746,7 @@ impl App {
             Field::Type | Field::EffortDriven if !editable => {
                 r.on_hover_text(tl!("A summary task is scheduled as Fixed Duration and is never effort-driven"))
             }
+            Field::Mode if !editable => r.on_hover_text(tl!("A summary task's dates come from its subtasks")),
             Field::LevelingDelay if !editable => r.on_hover_text(tl!("Levelling delays a summary task's subtasks, never the summary")),
             _ if !editable => {
                 r.on_hover_text(tracking::read_only_reason(field).unwrap_or(tl!("A summary task's duration is rolled up from its subtasks")))
@@ -1962,6 +1988,8 @@ struct Chart<'a> {
     w: f32,
     calendar: &'a projectcraft_engine::model::Calendar,
     status_x: Option<f32>,
+    /// Where today begins.
+    today_x: Option<f32>,
     /// The Tracking Gantt: each bar over its Baseline, progress filled, % complete beside it.
     tracking: bool,
     format: GanttFormat,
@@ -2046,6 +2074,11 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
     let baseline = styled(kinds.baseline, t.bar_baseline);
     let p = ui.painter();
     // Behind the bars and their text, so both stay readable where it crosses them.
+    if let Some(x) = chart.today_x {
+        // Dashes, to tell it from the status date's line.
+        let line = [egui::pos2(rect.left() + x, full.top()), egui::pos2(rect.left() + x, full.bottom())];
+        p.extend(egui::Shape::dashed_line(&line, Stroke::new(1.0, t.text_dim), 3.0, 3.0));
+    }
     if let Some(x) = chart.status_x {
         p.vline(rect.left() + x, full.y_range(), Stroke::new(1.5, t.status_date));
     }
@@ -2794,6 +2827,42 @@ mod tests {
         assert!(h.state().status.contains("sorted"), "{}", h.state().status);
     }
 
+    /// The status bar's tools: how new tasks are scheduled, the views, and the zoom.
+    #[test]
+    fn the_status_bar_has_the_mode_the_views_and_the_zoom() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "New Tasks: Auto Scheduled", Modifiers::NONE);
+        click(&mut h, "Manually Scheduled: they stay at the dates you give them", Modifiers::NONE);
+        assert!(h.state().session.project.options.manual);
+        h.state_mut().run("task.add", json!({"name": "By hand"}));
+        assert!(h.state().session.project.tasks.last().unwrap().manual.is_some());
+        h.get_by_label("New Tasks: Manually Scheduled");
+        let was = h.state().day_w;
+        click(&mut h, "Widen the Days", Modifiers::NONE);
+        assert!(h.state().day_w > was);
+        click(&mut h, "Narrow the Days", Modifiers::NONE);
+        assert_eq!(h.state().day_w, was);
+        // Each task's own, in its column.
+        h.state_mut().run("view.setColumns", json!({"columns": ["Task Mode", "Start"]}));
+        let mode = |h: &Harness<App>, id| h.state().cell_text(TaskId(id), Field::Mode).unwrap();
+        assert_eq!((mode(&h, 1), mode(&h, 9)), ("Auto Scheduled".to_owned(), "Manually Scheduled".to_owned()));
+        h.state_mut().commit(TaskId(1), Field::Mode, "man".into());
+        assert!(h.state().session.project.tasks[0].manual.is_some());
+        h.state_mut().commit(TaskId(1), Field::Mode, "Auto Scheduled".into());
+        assert!(h.state().session.project.tasks[0].manual.is_none());
+        h.state_mut().commit(TaskId(1), Field::Mode, "often".into());
+        assert!(h.state().status.starts_with("Type Manually"));
+        // The slider's ends are the zoom's.
+        let r = h.get_by_label("Zoom").rect();
+        drag(&mut h, r.center(), egui::pos2(r.right() + 50.0, r.center().y));
+        assert_eq!(h.state().day_w, timescale::zoom_in(1e9));
+        click(&mut h, "Show Resource Sheet", Modifiers::NONE);
+        assert_eq!(h.state().view, View::ResourceSheet);
+        assert!(h.query_by_label("Zoom").is_none(), "nothing there to zoom");
+        click(&mut h, "Show Gantt Chart", Modifiers::NONE);
+        assert_eq!(h.state().view, View::GanttChart);
+    }
+
     #[test]
     fn tasks_have_a_menu_and_a_row_to_type_the_next_in() {
         let mut h = sheet(projectcraft_engine::sample());
@@ -2832,6 +2901,16 @@ mod tests {
         assert!(h.state().is_dirty());
         h.state_mut().set_view(View::Calendar);
         assert_eq!(h.state().session.project.tasks.last().unwrap().name, "Return the van");
+        // Refused, it stays to be read, and the plan isn't closed over it.
+        h.state_mut().set_view(View::GanttChart);
+        let task = h.state().session.project.tasks[0].clone();
+        let full = projectcraft_engine::model::MAX_TASKS;
+        let kept = std::mem::replace(&mut h.state_mut().session.project.tasks, vec![task; full]);
+        h.state_mut().adding = Some("One too many".into());
+        h.state_mut().commit_editing();
+        assert_eq!(h.state().adding.as_deref(), Some("One too many"));
+        h.state_mut().session.project.tasks = kept;
+        h.state_mut().adding = None;
         assert!(h.state().adding.is_none());
     }
 

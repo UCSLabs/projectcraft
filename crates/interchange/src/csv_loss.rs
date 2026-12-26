@@ -145,7 +145,7 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
         lines.push(line(
             "Manually scheduled tasks",
             &rows_named(&p.tasks, &rows),
-            "a CSV has no column for it; they import as automatically scheduled",
+            "an import doesn't read Task Mode; they import as automatically scheduled",
         ));
     }
     let rows: Vec<usize> = p.tasks.iter().enumerate().filter(|(_, t)| !t.splits.is_empty()).map(|(r, _)| r).collect();

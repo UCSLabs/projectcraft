@@ -30,6 +30,11 @@ pub struct SheetText<'a> {
     earned: std::cell::OnceCell<(BTreeMap<TaskId, crate::EarnedValue>, crate::EarnedValue)>,
 }
 
+/// What Task Mode says of a manually scheduled task, or of another.
+pub fn mode_name(manual: bool) -> &'static str {
+    if manual { "Manually Scheduled" } else { "Auto Scheduled" }
+}
+
 impl<'a> SheetText<'a> {
     /// The sheet of `project`; Start and Finish are empty without a `schedule`.
     pub fn new(project: &'a Project, schedule: Option<&'a Schedule>) -> Self {
@@ -170,11 +175,11 @@ impl<'a> SheetText<'a> {
     }
 
     /// Whether a cell can be typed in: never the Cost, which is worked out, nor a summary's
-    /// Duration, Work, Type, Effort Driven or Leveling Delay, which follow its subtasks.
+    /// Duration, Work, Type, Effort Driven, Leveling Delay or Task Mode, which follow its subtasks.
     pub fn editable(&self, row: usize, column: Column) -> bool {
         match column {
             Column::Cost => false,
-            Column::Duration | Column::Work | Column::Type | Column::EffortDriven | Column::LevelingDelay => !self.is_summary(row),
+            Column::Duration | Column::Work | Column::Type | Column::EffortDriven | Column::LevelingDelay | Column::Mode => !self.is_summary(row),
             Column::Custom(f) => self.project.formula(f).is_none() && (!self.is_summary(row) || self.project.rollup(f).is_none()),
             _ => true,
         }
@@ -207,6 +212,7 @@ impl<'a> SheetText<'a> {
             Column::LevelingDelay if summary => String::new(),
             Column::LevelingDelay => duration_text(t.leveling_delay, DurationUnit::Days, &p.options),
             Column::Wbs => self.wbs.get_or_init(|| p.wbs_codes()).get(row).cloned().unwrap_or_default(),
+            Column::Mode => mode_name(t.manual.is_some()).to_owned(),
             Column::Custom(f) => match self.custom(row, f) {
                 Some(v) => p.field_text(v),
                 None if self.fields().errors.contains(&(row, f)) => crate::FORMULA_ERROR.to_owned(),

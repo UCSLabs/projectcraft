@@ -74,7 +74,7 @@ impl App {
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 150.0).max(160.0)).show(ui, |ui| {
                 let mut tiles = vec![
                     (tl!("Blank Project"), tl!("An empty plan, starting today"), Then::New),
-                    (tl!("From Another Plan…"), tl!("Its tasks and resources, with no progress"), Then::NewFrom),
+                    (tl!("From Another Plan…"), tl!("Its tasks and resources, with no progress"), Then::NewFrom(None)),
                 ];
                 tiles.extend(TEMPLATES.iter().enumerate().map(|(i, t)| (tl!(t.name), tl!(t.about), Then::Template(i))));
                 for pair in tiles.chunks(2) {

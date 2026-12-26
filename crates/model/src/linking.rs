@@ -83,7 +83,7 @@ impl Project {
     /// The working times a task is worked in: its people's, each once, or its own with none.
     fn times_of(&self, t: &Task) -> Vec<Cow<'_, Calendar>> {
         let mut out: Vec<Cow<'_, Calendar>> = Vec::new();
-        for a in self.assignments.iter().filter(|a| a.task == t.id) {
+        for a in self.assignments.iter().filter(|a| a.task == t.id && crate::schedule::works(a)) {
             let Some(r) = self.resources.iter().find(|r| r.id == a.resource && r.kind == ResourceType::Work) else { continue };
             let time = self.working_time_for(t, Some(r));
             if !out.contains(&time) {
@@ -119,13 +119,14 @@ impl Project {
         let t = self.task(id)?;
         let d = s.tasks.get(&id).ok_or(ModelError::NoTask(id))?;
         let times = self.times_of(t);
-        let own = self.working_time_for(t, None);
-        let time = if let [one] = times.as_slice() { one } else { &own };
-        let all = worked(t, time, d.start_at, d.finish_at);
-        if at >= d.finish_at || all <= 0 {
-            return Ok(100);
-        }
-        Ok((worked(t, time, d.start_at, at).saturating_mul(100).saturating_add(all / 2) / all).clamp(0, 100))
+        let share = |time: &Calendar| {
+            // Of the task's length for each of several, who finish at different times.
+            let all = if times.len() == 1 { worked(t, time, d.start_at, d.finish_at) } else { t.duration };
+            if all <= 0 { 100 } else { worked(t, time, d.start_at, at).saturating_mul(100).saturating_add(all / 2) / all }
+        };
+        // Progress reaches as far as the one furthest behind.
+        let least = if at >= d.finish_at { None } else { times.iter().map(|time| share(time)).min() };
+        Ok(least.unwrap_or(100).clamp(0, 100))
     }
 
     /// Move Task: these tasks start `days` working days and `weeks` weeks later, or earlier when

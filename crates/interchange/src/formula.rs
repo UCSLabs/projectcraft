@@ -7,7 +7,7 @@ use crate::model::{BASELINE_SLOTS, FieldTable, Project};
 const MARK: &str = "MSPJ";
 
 /// A task's start, finish and duration are the ones that can hold a manual task's text, first.
-const TASK: [(&str, u32); 47] = [
+const TASK: [(&str, u32); 48] = [
     ("Name", 14),
     ("Task Name", 14),
     ("ID", 23),
@@ -42,6 +42,7 @@ const TASK: [(&str, u32); 47] = [
     ("Milestone", 24),
     ("Summary", 92),
     ("Active", 1279),
+    ("Task Mode", 1280),
     ("Estimated", 396),
     ("Deadline", 437),
     ("Effort Driven", 132),
