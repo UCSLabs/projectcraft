@@ -1,0 +1,18 @@
+# Advisories OSV-Scanner and OpenSSF Scorecard leave out: the same ones, for the same reasons, as in
+# deny.toml. Change the two together.
+#
+# 2026-12-25: none is a vulnerability. The three crates are unmaintained on their own, merged into
+# zbus 6; they come only through eframe → accesskit_unix → zbus 5 (Linux screen-reader support), and
+# the newest accesskit_unix (0.24.2) still needs zbus 5. Drop these once accesskit moves to zbus 6.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant: unmaintained, not vulnerable; via accesskit_unix (zbus 5), no fix upstream yet"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names: unmaintained, not vulnerable; via accesskit_unix (zbus 5), no fix upstream yet"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive: unmaintained, not vulnerable; via accesskit_unix (zbus 5), no fix upstream yet"

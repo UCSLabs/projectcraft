@@ -1,6 +1,6 @@
 # Contributing to ProjectCraft
 
-> **Status:** current · **Written:** 2026-10-16 · **Change:** minor (planning docs private; review wording)
+> **Status:** current · **Written:** 2026-10-16 · **Change:** minor (new functionality comes with tests)
 
 ## Before you build anything
 1. **Read [AGENTS.md](AGENTS.md).** It is for people as much as for agents: never crash, the schedule is computed, no vendor assets, clean room. None of it is negotiable.
@@ -11,6 +11,7 @@
 - **One issue, one pull request**, based on current `main`. Say `Closes #<issue>`.
 - **`cargo xtask ci` passes** before every commit. Commits carry the task id (`M1.2: task calendars`).
 - **No AI attribution**: no `Co-Authored-By` trailer and no "Generated with" line in commits, pull requests, issues or comments.
+- **New functionality comes with automated tests**, in the same pull request; a new command also needs parameters in the hostile-input test (`crates/engine/src/lib.rs`).
 - **Every crash fix and every scheduling fix comes with a regression test** (a worked example with its expected dates).
 - **Changes to the scheduler and the file format** (`crates/model`) are read by a maintainer before they land.
 
@@ -22,3 +23,4 @@ Ask in an issue first: a change to `AGENTS.md` or to an agreed decision; a new c
 |---|---|---|
 | 2026-10-15 | major | First version |
 | 2026-10-16 | minor | Specs, plans and decisions kept private; review promised as read by a maintainer; no AI attribution |
+| 2026-12-25 | minor | New functionality comes with automated tests |
