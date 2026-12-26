@@ -4865,6 +4865,60 @@ mod tests {
         assert!(h.query_by_label("Budget Cost").is_some());
     }
 
+    /// Resource Information has the Resource Sheet's cells too; a new type asks before it drops the
+    /// resource's assignments, and its calendar is a button away.
+    #[test]
+    fn resource_information_has_the_sheets_cells() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let id = h.state().session.project.resources[0].id;
+        let open = |h: &mut Harness<App>| {
+            h.state_mut().view = View::ResourceSheet;
+            h.state_mut().resources.sel.select_only(id);
+            h.state_mut().open_resource_information();
+            h.run_steps(3);
+        };
+        let typed = |h: &mut Harness<App>, label: &str, text: &str| {
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).focus();
+            h.run_steps(2);
+            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            h.event(egui::Event::Text(text.into()));
+            h.run_steps(2);
+        };
+        // OK with nothing changed runs nothing.
+        open(&mut h);
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(!h.state().session.can_undo() && h.state().resource_info.is_none(), "{}", h.state().status());
+        open(&mut h);
+        typed(&mut h, "Resource name", "Priya S");
+        typed(&mut h, "Group", "Office");
+        typed(&mut h, "Max. Units", "lots");
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(!h.state().session.can_undo() && h.state().resource_info.is_some(), "read whole before any of it runs");
+        typed(&mut h, "Max. Units", "50%");
+        click(&mut h, "Costs", Modifiers::NONE);
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Costs accrue").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "End").click();
+        h.run_steps(3);
+        click(&mut h, "General", Modifiers::NONE);
+        click(&mut h, "Change Working Time…", Modifiers::NONE);
+        let p = &h.state().session.project;
+        let r = p.resource(id).unwrap();
+        assert_eq!((r.name.as_str(), r.group.as_str(), r.accrue_at.name()), ("Priya S", "Office", "End"));
+        assert_eq!(resource_sheet::cell_text(r, resource_sheet::RField::MaxUnits, p).as_deref(), Some("50%"));
+        assert!(h.state().working_time.is_some() && h.state().resource_info.is_none());
+        h.state_mut().working_time = None;
+        open(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Type").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Material").click();
+        h.run_steps(3);
+        click(&mut h, "OK", Modifiers::NONE);
+        assert_eq!(h.state().session.project.resource(id).unwrap().kind.name(), "Work", "asked first");
+        click(&mut h, "Change Type", Modifiers::NONE);
+        assert_eq!(h.state().session.project.resource(id).unwrap().kind.name(), "Material");
+    }
+
     /// Project ▸ Incomplete Parts to Status Date moves the selected task's remaining work.
     #[test]
     fn incomplete_parts_move_to_the_status_date() {
