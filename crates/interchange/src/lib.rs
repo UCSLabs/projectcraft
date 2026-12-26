@@ -197,6 +197,8 @@ fn mspdi_file(project: &Project, schedule: Option<&Schedule>, by_day: bool) -> (
 pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) -> Result<Export, ExportError> {
     match format {
         Format::Mspdi => {
+            let elapsed = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_elapsed_delays(s));
+            let project = elapsed.as_ref();
             let (made, by_day) = mspdi_file(project, schedule, true);
             // A contour that wouldn't come back as its days is written as it is.
             // A lag rounded is rounded either way.
@@ -209,6 +211,8 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Xlsx => export_xlsx(project, schedule, &Table::Entry.file_columns(project)),
         Format::Pdf => Ok(export_pdf(project, schedule, Printout::Tasks, &Table::Entry.columns(project), &[], model::DateFormat::Iso, None)),
         Format::Mpp => {
+            let elapsed = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_elapsed_delays(s));
+            let project = elapsed.as_ref();
             let waits = schedule.map_or(std::borrow::Cow::Borrowed(project), |s| project.with_waits(s));
             let bare;
             let (waits, schedule) = match chain_fields::shown(&waits) {

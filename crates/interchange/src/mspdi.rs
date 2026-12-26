@@ -145,7 +145,7 @@ impl Note {
             Note::LevelingDelay => (
                 Converted,
                 "Leveling delay",
-                "elapsed, a percentage, negative, unreadable or longer than ProjectCraft holds; read as working time within 0 to 100,000 days (an elapsed span as the same number of working units, a percentage or an unreadable one as none)",
+                "a percentage, negative, unreadable or longer than ProjectCraft holds; brought within 0 to 100,000 days (a percentage or an unreadable one is none)",
             ),
             Note::Timephased => (Dropped, "Timephased data", "ProjectCraft works out each day's work, actual and remaining, itself"),
             Note::Subproject => (Dropped, "Inserted project", "inserted projects are imported as ordinary tasks"),
@@ -1438,6 +1438,7 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             effort_driven: false,
             priority: model::DEFAULT_PRIORITY,
             leveling_delay: 0,
+            leveling_elapsed: false,
             milestone: None,
             actual_start: None,
             actual_finish: None,
@@ -1468,8 +1469,10 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
             }
         }
         if let Some(text) = t.leveling_delay.as_deref() {
-            let (delay, exact) = leveling_delay(text, t.leveling_delay_format, options);
-            task.leveling_delay = delay;
+            // Microsoft Project counts a task's as calendar time, whatever unit the file says.
+            let format = t.leveling_delay_format.filter(|f| matches!(f, 19 | 20 | 51 | 52));
+            let (delay, exact) = leveling_delay(text, format, options);
+            (task.leveling_delay, task.leveling_elapsed) = (delay, delay > 0);
             if !exact {
                 t.note(Note::LevelingDelay);
             }
@@ -1488,7 +1491,7 @@ fn tasks(file: Vec<FileTask>, options: &Options, start: Date, digits: u32, calen
     Ok((out, lines, on, rows, tracked))
 }
 
-/// A task's `LevelingDelay`, in tenths of a minute as MSPDI's other spans are (`LinkLag`,
+/// A `LevelingDelay` or an assignment's `Delay`, in tenths of a minute as MSPDI's other spans are (`LinkLag`,
 /// `TotalSlack`), shown in its `LevelingDelayFormat`: working minutes, and whether it was read
 /// as it is. An elapsed delay is the same number of working units, as an elapsed lag is; a
 /// percentage, or an unreadable one, is none; all within 0 to [`MAX_MINUTES`].

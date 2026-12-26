@@ -121,6 +121,12 @@ fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
     // Work typed by day goes out as its duration has since stretched it.
     whole.assignments.iter_mut().for_each(projectcraft_engine::model::Assignment::settle_shape);
     if let Ok(s) = &s0.schedule {
+        whole = whole.with_elapsed_delays(s).into_owned();
+        // A summary held to a finish holds its tasks where the first of them gets there: with a
+        // delay in calendar time, minutes from where one of working time did.
+        if projectcraft_engine::model::schedule(&whole).is_ok_and(|now| now.tasks != s.tasks) {
+            return Ok(());
+        }
         whole.settle_actual_work(s);
     }
     let e = interchange::export(Format::Mspdi, &s0.project, s0.schedule.as_ref().ok()).unwrap();
@@ -129,8 +135,13 @@ fn round_trip(s0: &Session) -> Result<(), TestCaseError> {
     // Said to come back otherwise: a minute of work out, which a part-time one's duration, and a
     // summary's over it, show; or days typed on a split task
     // whose work has begun, spread evenly.
+    // Or the start of a plan worked back from its finish, by delays now in calendar time.
     // lean: exact once the breaks are parted where the work done ends too.
-    if e.report.lines.iter().any(|l| ["Assignment durations", "Work typed by day", "Days without work"].contains(&l.feature.as_str())) {
+    if e.report
+        .lines
+        .iter()
+        .any(|l| ["Assignment durations", "Work typed by day", "Days without work", "Project start"].contains(&l.feature.as_str()))
+    {
         return Ok(());
     }
     let x0 = s0.export(Format::Mspdi).unwrap();

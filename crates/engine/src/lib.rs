@@ -2547,7 +2547,7 @@ const COMMANDS: &[CommandSpec] = &[
             object(
                 json!({
                     "id": task_id(),
-                    "delay": {"type": ["integer", "string"], "minimum": 0, "maximum": model::MAX_DAYS, "description": "working time of the project calendar the task's start is put off by, after its links and constraint: whole days (2) or text with a unit (4h, 1.5d, 1w); 0 clears it. Level All sets it, Clear Leveling clears it"},
+                    "delay": {"type": ["integer", "string"], "minimum": 0, "maximum": model::MAX_DAYS, "description": "how long the task's start is put off by, after its links and constraint: whole days (2) or text with a unit (4h, 1.5d, 1w) of the project calendar's working time, or with an e of calendar time (2ed); 0 clears it. Level All sets it, Clear Leveling clears it"},
                 }),
                 &["id", "delay"],
             )
@@ -2557,15 +2557,16 @@ const COMMANDS: &[CommandSpec] = &[
             if p.is_summary(id) {
                 return Err(CmdError::Params("a summary task is never delayed itself; delay its subtasks".into()));
             }
-            let (delay, _) = match v.get("delay") {
-                Some(Value::String(text)) => model::parse_working_duration(text, &p.options)?,
+            let (delay, unit) = match v.get("delay") {
+                Some(Value::String(text)) => model::parse_duration(text, &p.options)?,
                 Some(n) => {
                     let days = n.as_i64().ok_or_else(|| CmdError::Params("`delay` must be a whole number of days or text such as 4h".into()))?;
                     (p.days_to_minutes(days)?, model::DurationUnit::Days)
                 }
                 None => return Err(CmdError::Params("`delay` is required".into())),
             };
-            p.task_mut(id)?.leveling_delay = delay;
+            let t = p.task_mut(id)?;
+            (t.leveling_delay, t.leveling_elapsed) = (delay, delay != 0 && unit.is_elapsed());
             Ok(())
         },
     },

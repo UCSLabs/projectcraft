@@ -258,6 +258,7 @@ impl Project {
             effort_driven: self.options.effort_driven || self.options.task_type == TaskType::FixedWork,
             priority: crate::DEFAULT_PRIORITY,
             leveling_delay: 0,
+            leveling_elapsed: false,
             milestone: None,
             actual_start: None,
             actual_finish: None,

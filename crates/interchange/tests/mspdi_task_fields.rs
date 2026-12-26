@@ -374,7 +374,7 @@ fn custom_values_that_do_not_fit_are_reported() {
 
 #[test]
 fn priority_and_leveling_delay_are_imported() {
-    // Priority 0 to 1,000; LevelingDelay in tenths of a minute (9,600 is two 8-hour days).
+    // Priority 0 to 1,000; LevelingDelay in tenths of a minute of calendar time, whatever its unit.
     let i = mspdi(&plan(&[
         (1, "Lay the patio", 16, "<Priority>800</Priority><LevelingDelay>9600</LevelingDelay><LevelingDelayFormat>7</LevelingDelayFormat>"),
         (2, "Fit the gate", 16, "<Priority>500</Priority><LevelingDelay>0</LevelingDelay>"),
@@ -389,13 +389,11 @@ fn priority_and_leveling_delay_are_imported() {
         (3, "Paint the shed", 16, "<LevelingDelay>500</LevelingDelay><LevelingDelayFormat>19</LevelingDelayFormat>"),
     ]));
     let got: Vec<(u32, i64)> = i.project.tasks.iter().map(|t| (t.priority, t.leveling_delay)).collect();
-    // 2 elapsed days (9,600 tenths is 16 hours of calendar time, 2/3 of an elapsed day) read as
-    // the same number of working days: 320 working minutes.
-    assert_eq!(got, [(1000, 0), (500, 320), (500, 0)]);
+    assert_eq!(got, [(1000, 0), (500, 960), (500, 0)]);
     let p = find(&i, "Priority");
     assert_eq!((p.outcome, p.place.as_str()), (Outcome::Converted, "ID 1 Lay the patio, ID 2 Fit the gate"));
     let l = find(&i, "Leveling delay");
-    assert_eq!((l.outcome, l.place.as_str()), (Outcome::Converted, "ID 1 Lay the patio, ID 2 Fit the gate, ID 3 Paint the shed"));
+    assert_eq!((l.outcome, l.place.as_str()), (Outcome::Converted, "ID 1 Lay the patio, ID 3 Paint the shed"));
 }
 
 #[test]

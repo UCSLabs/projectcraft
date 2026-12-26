@@ -547,6 +547,7 @@ mod tests {
                 effort_driven: false,
                 priority: 500,
                 leveling_delay: 0,
+                leveling_elapsed: false,
                 milestone: None,
                 actual_start: None,
                 actual_finish: None,
@@ -576,6 +577,7 @@ mod tests {
                 effort_driven: true,
                 priority: 750,
                 leveling_delay: 960,
+                leveling_elapsed: false,
                 milestone: Some(true),
                 // Complete: its 4 minutes done, Monday 2 March 8:00–8:04.
                 actual_start: Some(model::Moment { date: Date::from_ymd(2026, 3, 2).unwrap(), minute: 480 }),
@@ -640,6 +642,7 @@ mod tests {
                 effort_driven: true,
                 priority: 500,
                 leveling_delay: 0,
+                leveling_elapsed: false,
                 milestone: Some(false),
                 actual_start: Some(model::Moment { date: Date::from_ymd(2026, 3, 9).unwrap(), minute: 480 }),
                 actual_finish: None,
