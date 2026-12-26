@@ -447,7 +447,7 @@ fn project(root: &Node, dates: &mut Dates) -> Vec<(u32, bool, Vec<u8>)> {
         named(0x0240_002C, "FYStartDate", 1),
         named(0x0240_0031, "DefaultTaskType", 0),
         named(0x0240_0032, "NewTasksEffortDriven", 0),
-        named(0x0240_003A, "HonorConstraints", 1),
+        named(0x0240_003A, "HonorConstraints", 0),
         named(0x0240_0042, "EditableActualCosts", 0),
         named(0x0240_0043, "SpreadPercentComplete", 0),
         named(0x0240_0044, "SpreadActualCost", 0),

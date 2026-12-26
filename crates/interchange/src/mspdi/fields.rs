@@ -300,7 +300,8 @@ impl ProjectDefaults {
                 self.earned_baseline = int(text).and_then(|n| u8::try_from(n).ok()).filter(|n| *n < crate::model::BASELINE_SLOTS).unwrap_or(0);
             }
             "MultipleCriticalPaths" => self.multiple_critical = matches!(text.trim(), "1" | "true"),
-            "HonorConstraints" => self.soft_constraints = matches!(text.trim(), "0" | "false"),
+            // The other way round from its name, as Microsoft Project writes it.
+            "HonorConstraints" => self.soft_constraints = matches!(text.trim(), "1" | "true"),
             "Autolink" => self.autolink = matches!(text.trim(), "1" | "true"),
             "DefaultStandardRate" => self.standard_rate = kept(text),
             "DefaultOvertimeRate" => self.overtime_rate = kept(text),

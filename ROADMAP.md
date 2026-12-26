@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M140: constraints at a time of day) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** patch (whether constraints are honoured, in Microsoft Project's files) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -771,6 +771,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M138: Resource Information has what only the Resource Sheet had: name, type, initials, group, material label, maximum units, base calendar and when costs accrue; and a button to the resource's own calendar. The dates of its rates show as every other date does. |
 | 2026-12-26 | M139: an assignment has its own values of the tasks' custom fields (`assignment.setField`), which an import used to drop, and a field can roll its task's value down to them (`project.setFieldRollDown`). Microsoft Project XML keeps them both ways. An assignment has no outline codes yet, and a `.mpp` has neither; the reports say so. |
 | 2026-12-26 | M140: a constraint can have a time of day (`task.setConstraint` with `YYYY-MM-DD HH:MM`, or typed after the date in Task Information, or as a Start or Finish in the sheet), and a task is held to that minute. Without one it is the day, as before. Microsoft Project XML and `.mpp` files keep it both ways; an import used to leave it, and the task could finish up to a day sooner. Moving a task by days or weeks keeps its time of day. The file format is version 6. |
+| 2026-12-26 | Fixed: whether a plan's constraint dates win over its links was read from and written to Microsoft Project's files the wrong way round: `HonorConstraints` 0 is its own default, constraints honoured. An imported plan with a constraint against a link could have other dates, and a plan exported here had the option turned off there. Import such a plan, or export one, again. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1007,3 +1008,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M138: the rest of Resource Information |
 | 2026-12-26 | minor | M139: custom fields on assignments |
 | 2026-12-26 | minor | M140: constraints at a time of day |
+| 2026-12-26 | patch | Whether constraints are honoured, in Microsoft Project's files |
