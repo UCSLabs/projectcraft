@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M142: levelling delays in calendar time) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** patch (late dates of Must constraints where links win) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -779,10 +779,14 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M139: an assignment has its own values of the tasks' custom fields (`assignment.setField`), which an import used to drop, and a field can roll its task's value down to them (`project.setFieldRollDown`). Microsoft Project XML keeps them both ways. An assignment has no outline codes yet, and a `.mpp` has neither; the reports say so. |
 | 2026-12-26 | M140: a constraint can have a time of day (`task.setConstraint` with `YYYY-MM-DD HH:MM`, or typed after the date in Task Information, or as a Start or Finish in the sheet), and a task is held to that minute. Without one it is the day, as before. Microsoft Project XML and `.mpp` files keep it both ways; an import used to leave it, and the task could finish up to a day sooner. Moving a task by days or weeks keeps its time of day. The file format is version 6. |
 | 2026-12-26 | Fixed: whether a plan's constraint dates win over its links was read from and written to Microsoft Project's files the wrong way round: `HonorConstraints` 0 is its own default, constraints honoured. An imported plan with a constraint against a link could have other dates, and a plan exported here had the option turned off there. Import such a plan, or export one, again. |
-| 2026-12-26 | Fixed: a task after an inactive one follows what the inactive task follows, with the lag of that link, as in Microsoft Project; it used to lose its link and go back to the project's start. And in a plan where links win over constraint dates, a Must Start On or Must Finish On date of a task with links sets only its late dates: it used to hold the task back to a later date. |
+| 2026-12-26 | Fixed: a task after an inactive one follows what the inactive task follows, with the lag of that link, as in Microsoft Project; it used to lose its link and go back to the project's start. And in a plan where links win over constraint dates, a Must Start On or Must Finish On date of a task with links to active tasks sets only its late dates: it used to hold the task back to a later date. A summary's still holds its tasks. |
 | 2026-12-26 | M141: a Microsoft Project `.mpp` file's own values of custom fields on its assignments come in, but for flags. An export to `.mpp` still leaves them out, and says so. |
 | 2026-12-26 | Fixed: the lag of a link to a task with a calendar of its own counts on that calendar, as in Microsoft Project; it used to count on the project calendar. 24 hours of lag to a task on a 24-hour calendar is now the same time the next day, not three working days on. And a start date on the project's first day is the project's opening time for a task whose own calendar or resource starts earlier. |
 | 2026-12-26 | M142: a task's levelling delay can be calendar time (`2ed`), as Microsoft Project always counts it: it is kept from its files, where it used to become working time, and typed as `task.setLevelingDelay` takes it. A delay of working time, as Level All sets, is written to Microsoft Project XML and `.mpp` as the calendar time it comes to, so the dates are the same there; it used to be written as it was, and the task started too soon in Microsoft Project. Export a levelled plan again. |
+| 2026-12-26 | Fixed, where links win over constraint dates: a Must date after the project's finish is the task's late date (it was shown as the finish), without giving the tasks before it more slack; and a milestone's Must Start On date is its late date, not the day before. |
+| 2026-12-26 | Fixed: a milestone delayed in calendar time to a moment outside working hours is at the next start of work; it was shown at the end of the day before. |
+| 2026-12-26 | Fixed: an elapsed lag after a milestone at the start of a day counts from there: two elapsed days after Monday 8:00 is Wednesday. It counted from the end of the working day before, Friday, and gave Monday. |
+| 2026-12-26 | Fixed: importing a `.mpp` made from one of Microsoft Project's templates said that every task's baseline was dropped, though none had been set. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1024,3 +1028,5 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M141: custom fields on assignments read from a `.mpp` |
 | 2026-12-26 | patch | Lags on the successor's task calendar |
 | 2026-12-26 | minor | M142: levelling delays in calendar time |
+| 2026-12-26 | patch | Late dates of Must constraints where links win |
+| 2026-12-26 | patch | No line for baselines never set in a `.mpp` |

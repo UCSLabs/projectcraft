@@ -1164,13 +1164,14 @@ impl Project {
         }
         let mut p = self.clone();
         for t in p.tasks.iter_mut().filter(|t| working(t)) {
-            let at = |k: i64| moment_at(&self.calendar, self.start, k, true);
+            // A milestone is at the end of the time it waits for.
+            let at = |k: i64, start| moment_at(&self.calendar, self.start, k, start);
             // One that has started, or is manually scheduled, waits for no delay: as long back
             // from where it starts.
             let back = || {
                 let start = s.and_then(|s| s.tasks.get(&t.id)).map_or(0, |d| count_to(&self.calendar, self.start, d.start_at));
                 let from = start.saturating_sub(t.leveling_delay).max(0);
-                at(from).zip(at(from.saturating_add(t.leveling_delay))).map(|(from, to)| minutes_between(from, to))
+                at(from, true).zip(at(from.saturating_add(t.leveling_delay), t.duration > 0)).map(|(from, to)| minutes_between(from, to))
             };
             let known = s.and_then(|s| s.elapsed_delays.get(&t.id)).map(|(_, minutes)| *minutes);
             if let Some(minutes) = known.or_else(back) {
@@ -1441,6 +1442,8 @@ mod tests {
         let mut p = Project::new("t", "2026-03-02".parse().unwrap());
         let id = p.add_task("A", 60).unwrap();
         p.task_mut(id).unwrap().leveling_delay = 480;
+        let gate = p.add_task("Gate", 0).unwrap();
+        p.task_mut(gate).unwrap().leveling_delay = 480;
         let e = p.with_elapsed_delays(None);
         assert_eq!((e.task(id).unwrap().leveling_delay, e.task(id).unwrap().leveling_elapsed), (1_440, true));
         assert_eq!(crate::schedule(&e).unwrap().tasks, crate::schedule(&p).unwrap().tasks);

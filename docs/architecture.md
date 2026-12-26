@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-26 · **Change:** patch (`.mpp` in File › Export)
+> **Status:** current · **Written:** 2026-12-26 · **Change:** minor (levelling delays in calendar time)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -136,3 +136,5 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-25 | minor | The browser app, and the engine's files in a page's memory (`disk`) |
 | 2026-12-25 | minor | The critical chain |
 | 2026-12-26 | patch | `.mpp` in File › Export, with a warning |
+| 2026-12-26 | patch | Links through inactive tasks; a lag on its successor's task calendar |
+| 2026-12-26 | minor | Levelling delays in calendar time |
