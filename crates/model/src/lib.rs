@@ -409,6 +409,9 @@ pub struct Task {
     /// [`schedule`]. A file without one has none.
     #[serde(default, skip_serializing_if = "is_no_cost")]
     pub leveling_delay: i64,
+    /// Its levelling delay is calendar minutes, as Microsoft Project counts it, not working ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub leveling_elapsed: bool,
     /// The Milestone mark, as Microsoft Project's Milestone field: `Some(true)` shows a task with
     /// duration as a milestone, `Some(false)` one without as a task; unset, a task is a milestone
     /// when its duration is 0. Only how it is shown: it schedules as the task it is.

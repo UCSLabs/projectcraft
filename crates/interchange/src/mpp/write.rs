@@ -746,9 +746,7 @@ fn tasks(
         let at = t.text("ConstraintDate");
         let begins = matches!(t.num("ConstraintType"), Some(2 | 4 | 5));
         r.fixed.put(0x42, &if begins { dates.stamp(at) } else { dates.on_day(at) });
-        // Project counts a leveling delay in elapsed time: a working day of it is a day.
-        let per_day = root.num::<i64>("MinutesPerDay").unwrap_or(480).max(1);
-        let delay = t.num::<i64>("LevelingDelay").unwrap_or(0).saturating_mul(1440) / per_day;
+        let delay = t.num::<i64>("LevelingDelay").unwrap_or(0);
         r.fixed.u32(0x46, u32::try_from(delay).unwrap_or(0));
         let slack = t.num::<i32>("TotalSlack").unwrap_or(0).to_le_bytes();
         for at in [0x4A, 0xBA, 0xBE] {

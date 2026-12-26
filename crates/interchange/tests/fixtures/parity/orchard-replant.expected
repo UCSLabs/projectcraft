@@ -1,7 +1,4 @@
 # Accepted "Dates differ" lines for orchard-replant.xml, one a line as the import report writes
-# them. Each is a conversion the import report also lists, and a gap in ROADMAP.md (M4, import
-# gaps). The elapsed duration and lag (IDs 2 and 3), the percent lag (ID 4), As Late As Possible
-# (ID 5), the task after them (ID 6) and the constraint at 13:00 (ID 8) match the file.
-
-# Elapsed leveling delay: 2ed becomes 2 working days, Friday to Tuesday instead of to Monday.
-Dates differ: Start and finish (ID 9 Prune the hedges): the file has 2026-10-12 to 2026-10-12; ProjectCraft works out 2026-10-13 to 2026-10-13
+# them. There are none: the elapsed duration, lag and leveling delay (IDs 2, 3 and 9), the percent
+# lag (ID 4), As Late As Possible (ID 5), the task after them (ID 6) and the constraint at 13:00
+# (ID 8) match the file.

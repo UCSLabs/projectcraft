@@ -210,7 +210,7 @@ impl<'a> SheetText<'a> {
             Column::EffortDriven => yes_no(!summary && (t.effort_driven || t.task_type == TaskType::FixedWork)).to_owned(),
             Column::Priority => t.priority.to_string(),
             Column::LevelingDelay if summary => String::new(),
-            Column::LevelingDelay => duration_text(t.leveling_delay, DurationUnit::Days, &p.options),
+            Column::LevelingDelay => crate::duration::leveling_delay_text(t, &p.options),
             Column::Wbs => self.wbs.get_or_init(|| p.wbs_codes()).get(row).cloned().unwrap_or_default(),
             Column::Mode => mode_name(t.manual.is_some()).to_owned(),
             Column::Custom(f) => match self.custom(row, f) {

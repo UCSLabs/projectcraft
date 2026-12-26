@@ -268,6 +268,8 @@ struct Before {
     unit: DurationUnit,
     constraint: Constraint,
     leveling_delay: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    leveling_elapsed: bool,
     splits: Vec<Split>,
     assignments: Vec<Assignment>,
     /// Its estimates, and those it was given in place of missing ones.
@@ -519,8 +521,8 @@ impl Project {
         for t in &old.tasks {
             let Ok(n) = self.task(t.id) else { continue };
             let crew = was.remove(&t.id);
-            let same =
-                (n.duration, n.constraint, n.leveling_delay, &n.splits, n.chain) == (t.duration, t.constraint, t.leveling_delay, &t.splits, t.chain);
+            let same = (n.duration, n.constraint, n.leveling_delay, n.leveling_elapsed, &n.splits, n.chain)
+                == (t.duration, t.constraint, t.leveling_delay, t.leveling_elapsed, &t.splits, t.chain);
             if same && crew.as_ref() == now.get(&t.id) {
                 continue;
             }
@@ -529,6 +531,7 @@ impl Project {
                 unit: t.duration_unit,
                 constraint: t.constraint,
                 leveling_delay: t.leveling_delay,
+                leveling_elapsed: t.leveling_elapsed,
                 splits: t.splits.clone(),
                 assignments: crew.unwrap_or_default(),
                 estimates: t.chain,
@@ -997,7 +1000,7 @@ impl Project {
                 self.task_mut(id)?.splits = b.splits;
             }
             let t = self.task_mut(id)?;
-            t.leveling_delay = b.leveling_delay;
+            (t.leveling_delay, t.leveling_elapsed) = (b.leveling_delay, b.leveling_elapsed);
             let put_back = match t.constraint {
                 Constraint::AsLateAsPossible => true,
                 // Its own had no time: one with a time was typed since.
@@ -1095,6 +1098,7 @@ impl Project {
                 unit: t.duration_unit,
                 constraint: Constraint::Asap,
                 leveling_delay: t.leveling_delay,
+                leveling_elapsed: t.leveling_elapsed,
                 splits: t.splits.clone(),
                 assignments: Vec::new(),
                 estimates: t.chain,

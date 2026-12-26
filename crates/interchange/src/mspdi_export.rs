@@ -915,9 +915,10 @@ fn tasks(w: &mut Writer, p: &Project, schedule: Option<&Schedule>, own: &[Option
         if t.details.no_level_split {
             w.flag("LevelingCanSplit", false);
         }
-        // Tenths of a minute, as MSPDI's other spans; shown in days.
+        // Tenths of a minute, as MSPDI's other spans. Microsoft Project counts them as calendar
+        // time whatever the unit says, so they are made that first ([`crate::export`]).
         w.field("LevelingDelay", t.leveling_delay.saturating_mul(10));
-        w.field("LevelingDelayFormat", format_code(DurationUnit::Days));
+        w.field("LevelingDelayFormat", format_code(DurationUnit::ElapsedDays));
         links(w, &[], &t.details.hyperlink);
         if t.calendar.is_some() {
             w.flag("IgnoreResourceCalendar", t.ignore_resource_calendar);

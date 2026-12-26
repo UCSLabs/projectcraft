@@ -232,6 +232,9 @@ pub struct Schedule {
     /// The splits of each task in progress whose remaining work waits for a late predecessor, in
     /// place of its own ([`Project::with_waits`]).
     pub waits: BTreeMap<TaskId, Vec<crate::Split>>,
+    /// When each task with a levelling delay would start without it, and the calendar minutes from
+    /// then to where the delay puts it.
+    pub elapsed_delays: BTreeMap<TaskId, (Moment, i64)>,
     /// The day it is, for formulas that ask: given by the program, never read here, and no date
     /// depends on it.
     pub today: Option<Date>,
@@ -553,6 +556,8 @@ struct Forward {
     /// Where the finish-to-start and start-to-start links of a summary, and of those over it, let
     /// what is left of a started task under it go on.
     awaits: Vec<i64>,
+    /// See [`Schedule::elapsed_delays`].
+    delays: BTreeMap<TaskId, (Moment, i64)>,
 }
 
 impl Forward {
@@ -619,8 +624,8 @@ fn early_constraint(p: &Project, t: &Task) -> Constraint {
 /// starts at `back(f)` to finish at `f`: the start it is held at, its early start for slack, what
 /// drove it, and whether a link can't be honoured.
 ///
-/// A levelling delay (`delay`, working minutes of the project calendar) puts the start off from
-/// there, before a No Later Than date caps it; Must Start/Finish On ignore it.
+/// A levelling delay puts the start off to `delayed`, before a No Later Than date caps it; Must
+/// Start/Finish On ignore it.
 ///
 /// With `soft`, links win: a No Later Than date holds nothing, and a Must date only until the
 /// links put the task after it (see [`early_constraint`]).
@@ -634,7 +639,7 @@ fn constrain(
     start: i64,
     why: Driver,
     back: &impl Fn(i64) -> i64,
-    delay: i64,
+    delayed: Option<i64>,
     late: Option<i64>,
 ) -> (i64, i64, Driver, bool) {
     // Where the links (and a No Earlier Than date, or an As Late As Possible task's late start)
@@ -646,8 +651,7 @@ fn constrain(
         _ => start,
     };
     let undelayed = natural;
-    let natural =
-        if delay > 0 { o.lags.after(natural, Lag { minutes: delay.min(MAX_MINUTES), elapsed: false, on: o.lags.project }, false) } else { natural };
+    let natural = delayed.map_or(natural, |to| to.max(natural));
     let must = matches!(c, Constraint::MustStartOn(_) | Constraint::MustFinishOn(_));
     let held = match c {
         Constraint::StartNoLaterThan(_) | Constraint::FinishNoLaterThan(_) if soft => natural,
@@ -745,6 +749,7 @@ fn forward<'a>(
         driver: vec![Driver::ProjectStart; n],
         held: vec![0; n],
         awaits: vec![0; n],
+        delays: BTreeMap::new(),
     };
     let index = RowOf::new(&p.tasks);
     let mut pass = Pass { p, o, tree, order, at, index, dur, crews, alap, pins, rests, f, hold: vec![0; n], source: vec![None; n], steps: 0 };
@@ -826,7 +831,7 @@ impl Pass<'_> {
             // pin before it gives negative slack and the conflict warning.
             // A manually scheduled task's constraint isn't read.
             let (constraint, driver) = if pin.manual { (Constraint::Asap, Driver::Manual) } else { (early_constraint(p, t), Driver::ActualStart) };
-            let (_, wanted, _, _) = constrain(self.o, p.options.soft_constraints, constraint, start, why, &back, 0, None);
+            let (_, wanted, _, _) = constrain(self.o, p.options.soft_constraints, constraint, start, why, &back, None, None);
             let (es, ef) = match pin.finish {
                 Some(f) => (pin.start, f),
                 None => crews.fwd(i, pin.start).unwrap_or_else(|| {
@@ -840,8 +845,23 @@ impl Pass<'_> {
             return;
         }
         let late = self.alap.get(i).copied().flatten();
-        let (held, soft_early, why, conflict) =
-            constrain(self.o, p.options.soft_constraints, early_constraint(p, t), start, why, &back, t.leveling_delay, late);
+        let (soft, constraint) = (p.options.soft_constraints, early_constraint(p, t));
+        let delayed = (t.leveling_delay > 0).then(|| {
+            // Where it would start without it, before a No Later Than date caps it.
+            let (_, from, why, _) = constrain(self.o, soft, constraint, start, why, &back, None, late);
+            // Calendar time counts from when its own work would begin, whatever hours others work.
+            let begins = self.opening(t, from, why);
+            let begins = crews.fwd(i, begins).map_or(begins, |(s, _)| s);
+            let lags = &self.o.lags;
+            let lag = Lag { minutes: t.leveling_delay.min(MAX_MINUTES), elapsed: t.leveling_elapsed, on: lags.project };
+            let to = lags.after(if t.leveling_elapsed { begins } else { from }, lag, false);
+            let at = |k| moment_at(lags.line, lags.r, k, true);
+            if let Some((from, to)) = at(begins).zip(at(to)) {
+                self.f.delays.insert(t.id, (from, crate::level::minutes_between(from, to).max(0)));
+            }
+            to
+        });
+        let (held, soft_early, why, conflict) = constrain(self.o, soft, constraint, start, why, &back, delayed, late);
         let held = self.opening(t, held, why);
         // On its resources' calendars it may start later than it is held (one on leave).
         let (es, ef) = crews.fwd(i, held).unwrap_or((held, held + d));
@@ -1728,7 +1748,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
     }
     // Every offset shown, a complete task's finish included.
     let last_off = fw.ef.iter().copied().max().unwrap_or(0).max(end);
-    let Forward { es, ef, early, conflict, driver, held, .. } = fw;
+    let Forward { es, ef, early, conflict, driver, held, delays, .. } = fw;
     let Late { lf, ls, dur } = late;
     let d = |i: usize| dur.get(i).copied().unwrap_or(0);
 
@@ -1898,6 +1918,7 @@ fn dates_once(p: &Project, same: Option<Box<Same>>, last: bool) -> Result<Once, 
         .collect();
     let out = Schedule {
         waits: BTreeMap::new(),
+        elapsed_delays: delays,
         today: None,
         fields: None,
         resource_fields: None,
@@ -2380,6 +2401,57 @@ mod tests {
         }
         let s = schedule(&p).unwrap();
         assert_eq!(ids.iter().map(|id| s.tasks[id].start_at.minute).collect::<Vec<_>>(), [480, 480]);
+    }
+
+    /// An elapsed levelling delay is time on the clock, as Microsoft Project counts one: 4 hours
+    /// from 9:00 is 13:00 across a lunch break, and 2 days from a Friday is Monday. A delay of
+    /// working time comes to the same dates as calendar time.
+    #[test]
+    fn an_elapsed_leveling_delay_is_time_on_the_clock() {
+        let mut p = Project::new("Site", "2026-01-09".parse().unwrap());
+        let hours = [crate::WorkingTime { from: 540, to: 720 }, crate::WorkingTime { from: 750, to: 960 }];
+        for wd in 0..5 {
+            p.calendar.set_weekday_times(wd, hours.to_vec()).unwrap();
+        }
+        let at = |d: &str, minute: u16| Moment { date: d.parse().unwrap(), minute };
+        for (minutes, elapsed, want) in [
+            (240, true, at("2026-01-09", 780)),
+            (240, false, at("2026-01-09", 810)),
+            (2 * 1440, true, at("2026-01-12", 540)),
+            (2 * 390, false, at("2026-01-13", 540)),
+        ] {
+            let mut q = p.clone();
+            let id = q.add_task("Dig", 60).unwrap();
+            let t = q.task_mut(id).unwrap();
+            (t.leveling_delay, t.leveling_elapsed) = (minutes, elapsed);
+            let s = schedule(&q).unwrap();
+            assert_eq!(s.tasks[&id].start_at, want, "{minutes} {elapsed}");
+            let e = q.with_elapsed_delays(Some(&s));
+            assert!(e.task(id).unwrap().leveling_elapsed);
+            assert_eq!(schedule(&e).unwrap().tasks, s.tasks);
+        }
+    }
+
+    /// An elapsed delay counts from when the task's own work would begin, whatever hours another
+    /// task works: an hour from 8:00 is 9:00, and a day from Monday morning, after Friday, Tuesday.
+    #[test]
+    fn an_elapsed_delay_is_the_same_whatever_hours_others_work() {
+        let mut p = Project::new("Site", "2026-01-05".parse().unwrap());
+        let ids: Vec<TaskId> = [("Hour", 60), ("Week", 5 * 480), ("After", 60)].into_iter().map(|(n, d)| p.add_task(n, d).unwrap()).collect();
+        p.set_preds(ids[2], vec![crate::Link { pred: ids[1], kind: LinkKind::FS, lag: 0, lag_unit: crate::DurationUnit::Days }]).unwrap();
+        for (id, minutes) in [(ids[0], 60), (ids[2], 1440)] {
+            let t = p.task_mut(id).unwrap();
+            (t.leveling_delay, t.leveling_elapsed) = (minutes, true);
+        }
+        let starts = |p: &Project| {
+            let s = schedule(p).unwrap();
+            [ids[0], ids[2]].map(|id| (s.tasks[&id].start_at.date.to_string(), s.tasks[&id].start_at.minute))
+        };
+        let want = [("2026-01-05".to_owned(), 540), ("2026-01-13".to_owned(), 480)];
+        assert_eq!(starts(&p), want);
+        let cure = p.add_task("Cure", 0).unwrap();
+        p.set_duration(cure, 1, crate::DurationUnit::ElapsedMinutes).unwrap();
+        assert_eq!(starts(&p), want);
     }
 
     /// A lag counts on the successor's task calendar, as in Microsoft Project: 24 hours on a

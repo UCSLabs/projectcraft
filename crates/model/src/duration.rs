@@ -311,6 +311,11 @@ pub fn duration_text(minutes: i64, unit: DurationUnit, options: &Options) -> Str
     options.labels.text(&days_text(minutes, options.minutes_in(unit)), unit)
 }
 
+/// A task's levelling delay, in days, elapsed ones if that is how it counts.
+pub(crate) fn leveling_delay_text(t: &crate::Task, options: &Options) -> String {
+    duration_text(t.leveling_delay, if t.leveling_elapsed { DurationUnit::ElapsedDays } else { DurationUnit::Days }, options)
+}
+
 /// A lag as the Predecessors column shows it: signed, in its unit, days without a suffix (`+2`,
 /// `-1.5`, `+4h`); empty for none.
 pub fn lag_text(minutes: i64, unit: DurationUnit, options: &Options) -> String {

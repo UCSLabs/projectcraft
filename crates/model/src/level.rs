@@ -7,7 +7,8 @@
 //! project finish, may adjust **individual assignments**, and may **split** remaining work.
 //!
 //! A delay is stored on the task as its **Leveling Delay** ([`crate::Task::leveling_delay`]),
-//! working minutes of the project calendar after its links and constraint, and the scheduler adds
+//! working minutes of the project calendar after its links and constraint (or calendar minutes,
+//! as Microsoft Project counts them: [`crate::Task::leveling_elapsed`]), and the scheduler adds
 //! it: dates still come only from [`crate::schedule`]. Clear Leveling sets every delay back to
 //! nothing.
 //!
@@ -49,6 +50,7 @@
 //! large plan), so a plan that can't be levelled stops with a report of what is still
 //! overallocated, the same way on every run. Nothing depends on hash order or the clock.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -613,7 +615,7 @@ impl Project {
     /// [`Self::clear_leveling`] of these tasks; all of them if there are none.
     fn clear_leveling_of(&mut self, only: &BTreeSet<TaskId>) {
         for t in self.tasks.iter_mut().filter(|t| t.priority < MAX_PRIORITY && (only.is_empty() || only.contains(&t.id))) {
-            t.leveling_delay = 0;
+            (t.leveling_delay, t.leveling_elapsed) = (0, false);
             let done = t.actual_duration;
             for s in t.splits.iter_mut().filter(|s| s.after >= done) {
                 (s.gap, s.leveling) = (s.gap.saturating_sub(s.leveling), 0);
@@ -940,10 +942,9 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
             match how {
                 Push::Delay if delay_typed(p, &rows, id, more)? => {}
                 Push::Delay => {
-                    let t = task_mut(p, &rows, id)?;
-                    t.leveling_delay = t.leveling_delay.saturating_add(more).min(MAX_MINUTES);
+                    delay_task(p, &rows, id, (&s, d.start_at), more)?;
                 }
-                Push::Assignment(r) => sure = delay_assignment(p, &rows, id, r, more)?,
+                Push::Assignment(r) => sure = delay_assignment(p, &rows, id, r, (&s, d.start_at), more)?,
                 Push::Split { after, gap, .. } => {
                     let t = task_mut(p, &rows, id)?;
                     // What it had by hand stays that.
@@ -1107,7 +1108,14 @@ fn delay_typed(p: &mut Project, rows: &Rows, id: TaskId, more: i64) -> Result<bo
 /// Delays `r`'s work on a task by `more`. When every resource on it then waits, the task does
 /// instead, by as long as they all do, if they work in the project's time. Whether the work is
 /// sure to have moved.
-fn delay_assignment(p: &mut Project, rows: &Rows, id: TaskId, r: ResourceId, more: i64) -> Result<bool, ModelError> {
+fn delay_assignment(
+    p: &mut Project,
+    rows: &Rows,
+    id: TaskId,
+    r: ResourceId,
+    start: (&crate::Schedule, Moment),
+    more: i64,
+) -> Result<bool, ModelError> {
     let mut crew = Held::of(p, rows, id).crew;
     if let Some((_, delay)) = crew.iter_mut().find(|(x, _)| *x == r) {
         *delay = delay.saturating_add(more).min(MAX_MINUTES);
@@ -1121,9 +1129,56 @@ fn delay_assignment(p: &mut Project, rows: &Rows, id: TaskId, r: ResourceId, mor
     }
     crew.iter_mut().for_each(|(_, delay)| *delay = delay.saturating_sub(all));
     put_delays(p, rows, id, &crew)?;
-    let t = task_mut(p, rows, id)?;
-    t.leveling_delay = t.leveling_delay.saturating_add(all).min(MAX_MINUTES);
+    delay_task(p, rows, id, start, all)?;
     Ok(false)
+}
+
+/// Calendar minutes from one moment to another.
+pub(crate) fn minutes_between(a: Moment, b: Moment) -> i64 {
+    b.date.days_since(a.date).saturating_mul(i64::from(crate::MINUTES_IN_DAY)) + i64::from(b.minute) - i64::from(a.minute)
+}
+
+/// Delays a task that starts at `start`, in that schedule, by `more` working minutes; as calendar
+/// time, from where it would start without a delay, if that is how its delay counts.
+fn delay_task(p: &mut Project, rows: &Rows, id: TaskId, (s, start): (&crate::Schedule, Moment), more: i64) -> Result<(), ModelError> {
+    let to = moment_at(&p.calendar, start.date, count_to(&p.calendar, start.date, start).saturating_add(more), true);
+    let from = s.elapsed_delays.get(&id).map(|(from, _)| *from);
+    let t = task_mut(p, rows, id)?;
+    let elapsed = t.leveling_elapsed && t.leveling_delay > 0;
+    t.leveling_delay = match (from, to) {
+        (Some(from), Some(to)) if elapsed => minutes_between(from, to).max(t.leveling_delay),
+        _ => t.leveling_delay.saturating_add(more),
+    }
+    .min(MAX_MINUTES);
+    t.leveling_elapsed = elapsed;
+    Ok(())
+}
+
+impl Project {
+    /// The plan with its tasks' levelling delays in calendar time, as Microsoft Project counts
+    /// them, and the same dates. Without a schedule, each as it would be from the project's start.
+    pub fn with_elapsed_delays(&self, s: Option<&crate::Schedule>) -> Cow<'_, Project> {
+        let working = |t: &crate::Task| t.leveling_delay > 0 && !t.leveling_elapsed;
+        if !self.tasks.iter().any(working) {
+            return Cow::Borrowed(self);
+        }
+        let mut p = self.clone();
+        for t in p.tasks.iter_mut().filter(|t| working(t)) {
+            let at = |k: i64| moment_at(&self.calendar, self.start, k, true);
+            // One that has started, or is manually scheduled, waits for no delay: as long back
+            // from where it starts.
+            let back = || {
+                let start = s.and_then(|s| s.tasks.get(&t.id)).map_or(0, |d| count_to(&self.calendar, self.start, d.start_at));
+                let from = start.saturating_sub(t.leveling_delay).max(0);
+                at(from).zip(at(from.saturating_add(t.leveling_delay))).map(|(from, to)| minutes_between(from, to))
+            };
+            let known = s.and_then(|s| s.elapsed_delays.get(&t.id)).map(|(_, minutes)| *minutes);
+            if let Some(minutes) = known.or_else(back) {
+                (t.leveling_delay, t.leveling_elapsed) = (minutes.min(MAX_MINUTES), minutes > 0);
+            }
+        }
+        Cow::Owned(p)
+    }
 }
 
 /// After a round: each task delayed last round that moved keeps its delay; one that didn't gets
@@ -1352,6 +1407,43 @@ mod tests {
         let r = with(&mut p, |o| o.basis = LevelBasis::Week);
         assert_eq!((r.delayed.as_slice(), r.still_over.len()), ([b].as_slice(), 0));
         assert_eq!(dates(&p, b).0, "2026-01-09");
+    }
+
+    /// A delay in calendar time over days off is made longer from where it began, so the task
+    /// moves: Thursday and a day, over a Friday and Monday off, is Tuesday, when Ann is busy; then
+    /// Wednesday.
+    #[test]
+    fn an_elapsed_delay_that_ends_on_days_off_is_levelled_on() {
+        let day = |d: &str| d.parse::<crate::Date>().unwrap();
+        let mut p = Project::new("t", day("2026-01-08"));
+        for off in ["2026-01-09", "2026-01-12"] {
+            p.calendar.set_exception(day(off), vec![]).unwrap();
+        }
+        let ann = p.add_resource(Some("Ann"), crate::ResourceType::Work, None).unwrap();
+        let (busy, b) = (p.add_task("Busy", 480).unwrap(), p.add_task("B", 60).unwrap());
+        for id in [busy, b] {
+            p.assign(id, ann, None).unwrap();
+        }
+        let t = p.task_mut(busy).unwrap();
+        (t.priority, t.constraint) = (MAX_PRIORITY, crate::Constraint::MustStartOn(day("2026-01-13").into()));
+        let t = p.task_mut(b).unwrap();
+        (t.leveling_delay, t.leveling_elapsed) = (1_440, true);
+        assert_eq!(crate::schedule(&p).unwrap().tasks[&b].start, day("2026-01-13"));
+        p.level_with(&LevelOptions { keep_delays: true, no_splits: true, ..LevelOptions::default() }).unwrap();
+        assert_eq!(crate::schedule(&p).unwrap().tasks[&b].start, day("2026-01-14"));
+        // Thursday 8:00 to Wednesday 8:00.
+        assert_eq!((p.task(b).unwrap().leveling_delay, p.task(b).unwrap().leveling_elapsed), (6 * 1_440, true));
+    }
+
+    /// Written without a schedule, a working day's delay is still a day's: from the project's start.
+    #[test]
+    fn delays_become_calendar_time_without_a_schedule() {
+        let mut p = Project::new("t", "2026-03-02".parse().unwrap());
+        let id = p.add_task("A", 60).unwrap();
+        p.task_mut(id).unwrap().leveling_delay = 480;
+        let e = p.with_elapsed_delays(None);
+        assert_eq!((e.task(id).unwrap().leveling_delay, e.task(id).unwrap().leveling_elapsed), (1_440, true));
+        assert_eq!(crate::schedule(&e).unwrap().tasks, crate::schedule(&p).unwrap().tasks);
     }
 
     /// Three tasks of Ann's at once: levelling the last alone leaves the first two on top of each other.

@@ -96,6 +96,12 @@ fn a_typed_leveling_delay_moves_the_task_and_is_saved() {
     let saved = Session::load_json(&s.save_json().unwrap()).unwrap();
     assert_eq!(saved.project.task(TaskId(5)).unwrap().leveling_delay, 240);
     assert_eq!(saved.schedule, s.schedule);
+    // Calendar time: 3 days from Monday the 9th, shown as typed.
+    s.run("task.setLevelingDelay", &json!({"id": 5, "delay": "3ed"})).unwrap();
+    assert_eq!(dates(&s, 5).0, "2026-11-12");
+    assert!(s.project.task(TaskId(5)).unwrap().leveling_elapsed);
+    s.run("project.clearLeveling", &json!({})).unwrap();
+    assert_eq!(dates(&s, 5).0, "2026-11-09");
     // A summary is never delayed itself.
     s.run("task.indent", &json!({"ids": [3]})).unwrap();
     assert!(s.run("task.setLevelingDelay", &json!({"id": 2, "delay": 1})).is_err());

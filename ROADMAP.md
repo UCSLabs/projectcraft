@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** patch (lags on the successor's task calendar) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M142: levelling delays in calendar time) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -63,7 +63,7 @@ Imports open as a new project, dates recomputed by ProjectCraft's scheduler, wit
 - [x] Acceptance (#105): parity fixtures in `crates/interchange/tests/fixtures/parity/`, each with the Start and Finish dates Microsoft Project works out written in it and a `.expected` list of the "Dates differ" lines accepted as gaps below (any other difference fails the test, and so does a listed one that stops happening); a fixture made in Microsoft Project, ProjectLibre or GanttProject with invented tasks is added by dropping it and its `.expected` in the folder, with an `ATTRIBUTION.md` row. Three hand-written from Microsoft's published schema and scheduling rules: summaries, all four link types with lags and a lead, every constraint type, a deadline, holidays and a working Saturday morning (dates all match); resources on their own calendars, assignments, each task type and costs (dates all match); and each conversion below that moves dates (five accepted differences; As Late As Possible, the sixth, matches since #122). Every import fixture also round-trips through export. `cargo xtask perf` gates importing a 2,000-task Microsoft Project XML file under 1 s (about 20 ms)
 
 Import gaps, until later work closes them (each is a line in the import report):
-- Converted, and the task's dates can differ from the file's: elapsed leveling delays become the same number of working units (`3ed` is `3d`); contours other than flat become flat (a contoured assignment may finish sooner); a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's
+- Converted, and the task's dates can differ from the file's: an assignment's elapsed delay becomes the same number of working units (`3ed` is `3d`; a task's is kept since M142); contours other than flat become flat (a contoured assignment may finish sooner); a task's duration is its longest assignment's (work ÷ units on the resource's calendar), reported when that isn't the file's
 - Converted, dates unaffected: a variable-rate material becomes a fixed quantity; an assignment on rate table B–E is costed at table A; budget resources become ordinary resources; inserted projects come in as ordinary tasks; a deadline is held to the day
 - Dropped: rate tables B–E, rates and availability that change over time, overtime work, assignment delays, fixed-cost accrual at the start or end, timephased data
 - Dropped since tracking (M3): interim plans, timephased actuals and baselines, Physical % Complete, actual overtime; actual work and cost are worked out by ProjectCraft and compared (a Converted line where the file's differ); a summary's progress comes from its subtasks; a baseline's saved date and a Milestone mark, which MSPDI has no field for, travel in a custom field of ProjectCraft's own (Text30, aliased ProjectCraft), so ProjectCraft round trips keep them
@@ -499,6 +499,12 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Typed in Task Information and the sheet; moving a task by days keeps its time
 - [x] Microsoft Project XML and `.mpp` keep it both ways
 
+## M142 — Levelling delays in calendar time
+
+- [x] A task's delay in elapsed time, scheduled by the clock, typed as `2ed` and kept in Microsoft Project XML, `.mpp` and CSV
+- [x] A working-time delay written to Microsoft Project's files as the calendar time it comes to
+- [ ] An assignment's delay in elapsed time (the import report says it becomes working time)
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -776,6 +782,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | Fixed: a task after an inactive one follows what the inactive task follows, with the lag of that link, as in Microsoft Project; it used to lose its link and go back to the project's start. And in a plan where links win over constraint dates, a Must Start On or Must Finish On date of a task with links sets only its late dates: it used to hold the task back to a later date. |
 | 2026-12-26 | M141: a Microsoft Project `.mpp` file's own values of custom fields on its assignments come in, but for flags. An export to `.mpp` still leaves them out, and says so. |
 | 2026-12-26 | Fixed: the lag of a link to a task with a calendar of its own counts on that calendar, as in Microsoft Project; it used to count on the project calendar. 24 hours of lag to a task on a 24-hour calendar is now the same time the next day, not three working days on. And a start date on the project's first day is the project's opening time for a task whose own calendar or resource starts earlier. |
+| 2026-12-26 | M142: a task's levelling delay can be calendar time (`2ed`), as Microsoft Project always counts it: it is kept from its files, where it used to become working time, and typed as `task.setLevelingDelay` takes it. A delay of working time, as Level All sets, is written to Microsoft Project XML and `.mpp` as the calendar time it comes to, so the dates are the same there; it used to be written as it was, and the task started too soon in Microsoft Project. Export a levelled plan again. |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1016,3 +1023,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | patch | Links through inactive tasks; Must dates where links win |
 | 2026-12-26 | minor | M141: custom fields on assignments read from a `.mpp` |
 | 2026-12-26 | patch | Lags on the successor's task calendar |
+| 2026-12-26 | minor | M142: levelling delays in calendar time |

@@ -880,6 +880,14 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Converted, "Project name", "Project", &format!("written as {:?}", b.name)));
         b.name.clone_from(&p.name);
     }
+    // Worked back from the finish, a delay in calendar time can need another start than the working
+    // time it was: over a weekend, say.
+    if p.finish.is_some() && p.start != b.start && p.tasks.iter().any(|t| t.leveling_elapsed) {
+        let why =
+            format!("worked back from the finish as {}: leveling delays are written as calendar time, as Microsoft Project counts them", b.start);
+        lines.push(line(Outcome::Converted, "Project start", "Project", &why));
+        b.start = p.start;
+    }
     let mut evened = Vec::new();
     for (a, l) in b.assignments.iter_mut().zip(&p.assignments).filter(|(_, l)| l.shape.is_some()) {
         let mut kept = l.clone();
