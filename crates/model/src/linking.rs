@@ -70,6 +70,24 @@ impl Project {
         Ok(())
     }
 
+    /// The duration that has a task finish at the end of `day`, from where it starts now.
+    pub fn duration_to(&self, id: TaskId, day: Date, s: &Schedule) -> Result<i64, ModelError> {
+        let t = self.task(id)?;
+        let dates = s.tasks.get(&id).ok_or(ModelError::NoTask(id))?;
+        let time = self.working_time_for(t, None);
+        let from = dates.start_at.date;
+        let until = |m: Moment| {
+            let part: i64 = time.times_on(m.date).iter().map(|w| i64::from(m.minute.clamp(w.from, w.to) - w.from)).sum();
+            time.minutes_between(from, m.date).saturating_add(part)
+        };
+        // By how much its finish moves, so a split task keeps its gaps out of it.
+        let by = until(Moment { date: day, minute: 1440 }).saturating_sub(until(dates.finish_at));
+        match t.duration.saturating_add(by) {
+            n if day < from || n <= 0 => Err(ModelError::Invalid("a task finishes after it starts".into())),
+            n => crate::check_minutes(n),
+        }
+    }
+
     /// Move Task: these tasks start `days` working days and `weeks` weeks later, or earlier when
     /// below none. One scheduled automatically may start no earlier than that day (finish no later,
     /// in a plan scheduled from its finish), so its links can still hold it; the dates typed on a

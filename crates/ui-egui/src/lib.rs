@@ -40,6 +40,7 @@ mod compare;
 mod custom_fields;
 mod dates;
 mod details;
+mod direct;
 mod edit;
 mod external;
 mod field_list;
@@ -560,6 +561,14 @@ pub struct App {
     reveal_days: Option<(Date, Date)>,
     /// The column whose edge is dragged, and its width so far.
     column_drag: Option<(Field, f32)>,
+    /// The Gantt bar being dragged.
+    bar_pull: Option<direct::Pull>,
+    /// The selected rows are dragged by their numbers; true once let go.
+    row_pull: Option<bool>,
+    /// Where the selected tasks' menu was asked for.
+    row_menu: Option<egui::Pos2>,
+    /// The name being typed in the empty row under the tasks.
+    adding: Option<String>,
     /// Where Next Overallocation got to.
     overbooked: Option<(Date, TaskId, projectcraft_engine::model::ResourceId)>,
     /// What a PDF holds: chosen in the Print dialog, or the view showing.
@@ -680,6 +689,10 @@ impl App {
             zoom_to: None,
             reveal_days: None,
             column_drag: None,
+            bar_pull: None,
+            row_pull: None,
+            row_menu: None,
+            adding: None,
             overbooked: None,
             printout: Default::default(),
             team_pull: Vec2::ZERO,
@@ -1465,6 +1478,7 @@ impl App {
             }
             let mut cells = cells.into_iter();
             let mut ends: std::collections::HashMap<TaskId, Ends> = std::collections::HashMap::new();
+            let mut tops: Vec<(TaskId, egui::Rect)> = Vec::new();
             for r in &shown.rows {
                 let i = match r {
                     ShownRow::Task(i) => *i,
@@ -1482,13 +1496,15 @@ impl App {
                 // Laid out as the other cells are, so the row number sits on their baseline.
                 let r = ui
                     .horizontal(|ui| {
-                        let (rect, r) = ui.allocate_exact_size(Vec2::new(ID_W, ROW_H), Sense::click());
+                        let (rect, r) = ui.allocate_exact_size(Vec2::new(ID_W, ROW_H), Sense::click_and_drag());
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &row_id, egui::TextStyle::Body.resolve(ui.style()), t.text);
                         r
                     })
                     .inner;
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row_id));
                 self.take_click(ui, &r, id, None);
+                self.hold_row(&r, id);
+                tops.push((id, r.rect));
                 if self.reveal == Some(id) {
                     self.reveal = None;
                     // Down or up only, as far as it takes.
@@ -1512,6 +1528,8 @@ impl App {
                         Field::Custom(f) => self.session.schedule.as_ref().ok().and_then(|s| s.fields.as_ref()?.marks.get(&(i, f)).copied()),
                         _ => None,
                     };
+                    // A narrow column keeps its width: the indent gives way.
+                    let indent = indent.min((width - gutter - 4.0).max(0.0));
                     let lead = if name { indent + gutter } else { mark.map_or(0.0, |_| indicator::MARK_W) };
                     let (shown, editable) = row_cells.get(k).cloned().unwrap_or_default();
                     let inner = ui.horizontal(|ui| {
@@ -1568,10 +1586,13 @@ impl App {
                     },
                 );
                 if let Some(e) = drawn {
+                    self.hold_bar(ui, id, e, shape);
                     ends.insert(id, e);
                 }
                 ui.end_row();
             }
+            self.pull_rows(ui, &tops);
+            self.empty_row(ui, &fields, &looks, &chart);
             // The links last, when every bar has its place.
             if chart.format.links && !sheet_only {
                 let (clip, line) = (ui.clip_rect().y_range(), Tokens::get(ui.ctx()).text_dim);
@@ -1585,7 +1606,9 @@ impl App {
                     }
                 }
             }
+            self.pull_bar(ui, &chart, &ends);
         });
+        self.task_menu(ui);
         for (id, field, text) in edits {
             self.commit(id, field, text);
         }
@@ -1618,6 +1641,9 @@ impl App {
     fn take_click(&mut self, ui: &egui::Ui, r: &egui::Response, id: TaskId, field: Option<Field>) {
         if r.has_focus() {
             r.surrender_focus();
+        }
+        if r.secondary_clicked() {
+            self.ask_menu(ui, id);
         }
         if r.clicked() || r.double_clicked() {
             self.clicked = Some((id, field, ui.input(|i| i.modifiers), r.double_clicked()));
@@ -1919,8 +1945,9 @@ fn person(p: &egui::Painter, c: egui::Pos2, r: f32, t: &Tokens) {
     p.add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Bar {
+    #[default]
     Task,
     /// A diamond at its start: a task with no duration, or one marked a milestone.
     Milestone,
@@ -1947,9 +1974,12 @@ struct Ends {
     x0: f32,
     x1: f32,
     y: f32,
+    /// Where its progress ends.
+    done: f32,
 }
 
 /// One row's bar: its dates, shape, deadline, resource names and Baseline (start, finish).
+#[derive(Default)]
 struct RowBar<'a> {
     dates: Option<projectcraft_engine::model::TaskDates>,
     shape: Bar,
@@ -2161,7 +2191,7 @@ fn gantt_bar(ui: &mut egui::Ui, chart: &Chart, row: &RowBar) -> Option<Ends> {
         // (a hostile one in year 9999) isn't drawn.
         deadline_marker(p, egui::pos2(rect.left() + dx, rect.top()), &t, d.deadline_missed);
     }
-    Some(Ends { x0, x1, y: if chart.tracking { top + 7.0 } else { rect.center().y } })
+    Some(Ends { x0, x1, done, y: if chart.tracking { top + 7.0 } else { rect.center().y } })
 }
 
 /// A link's line between two bars, from the end of the first its kind leaves by to the end of the
@@ -2611,6 +2641,165 @@ mod tests {
         s
     }
 
+    fn press(h: &mut Harness<App>, pos: egui::Pos2, button: egui::PointerButton, pressed: bool) {
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+
+    fn drag(h: &mut Harness<App>, from: egui::Pos2, to: egui::Pos2) {
+        h.hover_at(from);
+        h.run_steps(1);
+        press(h, from, egui::PointerButton::Primary, true);
+        for step in 1..=5 {
+            h.event(egui::Event::PointerMoved(from + (to - from) * (step as f32 / 5.0)));
+            h.run_steps(1);
+        }
+        press(h, to, egui::PointerButton::Primary, false);
+        h.run_steps(3);
+    }
+
+    /// A bar's middle moves the task, its end changes the duration, its progress the % complete,
+    /// and dropped on another it links them: each one step to undo.
+    #[test]
+    fn bars_are_dragged() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let bar = |h: &Harness<App>, name: &str| h.get_by_label(&format!("Bar of {name}")).rect();
+        let day = h.state().day_w;
+        let start = |h: &Harness<App>, id: u32| h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(id)].start.to_string();
+        let before = h.state().session.project.clone();
+        // Monday to Thursday.
+        let r = bar(&h, "Agree the brief");
+        let middle = egui::pos2(r.left() + day, r.center().y);
+        drag(&mut h, middle, middle + Vec2::new(3.0 * day, 0.0));
+        assert_eq!(start(&h, 1), "2026-11-05", "{}", h.state().status);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        assert_eq!(h.state().session.project, before);
+        // On to a Saturday: the Monday after, back over it again.
+        drag(&mut h, middle, middle + Vec2::new(5.0 * day, 0.0));
+        assert_eq!(start(&h, 1), "2026-11-09");
+        let r = bar(&h, "Agree the brief");
+        let at = egui::pos2(r.left() + day, r.center().y);
+        drag(&mut h, at, at - Vec2::new(4.0 * day, 0.0));
+        assert_eq!(start(&h, 1), "2026-11-05");
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        // The end of a two-day bar, two days on.
+        let end = egui::pos2(bar(&h, "Agree the brief").right() - 2.0, middle.y);
+        drag(&mut h, end, end + Vec2::new(2.0 * day, 0.0));
+        assert_eq!(h.state().session.project.tasks[0].duration, 4 * 480, "{}", h.state().status);
+        // Never to before it starts.
+        let end = egui::pos2(bar(&h, "Agree the brief").right() - 2.0, middle.y);
+        drag(&mut h, end, end - Vec2::new(30.0 * day, 0.0));
+        assert_eq!(h.state().session.project.tasks[0].duration, 480);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        // From part way through a day to the end of another: exact, whatever the hours.
+        for (duration, minutes) in [("2h", 480), ("160m", 480)] {
+            h.state_mut().run("task.setDuration", json!({"id": 1, "duration": duration}));
+            h.run_steps(3);
+            assert_eq!(
+                h.state().session.project.duration_to(TaskId(1), "2026-11-02".parse().unwrap(), h.state().session.schedule.as_ref().unwrap()),
+                Ok(minutes)
+            );
+        }
+        h.state_mut().run("task.setDuration", json!({"id": 1, "duration": "2d"}));
+        h.run_steps(3);
+        // Its progress, from none to half.
+        let r = bar(&h, "Agree the brief");
+        let none = egui::pos2(r.left() + 1.0, r.center().y);
+        drag(&mut h, none, none + Vec2::new(r.width() / 2.0, 0.0));
+        let done = h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(1)].percent_complete;
+        assert!((45..=55).contains(&done), "{done}");
+        // One bar on to another; on to nothing, nothing.
+        let project = h.state().session.project.clone();
+        let (from, to) = (bar(&h, "Order furniture").center(), bar(&h, "Network cabling").center());
+        drag(&mut h, from, egui::pos2(to.x + 40.0 * day, to.y));
+        assert_eq!(h.state().session.project, project);
+        drag(&mut h, from, to);
+        assert!(h.state().session.project.task(TaskId(5)).unwrap().preds.iter().any(|l| l.pred == TaskId(3)));
+        // Escape part way leaves it be.
+        let project = h.state().session.project.clone();
+        let from = bar(&h, "Order furniture").center();
+        h.hover_at(from);
+        press(&mut h, from, egui::PointerButton::Primary, true);
+        h.event(egui::Event::PointerMoved(from + Vec2::new(3.0 * day, 0.0)));
+        h.run_steps(1);
+        h.key_press(Key::Escape);
+        h.run_steps(1);
+        press(&mut h, from + Vec2::new(3.0 * day, 0.0), egui::PointerButton::Primary, false);
+        h.run_steps(2);
+        assert_eq!(h.state().session.project, project);
+    }
+
+    /// Rows dragged by their numbers go where they are let go, in one step to undo.
+    #[test]
+    fn rows_are_dragged_by_their_numbers() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let ids = |h: &Harness<App>| h.state().session.project.tasks.iter().map(|t| t.id.0).collect::<Vec<_>>();
+        // The row's number, level with its name.
+        let at = |h: &Harness<App>, name: &str| egui::pos2(h.get_by_label("ID").rect().center().x, h.get_by_label(name).rect().center().y);
+        let (from, to) = (at(&h, "Order furniture"), at(&h, "Agree the brief"));
+        drag(&mut h, from, to - Vec2::new(0.0, 6.0));
+        assert_eq!(ids(&h), [3, 1, 2, 4, 5, 6, 7, 8]);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        // Two together, under the last.
+        let (one, two) = (at(&h, "Agree the brief"), at(&h, "Survey the new floor"));
+        click(&mut h, "Agree the brief", Modifiers::NONE);
+        click(&mut h, "Survey the new floor", Modifiers::SHIFT);
+        let last = at(&h, "Settled in");
+        drag(&mut h, one, last + Vec2::new(0.0, 8.0));
+        assert_eq!(ids(&h), [3, 4, 5, 6, 7, 8, 1, 2]);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        // On to themselves, nothing; sorted rows aren't in the plan's order.
+        drag(&mut h, one, two);
+        assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7, 8]);
+        h.state_mut().run("view.setSort", json!({"by": [{"field": "Finish", "descending": true}]}));
+        h.run_steps(3);
+        let (from, to) = (at(&h, "Settled in"), at(&h, "Agree the brief"));
+        drag(&mut h, from, to);
+        assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(h.state().status.contains("sorted"), "{}", h.state().status);
+    }
+
+    #[test]
+    fn tasks_have_a_menu_and_a_row_to_type_the_next_in() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let ask = |h: &mut Harness<App>, label: &str| {
+            let at = h.get_by_label(label).rect().center();
+            h.hover_at(at);
+            h.run_steps(1);
+            press(h, at, egui::PointerButton::Secondary, true);
+            press(h, at, egui::PointerButton::Secondary, false);
+            h.run_steps(3);
+        };
+        ask(&mut h, "Bar of Order furniture");
+        assert_eq!(h.state().sel.cursor, Some(TaskId(3)));
+        click(&mut h, "Delete Task", Modifiers::NONE);
+        assert!(h.state().session.project.task(TaskId(3)).is_err());
+        assert!(h.query_by_label("Delete Task").is_none(), "the menu closes");
+        ask(&mut h, "Agree the brief");
+        click(&mut h, "Add to Timeline", Modifiers::NONE);
+        assert!(h.state().session.project.tasks[0].details.on_timeline);
+        // Typed one after another, until an empty name.
+        let count = h.state().session.project.tasks.len();
+        click(&mut h, "Type a new task", Modifiers::NONE);
+        for name in ["Snag list", "Hand back the keys"] {
+            h.event(egui::Event::Text(name.into()));
+            h.run_steps(1);
+            h.key_press(Key::Enter);
+            h.run_steps(3);
+        }
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        let names: Vec<_> = h.state().session.project.tasks[count..].iter().map(|t| t.name.clone()).collect();
+        assert_eq!(names, ["Snag list", "Hand back the keys"]);
+        assert!(h.state().adding.is_none());
+    }
+
     /// An edge dragged is one step to undo; a double click fits the column; the menu sets its side.
     #[test]
     fn columns_are_resized_by_their_edges_and_aligned() {
@@ -2668,6 +2857,14 @@ mod tests {
         }
         h.run_steps(3);
         assert!(h.state().session.project.column_looks["Task Name"].width.unwrap() > fitted + 100);
+        // As narrow as it goes, an indented name doesn't widen it.
+        for ids in [vec![3], vec![4], vec![4], vec![5], vec![5], vec![5]] {
+            h.state_mut().run("task.indent", json!({"ids": ids}));
+        }
+        h.state_mut().run("view.setColumnLook", json!({"column": "Task Name", "width": 24}));
+        h.run_steps(3);
+        let gap = h.get_by_label("Duration").rect().left() - h.get_by_label("Task Name").rect().right();
+        assert!(gap < 12.0, "{gap}");
         // Every heading there is, is one the command knows.
         for field in COLUMNS.iter().map(|c| c.0).chain(Figure::ALL.map(Field::Figure)) {
             let done = h.state_mut().session.run("view.setColumnLook", &json!({"column": field.heading(), "align": "centre"}));
