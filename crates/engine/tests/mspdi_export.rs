@@ -553,6 +553,24 @@ fn work_under_way_is_written_as_done_and_left() {
     assert_eq!(written(false, Contour::Bell, 0, 0), (Vec::new(), false));
 }
 
+/// A lag rounded to a whole percent is said to be, and costs a contour under way none of its days.
+#[test]
+fn a_rounded_lag_leaves_a_contours_days() {
+    use projectcraft_engine::model::{Contour, DurationUnit, Link, LinkKind, Progress, ResourceType, schedule};
+    let mut p = Project::new("Fit-out", "2026-01-05".parse().unwrap());
+    let t = p.add_task("Wire", 5 * 480).unwrap();
+    let after = p.add_task("Test", 480).unwrap();
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    p.assign(t, ann, None).unwrap();
+    p.set_contour(t, ann, Contour::Bell).unwrap();
+    p.set_progress(t, &Progress { percent: Some(50), ..Default::default() }).unwrap();
+    p.set_preds(after, vec![Link { pred: t, kind: LinkKind::FS, lag: 125, lag_unit: DurationUnit::Percent }]).unwrap();
+    let s = schedule(&p).unwrap();
+    let e = interchange::export(Format::Mspdi, &p, Some(&s)).unwrap();
+    assert!(e.report.lines.iter().any(|l| l.feature == "Percentage lags"), "{}", e.report.text());
+    assert!(e.text().contains("<WorkContour>8<"));
+}
+
 /// A day with less work than its even share of the overtime left has the rest from the others: the
 /// report says so, and the plan has the same work, dates and cost after.
 #[test]

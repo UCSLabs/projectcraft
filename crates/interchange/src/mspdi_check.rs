@@ -827,6 +827,9 @@ fn check_as(format: Format, p: &Project, file: &[u8]) -> Vec<ReportLine> {
     lines
 }
 
+/// What the report calls a percentage lag finer than the file holds.
+pub(crate) const ROUNDED_LAGS: &str = "Percentage lags";
+
 /// Brings `b` (the import) in line with `p` wherever a rule explains the difference, with the
 /// rule's line.
 fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
@@ -857,7 +860,7 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         rounded.dedup();
         lines.push(line(
             Outcome::ChangedOnExport,
-            "Percentage lags",
+            ROUNDED_LAGS,
             &rows_named(&p.tasks, &rounded),
             "rounded to a whole percent: the file holds no finer one",
         ));

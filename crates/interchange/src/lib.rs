@@ -199,7 +199,9 @@ pub fn export(format: Format, project: &Project, schedule: Option<&Schedule>) ->
         Format::Mspdi => {
             let (made, by_day) = mspdi_file(project, schedule, true);
             // A contour that wouldn't come back as its days is written as it is.
-            let changed = by_day && made.report.lines.iter().any(|l| l.outcome == Outcome::ChangedOnExport);
+            // A lag rounded is rounded either way.
+            let odd = |l: &ReportLine| l.outcome == Outcome::ChangedOnExport && l.feature != mspdi_check::ROUNDED_LAGS;
+            let changed = by_day && made.report.lines.iter().any(odd);
             Ok(if changed { mspdi_file(project, schedule, false).0 } else { made })
         }
         Format::Csv => Ok(export_csv(project, schedule, &Table::Entry.file_columns(project))),
