@@ -113,7 +113,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use crate::base_calendar::Worked;
@@ -386,8 +386,10 @@ struct Days<'a> {
     /// By row: a task's duration, for percent lags; `None` for a summary.
     lengths: Vec<Option<i64>>,
     /// The calendars of the tasks with links that have their own, for their lags.
-    /// lean: a summary's counts too; what Microsoft Project does with those isn't known.
     own: BTreeMap<crate::CalendarId, Counted<'a>>,
+    /// Summaries with a calendar of their own: the lags of links to them stay on the project's.
+    /// lean: what Microsoft Project does with those isn't known.
+    summaries: BTreeSet<TaskId>,
 }
 
 impl<'a> Days<'a> {
@@ -418,7 +420,8 @@ impl<'a> Days<'a> {
                 own.insert(id, Counted::new(cal));
             }
         }
-        Days { start: p.start, at, times, lags, lengths, own }
+        let summaries = p.tasks.iter().enumerate().filter(|(i, t)| t.calendar.is_some() && tree.summary(*i).is_some()).map(|(_, t)| t.id).collect();
+        Days { start: p.start, at, times, lags, lengths, own, summaries }
     }
 
     /// The lag of link `l` of task `t` from row `j`, which runs over `span`: a percent lag is
@@ -437,7 +440,7 @@ impl<'a> Days<'a> {
         Lag {
             minutes: minutes.clamp(-MAX_MINUTES, MAX_MINUTES),
             elapsed: l.lag_unit.is_elapsed(),
-            on: t.calendar.and_then(|id| self.own.get(&id)).or(self.lags.project),
+            on: t.calendar.filter(|_| !self.summaries.contains(&t.id)).and_then(|id| self.own.get(&id)).or(self.lags.project),
         }
     }
 }
@@ -506,7 +509,8 @@ impl Lags<'_> {
         let Some(pc) = on.filter(|_| lag != 0) else { return off.saturating_add(lag) };
         let Some(from) = moment_at(self.line, self.r, off, !(finish && off > 0)) else { return off.saturating_add(lag) };
         let k = count_to(pc, self.r, from).saturating_add(lag);
-        if k <= 0 {
+        // The latest moment nothing before is the calendar's first opening, which can be after the line's.
+        if k < 0 || (k == 0 && !late) {
             return k;
         }
         moment_at(pc, self.r, k, late).map_or(off.saturating_add(lag), |m| count_to(self.line, self.r, m))
@@ -2407,6 +2411,21 @@ mod tests {
         assert_eq!(s.tasks[&ids[2]].finish_at, at("2026-01-08", 10, 30));
         // Dig ends on Friday at 17:00: five of the hours are that evening, three are Monday's.
         assert_eq!(s.tasks[&ids[4]].finish_at, at("2026-01-12", 21, 0));
+        // Back over all the lag's evening is that evening's start: the predecessor can end by 17:00.
+        let mut q = p.clone();
+        q.tasks.retain(|t| t.id == ids[0]);
+        let check = q.add_task("Evening check", 0).unwrap();
+        q.set_preds(check, link(ids[0], LinkKind::FS, 5)).unwrap();
+        q.set_task_calendar(check, Some(evening), false).unwrap();
+        assert_eq!(schedule(&q).unwrap().tasks[&ids[0]].slack, 330);
+        // A summary's calendar doesn't count: its subtask finishes a working day after, not on
+        // the Saturday, when it can't.
+        let mut q = p.clone();
+        let (over, under) = (q.add_task("Over", 480).unwrap(), q.add_task("Under", 480).unwrap());
+        q.indent(&[under]).unwrap();
+        q.set_preds(over, link(ids[3], LinkKind::FF, 8)).unwrap();
+        q.set_task_calendar(over, Some(all), false).unwrap();
+        assert_eq!(schedule(&q).unwrap().tasks[&over].finish_at, at("2026-01-12", 17, 0));
         // The predecessor's late finish counts back the same lag.
         let mut q = p.clone();
         q.tasks.retain(|t| t.id == ids[0] || t.id == ids[1]);
