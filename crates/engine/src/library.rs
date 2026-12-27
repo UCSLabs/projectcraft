@@ -183,11 +183,14 @@ impl Library {
     /// Where it is: a file put in the folder by hand may be called anything.
     fn find(&self, name: &str) -> Option<PathBuf> {
         let (place, low) = (self.place(name), name.trim().to_lowercase());
-        // One put there by hand may hold another report; a damaged one is taken for what it was.
-        if crate::disk::is_file(&place) && self.name_of(&place).map_or(true, |n| n.trim().to_lowercase() == low) {
+        // One put there by hand may hold another report.
+        let held = crate::disk::is_file(&place).then(|| self.name_of(&place));
+        if matches!(&held, Some(Ok(n)) if n.trim().to_lowercase() == low) {
             return Some(place);
         }
-        self.list().reports.into_iter().find(|(n, _)| n.trim().to_lowercase() == low).map(|(_, path)| path)
+        let other = self.list().reports.into_iter().find(|(n, _)| n.trim().to_lowercase() == low).map(|(_, path)| path);
+        // A damaged one is taken for what it was only where no other has the name.
+        other.or_else(|| matches!(held, Some(Err(_))).then_some(place))
     }
 
     fn found(&self, name: &str) -> Result<PathBuf, CmdError> {
@@ -619,6 +622,16 @@ mod tests {
         shelf.save(&mut file, false, false).unwrap();
         assert_eq!((names(&shelf), shelf.open("Ours").unwrap()), (vec!["Daily".to_owned(), "Ours".to_owned(), "Weekly".to_owned()], ours));
         shelf.delete("Daily").unwrap();
+        // A damaged file where a good one of that name would go, which is listed from elsewhere: the good one is used.
+        std::fs::write(shelf.place("Ours"), "{").unwrap();
+        assert!(shelf.open("Ours").is_ok());
+        file.report.name = "Extra".into();
+        file.save(&by_hand("extra")).unwrap();
+        std::fs::write(shelf.place("Extra"), "{").unwrap();
+        shelf.delete("Extra").unwrap();
+        assert!(!by_hand("extra").exists() && shelf.place("Extra").exists());
+        shelf.delete("Extra").unwrap();
+        std::fs::remove_file(shelf.place("Ours")).unwrap();
         // A picture the plan lost would leave a file that doesn't open: the good one stays.
         file.report.name = "Ours".into();
         file.pictures.clear();
