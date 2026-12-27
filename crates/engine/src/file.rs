@@ -135,7 +135,7 @@ impl Session {
         let text = self.save_json()?;
         if text.len() as u64 > most {
             return Err(CmdError::Io(format!(
-                "the plan would be larger than the {} MB that opens again, so it wasn't saved: the file there is as it was. Deleting old progress records makes it smaller",
+                "the plan would be larger than the {} MB that opens again, so it wasn't saved: the file there is as it was. Deleting old progress records or reports makes it smaller",
                 most / 1024 / 1024
             )));
         }
@@ -215,7 +215,7 @@ fn migrate(v: &mut Value, version: u64) -> Result<(), CmdError> {
     // 3 → 4: same fields; a version-3 file has one base calendar and no named exceptions or work weeks.
     // 4 → 5: same fields; a version-4 file has no notes, hyperlinks, WBS codes or estimates.
     // 5 → 6: same fields; a version-5 file's constraints have no time of day.
-    // 6 → 7: same fields; a version-6 file has no progress records.
+    // 6 → 7: same fields; a version-6 file has no progress records and no reports of its own.
     Ok(())
 }
 

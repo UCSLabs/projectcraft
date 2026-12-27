@@ -35,8 +35,18 @@ fn path(out: &mut String, points: &[(f32, f32)], height: f32) {
 /// A page's drawing operators; ASCII, as text is written in hexadecimal and so can't end its string.
 fn content(page: &Page, replaced: &mut usize) -> String {
     let mut out = String::new();
+    // Whether a clip is in force: the one before is put back first.
+    let mut clipped = false;
     for mark in &page.marks {
         match mark {
+            Mark::Clip(area) => {
+                if std::mem::replace(&mut clipped, area.is_some()) {
+                    out.push_str("Q\n");
+                }
+                if let Some((x0, y0, x1, y1)) = area {
+                    let _ = writeln!(out, "q {} {} {} {} re W n", n(*x0), n(page.height - y1), n(x1 - x0), n(y1 - y0));
+                }
+            }
             Mark::Fill { points, .. } | Mark::Line { points, .. } if points.len() < 2 => {}
             Mark::Fill { points, colour: c } => {
                 out.push_str(&colour(*c, "rg"));
@@ -62,6 +72,9 @@ fn content(page: &Page, replaced: &mut usize) -> String {
                 out.push_str("> Tj ET\n");
             }
         }
+    }
+    if clipped {
+        out.push_str("Q\n");
     }
     out
 }

@@ -41,6 +41,8 @@ pub enum Printout {
     LateTasks,
     SlippingTasks,
     Milestones,
+    /// One of the plan's own, by its place among them.
+    Own(u8),
 }
 
 impl Printout {
@@ -98,7 +100,16 @@ impl Printout {
     ];
 
     pub fn name(self) -> &'static str {
-        Printout::ALL.iter().position(|t| *t == self).and_then(|i| Printout::NAMES.get(i)).copied().unwrap_or("Task Sheet")
+        Printout::ALL.iter().position(|t| *t == self).and_then(|i| Printout::NAMES.get(i)).copied().unwrap_or("Report")
+    }
+
+    /// [`Printout::name`], one of the plan's own by the name it has.
+    pub fn title(self, p: &Project) -> String {
+        self.own(p).map_or_else(|| self.name().to_owned(), |r| r.name.clone())
+    }
+
+    fn own(self, p: &Project) -> Option<&crate::model::CustomReport> {
+        if let Printout::Own(at) = self { p.reports.get(usize::from(at)) } else { None }
     }
 
     pub fn from_name(text: &str) -> Result<Printout, ModelError> {
@@ -122,6 +133,7 @@ impl Printout {
             ProjectOverview | Burndown | WorkOverview | CostOverview | UpcomingTasks => Some("Dashboards"),
             ResourceOverview | OverallocatedResources => Some("Resources"),
             CashFlow | CostOverruns | EarnedValue | ResourceCosts | TaskCosts => Some("Costs"),
+            Own(_) => Some("Custom"),
             CriticalTasks | LateTasks | SlippingTasks | Milestones => Some("In Progress"),
         }
     }
@@ -178,7 +190,7 @@ pub fn pages(
     p.page.scale = low;
     let mut best = scaled(&p, schedule, what, columns, figures, format, path);
     if best.pages.len() > most {
-        best.left_off.push(format!("everything on {most} pages"));
+        best.left_off.push(format!("{} {most} pages", crate::print::EVERYTHING_ON));
         return best;
     }
     while high.saturating_sub(low) > 1 {
@@ -234,9 +246,26 @@ fn laid_out(
             return crate::usage_print::usage(p, s, what == Printout::TaskUsage, what.name(), figures);
         }
         (Printout::ResourceGraph, Some(s)) => return crate::usage_print::graph(p, s, what.name()),
-        (_, Some(s)) => Report { p, s, cells: Cells::dated(p, schedule, format) }.blocks(what),
+        (Printout::Own(_), Some(s)) => {
+            let Some(own) = what.own(p) else { return flow(p, what.name(), &[Block::Note("The plan has no such report.".to_owned())]) };
+            return defined(own, p, s, format);
+        }
+        (_, Some(s)) => match crate::builtin::definition(what, p) {
+            Some(own) => return defined(&own, p, s, format),
+            None => Report { p, s, cells: Cells::dated(p, schedule, format) }.blocks(what),
+        },
     };
-    flow(p, what.name(), &blocks)
+    flow(p, &what.title(p), &blocks)
+}
+
+/// A definition's pages, with the header and footer.
+fn defined(report: &crate::model::CustomReport, p: &Project, s: &Schedule, dates: DateFormat) -> Printed {
+    let mut out = crate::canvas::pages(report, p, s, dates);
+    let count = out.pages.len();
+    for (i, page) in out.pages.iter_mut().enumerate() {
+        frame(page, p, &report.name, i + 1, count);
+    }
+    out
 }
 
 /// The Resource Sheet's headings and rows, with each resource's work and cost.
@@ -429,30 +458,6 @@ impl Report<'_> {
                 out.push(self.tasks("Tasks", &columns.map(|c| Tracking(TrackingColumn::Earned(c))), |row| self.cells.sheet.level(row) == 1));
                 out
             }
-            Printout::ResourceCosts => vec![
-                Block::Figures(costs),
-                self.resource_bars("Cost by resource", ResourceFigure::Cost, |a| (a.cost, a.actual_cost)),
-                self.resources(
-                    "Resources",
-                    &[
-                        ResourceFigure::Work,
-                        ResourceFigure::Cost,
-                        ResourceFigure::BaselineCost,
-                        ResourceFigure::CostVariance,
-                        ResourceFigure::ActualCost,
-                        ResourceFigure::RemainingCost,
-                    ],
-                    |_| true,
-                ),
-            ],
-            Printout::TaskCosts => {
-                let columns: Vec<_> = std::iter::once(Entry(Column::FixedCost)).chain(spent).collect();
-                vec![
-                    Block::Figures(costs),
-                    self.bars("Cost by task", |a| (a.cost, a.actual_cost), |row| self.cells.text(row, cost)),
-                    self.tasks("Every task", &columns, |_| true),
-                ]
-            }
             Printout::OverallocatedResources => self.overallocated(),
             Printout::SlippingTasks => {
                 let late = |row: usize| {
@@ -462,43 +467,6 @@ impl Report<'_> {
                 };
                 let columns = [start, finish, Tracking(TrackingColumn::BaselineFinish), Tracking(TrackingColumn::FinishVariance), done, names];
                 vec![self.tasks("Not done, and finishing later than the baseline", &columns, late)]
-            }
-            Printout::CostOverview => vec![
-                Block::Figures(costs),
-                self.bars("Cost by task", |a| (a.cost, a.actual_cost), |row| self.cells.text(row, cost)),
-                self.tasks("Tasks", &spent, |row| self.cells.sheet.level(row) == 1),
-                self.resources(
-                    "Resources",
-                    &[
-                        ResourceFigure::Cost,
-                        ResourceFigure::BaselineCost,
-                        ResourceFigure::CostVariance,
-                        ResourceFigure::ActualCost,
-                        ResourceFigure::RemainingCost,
-                    ],
-                    |_| true,
-                ),
-            ],
-            Printout::ResourceOverview => {
-                vec![
-                    self.resource_bars("Work by resource", ResourceFigure::Work, |a| (a.work, a.actual_work)),
-                    self.resources(
-                        "Resources",
-                        &[
-                            ResourceFigure::PercentWorkComplete,
-                            ResourceFigure::Work,
-                            ResourceFigure::OvertimeWork,
-                            ResourceFigure::ActualWork,
-                            ResourceFigure::RemainingWork,
-                            ResourceFigure::Cost,
-                        ],
-                        |_| true,
-                    ),
-                ]
-            }
-            Printout::CriticalTasks => {
-                let left = |row| self.dates(row).is_some_and(|d| d.critical && d.percent_complete < 100) && !self.cells.sheet.is_summary(row);
-                vec![self.tasks("A delay to any of these delays the finish", &[duration, start, finish, done, names], left)]
             }
             Printout::LateTasks => match self.p.status_date {
                 None => vec![Block::Note("Set a status date to see what is late: work due by then and not done.".to_owned())],
@@ -518,10 +486,7 @@ impl Report<'_> {
                 };
                 vec![self.tasks(&format!("Starting from {from} to {to}"), &[duration, start, finish, names], due)]
             }
-            Printout::Milestones => {
-                vec![self.tasks("", &[finish, Entry(Column::Deadline), Tracking(TrackingColumn::FinishVariance), done], |row| self.milestone(row))]
-            }
-            // The views: printed by themselves.
+            // The views, printed by themselves, and the definitions.
             _ => Vec::new(),
         }
     }
@@ -798,7 +763,7 @@ fn flow(p: &Project, title: &str, blocks: &[Block]) -> Printed {
 const CHART: f32 = 190.0;
 
 /// The step up the side of a chart: 1, 2 or 5 and noughts of `whole`, five of them at least `most`.
-fn step(most: i64, whole: i64) -> i64 {
+pub(crate) fn step(most: i64, whole: i64) -> i64 {
     let mut n = whole.max(1);
     loop {
         for by in [1, 2, 5] {
@@ -877,7 +842,7 @@ fn none(f: &mut Flow, left: f32, right: f32) {
 
 /// Each column as wide as its widest cell, within reason, shrunk to fit as far as text can still
 /// be read; the columns past the page's edge are left out.
-fn columns(headings: &[String], rights: &[usize], rows: &[Vec<String>], left: f32, right: f32) -> (Vec<Place>, f32) {
+pub(crate) fn columns(headings: &[String], rights: &[usize], rows: &[Vec<String>], left: f32, right: f32) -> (Vec<Place>, f32) {
     let wanted: Vec<f32> = (headings.iter().enumerate())
         .map(|(i, h)| {
             let cells = rows.iter().filter_map(|r| r.get(i)).map(|c| text_width(c, SIZE, false));

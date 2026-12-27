@@ -513,9 +513,17 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Work done after the status date doesn't count in earned value until then, as Microsoft Project's documentation says (0.1.0 counted it)
 - [x] Progress records: what the plan said on each status date, kept when asked (Project ▸ Progress Records…, or with Update Project), listed, replaced and deleted
 
-## M146 to M148 — Reports of one's own
+## M146 — Reports of one's own
 
-- [ ] M146: a report view and a designer: charts, tables, text, pictures and shapes on a page of one's own
+- [x] A report view: the built-in reports and one's own, following the plan as it changes
+- [x] A designer: charts (column, bar, line, area, pie, doughnut), tables, text and shapes on a page, moved and sized by mouse or keyboard
+- [x] Each chart and table with its own fields, filter, group, sort and outline level, by tasks, resources or time, custom fields included
+- [x] Six built-in reports can be copied and changed
+- [x] Reports printed, saved as PDFs, and made by the command line and by assistants
+- [ ] Pictures in reports
+
+## M147 and M148 — More for reports
+
 - [ ] M147: a library of reports to use in every plan
 - [ ] M148: more shapes, effects and kinds of chart
 
@@ -806,6 +814,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M143: a bar drawn on the Gantt Chart under the last task is a new task on those working days. It starts no earlier than the first of them, or is held to it if new tasks are manually scheduled. `task.add` takes `start` and `finish` for the same. |
 | 2026-12-26 | M144: the Resource Sheet's columns are dragged by their edges, and double-clicked for the width that fits. Saved with the plan (`view.setResourceColumnWidth`). |
 | 2026-12-27 | M145: progress by day; earned value over time in the Earned Value report, and none of it for work done after the status date; progress records (`progress.record`, `progress.deleteRecord`, `project.update` with `record`); file format 7 |
+| 2026-12-27 | M146: reports of one's own: the report view and designer, `report.create`, `report.copy`, `report.set`, `report.delete`, `report.addObjects`, `report.setObject`, `report.arrange`, `report.deleteObjects`, and `file.export` with `report`; six built-in reports drawn from the same definitions |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1053,3 +1062,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M144: the Resource Sheet's column widths |
 | 2026-12-26 | minor | 0.1.0, the first release |
 | 2026-12-27 | minor | M145 progress over time; M146 to M148 planned |
+| 2026-12-27 | minor | M146 reports of one's own |

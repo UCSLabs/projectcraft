@@ -120,7 +120,17 @@ impl Session {
                 Some((id, parts))
             }
         };
+        let own = match params.get("report").and_then(Value::as_str) {
+            None => None,
+            Some(_) if format != Format::Pdf || params.get("print").is_some() => {
+                return Err(CmdError::Params("`report` is for a PDF only, and in place of `print`".into()));
+            }
+            Some(name) => Some(
+                u8::try_from(self.project.report_at(name)?).map(Printout::Own).map_err(|_| CmdError::Params("there are too many reports".into()))?,
+            ),
+        };
         let e = match params.get("print").and_then(Value::as_str) {
+            None if let Some(own) = own => self.printed(own, Table::Entry, &figures, dates, None),
             None if format == Format::Pdf => self.printed(Printout::Tasks, table.unwrap_or(Table::Entry), &figures, dates, coloured),
             None => self.exported(format, table)?,
             Some(_) if format != Format::Pdf => return Err(CmdError::Params("what to print is chosen for a PDF only".into())),

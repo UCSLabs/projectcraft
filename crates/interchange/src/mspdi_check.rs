@@ -1166,6 +1166,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         b.saved_tables.clone_from(&p.saved_tables);
         b.saved_views.clone_from(&p.saved_views);
     }
+    if p.reports != b.reports {
+        lines.push(line(Outcome::Dropped, "Your own reports", "Project", "they aren't in the file"));
+        b.reports.clone_from(&p.reports);
+    }
     if p.progress_records != b.progress_records {
         lines.push(line(Outcome::Dropped, "Progress records", "Project", "what the plan said on past status dates isn't in the file"));
         b.progress_records.clone_from(&p.progress_records);

@@ -34,6 +34,9 @@ const SMALLEST: f32 = 0.6;
 /// The most days a chart covers, about 80 years.
 const MAX_CHART_DAYS: i64 = 30_000;
 
+/// How [`Printed::left_off`] says that the pages asked for were too few: nothing is missing.
+pub(crate) const EVERYTHING_ON: &str = "everything on";
+
 /// The pages, and the columns (or months) there was no room for.
 pub struct Printed {
     pub pages: Vec<Page>,

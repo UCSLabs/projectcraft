@@ -44,7 +44,7 @@ mod pool;
 mod recurring;
 pub use clipboard::Clip;
 pub use compare::{Change, Difference, compare, compare_text};
-pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics};
+pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics, percent_of};
 pub use find::{find_text, replace_text};
 pub use formula::{FORMULA_ERROR, FUNCTIONS, MAX_FORMULA, ShownFields, formula_fields};
 pub use gantt::{BarColours, BarText, Font, GanttFormat, TextColours, TextFonts};
@@ -64,6 +64,11 @@ mod lookup;
 pub use done::{DoneDays, progress_by_day};
 pub use earned::{EarnedBy, EarnedColumn, EarnedValue, EarnedValues};
 pub use history::{MAX_RECORD_ROWS, MAX_RECORDS, ProgressRecord, Recorded, RecordedTask};
+pub use report::{
+    ChartKind, CustomReport, MAX_REPORT_FIELDS, MAX_REPORT_OBJECTS, MAX_REPORT_SPAN, MAX_REPORT_TEXT, MAX_REPORTS, MIN_REPORT_SIZE, ObjectKind,
+    ReportAlign, ReportBy, ReportChart, ReportColour, ReportData, ReportEdge, ReportKey, ReportObject, ReportOrder, ReportPeriod, ReportShape,
+    ReportTable, ReportTest, ReportText, ReportTheme, ShapeKind, report_name,
+};
 mod rollup;
 pub use rollup::Rollup;
 mod wbs;
@@ -75,6 +80,7 @@ mod move_project;
 mod outline;
 mod progress;
 mod rates;
+mod report;
 mod resource;
 mod resource_calendar;
 mod row_of;
@@ -916,6 +922,9 @@ pub struct Project {
     /// Views of one's own ([`Project::save_view`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saved_views: Vec<SavedView>,
+    /// Reports of the owner's own ([`Project::add_report`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<CustomReport>,
     /// What the plan said on past status dates ([`Project::record_progress`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress_records: Vec<std::sync::Arc<ProgressRecord>>,
@@ -968,6 +977,7 @@ impl Project {
             arrangement: Arrangement::default(),
             saved_tables: Vec::new(),
             saved_views: Vec::new(),
+            reports: Vec::new(),
             progress_records: Vec::new(),
             wbs: WbsCodes::default(),
             task_fields: BTreeMap::new(),

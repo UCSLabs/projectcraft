@@ -100,7 +100,8 @@ impl<'a> SheetText<'a> {
     }
 
     /// How the buffer that task `id` is stands.
-    pub(crate) fn buffer(&self, id: TaskId) -> Option<&crate::BufferStatus> {
+    /// How a buffer task stands on the status date.
+    pub fn buffer(&self, id: TaskId) -> Option<&crate::BufferStatus> {
         let s = self.schedule?;
         self.buffers.get_or_init(|| self.project.buffer_statuses(s)).get(&id)
     }
@@ -153,7 +154,7 @@ impl<'a> SheetText<'a> {
     }
 
     /// A row's custom field as shown: a formula or a roll-up may work it out.
-    pub(crate) fn custom(&self, row: usize, f: crate::CustomField) -> Option<&crate::FieldValue> {
+    pub fn custom(&self, row: usize, f: crate::CustomField) -> Option<&crate::FieldValue> {
         let own = &self.project.tasks.get(row)?.details.custom;
         self.fields().rows.get(&row).unwrap_or(own).get(&f)
     }

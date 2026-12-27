@@ -677,7 +677,7 @@ impl App {
                     menu(ui, *icon, tl!(*name), |ui| {
                         for report in Printout::ALL.into_iter().filter(|p| p.menu() == Some(*name)) {
                             if ui.button(tl!(report.name())).clicked() {
-                                self.open_print(report);
+                                self.show_report(crate::report_view::Shown::BuiltIn(report));
                             }
                         }
                     });
@@ -688,6 +688,7 @@ impl App {
 
     fn plan_report_group(&mut self, ui: &mut Ui) {
         ui.vertical(|ui| {
+            menu(ui, icons::REPORT, tl!("Custom"), |ui| self.custom_reports_menu(ui));
             if button(
                 ui,
                 icons::STATISTICS,

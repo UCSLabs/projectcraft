@@ -48,7 +48,7 @@ fn a_session_from_the_start_to_an_edit_and_back() {
     let answers: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(answers.len(), 7, "none to the notification or the blank line");
     assert_eq!(answers[0]["result"]["protocolVersion"], "2025-03-26");
-    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 7);
     assert!(answers[2]["error"]["code"] == -32700 && answers[3]["error"]["code"] == -32600);
     assert_eq!(answers[4], json!({"jsonrpc": "2.0", "id": 2, "result": {}}), "and it goes on after a long line");
     assert_eq!((&answers[5]["error"]["code"], &answers[6]["id"]), (&json!(-32600), &json!(4)));
@@ -62,6 +62,11 @@ fn a_session_from_the_start_to_an_edit_and_back() {
     assert_eq!(call(&mut s, "get_tasks", json!({"count": 2})).unwrap(), before);
     assert!(call(&mut s, "get_resources", json!({})).unwrap()["resources"][0]["name"].is_string());
     assert!(call(&mut s, "get_project", json!({})).unwrap()["finish"].is_string());
+    run(&mut s, "report.create", json!({"name": "Weekly", "template": "Table"})).unwrap();
+    let report = call(&mut s, "get_report", json!({"name": "weekly", "fields": true})).unwrap();
+    assert!(report["objects"][0]["object"]["type"] == "Table" && report["objects"][0]["drawn"]["warnings"] == json!([]), "{report}");
+    assert!(report["fields"]["Tasks"].as_array().unwrap().contains(&json!("Work")));
+    assert!(call(&mut s, "get_report", json!({"name": "x"})).is_err());
     let found = call(&mut s, "list_commands", json!({"find": "baseline"})).unwrap();
     assert!(found["commands"].as_array().unwrap().iter().any(|c| c["id"] == "baseline.set" && c["params"].is_object()));
 }

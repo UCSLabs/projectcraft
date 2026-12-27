@@ -320,12 +320,13 @@ impl Project {
     }
 
     /// What baseline `slot` had due by the end of each of `days`, and in all: its work or its cost,
-    /// as `of` says, inactive tasks left out. None when no task has that baseline.
-    pub fn baseline_through(&self, slot: u8, days: &[Date], of: impl Fn(&Baseline) -> i64) -> Option<(Vec<i64>, i64)> {
+    /// as `of` says, of the tasks `keep` does, inactive ones left out. None when none of them has that
+    /// baseline.
+    pub fn baseline_through(&self, slot: u8, days: &[Date], keep: impl Fn(TaskId) -> bool, of: impl Fn(&Baseline) -> i64) -> Option<(Vec<i64>, i64)> {
         let children = Outline::of(self).children();
         let inactive = self.inactive_tasks();
         let baseline = |row: usize| self.tasks.get(row)?.baselines.iter().find(|b| b.slot == slot);
-        let counts = |row: usize| self.tasks.get(row).is_some_and(|t| !inactive.contains(&t.id));
+        let counts = |row: usize| self.tasks.get(row).is_some_and(|t| !inactive.contains(&t.id) && keep(t.id));
         // What a task has in all, itself or in its subtasks, inactive ones too: the rest of a summary's is its own.
         let mut whole = vec![0i64; self.tasks.len()];
         let (mut due, mut total, mut any) = (vec![0i64; days.len()], 0i64, false);
@@ -363,6 +364,17 @@ impl Project {
     pub fn earned_through(&self, s: &Schedule, days: &[Date], status: Date) -> Result<Vec<EarnedValue>, ModelError> {
         let timing = Timing::new(self, s)?;
         Ok(days.iter().map(|day| self.earned_by(s, (*day).min(status), status, &timing).1).collect())
+    }
+
+    /// What `of` makes of [`Project::earned_value`] at the end of each of `days`, as known at `status`:
+    /// one day's rows are let go before the next's are worked out.
+    pub fn earned_each_through<T>(&self, s: &Schedule, days: &[Date], status: Date, of: impl Fn(EarnedValues) -> T) -> Result<Vec<T>, ModelError> {
+        let timing = Timing::new(self, s)?;
+        let one = |day: &Date| {
+            let (rows, total) = self.earned_by(s, (*day).min(status), status, &timing);
+            of((self.tasks.iter().map(|t| t.id).zip(rows).collect(), total))
+        };
+        Ok(days.iter().map(one).collect())
     }
 
     /// Each row's earned value at the end of `day`, and the project's; `status` is when the plan is
@@ -587,7 +599,7 @@ mod tests {
         p.task_mut(id).unwrap().inactive = true;
         let s = schedule(&p).unwrap();
         assert_eq!(p.earned_value(&s, d("2026-01-30")).1, EarnedValue::default());
-        assert_eq!(p.baseline_through(0, &[d("2026-01-30")], |b| b.cost), None);
+        assert_eq!(p.baseline_through(0, &[d("2026-01-30")], |_| true, |b| b.cost), None);
     }
 
     /// Without the days between, the figures still stop at the status date: ten days for 1,000.00, 60%
@@ -632,7 +644,7 @@ mod tests {
         p.set_progress(b, &Progress { percent: Some(100), ..Progress::default() }).unwrap();
         let v = value(&p, top, "2026-01-05");
         assert_eq!((v.planned, v.earned, v.budget), (10_000, 10_000, 10_000));
-        assert_eq!(p.baseline_through(0, &[d("2026-01-05")], |b| b.cost), Some((vec![10_000], 10_000)));
+        assert_eq!(p.baseline_through(0, &[d("2026-01-05")], |_| true, |b| b.cost), Some((vec![10_000], 10_000)));
     }
 
     proptest::proptest! {

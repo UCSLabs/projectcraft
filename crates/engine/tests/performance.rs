@@ -892,6 +892,38 @@ fn progress_over_time_on_a_large_plan_is_gated() {
     }
 }
 
+/// A report of 20 charts and tables over a 2,000-task plan, laid out.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn a_full_report_on_a_large_plan_is_gated() {
+    let mut s = tracked(2_000, 19);
+    s.project.status_date = s.project.start.add_days(280);
+    let objects: Vec<_> = (0..20)
+        .map(|n| match n % 4 {
+            0 => json!({"type": "Table", "by": "Tasks", "fields": ["Task Name", "Work", "Cost", "Finish"], "sort": [{"field": "Cost"}], "y": n * 1_000}),
+            1 => json!({"type": "Chart", "by": "Resources", "chart": "Bar", "fields": ["Work", "Cost"], "y": n * 1_000}),
+            2 => json!({"type": "Chart", "by": "Time", "chart": "Line", "fields": ["Remaining Work", "Remaining Tasks", "Earned Value"], "y": n * 1_000}),
+            _ => json!({"type": "Chart", "by": "Tasks", "fields": ["Work"], "filter": [[{"field": "Critical", "compare": "equals", "value": "Yes"}]], "y": n * 1_000}),
+        })
+        .collect();
+    s.run("report.create", &json!({"name": "Full"})).unwrap();
+    s.run("report.addObjects", &json!({"report": "Full", "objects": objects})).unwrap();
+    let mut times = Vec::new();
+    for theme in ["Harbour", "Slate", "Harbour", "Slate", "Harbour"] {
+        // A change, for it to be laid out again.
+        s.run("report.set", &json!({"report": "Full", "theme": theme})).unwrap();
+        let t = Instant::now();
+        assert_eq!(s.report_canvas("Full", model::DateFormat::Iso).unwrap().len(), 20);
+        times.push(t.elapsed());
+    }
+    times.sort();
+    let took = times[times.len() / 2];
+    println!("perf (median of 5): a report of 20 charts and tables, 2,000 tasks {took:.2?} (gate: under 200 ms)");
+    if !cfg!(debug_assertions) {
+        assert!(took < Duration::from_millis(200), "the report took {took:.2?}, over the 200 ms gate");
+    }
+}
+
 /// The most working out the rows to show may take on a large plan, in release: once per change.
 const ROWS_GATE: Duration = Duration::from_millis(250);
 

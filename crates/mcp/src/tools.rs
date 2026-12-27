@@ -39,6 +39,12 @@ pub(crate) fn definitions() -> Value {
         {"name": "get_tasks", "description": "The tasks in order with their worked-out dates. `id` is the Unique ID that commands take; `row` is what the window shows as ID.", "inputSchema": page, "annotations": reads},
         {"name": "get_resources", "description": "The resources and which of them have too much to do.", "inputSchema": page, "annotations": reads},
         {
+            "name": "get_report",
+            "description": "One of the plan's own reports: its objects as the report. commands take them, where each came out (in points; a table is as tall as its rows) and what it couldn't show. A page at a time, with `next` when there are more. With `fields`, the names of the fields its charts and tables can show too.",
+            "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}, "fields": {"type": "boolean"}, "from": {"type": "integer", "minimum": 0}, "count": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE}}, "required": ["name"], "additionalProperties": false},
+            "annotations": reads,
+        },
+        {
             "name": "save",
             "description": "Saves the plan to its file, if the owner allowed it; with `copy`, to a new .projectcraft file in the folder the owner gave.",
             "inputSchema": {"type": "object", "properties": {"copy": {"type": "string"}}, "additionalProperties": false},
@@ -77,6 +83,7 @@ impl Plan {
             "get_project" => Ok(self.project()),
             "get_tasks" => Ok(self.tasks(args)),
             "get_resources" => Ok(self.resources(args)),
+            "get_report" => self.report(args),
             "save" => {
                 // One misread would write over the plan in place of a copy.
                 let none = serde_json::Map::new();
@@ -164,6 +171,30 @@ impl Plan {
         }
     }
 
+    fn report(&self, args: &Value) -> Result<Value, String> {
+        use projectcraft_engine::interchange::report_data::field_names;
+        use projectcraft_engine::model::ReportBy;
+        let r = self.session.project.report(text(args, "name").ok_or("`name` is missing")?).map_err(|e| e.to_string())?;
+        let drawn = self.session.report_canvas(&r.name, Default::default());
+        let drawn = drawn.as_deref().map(Vec::as_slice).unwrap_or_default();
+        let place = |id: u32| {
+            let d = drawn.iter().find(|d| d.id == id)?;
+            Some(json!({ "x": d.x, "y": d.y, "width": d.width, "height": d.height, "warnings": d.warnings, "cutInPrint": d.cut}))
+        };
+        let mut out = page(&r.objects, args, |_, o| json!({"object": o, "drawn": place(o.id)}), "objects");
+        out["name"] = json!(r.name);
+        out["theme"] = json!(r.theme);
+        if args.get("fields").and_then(Value::as_bool) == Some(true) {
+            out["fields"] = json!({
+                "Tasks": field_names(ReportBy::Tasks, false),
+                "Resources": field_names(ReportBy::Resources, false),
+                "Time": field_names(ReportBy::Time, true),
+                "Project": field_names(ReportBy::Project, false),
+            });
+        }
+        Ok(out)
+    }
+
     fn project(&self) -> Value {
         let (p, s) = (&self.session.project, self.session.schedule.as_ref());
         let money = |n| p.currency.format(n);
@@ -173,6 +204,7 @@ impl Plan {
             "scheduledFrom": if p.finish.is_some() { "finish" } else { "start" },
             "finish": s.ok().map(|s| s.finish.to_string()),
             "statusDate": p.status_date.map(|d| d.to_string()),
+            "reports": p.reports.iter().map(|r| json!({"name": r.name, "objects": r.objects.len()})).collect::<Vec<_>>(),
             "progressRecords": p.records().map(|r| json!({
                 "statusDate": r.date.to_string(),
                 "percentComplete": r.total.percent_complete,

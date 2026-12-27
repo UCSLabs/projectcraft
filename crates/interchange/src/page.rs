@@ -16,6 +16,19 @@ pub enum Mark {
     Line { points: Vec<(f32, f32)>, width: f32, dashed: bool, colour: Rgb },
     /// One line of text starting at `x`, standing on `y`.
     Text { x: f32, y: f32, size: f32, bold: bool, italic: bool, colour: Rgb, text: String },
+    /// What follows shows only between these: left, top, right and bottom. None: anywhere again.
+    Clip(Option<(f32, f32, f32, f32)>),
+}
+
+impl Mark {
+    /// Moves it right and down.
+    pub fn shift(&mut self, dx: f32, dy: f32) {
+        match self {
+            Mark::Fill { points, .. } | Mark::Line { points, .. } => points.iter_mut().for_each(|p| *p = (p.0 + dx, p.1 + dy)),
+            Mark::Text { x, y, .. } => (*x, *y) = (*x + dx, *y + dy),
+            Mark::Clip(area) => *area = area.map(|(a, b, c, d)| (a + dx, b + dy, c + dx, d + dy)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +54,7 @@ impl Page {
                     *width *= k;
                 }
                 Mark::Text { x, y, size, .. } => (*x, *y, *size) = (*x * k, *y * k, *size * k),
+                Mark::Clip(area) => *area = area.map(|(a, b, c, d)| (a * k, b * k, c * k, d * k)),
             }
         }
     }

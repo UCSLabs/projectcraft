@@ -66,6 +66,7 @@ mod critical_chain;
 mod level_options;
 mod records;
 mod recovery;
+mod report_view;
 mod resource_graph;
 mod resource_info;
 mod resource_sheet;
@@ -380,6 +381,8 @@ pub enum View {
     TeamPlanner,
     /// A critical chain's buffers: what is used of them against what is done.
     FeverChart,
+    /// A report, built in or the plan's own.
+    Report,
 }
 
 impl View {
@@ -556,6 +559,7 @@ pub struct App {
     find: Option<find::FindForm>,
     comparison: Option<compare::Comparison>,
     records: Option<records::RecordsForm>,
+    reports: report_view::ReportView,
     external: Option<external::ExternalForm>,
     start: start::StartScreen,
     recurring: Option<recurring::RecurringForm>,
@@ -692,6 +696,7 @@ impl App {
             find: None,
             comparison: None,
             records: None,
+            reports: report_view::ReportView::default(),
             external: None,
             start: Default::default(),
             recurring: None,
@@ -887,6 +892,9 @@ impl App {
             egui::Panel::top("timeline").show(ui, |ui| self.timeline(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
+            if self.view == View::Report {
+                return self.report_view(ui);
+            }
             egui::ScrollArea::both().show(ui, |ui| match self.view {
                 View::ResourceSheet => self.resource_sheet(ui),
                 View::ResourceUsage => self.usage_view(ui, false),
@@ -928,6 +936,7 @@ impl App {
         self.go_to_dialog(&ctx);
         self.comparison_dialog(&ctx);
         self.records_dialog(&ctx);
+        self.report_dialog_form(&ctx);
         self.external_dialog(&ctx);
         self.start_screen(&ctx);
         self.recurring_dialog(&ctx);
@@ -974,6 +983,7 @@ impl App {
             || self.go_to.is_some()
             || self.comparison.is_some()
             || self.records.is_some()
+            || self.reports.form.is_some()
             || self.external.is_some()
             || self.start.open
             || self.recurring.is_some()
@@ -3892,8 +3902,8 @@ mod tests {
         let printed = |h: &Harness<App>, what| h.state().session.printed(what, tracking::Table::Cost, &[], Default::default(), None).bytes;
         use projectcraft_engine::interchange::Printout;
         assert_eq!(std::fs::read(&path).unwrap(), printed(&h, Printout::Tasks), "the table shown is printed");
-        // A report opens in the same dialog, and is what is saved from it.
-        for label in ["Report", "Costs", "Cash Flow"] {
+        // A report opens in its view, and is what is printed from it.
+        for label in ["Report", "Costs", "Cash Flow", "Print…"] {
             click(&mut h, label, Modifiers::NONE);
         }
         h.get_by_label("Page 1 of 1");
@@ -5130,6 +5140,79 @@ mod tests {
         assert_eq!(h.state().status_date.as_ref().unwrap().date, jiff::civil::date(2026, 11, 9), "starts at the status date");
         click(&mut h, "No Status Date", Modifiers::NONE);
         assert_eq!(h.state().session.project.status_date, None);
+    }
+
+    /// A report made, filled, moved, sized and changed by mouse and keyboard; one undo step each.
+    #[test]
+    fn a_report_is_designed_in_its_view() {
+        let mut h = sheet(wide());
+        h.set_size(egui::vec2(1300.0, 1400.0));
+        for label in ["Report", "Custom", "New Report…"] {
+            click(&mut h, label, Modifiers::NONE);
+        }
+        click(&mut h, "Chart: One chart", Modifiers::NONE);
+        click(&mut h, "Create", Modifiers::NONE);
+        let object = |h: &Harness<App>, i: usize| h.state().session.project.reports[0].objects[i].clone();
+        assert_eq!((h.state().view, object(&h, 0).title.as_str()), (View::Report, "Work"));
+        click(&mut h, "Table", Modifiers::NONE);
+        assert_eq!(h.state().reports.picked.iter().copied().collect::<Vec<_>>(), [2]);
+        let before = object(&h, 1);
+        key(&mut h, Modifiers::NONE, Key::ArrowRight);
+        key(&mut h, Modifiers::SHIFT, Key::ArrowDown);
+        key(&mut h, Modifiers::COMMAND, Key::ArrowDown);
+        let now = object(&h, 1);
+        assert_eq!((now.x - before.x, now.y - before.y, now.height - before.height), (10, 100, 10));
+        // A whole drag is one step back.
+        let at = h.get_by_label("Table: Tasks. The end of a page cuts it").rect().left_top() + egui::vec2(60.0, 20.0);
+        h.hover_at(at);
+        h.drag_at(at);
+        for n in 1..=5u8 {
+            h.hover_at(at + egui::vec2(0.0, 12.0 * f32::from(n)));
+            h.run();
+        }
+        h.drop_at(at + egui::vec2(0.0, 60.0));
+        h.run();
+        assert!(object(&h, 1).y > now.y + 200, "{} {}", object(&h, 1).y, now.y);
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(object(&h, 1), now);
+        h.event(egui::Event::Copy);
+        h.run();
+        let copied = json!({"projectcraftReportObjects": [object(&h, 1)]}).to_string();
+        h.event(egui::Event::Paste(copied));
+        h.run();
+        assert_eq!((object(&h, 2).id, object(&h, 2).y - object(&h, 1).y), (3, 100));
+        key(&mut h, Modifiers::NONE, Key::Delete);
+        assert_eq!(h.state().session.project.reports[0].objects.len(), 2);
+        // Its settings: a title typed and left, a box ticked.
+        click(&mut h, "Chart: Work", Modifiers::NONE);
+        click(&mut h, "Values", Modifiers::NONE);
+        assert!(matches!(object(&h, 0).kind, projectcraft_engine::model::ObjectKind::Chart(c) if c.labels));
+        key(&mut h, Modifiers::COMMAND, Key::Z);
+        assert!(matches!(object(&h, 0).kind, projectcraft_engine::model::ObjectKind::Chart(c) if !c.labels));
+        // One with a colour of its own: its title is kept when it is left, not at each letter.
+        let title = json!([{"type": "Shape", "fill": "#102030", "title": "Box", "y": 4000, "width": 500, "height": 300}]);
+        h.state_mut().run("report.addObjects", json!({"report": "Report", "objects": title}));
+        let id = h.state().session.project.reports[0].objects.last().unwrap().id;
+        h.state_mut().reports.picked = [id].into();
+        h.run();
+        let steps = h.state().session.steps(true).count();
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Title").focus();
+        h.run();
+        for t in [" of", " bricks"] {
+            h.event(egui::Event::Text(t.into()));
+            h.run();
+        }
+        assert_eq!(h.state().session.steps(true).count(), steps);
+        key(&mut h, Modifiers::NONE, Key::Tab);
+        assert_eq!((object(&h, 2).title.as_str(), h.state().session.steps(true).count()), ("Box of bricks", steps + 1));
+        // Printed as shown, by its name; another plan has none of it picked.
+        h.state_mut().printout = projectcraft_engine::interchange::Printout::Own(0);
+        let pdf = std::env::temp_dir().join(format!("projectcraft-own-{}.pdf", std::process::id()));
+        let params = h.state().export_params(projectcraft_engine::interchange::Format::Pdf, &pdf);
+        assert!(h.state_mut().run("file.export", params), "{}", h.state().status);
+        std::fs::remove_file(&pdf).unwrap();
+        h.state_mut().start_new(projectcraft_engine::sample());
+        assert!(h.state().reports.picked.is_empty() && h.state().reports.shown.is_none());
     }
 
     /// Update Project records when ticked; Progress Records lists it, asks before replacing it and
