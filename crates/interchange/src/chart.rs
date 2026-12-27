@@ -353,16 +353,18 @@ fn label_points(page: &mut Page, f: &Frame, points: &[Option<(f32, f32)>], s: &S
 fn areas(page: &mut Page, f: &Frame, axes: &[Axis], shown: &[(usize, &Series)], look: &Look) {
     let stacked = look.kind.is_stacked();
     let count = shown.iter().map(|(_, s)| s.points.len()).max().unwrap_or(0);
-    let mut under: Vec<Vec<i64>> = vec![vec![0; count]; axes.len()];
+    // Those above nothing and those below are stacked apart.
+    let mut under: Vec<Vec<(i64, i64)>> = vec![vec![(0, 0); count]; axes.len()];
     for (which, s) in shown {
         let Some(place) = axes.iter().position(|a| a.measure == s.measure) else { continue };
         let (Some(a), Some(under)) = (axes.get(place), under.get_mut(place)) else { continue };
         let zero = if a.measure == Measure::Date { a.from } else { 0 };
         let y = |n: i64| f.y1 - (f.y1 - f.y0) * a.at(n);
         let mut both: Vec<Option<(f32, f32, f32)>> = Vec::with_capacity(count);
-        for (i, (n, base)) in s.points.iter().zip(under.iter_mut()).enumerate() {
+        for (i, (n, (down, up))) in s.points.iter().zip(under.iter_mut()).enumerate() {
             let x = f.x0 + f.each * (i as f32 + 0.5);
             both.push(n.map(|n| {
+                let base = if n < 0 { down } else { up };
                 let from = if stacked { *base } else { zero };
                 let to = if stacked { from.saturating_add(n) } else { n };
                 if stacked {

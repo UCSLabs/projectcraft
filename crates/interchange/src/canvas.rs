@@ -20,6 +20,8 @@ const NOTE: f32 = 10.0;
 const CARD: f32 = 38.0;
 /// Most cells the tables of a report show together: a hundred thousand rows of ten.
 const MAX_CELLS: usize = 1_000_000;
+/// The most amounts drawn in all of a report's charts.
+const MAX_AMOUNTS: usize = 200_000;
 /// Most pages a report runs to.
 pub const MAX_PAGES: usize = 1_000;
 
@@ -57,6 +59,7 @@ pub fn draw(report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat)
     let mut grown: Vec<(i32, f32)> = Vec::new();
     let mut out: Vec<(usize, Drawn)> = Vec::with_capacity(order.len());
     let mut room = MAX_CELLS;
+    let mut amounts = MAX_AMOUNTS;
     for (place, o) in order {
         let moved = grown.iter().filter(|(end, _)| *end <= o.y).map(|(_, by)| *by).fold(0.0, f32::max);
         let mut d = Drawn {
@@ -73,7 +76,13 @@ pub fn draw(report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat)
         let mut page = Page::new(0.0, 0.0);
         match &o.kind {
             ObjectKind::Chart(c) => {
-                let mut plot = source.plot(&c.data);
+                let mut plot = if amounts > 0 { source.plot(&c.data) } else { Default::default() };
+                let fit = amounts / plot.labels.len().max(1);
+                if amounts == 0 || plot.series.len() > fit {
+                    plot.series.truncate(fit);
+                    plot.warnings.push("The report's charts have more amounts than are drawn: filter or group them".to_owned());
+                }
+                amounts = amounts.saturating_sub(plot.series.len().saturating_mul(plot.labels.len()));
                 let look = Look { kind: c.chart, theme: report.theme, legend: c.legend, labels: c.labels, p, dates };
                 let top = d.y + title(&mut page, &d, &o.title);
                 let more = plot.more;
@@ -101,7 +110,11 @@ pub fn draw(report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat)
         }
         d.marks = page.marks;
         let crosses = !matches!(o.kind, ObjectKind::Table(_)) && (d.y / size.1).floor() < ((d.y + d.height - 0.05) / size.1).floor();
-        d.cut = crosses || d.x + d.width > size.0 + 0.05;
+        let past = d.y + d.height > size.1 * MAX_PAGES as f32 + 0.05;
+        if past {
+            d.warnings.push(format!("It goes past page {MAX_PAGES}, the last that is printed"));
+        }
+        d.cut = crosses || past || d.x + d.width > size.0 + 0.05;
         out.push((place, d));
     }
     out.sort_by_key(|(place, _)| *place);
@@ -164,7 +177,7 @@ fn table(page: &mut Page, d: &mut Drawn, t: &ReportTable, o: &ReportObject, sour
     if !why.is_empty() {
         page.text((d.x + 3.0, y + 12.0), d.width - 6.0, 9.0, false, DIM, why);
         y += 2.0 * ROW;
-    } else if t.cards {
+    } else if t.cards && t.data.by == ReportBy::Project {
         y = cards(page, d, &grid, y, tall);
     } else {
         y = rows(page, d, &grid, y, tall);
@@ -195,7 +208,7 @@ fn cards(page: &mut Page, d: &Drawn, grid: &Grid, mut y: f32, tall: f32) -> f32 
     y
 }
 
-fn rows(page: &mut Page, d: &Drawn, grid: &Grid, mut y: f32, tall: f32) -> f32 {
+fn rows(page: &mut Page, d: &mut Drawn, grid: &Grid, mut y: f32, tall: f32) -> f32 {
     let amounts: Vec<usize> = grid.amounts.iter().enumerate().filter(|(_, a)| **a).map(|(i, _)| i).collect();
     // The widest of a few hundred rows is near enough, and a long table's costs no more.
     let some: Vec<Vec<String>> = grid
@@ -207,6 +220,10 @@ fn rows(page: &mut Page, d: &Drawn, grid: &Grid, mut y: f32, tall: f32) -> f32 {
         })
         .collect();
     let (places, _) = crate::report::columns(&grid.headings, &amounts, &some, d.x, d.x + d.width);
+    let left_off: Vec<&str> = grid.headings.iter().skip(places.len()).map(String::as_str).collect();
+    if !left_off.is_empty() {
+        d.warnings.push(format!("No room for {}: make the table wider, or show fewer fields", left_off.join(", ")));
+    }
     let right = d.x + d.width;
     let headings = |page: &mut Page, y: f32| {
         page.rect(d.x, y, right, y + ROW, HEADING);
@@ -390,7 +407,9 @@ pub(crate) fn pages(report: &CustomReport, p: &Project, s: &Schedule, dates: Dat
         let last = ((d.y + d.height) / tall).floor().max(0.0) as usize;
         for (i, page) in pages.iter_mut().enumerate().take(last.saturating_add(1)).skip(first) {
             let (from, to) = (tall * i as f32, tall * (i as f32 + 1.0));
-            let mut on = d.marks.iter().filter(|m| matches!(reach(m), (a, b) if b > from + 0.1 && a < to - 0.1)).peekable();
+            // More than a hair of it, or the middle of what is no more than that.
+            let shows = |(a, b): (f32, f32)| (b > from + 0.1 && a < to - 0.1) || (from..to).contains(&f32::midpoint(a, b));
+            let mut on = d.marks.iter().filter(|m| shows(reach(m))).peekable();
             if on.peek().is_none() {
                 continue;
             }

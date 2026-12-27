@@ -105,7 +105,7 @@ impl App {
     /// not saved yet.
     pub fn is_dirty(&self) -> bool {
         let typed = self.adding.as_ref().is_some_and(|n| !n.trim().is_empty());
-        typed || self.is_changed()
+        typed || self.is_changed() || self.report_draft_waits()
     }
 
     /// The same of the plan alone, without a name still being typed.
@@ -580,8 +580,9 @@ impl App {
     /// Keeps what is being typed in a cell. False when that asks something first (a resource's new
     /// type), or a new task is refused: the owner answers, and saves or closes again.
     fn settle_editing(&mut self) -> bool {
+        let kept = self.keep_report_draft();
         self.commit_editing();
-        self.resources.retype.is_none() && self.adding.is_none()
+        kept && self.resources.retype.is_none() && self.adding.is_none()
     }
 
     /// Opening another file or closing: asks first when there are unsaved changes.

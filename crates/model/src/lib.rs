@@ -44,7 +44,7 @@ mod pool;
 mod recurring;
 pub use clipboard::Clip;
 pub use compare::{Change, Difference, compare, compare_text};
-pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics};
+pub use figures::{Figure, ResourceFigure, ResourceTotals, Statistics, percent_of};
 pub use find::{find_text, replace_text};
 pub use formula::{FORMULA_ERROR, FUNCTIONS, MAX_FORMULA, ShownFields, formula_fields};
 pub use gantt::{BarColours, BarText, Font, GanttFormat, TextColours, TextFonts};

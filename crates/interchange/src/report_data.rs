@@ -11,7 +11,7 @@ use crate::csv_export::Cells;
 use crate::model::{
     Column, Compare, CustomField, Date, DateFormat, DurationUnit, EarnedColumn, EarnedValue, FieldTable, FieldValue, Figure, Project, ReportBy,
     ReportData, ReportKey, ReportPeriod, ReportTest, Resource, ResourceFigure, ResourceTotals, ResourceType, RowField, Schedule, ShownFields, TaskId,
-    Usage, duration_text, parse_duration, parse_work, units_text,
+    Usage, duration_text, parse_duration, parse_work, percent_of, units_text,
 };
 use crate::print::Unit as Period;
 use crate::table::{SheetColumn, TrackingColumn};
@@ -536,6 +536,7 @@ impl<'a> Source<'a> {
         let t = self.p.tasks.get(row)?;
         let d = self.s.tasks.get(&t.id)?;
         let base = t.baselines.iter().find(|b| b.slot == 0);
+        let stands = || t.chain.buffer.and_then(|_| self.cells.sheet.buffer(t.id));
         let date = |m: Option<crate::model::Moment>| m.map(|m| days(m.date));
         match c {
             SheetColumn::Entry(c) => match c {
@@ -576,11 +577,15 @@ impl<'a> Source<'a> {
                     Figure::FreeSlack => Some(d.free_slack),
                     Figure::TotalSlack => Some(d.slack),
                     Figure::RemainingWork => Some(d.amounts.remaining_work),
-                    Figure::PercentWorkComplete => Some(percent(d.amounts.actual_work, d.amounts.work)),
+                    Figure::PercentWorkComplete => Some(percent_of(d.amounts.actual_work, d.amounts.work)),
                     Figure::RemainingCost => Some(d.amounts.remaining_cost),
                     Figure::BaselineDuration => base.map(|b| b.duration),
                     Figure::BaselineWork => base.map(|b| b.work),
                     Figure::BaselineCost => base.map(|b| b.cost),
+                    Figure::BufferSize => t.chain.buffer.and_then(|_| self.p.buffer_of(t.id)).map(|b| b.size),
+                    Figure::BufferUsed => stands().map(|b| b.minutes),
+                    Figure::BufferUsedPercent => stands().map(|b| b.used),
+                    Figure::ChainComplete => stands().map(|b| b.complete),
                     _ => None,
                 },
             },
@@ -633,7 +638,7 @@ impl<'a> Source<'a> {
                     // A material's quantity isn't work, to add to anybody's.
                     let hours = |n: i64| work.then_some(n);
                     let number = match f {
-                        ResourceFigure::PercentWorkComplete => (r.kind != ResourceType::Cost).then(|| percent(a.actual_work, a.work)),
+                        ResourceFigure::PercentWorkComplete => (r.kind != ResourceType::Cost).then(|| percent_of(a.actual_work, a.work)),
                         ResourceFigure::Work => hours(a.work),
                         ResourceFigure::OvertimeWork => hours(t.overtime),
                         ResourceFigure::BaselineWork => t.baseline.and_then(|b| hours(b.0)),
@@ -923,7 +928,7 @@ impl<'a> Source<'a> {
         let whole = self.s.project.as_ref();
         let from = d.from.or(self.p.page.from).unwrap_or_else(|| whole.map_or(self.p.start, |x| x.start.min(self.p.start)));
         // What is earned goes on to a status date after the finish.
-        let earned = |f: &String| OVER.iter().any(|(o, name)| matches!(o, Over::Earned(_)) && name == f);
+        let earned = |f: &String| OVER.iter().any(|(o, name)| matches!(o, Over::Earned(_)) && name.eq_ignore_ascii_case(f));
         let until = self.p.status_date.filter(|_| d.fields.iter().any(earned)).unwrap_or(from);
         let to = d.to.or(self.p.page.to).unwrap_or_else(|| whole.map_or(from, |x| x.finish).max(until)).max(from);
         let end = to.add_days(1).unwrap_or(to);
@@ -1011,7 +1016,6 @@ impl<'a> Source<'a> {
                 if on.is_none() {
                     return self.p.earned_through(self.s, &ends, status).ok();
                 }
-                let each = self.p.earned_each_through(self.s, &ends, status).ok()?;
                 // A row has its subtasks' in it: those kept count for what is their own, a summary's too.
                 let children = crate::model::Outline::of(self.p).children();
                 let mut times: BTreeMap<TaskId, i64> = BTreeMap::new();
@@ -1021,13 +1025,13 @@ impl<'a> Source<'a> {
                         *times.entry(c.id).or_default() -= 1;
                     }
                 }
-                let total = |(rows, _): &crate::model::EarnedValues| {
+                let total = |(rows, _): crate::model::EarnedValues| {
                     let of = |amount: fn(&EarnedValue) -> i64| {
                         times.iter().filter_map(|(id, n)| Some(amount(rows.get(id)?).saturating_mul(*n))).fold(0, i64::saturating_add)
                     };
                     EarnedValue { planned: of(|v| v.planned), earned: of(|v| v.earned), actual: of(|v| v.actual), budget: of(|v| v.budget) }
                 };
-                Some(each.iter().map(total).collect())
+                self.p.earned_each_through(self.s, &ends, status, total).ok()
             })
         };
         for name in &d.fields {
@@ -1074,7 +1078,7 @@ impl<'a> Source<'a> {
                     let last = on.iter().filter_map(|x| x.finished).max();
                     let at = |end: &Date| {
                         let sum = on.iter().fold(0i64, |sum, x| sum.saturating_add(x.through(*end)));
-                        if whole && last.is_some_and(|l| l <= *end) { 100 } else { percent(sum, all).min(99) }
+                        if whole && last.is_some_and(|l| l <= *end) { 100 } else { half_up(sum, all) }
                     };
                     Some(so_far(ends.iter().map(at).collect()))
                 }
@@ -1141,14 +1145,18 @@ fn unknown(name: &str) -> String {
     format!("there is no field {:?} here", name.chars().take(60).collect::<String>())
 }
 
-/// Whole percent of `all` that is `done`; 100 only when all of it is.
-fn percent(done: i64, all: i64) -> i64 {
+/// Whole percent of `all` that is `done`, short of 100, halves up as a task's percent complete is.
+fn half_up(done: i64, all: i64) -> i64 {
     if all <= 0 {
         return 0;
     }
     let half_up = (i128::from(done) * 200 + i128::from(all)) / (i128::from(all) * 2);
-    let p = i64::try_from(half_up).unwrap_or(0);
-    if done < all { p.clamp(0, 99) } else { 100 }
+    i64::try_from(half_up).unwrap_or(0).clamp(0, 99)
+}
+
+/// Whether what a filter compares a field with is a date.
+pub fn is_date(by: ReportBy, field: &str) -> bool {
+    Field::named(by, field).and_then(Field::measure) == Some(Measure::Date)
 }
 
 /// Whether two rows are in one group: as they are put in order, without case.

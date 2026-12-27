@@ -291,3 +291,55 @@ fn nothing_is_cut_by_a_page_or_left_out_unsaid() {
     let e = projectcraft_interchange::export_pdf(&p, Some(&s), projectcraft_interchange::Printout::Own(0), &[], &[], DateFormat::Iso, None);
     assert!(e.report.lines.iter().any(|l| l.feature == "Pages" && l.why.contains("aren't printed")), "{:?}", e.report.lines);
 }
+
+/// What a report can't show is said: columns there is no room for, amounts past what is drawn, and
+/// cards are for the whole plan's one row only.
+#[test]
+fn what_is_left_out_is_said() {
+    let p = plan();
+    let mut r = CustomReport::new("Much");
+    r.add(ReportObject { width: 300, ..object(0, 1_000, table(data(ReportBy::Tasks, &["Task Name", "Start", "Finish", "Cost"]))) }).unwrap();
+    let ObjectKind::Table(cards) = table(data(ReportBy::Tasks, &["Task Name"])) else { panic!("a table") };
+    r.add(object(3_000, 1_000, ObjectKind::Table(ReportTable { cards: true, ..cards }))).unwrap();
+    // A hair of a line at the top of a page.
+    r.add(ReportObject {
+        height: 0,
+        ..object(0, 10, ObjectKind::Shape(ReportShape { shape: ShapeKind::Line, weight: 1, ..ReportShape::default() }))
+    })
+    .unwrap();
+    let drawn = draw(&p, &r);
+    assert!(drawn[0].warnings[0].starts_with("No room for") && drawn[0].warnings[0].contains("Cost"), "{:?}", drawn[0].warnings);
+    for name in ["Dig", "Pour", "Roof"] {
+        assert!(drawn[1].marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text.contains(name))), "{name}");
+    }
+    let s = schedule(&p).unwrap();
+    let mut with = p.clone();
+    with.add_report(r).unwrap();
+    let pages =
+        projectcraft_interchange::report::pages(&with, Some(&s), projectcraft_interchange::Printout::Own(0), &[], &[], DateFormat::Iso, None).pages;
+    assert!(pages[0].marks.iter().any(|m| matches!(m, Mark::Line { width, .. } if *width < 0.11)));
+    let mut p = plan();
+    for n in 0..1_000 {
+        let id = p.add_task(format!("T{n}"), 480).unwrap();
+        p.set_fixed_cost(id, 100).unwrap();
+    }
+    let mut r = CustomReport::new("Charts");
+    for _ in 0..8 {
+        let chart = ReportChart { data: data(ReportBy::Tasks, &["Cost"; 50]), ..ReportChart::default() };
+        r.add(object(0, 2_000, ObjectKind::Chart(chart))).unwrap();
+    }
+    let drawn = draw(&p, &r);
+    assert!(drawn.iter().map(|d| d.marks.len()).sum::<usize>() < 210_000);
+    assert!(drawn[0].warnings.iter().all(|w| !w.contains("more amounts")) && drawn[7].warnings.iter().any(|w| w.contains("more amounts")));
+}
+
+/// Names are read in any case, and what is earned goes on to a status date after the finish.
+#[test]
+fn an_earned_field_in_any_case_covers_the_same_days() {
+    let mut p = plan();
+    p.set_baseline(&schedule(&p).unwrap(), 0, None, None).unwrap();
+    p.status_date = Some(d("2026-01-14"));
+    let s = schedule(&p).unwrap();
+    let days = |name: &str| Source::new(&p, &s, DateFormat::Iso).plot(&data(ReportBy::Time, &[name])).labels.len();
+    assert_eq!(days("planned value"), days("Planned Value"));
+}

@@ -41,8 +41,8 @@ pub(crate) struct ReportView {
     pub picked: BTreeSet<u32>,
     /// What is dragged, and how far in points.
     drag: Option<(Drag, Vec2)>,
-    /// The object whose settings are being typed, as they are so far.
-    draft: Option<ReportObject>,
+    /// The object whose settings are being typed: as it was, and as they are so far.
+    draft: Option<(ReportObject, ReportObject)>,
     pub form: Option<Form>,
     /// Scroll to what was just added.
     reveal: bool,
@@ -488,7 +488,7 @@ impl App {
         let t = Tokens::get(ui.ctx());
         let one = self.reports.picked.first().copied().filter(|_| self.reports.picked.len() == 1);
         let Some(now) = one.and_then(|id| report.object(id).ok()) else {
-            self.reports.draft = None;
+            self.keep_report_draft();
             ui.label(RichText::new(tl!("Report")).strong());
             let mut theme = report.theme;
             row(ui, tl!("Colours"), |ui| choose(ui, "theme", &mut theme, &ReportTheme::ALL, |c| tl!(c.name()).to_owned()));
@@ -504,22 +504,36 @@ impl App {
             ui.label(RichText::new(text).color(t.text_dim));
             return;
         };
-        let mut draft = self.reports.draft.take().filter(|d| d.id == now.id).unwrap_or_else(|| now.clone());
+        if self.reports.draft.as_ref().is_some_and(|(was, _)| was.id != now.id) {
+            // Another was picked before the box was left.
+            self.keep_report_draft();
+        }
+        let (was, mut draft) = self.reports.draft.take().unwrap_or_else(|| (now.clone(), now.clone()));
         let mut edit = Edit::default();
         ui.push_id(now.id, |ui| object_settings(ui, &self.session.project, &mut draft, &mut edit));
         if !self.status.is_empty() {
             ui.label(RichText::new(self.status.as_str()).color(t.warning));
         }
-        if edit.done && draft != *now {
-            if self.run("report.setObject", json!({"report": report.name, "object": now.id, "set": difference(now, &draft)})) {
-                return;
-            }
-            // As it was; the status says why.
+        if edit.done && draft != was {
+            // When it is refused it is as it was, and the status says why.
+            self.run("report.setObject", json!({"report": report.name, "object": now.id, "set": difference(&was, &draft)}));
             return;
         }
         if edit.typing {
-            self.reports.draft = Some(draft);
+            self.reports.draft = Some((was, draft));
         }
+    }
+
+    /// Whether settings are typed that the plan doesn't have yet.
+    pub(crate) fn report_draft_waits(&self) -> bool {
+        self.reports.draft.as_ref().is_some_and(|(was, draft)| was != draft)
+    }
+
+    /// Gives the plan the settings still being typed. False when it refuses them.
+    pub(crate) fn keep_report_draft(&mut self) -> bool {
+        let Some((was, draft)) = self.reports.draft.take().filter(|(was, draft)| was != draft) else { return true };
+        let Some(Shown::Own(name)) = self.reports.shown.clone() else { return true };
+        self.run("report.setObject", json!({"report": name, "object": was.id, "set": difference(&was, &draft)}))
     }
 
     pub(crate) fn report_dialog_form(&mut self, ctx: &egui::Context) {
@@ -994,7 +1008,7 @@ fn filter(ui: &mut egui::Ui, p: &Project, by: ReportBy, all: &[String], lists: &
                 let r = ui.add(egui::TextEdit::singleline(&mut test.value).char_limit(255).desired_width(70.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tl!("Value")));
                 edit.typed(&r);
-                if r.lost_focus() {
+                if r.lost_focus() && report_data::is_date(by, &test.field) {
                     test.value = crate::dates::typed(&test.value);
                 }
                 let r = ui.small_button("✖").on_hover_text(tl!("Remove"));
@@ -1026,4 +1040,38 @@ fn filter(ui: &mut egui::Ui, p: &Project, by: ReportBy, all: &[String], lists: &
     }
     *lists = out;
     edit.done |= changed;
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+
+    /// What is typed is asked about before closing, kept by Save, and takes back nothing else.
+    #[test]
+    fn settings_still_being_typed_are_part_of_the_plan() {
+        let mut s = projectcraft_engine::sample();
+        s.run("report.create", &json!({"name": "A"})).unwrap();
+        s.run("report.create", &json!({"name": "R"})).unwrap();
+        s.run("report.addObjects", &json!({"report": "R", "objects": [{"type": "Shape", "shape": "Ellipse", "x": 0, "y": 0}]})).unwrap();
+        s.run("report.arrange", &json!({"report": "R", "objects": [1], "dx": 500})).unwrap();
+        let mut a = App::new(s, None);
+        a.show_report(Shown::Own("R".into()));
+        assert!(!a.is_dirty());
+        let was = a.session.project.report("R").unwrap().object(1).unwrap().clone();
+        a.reports.draft = Some((was.clone(), ReportObject { title: "Typed".into(), ..was }));
+        assert!(a.is_dirty());
+        a.run("edit.undo", json!({}));
+        a.commit_editing();
+        let now = a.session.project.report("R").unwrap().object(1).unwrap().clone();
+        assert_eq!((now.x, now.title.as_str()), (0, "Typed"), "the undone move stays undone");
+        // The report printed is the one shown, wherever it is in the list.
+        a.run("report.delete", json!({"report": "A"}));
+        a.open_print(Printout::Own(0));
+        a.run("edit.undo", json!({}));
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        a.print_dialog(&ctx);
+        ctx.end_pass().textures_delta.clear();
+        assert_eq!(a.printout, Printout::Own(1));
+    }
 }

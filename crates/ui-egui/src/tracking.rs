@@ -635,6 +635,7 @@ impl App {
     }
 
     pub(crate) fn commit_editing(&mut self) {
+        self.keep_report_draft();
         self.settle_added();
         if let Some((id, field, text)) = self.editing.take() {
             self.commit(id, field, text);

@@ -366,14 +366,15 @@ impl Project {
         Ok(days.iter().map(|day| self.earned_by(s, (*day).min(status), status, &timing).1).collect())
     }
 
-    /// [`Project::earned_value`] at the end of each of `days`, as known at `status`.
-    pub fn earned_each_through(&self, s: &Schedule, days: &[Date], status: Date) -> Result<Vec<EarnedValues>, ModelError> {
+    /// What `of` makes of [`Project::earned_value`] at the end of each of `days`, as known at `status`:
+    /// one day's rows are let go before the next's are worked out.
+    pub fn earned_each_through<T>(&self, s: &Schedule, days: &[Date], status: Date, of: impl Fn(EarnedValues) -> T) -> Result<Vec<T>, ModelError> {
         let timing = Timing::new(self, s)?;
-        let of = |day: &Date| {
+        let one = |day: &Date| {
             let (rows, total) = self.earned_by(s, (*day).min(status), status, &timing);
-            (self.tasks.iter().map(|t| t.id).zip(rows).collect(), total)
+            of((self.tasks.iter().map(|t| t.id).zip(rows).collect(), total))
         };
-        Ok(days.iter().map(of).collect())
+        Ok(days.iter().map(one).collect())
     }
 
     /// Each row's earned value at the end of `day`, and the project's; `status` is when the plan is

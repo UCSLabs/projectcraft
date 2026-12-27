@@ -106,7 +106,7 @@ impl Figure {
 }
 
 /// Whole percent of `all` that is `done`; 100 only when all of it is.
-fn percent(done: i64, all: i64) -> i64 {
+pub fn percent_of(done: i64, all: i64) -> i64 {
     if all <= 0 {
         return 0;
     }
@@ -137,7 +137,7 @@ impl SheetText<'_> {
             Figure::FreeSlack => d.map(|d| span(d.free_slack, own)),
             Figure::TotalSlack => d.map(|d| span(d.slack, own)),
             Figure::RemainingWork => d.map(|d| span(d.amounts.remaining_work, p.options.work_unit)),
-            Figure::PercentWorkComplete => d.map(|d| format!("{}%", percent(d.amounts.actual_work, d.amounts.work))),
+            Figure::PercentWorkComplete => d.map(|d| format!("{}%", percent_of(d.amounts.actual_work, d.amounts.work))),
             Figure::RemainingCost => d.map(|d| p.currency.format(d.amounts.remaining_cost)),
             Figure::BaselineDuration => base.map(|b| span(b.duration, own)),
             Figure::BaselineWork => base.map(|b| span(b.work, p.options.work_unit)),
@@ -243,7 +243,7 @@ impl ResourceTotals {
         };
         let saved = r.details.budget_baselines.get(&0);
         let text = match figure {
-            ResourceFigure::PercentWorkComplete => (r.kind != ResourceType::Cost).then(|| format!("{}%", percent(a.actual_work, a.work))),
+            ResourceFigure::PercentWorkComplete => (r.kind != ResourceType::Cost).then(|| format!("{}%", percent_of(a.actual_work, a.work))),
             ResourceFigure::Work => work(a.work),
             ResourceFigure::OvertimeWork => work(self.overtime).filter(|_| r.kind == ResourceType::Work),
             ResourceFigure::BaselineWork => self.baseline.and_then(|b| work(b.0)),
@@ -383,7 +383,7 @@ impl Project {
                 ],
             ),
         ];
-        Some(Statistics { rows, duration_percent: d.percent_complete, work_percent: percent(a.actual_work, a.work) })
+        Some(Statistics { rows, duration_percent: d.percent_complete, work_percent: percent_of(a.actual_work, a.work) })
     }
 }
 

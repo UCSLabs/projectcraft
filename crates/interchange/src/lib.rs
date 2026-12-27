@@ -311,7 +311,7 @@ pub fn export_pdf(
     let mut lines = vec![line(Outcome::Converted, "The plan", "printed as pages to read; ProjectCraft doesn't open PDFs".to_owned())];
     if !printed.left_off.is_empty() {
         let off = printed.left_off.join(", ");
-        lines.push(if matches!(what, Printout::Own(_)) {
+        lines.push(if matches!(what, Printout::Own(_)) || builtin::definition(what, project).is_some() {
             line(Outcome::Dropped, "Pages", format!("the last {off} aren't printed: filter the report's tables"))
         } else {
             line(Outcome::Converted, "Columns", format!("{off} didn't fit across the page; print fewer columns, on larger paper or without the bars"))

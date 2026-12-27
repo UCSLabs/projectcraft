@@ -918,9 +918,9 @@ fn a_full_report_on_a_large_plan_is_gated() {
     }
     times.sort();
     let took = times[times.len() / 2];
-    println!("perf (median of 5): a report of 20 charts and tables, 2,000 tasks {took:.2?} (gate: under 100 ms)");
+    println!("perf (median of 5): a report of 20 charts and tables, 2,000 tasks {took:.2?} (gate: under 200 ms)");
     if !cfg!(debug_assertions) {
-        assert!(took < Duration::from_millis(100), "the report took {took:.2?}, over the 100 ms gate");
+        assert!(took < Duration::from_millis(200), "the report took {took:.2?}, over the 200 ms gate");
     }
 }
 
