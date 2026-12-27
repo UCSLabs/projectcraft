@@ -52,6 +52,9 @@ pub enum FileRequest {
     Followers,
     /// Task › Insert Project: the plan to insert, only read.
     Insert,
+    /// Report › Picture: a PNG or JPEG file to store in the plan, or to link to.
+    Picture,
+    LinkPicture,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
 }
@@ -116,7 +119,12 @@ impl App {
     /// Whether the owner is being asked which file, or what becomes of this plan: an assistant's change
     /// now could be lost by an answer given before it.
     pub fn is_asking(&self) -> bool {
-        self.prompt.is_some() || self.overwrite.is_some() || self.file_request.is_some() || self.browser.is_some() || self.recovery_offered()
+        self.prompt.is_some()
+            || self.overwrite.is_some()
+            || self.file_request.is_some()
+            || self.browser.is_some()
+            || self.recovery_offered()
+            || matches!(self.reports.form, Some(crate::report_view::Form::SaveLinks(_)))
     }
 
     /// Tells the plan open now from those open here before.
@@ -155,24 +163,11 @@ impl App {
                     &[("path", &p.display().to_string())],
                 );
             }
-            (FileRequest::SaveAs, Some(p)) => {
-                let p = with_extension(p);
-                let held = match self.hold(&p) {
-                    Ok(held) => held,
-                    Err(why) => {
-                        self.after_save = None;
-                        self.status = i18n::fmt(tl!("Couldn't save: {error}"), &[("error", &why)]);
-                        return;
-                    }
-                };
-                if self.save_to(&p) {
-                    self.held = Some(held);
-                    self.path = Some(p);
-                    if let Some(then) = self.after_save.take() {
-                        self.proceed(then);
-                    }
-                }
+            // Somebody given the plan alone won't see them.
+            (FileRequest::SaveAs, Some(p)) if self.session.project.report_pictures().any(|q| q.link.is_some()) => {
+                self.reports.form = Some(crate::report_view::Form::SaveLinks(p));
             }
+            (FileRequest::SaveAs, Some(p)) => self.save_as(p),
             (FileRequest::NewFrom, Some(p)) => self.replace_with(Then::NewFrom(Some(p))),
             (FileRequest::NewWindow, Some(p)) => self.open_in_new_window(&p),
             (FileRequest::Compare, Some(p)) => self.compare_with(&p),
@@ -182,8 +177,30 @@ impl App {
             (FileRequest::CheckLinks, Some(p)) => self.check_links_with(&p),
             (FileRequest::Insert, Some(p)) => self.insert_project(&p),
             (FileRequest::Followers, Some(p)) => self.show_followers(&p),
+            (FileRequest::Picture, Some(p)) => self.add_picture(&p, false),
+            (FileRequest::LinkPicture, Some(p)) => self.add_picture(&p, true),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,
+        }
+    }
+
+    /// Saves the plan at `p`, which is its file from then on.
+    pub(crate) fn save_as(&mut self, p: PathBuf) {
+        let p = with_extension(p);
+        let held = match self.hold(&p) {
+            Ok(held) => held,
+            Err(why) => {
+                self.after_save = None;
+                self.status = i18n::fmt(tl!("Couldn't save: {error}"), &[("error", &why)]);
+                return;
+            }
+        };
+        if self.save_to(&p) {
+            self.held = Some(held);
+            self.path = Some(p);
+            if let Some(then) = self.after_save.take() {
+                self.proceed(then);
+            }
         }
     }
 
@@ -385,6 +402,8 @@ impl App {
             let from_finish = s.project.finish;
             let date = from_finish.or(date).unwrap_or(s.project.start);
             s.run("project.startOver", &serde_json::json!({"date": date.to_string()}))?;
+            // Its pictures' files are where they were.
+            s.move_to(None);
             Ok(Session::new(s.project))
         });
         match made {
@@ -464,7 +483,15 @@ impl App {
         if !self.settle_editing() {
             return false;
         }
-        match self.write_file(path) {
+        // Links are kept from the folder the plan is in.
+        let was = self.path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        self.session.set_folder(was.as_deref());
+        let before = self.session.move_to(path.parent());
+        let written = self.write_file(path);
+        if written.is_err() {
+            self.session.move_back(before);
+        }
+        match written {
             Ok(()) => {
                 self.status = i18n::fmt(tl!("Saved {path}"), &[("path", &path.display().to_string())]);
                 self.tell_unseen(path);

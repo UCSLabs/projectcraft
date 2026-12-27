@@ -39,7 +39,9 @@ mod page_setup;
 mod path;
 pub use path::{PathParts, TaskPath};
 mod per_assignment;
+mod picture;
 pub use per_assignment::PerAssignment;
+pub use picture::{MAX_PICTURE_BYTES, MAX_PICTURES_BYTES, Picture, is_picture};
 mod pool;
 mod recurring;
 pub use clipboard::Clip;
@@ -66,8 +68,8 @@ pub use earned::{EarnedBy, EarnedColumn, EarnedValue, EarnedValues};
 pub use history::{MAX_RECORD_ROWS, MAX_RECORDS, ProgressRecord, Recorded, RecordedTask};
 pub use report::{
     ChartKind, CustomReport, MAX_REPORT_FIELDS, MAX_REPORT_OBJECTS, MAX_REPORT_SPAN, MAX_REPORT_TEXT, MAX_REPORTS, MIN_REPORT_SIZE, ObjectKind,
-    ReportAlign, ReportBy, ReportChart, ReportColour, ReportData, ReportEdge, ReportKey, ReportObject, ReportOrder, ReportPeriod, ReportShape,
-    ReportTable, ReportTest, ReportText, ReportTheme, ShapeKind, report_name,
+    ReportAlign, ReportBy, ReportChart, ReportColour, ReportData, ReportEdge, ReportKey, ReportObject, ReportOrder, ReportPeriod, ReportPicture,
+    ReportShape, ReportTable, ReportTest, ReportText, ReportTheme, ShapeKind, report_name,
 };
 mod rollup;
 pub use rollup::Rollup;
@@ -925,6 +927,9 @@ pub struct Project {
     /// Reports of the owner's own ([`Project::add_report`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reports: Vec<CustomReport>,
+    /// The pictures stored for them ([`Project::add_picture`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<Picture>,
     /// What the plan said on past status dates ([`Project::record_progress`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress_records: Vec<std::sync::Arc<ProgressRecord>>,
@@ -978,6 +983,7 @@ impl Project {
             saved_tables: Vec::new(),
             saved_views: Vec::new(),
             reports: Vec::new(),
+            pictures: Vec::new(),
             progress_records: Vec::new(),
             wbs: WbsCodes::default(),
             task_fields: BTreeMap::new(),

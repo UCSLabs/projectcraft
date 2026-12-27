@@ -4,6 +4,14 @@
 
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 
+/// A picture's own pixels, red, green, blue and how solid.
+pub fn picture(size: [usize; 2], rgba: &[u8]) -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied(size, rgba)
+}
+
+/// The tint of a picture drawn in its own colours.
+pub const AS_IT_IS: Color32 = Color32::WHITE;
+
 /// A colour, for code outside this file that passes a token along.
 pub type Colour = Color32;
 

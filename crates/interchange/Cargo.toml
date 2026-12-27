@@ -13,6 +13,7 @@ projectcraft-model = { workspace = true }
 quick-xml = { workspace = true }
 cfb = { workspace = true }
 miniz_oxide = { workspace = true }
+image = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

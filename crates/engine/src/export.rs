@@ -4,12 +4,13 @@
 //! export check (`file.exportCheck`, which writes nothing), leaves its report of what the file
 //! loses or changes on the session ([`Session::export_report`]).
 
+use std::borrow::Cow;
 use std::io::Write as _;
 use std::path::Path;
 
 use serde_json::Value;
 
-use crate::interchange::{self, Export, Format, Printout, Report, Table};
+use crate::interchange::{self, Export, Format, Outcome, Printout, Report, ReportLine, Table};
 use crate::model::{DateFormat, DayFigure, PathParts, TaskId, TaskPath};
 use crate::{CmdError, Session};
 
@@ -41,7 +42,17 @@ impl Session {
     pub fn printed(&self, what: Printout, table: Table, figures: &[DayFigure], dates: DateFormat, path: Option<(TaskId, PathParts)>) -> Export {
         let path = path.and_then(|(id, parts)| Some((self.task_path(id)?, parts)));
         let path = path.as_ref().map(|(path, parts)| (path.as_ref(), *parts));
-        interchange::export_pdf(&self.project, self.schedule.as_ref().ok(), what, &table.columns(&self.project), figures, dates, path)
+        let own = if let Printout::Own(i) = what { self.project.reports.get(usize::from(i)).map(|r| r.name.as_str()) } else { None };
+        let p = own.map_or(Cow::Borrowed(&self.project), |name| self.with_links(Some(name)));
+        let mut e = interchange::export_pdf(&p, self.schedule.as_ref().ok(), what, &table.columns(&self.project), figures, dates, path);
+        let missing: std::collections::BTreeMap<_, _> = p.report_pictures().filter_map(|q| q.link.as_ref().zip(q.missing.as_ref())).collect();
+        e.report.lines.extend(missing.into_iter().map(|(link, why)| ReportLine {
+            outcome: Outcome::Dropped,
+            feature: "Linked picture".into(),
+            place: link.clone(),
+            why: why.clone(),
+        }));
+        e
     }
 
     /// Writes the project to `path` in `format`, atomically: the file there is always the

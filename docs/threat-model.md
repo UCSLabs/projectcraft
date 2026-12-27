@@ -12,6 +12,7 @@ one.
 | Asset | Where it lives |
 |---|---|
 | The owner's plans: tasks, links, dates, calendars, resources and their rates, and in time costs and baselines | the `.projectcraft` file the owner chose, its `.bak` beside it, and memory while open |
+| What a photograph's file says of where, when and with what it was taken | the plan, for one stored in it: the file is kept as it was. A PDF leaves it out |
 | Personal data: the names, initials and groups of the people in a plan's Resource Sheet, and an email address and notes when typed or imported | the same files, and every Microsoft Project export of them; a CSV has names only |
 | The owner's work in progress | memory (the session and its undo stack) until it is saved |
 | Which plans the owner has opened | the recent-files list (`recent-files.txt` in the settings folder: `apps/projectcraft/src/settings.rs`) |
@@ -71,6 +72,18 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   works with texts of up to 10,000 bytes, and all of a plan's formulas share one count of steps;
   past any of these a cell shows `#ERROR`. Formulas that read each other in a loop are refused, and
   in a damaged file show the same. What one gives is guarded in a CSV as typed text is.
+- **No picture bombs.** A stored picture is at most 10 MB, a plan's 50 MB together, and a file that
+  isn't a PNG or a JPEG is refused on load. Its width and height are read from its header and held to
+  50 million pixels before any of it is decoded, what the decoder may take is capped, and one that
+  fails, or panics, leaves an empty box. The window decodes one a frame, only those on the screen and
+  no larger than they are shown, and keeps at most 256 MB of them. A property test feeds the decoders altered files.
+- **No links that tell on the owner.** A report can link to a picture's file, and opening a plan must
+  not make a request somebody can see. An address on the web or the network (`https:`, `file:`,
+  `\\server`, `//server`) is never read. A file in the plan's folder is, with every symbolic link
+  followed first; one anywhere else, by a full path, `..` or a symbolic link, only after the owner
+  has been shown its path, and where a symbolic link leads, and agreed. That is never kept in the plan, and is asked again each time it
+  is opened. An assistant's commands read only pictures in its `--files` folder, whatever the owner
+  agreed to. A mapped network drive looks like any other, so it is asked about as outside the folder.
 - **No calendar bombs.** A calendar holds at most `MAX_RULES` exceptions and as many work weeks,
   working out their days is bounded (`MAX_RULE_STEPS`), a file whose rules cover more than
   `MAX_RULE_DAYS` days in all is refused before any is worked out, and an edit past that is refused
@@ -354,3 +367,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-26 | patch | Which builds are signed |
 | 2026-12-27 | minor | Progress records capped and checked on load |
 | 2026-12-27 | minor | Reports capped and checked on load |
+| 2026-12-27 | minor | Pictures: decoding, links and what a PDF holds of them |

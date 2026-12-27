@@ -33,6 +33,9 @@ cfb = "0.17"
 # The parts of an Excel workbook are deflated (approved 2026-12-23). Pure Rust, already in the tree.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
+# The pictures on reports: PNG and JPEG only (approved 2026-12-27). Pure Rust, already in the tree for tests.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
 # Random numbers and HMAC for the control channel (approved 2026-12-24), as MailCraft.
 ring = "0.17"
 

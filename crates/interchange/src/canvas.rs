@@ -6,10 +6,11 @@
 
 use crate::chart::{self, Look};
 use crate::model::{
-    Align, CustomReport, DateFormat, Font, ObjectKind, Project, ReportAlign, ReportBy, ReportObject, ReportShape, ReportTable, ReportText, Schedule,
-    ShapeKind,
+    Align, CustomReport, DateFormat, Font, ObjectKind, Project, ReportAlign, ReportBy, ReportObject, ReportPicture, ReportShape, ReportTable,
+    ReportText, Schedule, ShapeKind,
 };
 use crate::page::{Mark, Page, Rgb, text_width};
+use crate::picture::Shot;
 use crate::print::{DIM, HEADING, INK, Place, Printed, RULE, SHADE, cell, whole};
 use crate::report_data::{Grid, Line, Source};
 
@@ -107,6 +108,7 @@ pub fn draw(report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat)
             }
             ObjectKind::Text(t) => text_box(&mut page, &d, t, report, p, s, dates),
             ObjectKind::Shape(shape) => draw_shape(&mut page, &d, shape, report),
+            ObjectKind::Picture(q) => picture(&mut page, &mut d, q, p),
         }
         d.marks = page.marks;
         let crosses = !matches!(o.kind, ObjectKind::Table(_)) && (d.y / size.1).floor() < ((d.y + d.height - 0.05) / size.1).floor();
@@ -331,6 +333,32 @@ fn text_box(page: &mut Page, d: &Drawn, t: &ReportText, report: &CustomReport, p
     }
 }
 
+/// A picture in the middle of its box, as large as it goes there; or why there is none.
+fn picture(page: &mut Page, d: &mut Drawn, q: &ReportPicture, p: &Project) {
+    let file = q.link.as_deref().unwrap_or_default();
+    let stored = q.picture.as_deref().and_then(|id| p.picture(id));
+    let read = match (stored, &q.missing) {
+        (Some(s), _) => crate::picture::size(&s.bytes).map(|size| (s, size)),
+        (_, Some(why)) => Err(format!("{file}: {why}")),
+        _ if q.link.is_some() => Err(format!("{file}: the linked picture isn't read here")),
+        _ => Err("The picture isn't in this plan any more: add it again".to_owned()),
+    };
+    match read {
+        Ok((s, (w, h))) => {
+            let (w, h) = (w as f32, h as f32);
+            let k = (d.width / w).min(d.height / h);
+            let (width, height) = if q.stretch { (d.width, d.height) } else { (w * k, h * k) };
+            let (x, y) = (d.x + (d.width - width) / 2.0, d.y + (d.height - height) / 2.0);
+            page.marks.push(Mark::Picture { x, y, width, height, shot: Shot { id: s.id.clone(), bytes: s.bytes.clone() } });
+        }
+        Err(why) => {
+            page.rect(d.x, d.y, d.x + d.width, d.y + d.height, HEADING);
+            d.warnings.push(why);
+            note(page, d, d.y + d.height);
+        }
+    }
+}
+
 fn rgb((r, g, b): (u8, u8, u8)) -> Rgb {
     Rgb(r, g, b)
 }
@@ -386,6 +414,7 @@ fn reach(mark: &Mark) -> (f32, f32) {
         Mark::Fill { points, .. } => ends(points, 0.0),
         Mark::Line { points, width, .. } => ends(points, width / 2.0),
         Mark::Text { y, size, .. } => (y - size, y + size * 0.25),
+        Mark::Picture { y, height, .. } => (*y, y + height),
         Mark::Clip(_) => (f32::MIN, f32::MAX),
     }
 }

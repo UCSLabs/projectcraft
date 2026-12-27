@@ -268,3 +268,23 @@ proptest::proptest! {
         }
     }
 }
+
+/// Whether a linked file is there isn't an assistant's to find out.
+#[test]
+fn get_report_says_nothing_of_files_the_owner_didnt_give() {
+    let dir = std::env::temp_dir().join(format!("projectcraft-mcp-links-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("there.png"), "no picture").unwrap();
+    let mut session = projectcraft_engine::sample();
+    session.set_folder(Some(&dir));
+    session.run("report.create", &json!({"name": "R"})).unwrap();
+    let objects = json!([{"type": "Picture", "link": "there.png"}, {"type": "Picture", "link": "gone.png"}]);
+    session.run("report.addObjects", &json!({"report": "R", "objects": objects})).unwrap();
+    // Drawn for the owner first.
+    assert!(session.report_canvas("R", Default::default()).is_some());
+    let mut s = Server::new(Plan::new(session, Policy::default()));
+    let report = call(&mut s, "get_report", json!({"name": "R"})).unwrap();
+    let said: Vec<String> = (0..2).map(|i| report["objects"][i]["drawn"]["warnings"].to_string().replace("there.png", "gone.png")).collect();
+    assert!(said[0] == said[1] && said[0].contains("--files"), "{said:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

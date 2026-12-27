@@ -5,7 +5,10 @@
 
 use std::fmt::Write as _;
 
+use std::collections::BTreeMap;
+
 use crate::page::{Mark, Page, Rgb, code};
+use crate::picture::{Embedded, embedded};
 
 /// A PDF and how many characters its font didn't have.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +36,7 @@ fn path(out: &mut String, points: &[(f32, f32)], height: f32) {
 }
 
 /// A page's drawing operators; ASCII, as text is written in hexadecimal and so can't end its string.
-fn content(page: &Page, replaced: &mut usize) -> String {
+fn content(page: &Page, pictures: &BTreeMap<&str, Option<usize>>, replaced: &mut usize) -> String {
     let mut out = String::new();
     // Whether a clip is in force: the one before is put back first.
     let mut clipped = false;
@@ -45,6 +48,15 @@ fn content(page: &Page, replaced: &mut usize) -> String {
                 }
                 if let Some((x0, y0, x1, y1)) = area {
                     let _ = writeln!(out, "q {} {} {} {} re W n", n(*x0), n(page.height - y1), n(x1 - x0), n(y1 - y0));
+                }
+            }
+            Mark::Picture { x, y, width, height, shot } => {
+                let (x, foot, width, height) = (n(*x), n(page.height - y - height), n(*width), n(*height));
+                if let Some(Some(object)) = pictures.get(shot.id.as_str()) {
+                    let _ = writeln!(out, "q {width} 0 0 {height} {x} {foot} cm /P{object} Do Q");
+                } else {
+                    // Damaged past its header: an empty box, as on the screen.
+                    let _ = writeln!(out, "0.9 0.9 0.9 rg {x} {foot} {width} {height} re f");
                 }
             }
             Mark::Fill { points, .. } | Mark::Line { points, .. } if points.len() < 2 => {}
@@ -79,38 +91,69 @@ fn content(page: &Page, replaced: &mut usize) -> String {
     out
 }
 
+/// A picture's object, and its mask's: the number `mask` when it has one.
+fn picture(p: &Embedded, mask: usize) -> Vec<Vec<u8>> {
+    let object = |colours: &str, filter: &str, more: &str, data: &[u8]| {
+        let head = format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{colours} /BitsPerComponent 8 /Filter /{filter} {more}/Length {} >>\nstream\n",
+            p.width,
+            p.height,
+            data.len()
+        );
+        [head.as_bytes(), data, b"\nendstream"].concat()
+    };
+    let more = if p.mask.is_some() { format!("/SMask {mask} 0 R ") } else { String::new() };
+    let own = object(if p.grey { "DeviceGray" } else { "DeviceRGB" }, if p.jpeg { "DCTDecode" } else { "FlateDecode" }, &more, &p.data);
+    std::iter::once(own).chain(p.mask.as_ref().map(|m| object("DeviceGray", "FlateDecode", "", m))).collect()
+}
+
 /// The pages as a PDF named `title`. The same pages give the same bytes: no date is written.
 pub fn write(pages: &[Page], title: &str) -> Pdf {
-    // 1 catalogue, 2 page tree, 3 to 6 fonts, 7 information; then each page and its content.
-    let mut objects: Vec<String> = Vec::with_capacity(pages.len().saturating_mul(2).saturating_add(7));
+    // 1 catalogue, 2 page tree, 3 to 6 fonts, 7 information; then each page and its content, then the pictures.
+    let mut objects: Vec<Vec<u8>> = Vec::with_capacity(pages.len().saturating_mul(2).saturating_add(7));
     let kids: Vec<String> = (0..pages.len()).map(|i| format!("{} 0 R", 8 + 2 * i)).collect();
-    objects.push("<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /DisplayDocTitle true >> >>".to_owned());
-    objects.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()));
+    objects.push("<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /DisplayDocTitle true >> >>".into());
+    objects.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()).into());
     for font in ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"] {
-        objects.push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} /Encoding /WinAnsiEncoding >>"));
+        objects.push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} /Encoding /WinAnsiEncoding >>").into());
     }
     let mut name = String::from("FEFF");
     for unit in title.chars().take(500).collect::<String>().encode_utf16() {
         let _ = write!(name, "{unit:04X}");
     }
-    objects.push(format!("<< /Title <{name}> /Producer (ProjectCraft) >>"));
+    objects.push(format!("<< /Title <{name}> /Producer (ProjectCraft) >>").into());
+    // Each picture once, however often it shows: the number of its object, when it can be read.
+    let (mut pictures, mut drawn): (BTreeMap<&str, Option<usize>>, Vec<Vec<u8>>) = (BTreeMap::new(), Vec::new());
+    for shot in pages.iter().flat_map(|p| &p.marks).filter_map(|m| if let Mark::Picture { shot, .. } = m { Some(shot) } else { None }) {
+        pictures.entry(&shot.id).or_insert_with(|| {
+            let number = 8 + 2 * pages.len() + drawn.len();
+            drawn.extend(picture(&embedded(&shot.bytes).ok()?, number + 1));
+            Some(number)
+        });
+    }
+    // lean: every page names them all; its own only when a report has hundreds.
+    let named: String = pictures.values().flatten().map(|n| format!("/P{n} {n} 0 R ")).collect();
+    let named = if named.is_empty() { named } else { format!("/XObject << {named}>> ") };
     let mut replaced = 0;
     for (i, page) in pages.iter().enumerate() {
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> {named}>> /Contents {} 0 R >>",
             n(page.width),
             n(page.height),
             9 + 2 * i
-        ));
-        let stream = content(page, &mut replaced);
-        objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
+        ).into());
+        let stream = content(page, &pictures, &mut replaced);
+        objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()).into());
     }
+    objects.extend(drawn);
     // The comment's bytes past ASCII tell a program that moves the file that it isn't text.
     let mut bytes = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
     for (i, object) in objects.iter().enumerate() {
         let _ = writeln!(table, "{:010} 00000 n ", bytes.len());
-        bytes.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).into_bytes());
+        bytes.extend(format!("{} 0 obj\n", i + 1).into_bytes());
+        bytes.extend(object);
+        bytes.extend(b"\nendobj\n");
     }
     let start = bytes.len();
     bytes.extend(table.into_bytes());
@@ -149,6 +192,30 @@ mod tests {
         assert_eq!(pdf, write(&sample(), "Office move 任务"));
         if let Ok(path) = std::env::var("PROJECTCRAFT_PDF_OUT") {
             std::fs::write(path, &pdf.bytes).unwrap();
+        }
+    }
+
+    /// One picture on two pages is one object, with its mask; a damaged one is a box.
+    #[test]
+    fn a_picture_is_in_the_file_once() {
+        use crate::picture::{Shot, tests};
+        let mark = |id: &str, bytes: Vec<u8>| Mark::Picture {
+            x: 50.0,
+            y: 60.0,
+            width: 90.0,
+            height: 30.0,
+            shot: Shot { id: id.into(), bytes: bytes.into() },
+        };
+        let mut pages = sample();
+        pages[0].marks.extend([mark("a", tests::png()), mark("b", tests::jpeg()), mark("c", tests::png()[..40].to_vec())]);
+        pages[1].marks.push(mark("a", tests::png()));
+        let pdf = write(&pages, "t").bytes;
+        let text = String::from_utf8_lossy(&pdf);
+        let count = |t: &str| text.matches(t).count();
+        assert_eq!((count("/Subtype /Image"), count("/P12 Do"), count("/P14 Do"), count("/SMask 13 0 R"), count("/DCTDecode")), (3, 2, 1, 1, 1));
+        assert!(text.contains("q 90 0 0 30 50 752 cm") && text.contains("0.9 0.9 0.9 rg 50 752 90 30 re f") && text.contains("xref\n0 15\n"));
+        if let Ok(path) = std::env::var("PROJECTCRAFT_PDF_OUT") {
+            std::fs::write(path, &pdf).unwrap();
         }
     }
 

@@ -42,6 +42,7 @@ mod mspdi_links;
 mod own_part;
 pub mod page;
 pub mod pdf;
+pub mod picture;
 pub mod print;
 mod progress;
 pub mod report;

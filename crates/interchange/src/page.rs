@@ -3,6 +3,7 @@
 //! Helvetica, which every PDF reader has, in the characters of Windows-1252.
 
 use crate::model::{Font, LinkKind};
+use crate::picture::Shot;
 
 /// A colour as red, green and blue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,8 @@ pub enum Mark {
     Line { points: Vec<(f32, f32)>, width: f32, dashed: bool, colour: Rgb },
     /// One line of text starting at `x`, standing on `y`.
     Text { x: f32, y: f32, size: f32, bold: bool, italic: bool, colour: Rgb, text: String },
+    /// A picture, over all of its box.
+    Picture { x: f32, y: f32, width: f32, height: f32, shot: Shot },
     /// What follows shows only between these: left, top, right and bottom. None: anywhere again.
     Clip(Option<(f32, f32, f32, f32)>),
 }
@@ -25,7 +28,7 @@ impl Mark {
     pub fn shift(&mut self, dx: f32, dy: f32) {
         match self {
             Mark::Fill { points, .. } | Mark::Line { points, .. } => points.iter_mut().for_each(|p| *p = (p.0 + dx, p.1 + dy)),
-            Mark::Text { x, y, .. } => (*x, *y) = (*x + dx, *y + dy),
+            Mark::Text { x, y, .. } | Mark::Picture { x, y, .. } => (*x, *y) = (*x + dx, *y + dy),
             Mark::Clip(area) => *area = area.map(|(a, b, c, d)| (a + dx, b + dy, c + dx, d + dy)),
         }
     }
@@ -54,6 +57,7 @@ impl Page {
                     *width *= k;
                 }
                 Mark::Text { x, y, size, .. } => (*x, *y, *size) = (*x * k, *y * k, *size * k),
+                Mark::Picture { x, y, width, height, .. } => (*x, *y, *width, *height) = (*x * k, *y * k, *width * k, *height * k),
                 Mark::Clip(area) => *area = area.map(|(a, b, c, d)| (a * k, b * k, c * k, d * k)),
             }
         }
