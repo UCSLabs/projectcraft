@@ -28,7 +28,7 @@ pub fn is_file(path: &Path) -> bool {
     memory::is_file(path)
 }
 
-/// In a browser the shell is told of the new name first, then that the old one is gone.
+/// In a browser the shell is told that it was renamed, not written.
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     return std::fs::rename(from, to);

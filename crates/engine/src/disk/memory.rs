@@ -14,6 +14,7 @@ const MOST: usize = 512 * 1024 * 1024;
 pub enum Change {
     Written(PathBuf, Rc<[u8]>),
     Removed(PathBuf),
+    Renamed(PathBuf, PathBuf),
 }
 
 #[derive(Default)]
@@ -72,8 +73,13 @@ pub(super) fn is_file(path: &Path) -> bool {
 }
 
 pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    write(to, read(from, u64::MAX)?)?;
-    remove(from)
+    DISK.with_borrow_mut(|d| {
+        let bytes = d.files.get(from).cloned().ok_or_else(missing)?;
+        d.put(to, bytes)?;
+        d.files.remove(from);
+        d.changes.push(Change::Renamed(from.to_path_buf(), to.to_path_buf()));
+        Ok(())
+    })
 }
 
 pub(super) fn remove(path: &Path) -> io::Result<()> {
@@ -106,11 +112,11 @@ mod tests {
     }
 
     #[test]
-    fn a_renamed_file_is_handed_out_before_the_old_one_goes() {
+    fn a_renamed_file_is_told_from_one_written() {
         let (a, b) = (Path::new("/r.recovery"), Path::new("/r.recovery.kept-1"));
         put(a, b"plan".to_vec()).unwrap();
         rename(a, b).unwrap();
         assert!(!is_file(a) && read(b, 9).unwrap() == b"plan");
-        assert_eq!(take_changes(), [Change::Written(b.into(), b"plan".as_slice().into()), Change::Removed(a.into())]);
+        assert_eq!(take_changes(), [Change::Renamed(a.into(), b.into())]);
     }
 }

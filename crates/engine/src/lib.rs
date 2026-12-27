@@ -379,16 +379,16 @@ impl Session {
             };
             let records = now.progress_records.iter().all(|r| then.progress_records.contains(r) || same(r));
             let again = COMMANDS.iter().find(|c| c.label == *label && id == "edit.redo").filter(|c| c.effect == Effect::Destructive);
+            // Saving one adds, removes and moves nothing, so what is in one place is the same thing.
             let baselines = || {
-                now.tasks.iter().all(|t| then.task(t.id).is_ok_and(|x| t.baselines.iter().all(|b| x.baselines.contains(b))))
-                    && now.assignments.iter().all(|a| {
-                        let x = then.assignments.iter().find(|x| (x.task, x.resource) == (a.task, a.resource));
-                        a.baselines.iter().all(|b| x.is_some_and(|x| x.baselines.contains(b)))
-                    })
-                    && now.resources.iter().all(|r| {
-                        let x = then.resources.iter().find(|x| x.id == r.id);
-                        r.details.budget_baselines.iter().all(|(slot, b)| x.is_some_and(|x| x.details.budget_baselines.get(slot) == Some(b)))
-                    })
+                let saved = |r: &model::Resource, x: &model::Resource| {
+                    r.details.budget_baselines.iter().all(|(slot, b)| x.details.budget_baselines.get(slot) == Some(b))
+                };
+                (now.tasks.len(), now.assignments.len(), now.resources.len()) == (then.tasks.len(), then.assignments.len(), then.resources.len())
+                    && now.tasks.iter().zip(then.tasks.iter()).all(|(t, x)| t.id == x.id && t.baselines.iter().all(|b| x.baselines.contains(b)))
+                    && (now.assignments.iter().zip(then.assignments.iter()))
+                        .all(|(a, x)| (a.task, a.resource) == (x.task, x.resource) && a.baselines.iter().all(|b| x.baselines.contains(b)))
+                    && now.resources.iter().zip(then.resources.iter()).all(|(r, x)| r.id == x.id && saved(r, x))
             };
             let destroys = again.is_some_and(|c| c.id != "baseline.set" || !baselines());
             let loses = !records || then.currency.digits < now.currency.digits;
