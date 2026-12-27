@@ -498,6 +498,8 @@ impl Session {
                 y,
                 width,
                 height,
+                clear: 0,
+                effects: Default::default(),
                 title: text("title"),
                 alt: text("alt"),
                 kind,

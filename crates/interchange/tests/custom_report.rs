@@ -37,7 +37,7 @@ fn test(field: &str, compare: Compare, value: &str) -> ReportTest {
 }
 
 fn object(y: i32, height: i32, kind: ObjectKind) -> ReportObject {
-    ReportObject { id: 0, x: 0, y, width: 4_000, height, title: "Title".into(), alt: String::new(), kind }
+    ReportObject { id: 0, x: 0, y, width: 4_000, height, title: "Title".into(), alt: String::new(), clear: 0, effects: Default::default(), kind }
 }
 
 fn table(data: ReportData) -> ObjectKind {
@@ -194,7 +194,7 @@ proptest::proptest! {
     /// Any kind of chart at any size, of a plan with what it asks for and without.
     #[test]
     fn no_size_or_kind_is_too_much(
-        kind in 0usize..9, x in 0i32..20_000, y in 0i32..200_000, width in 10i32..20_000, height in 10i32..50_000,
+        kind in 0usize..13, x in 0i32..20_000, y in 0i32..200_000, width in 10i32..20_000, height in 10i32..50_000,
         by in 0u8..3, stack in 1usize..6, labels: bool, size in 4u8..=200, period in 0usize..5,
     ) {
         let mut p = plan();
@@ -205,7 +205,7 @@ proptest::proptest! {
         let data = ReportData { period, ..data(by, &fields[..fields.len().min(50)]) };
         let mut r = CustomReport::new("Any");
         let place = |kind| ReportObject { x, y, width, height, ..object(0, 10, kind) };
-        r.add(place(ObjectKind::Chart(ReportChart { chart: ChartKind::ALL[kind], data: data.clone(), legend: true, labels }))).unwrap();
+        r.add(place(ObjectKind::Chart(ReportChart { chart: ChartKind::ALL[kind], data: data.clone(), legend: true, labels, solid: labels }))).unwrap();
         r.add(place(ObjectKind::Text(ReportText { text: "[Project] one two\nthree".into(), size, ..ReportText::default() }))).unwrap();
         r.add(place(ObjectKind::Shape(ReportShape { shape: ShapeKind::Arrow, ..ReportShape::default() }))).unwrap();
         if by != ReportBy::Time {
@@ -357,4 +357,102 @@ fn an_earned_field_in_any_case_covers_the_same_days() {
     let s = schedule(&p).unwrap();
     let days = |name: &str| Source::new(&p, &s, DateFormat::Iso).plot(&data(ReportBy::Time, &[name])).labels.len();
     assert_eq!(days("planned value"), days("Planned Value"));
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))] // each makes pictures
+    /// Any shape, however bent and turned, with any effects: every mark is somewhere, and the PDF is written.
+    #[test]
+    fn no_shape_or_effect_is_too_much(
+        kind in 0usize..19, width in 10i32..20_000, height in 10i32..20_000, weight in 0u16..=1_000, clear in 0u8..=100,
+        points in proptest::collection::vec((-20_000i32..=20_000, -20_000i32..=20_000), 2..40), curved: bool, closed: bool,
+        far in proptest::array::uniform4(0u8..=50), reflection in 0u8..=100, moved in proptest::array::uniform2(-50i8..=50),
+        turn in (-80i16..=80, -80i16..=80, -180i16..=180), copies in 1usize..4,
+    ) {
+        let p = plan();
+        let shape = ShapeKind::ALL[kind];
+        let (low, high) = (*SHAPE_REACH.start(), *SHAPE_REACH.end());
+        let points = points.into_iter().map(|(x, y)| (x.clamp(low, high), y.clamp(low, high))).collect();
+        let effects = ReportEffects {
+            shadow: Some(ReportShadow { blur: far[0], right: moved[0], down: moved[1], ..ReportShadow::default() }),
+            glow: Some(ReportGlow { size: far[1], ..ReportGlow::default() }),
+            soft: far[2],
+            reflection,
+            bevel: far[3],
+            turn: [turn.0, turn.1, turn.2],
+        };
+        let mut r = CustomReport::new("Any");
+        for _ in 0..copies {
+            let kind = ObjectKind::Shape(ReportShape { shape, weight, points: Vec::clone(&points), curved, closed, fill_to: Some(ReportColour::Theme(1)), ..ReportShape::default() });
+            r.add(ReportObject { width, height, clear, effects: effects.clone(), ..object(0, 10, kind) }).unwrap();
+        }
+        let text = ReportText { text: "One\nTwo".into(), size: 30, colour_to: Some(ReportColour::Theme(2)), outline: Some(ReportColour::Theme(3)), ..ReportText::default() };
+        r.add(ReportObject { effects: ReportEffects { shadow: effects.shadow.clone(), glow: effects.glow.clone(), ..ReportEffects::default() }, ..object(0, 2_000, ObjectKind::Text(text)) }).unwrap();
+        for d in draw(&p, &r) {
+            for m in d.marks {
+                match m {
+                    Mark::Fill { points, .. } | Mark::Line { points, .. } | Mark::Blend { points, .. } => {
+                        proptest::prop_assert!(points.iter().all(|(x, y)| x.is_finite() && y.is_finite()));
+                    }
+                    Mark::Picture { x, y, width, height, .. } => proptest::prop_assert!([x, y, width, height].iter().all(|n| n.is_finite())),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// A callout's tail over the end of a page goes on to the next, inside the margins; a clip that is
+/// all below a page is empty there, not upside down.
+#[test]
+fn what_reaches_out_of_its_box_is_paged_and_clipped() {
+    let p = plan();
+    let tall = (canvas::paper(&p).1 * 10.0) as i32;
+    let mut r = CustomReport::new("Out");
+    let callout = ReportShape { shape: ShapeKind::Callout, points: vec![(500, 2_500)], ..ReportShape::default() };
+    r.add(object(tall - 600, 500, ObjectKind::Shape(callout))).unwrap();
+    let text = ReportText { text: "Big".into(), size: 100, colour_to: Some(ReportColour::Theme(2)), ..ReportText::default() };
+    r.add(object(tall - 500, 1_500, ObjectKind::Text(text))).unwrap();
+    assert!(draw(&p, &r).iter().all(|d| d.cut));
+    let s = schedule(&p).unwrap();
+    let mut p = p;
+    p.add_report(r).unwrap();
+    let pages =
+        projectcraft_interchange::report::pages(&p, Some(&s), projectcraft_interchange::Printout::Own(0), &[], &[], DateFormat::Iso, None).pages;
+    assert_eq!(pages.len(), 2);
+    for m in pages.iter().flat_map(|p| &p.marks) {
+        if let Mark::Clip(Some((x0, y0, x1, y1))) = m {
+            assert!(x0 <= x1 && y0 <= y1, "{m:?}");
+        }
+    }
+}
+
+/// Decorated text and pictures read for effects are held to what a report may take.
+#[test]
+fn effects_and_decoration_run_out() {
+    let p = plan();
+    let mut r = CustomReport::new("Much");
+    let text = ReportText {
+        text: "a\n".repeat(5_000),
+        size: 4,
+        colour_to: Some(ReportColour::Theme(2)),
+        outline: Some(ReportColour::Theme(1)),
+        ..ReportText::default()
+    };
+    r.add(object(0, 1_500_000, ObjectKind::Text(text))).unwrap();
+    let drawn = draw(&p, &r);
+    assert!(drawn[0].marks.len() <= 5_000 && drawn[0].warnings.len() == 1, "{}", drawn[0].marks.len());
+    let mut r = CustomReport::new("Bevel");
+    let bevel = |shape| ReportObject {
+        effects: ReportEffects { bevel: 5, ..ReportEffects::default() },
+        ..object(0, 500, ObjectKind::Shape(ReportShape { shape, fill: None, ..ReportShape::default() }))
+    };
+    r.add(bevel(ShapeKind::Rectangle)).unwrap();
+    r.add(bevel(ShapeKind::Arrow)).unwrap();
+    let drawn = draw(&p, &r);
+    assert!(drawn[0].marks.len() > 8 && drawn[0].warnings.is_empty() && drawn[1].warnings.len() == 1);
+    let mut r = CustomReport::new("Stock");
+    let fields = data(ReportBy::Tasks, &["Work", "Actual Work", "Remaining Work", "Baseline Work", "Cost"]);
+    r.add(object(0, 2_000, ObjectKind::Chart(ReportChart { chart: ChartKind::Stock, data: fields, ..ReportChart::default() }))).unwrap();
+    assert!(draw(&p, &r)[0].warnings.iter().any(|w| w.starts_with("Cost left out")));
 }

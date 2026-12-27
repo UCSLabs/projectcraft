@@ -18,7 +18,8 @@ struct Down {
 impl Down {
     fn put(&mut self, title: &str, height: i32, kind: ObjectKind) {
         let (width, y) = (self.width, self.y);
-        let object = ReportObject { id: 0, x: 0, y, width, height, title: title.to_owned(), alt: String::new(), kind };
+        let object =
+            ReportObject { id: 0, x: 0, y, width, height, title: title.to_owned(), alt: String::new(), clear: 0, effects: Default::default(), kind };
         // Its fields and sizes are ours, so it is never refused.
         if self.report.add(object).is_ok() {
             self.y = self.y.saturating_add(height).saturating_add(120);
@@ -51,7 +52,7 @@ impl Down {
         let height = count.saturating_mul(200).saturating_add(500).min(self.most.saturating_sub(self.y)).max(1_500);
         let level = (by == ReportBy::Tasks).then_some(1);
         let data = ReportData { by, fields: fields.map(str::to_owned).to_vec(), filter: vec![vec![filter]], level, ..ReportData::default() };
-        self.put(title, height, ObjectKind::Chart(ReportChart { chart: ChartKind::Bar, data, legend: true, labels: true }));
+        self.put(title, height, ObjectKind::Chart(ReportChart { chart: ChartKind::Bar, data, legend: true, labels: true, solid: false }));
     }
 }
 

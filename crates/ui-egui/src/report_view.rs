@@ -9,8 +9,9 @@ use projectcraft_engine::interchange::canvas::{self, Drawn};
 use projectcraft_engine::interchange::page::{Page, Rgb};
 use projectcraft_engine::interchange::{Printout, builtin, report_data};
 use projectcraft_engine::model::{
-    ChartKind, Compare, CustomField, CustomReport, FieldTable, MAX_PICTURES_BYTES, ObjectKind, Project, ReportAlign, ReportBy, ReportColour,
-    ReportData, ReportEdge, ReportKey, ReportObject, ReportOrder, ReportPeriod, ReportTest, ReportTheme, ShapeKind,
+    CALLOUT_TIP, ChartKind, Compare, CustomField, CustomReport, FieldTable, MAX_EFFECT, MAX_PICTURES_BYTES, MAX_SHAPE_POINTS, ObjectKind, Project,
+    ReportAlign, ReportBy, ReportColour, ReportData, ReportEdge, ReportEffects, ReportGlow, ReportKey, ReportObject, ReportOrder, ReportPeriod,
+    ReportShadow, ReportTest, ReportTheme, SHAPE_REACH, ShapeKind,
 };
 use projectcraft_engine::reports::TEMPLATES;
 use serde_json::{Map, Value, json};
@@ -32,6 +33,8 @@ enum Drag {
     Move,
     /// By a handle: which way it is from the middle, across and down.
     Size(f32, f32),
+    /// One of a freeform's points, or the end of a callout's tail.
+    Point(usize),
 }
 
 #[derive(Default)]
@@ -47,6 +50,10 @@ pub(crate) struct ReportView {
     pub form: Option<Form>,
     /// What the library, or the report files, ask.
     pub ask: Option<crate::library_view::Ask>,
+    /// The freeform being drawn, in points on the canvas.
+    pub drawing: Option<Vec<egui::Pos2>>,
+    /// Whether one of its points has the focus: the arrows move that.
+    point: bool,
     /// Scroll to what was just added.
     reveal: bool,
 }
@@ -80,6 +87,7 @@ impl App {
         self.reports.recent.truncate(8);
         self.reports.picked.clear();
         self.reports.draft = None;
+        self.reports.drawing = None;
         self.reports.shown = Some(shown);
     }
 
@@ -138,6 +146,7 @@ impl App {
             && self.session.project.report_at(name).is_err()
         {
             self.reports.shown = None;
+            self.reports.drawing = None;
         }
         match self.reports.shown.clone() {
             None => {
@@ -208,10 +217,17 @@ impl App {
                 }
             }
             ui.menu_button(tl!("Shape"), |ui| {
-                for shape in ShapeKind::NAMES {
+                // A freeform is drawn, not put there.
+                for shape in ShapeKind::NAMES.into_iter().filter(|n| *n != "Freeform") {
                     if ui.button(tl!(shape)).clicked() {
                         self.add_object(report, "Shape", Some(shape));
                     }
+                }
+                ui.separator();
+                if ui.button(tl!("Draw Freeform")).on_hover_text(tl!("Click for each corner, or drag to draw by hand")).clicked() {
+                    self.reports.drawing = Some(Vec::new());
+                    self.reports.picked.clear();
+                    self.status = tl!("Click for each corner, or drag to draw by hand. A double-click or Enter ends it, a click on the first corner closes it, Esc gives it up").to_owned();
                 }
             });
             ui.menu_button(tl!("Picture"), |ui| {
@@ -247,6 +263,19 @@ impl App {
                         }
                     }
                 });
+                let boxes: Vec<u32> = (report.objects.iter())
+                    .filter(|o| picked.contains(&o.id) && !matches!(&o.kind, ObjectKind::Shape(s) if s.shape.is_line()))
+                    .map(|o| o.id)
+                    .collect();
+                let hint = tl!("An arrow between the two objects picked, which follows them");
+                if let [from, to] = boxes.as_slice() {
+                    if ui.button(tl!("Connect")).on_hover_text(hint).clicked() {
+                        let line = json!({"type": "Shape", "shape": "Arrow", "joinFrom": from, "joinTo": to});
+                        run = Some(("report.addObjects", json!({"report": report.name, "objects": [line]})));
+                    }
+                } else {
+                    ui.add_enabled(false, egui::Button::new(tl!("Connect"))).on_disabled_hover_text(hint);
+                }
                 if ui.button(tl!("Copy")).clicked() {
                     copy(ui.ctx(), &self.session, report, &self.reports.picked);
                 }
@@ -328,7 +357,7 @@ impl App {
 
     /// The designer's keys, while nothing is being typed.
     fn report_keys(&mut self, ctx: &egui::Context, report: &CustomReport) {
-        if self.modal() || ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
+        if self.reports.drawing.is_some() || self.modal() || ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
             return;
         }
         let (mut paste, mut copied, mut cut) = (None, false, false);
@@ -376,6 +405,9 @@ impl App {
             self.reports.picked.clear();
             return;
         }
+        if self.reports.point {
+            return;
+        }
         // A point at a time, or ten with Shift; with Ctrl, its size.
         for (key, dx, dy) in [(Key::ArrowLeft, -10, 0), (Key::ArrowRight, 10, 0), (Key::ArrowUp, 0, -10), (Key::ArrowDown, 0, 10)] {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
@@ -403,7 +435,7 @@ impl App {
         let (wide, tall) = canvas::paper(&self.session.project);
         // lean: as wide as there is room for; a zoom of its own when it is asked for.
         let scale = ((ui.available_width() - 14.0) / (wide + 2.0 * EDGE)).clamp(0.4, 1.8);
-        let foot = drawn.iter().map(|d| d.y + d.height).fold(0.0, f32::max);
+        let foot = drawn.iter().map(|d| d.reach().3).fold(0.0, f32::max);
         let pages = ((foot + 1.0) / tall).ceil().max(1.0);
         let size = Vec2::new(wide + 2.0 * EDGE, tall * pages + 2.0 * EDGE) * scale;
         let (paper, back) = ui.allocate_exact_size(size, Sense::click());
@@ -424,6 +456,7 @@ impl App {
             let hint = tl!("Add a chart, a table, text, a shape or a picture from the buttons above");
             ui.painter().text(at, egui::Align2::CENTER_TOP, hint, font, theme::page_colour(Rgb(110, 110, 118)));
         }
+        self.reports.point = false;
         let drag = self.reports.drag;
         let mut done = None;
         for d in drawn {
@@ -485,6 +518,53 @@ impl App {
         if let Some((what, by)) = done {
             self.dropped(report, what, by);
         }
+        self.draw_freeform(ui, &report.name, paper, origin, scale);
+    }
+
+    /// The freeform being drawn, over everything else on the canvas.
+    fn draw_freeform(&mut self, ui: &mut egui::Ui, name: &str, paper: Rect, origin: egui::Pos2, scale: f32) {
+        let Some(mut points) = self.reports.drawing.take() else { return };
+        let t = Tokens::get(ui.ctx());
+        let r = ui.interact(paper, ui.scope_id().with("freeform"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Crosshair);
+        let here = r.interact_pointer_pos().or(r.hover_pos()).map(|p| ((p - origin) / scale).max(Vec2::ZERO).to_pos2());
+        let (mut end, mut closed) = (r.double_clicked(), false);
+        if let Some(here) = here {
+            let first = points.first().copied();
+            let far = points.last().is_none_or(|last| last.distance(here) > 2.0);
+            if r.clicked() && points.len() > 2 && first.is_some_and(|f| f.distance(here) * scale < 8.0) {
+                (end, closed) = (true, true);
+            } else if (r.clicked() || r.dragged_by(egui::PointerButton::Primary)) && far && points.len() < MAX_SHAPE_POINTS {
+                points.push(here);
+            }
+        }
+        let keys = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if keys(Key::Escape) {
+            self.status.clear();
+            return;
+        }
+        end |= keys(Key::Enter) || points.len() >= MAX_SHAPE_POINTS;
+        let on = |p: &egui::Pos2| origin + p.to_vec2() * scale;
+        let line: Vec<egui::Pos2> = points.iter().chain(here.as_ref().filter(|_| !points.is_empty())).map(on).collect();
+        ui.painter().add(egui::Shape::line(line, Stroke::new(1.5, t.accent)));
+        points.iter().take(1).for_each(|p| _ = ui.painter().circle_stroke(on(p), 4.0, Stroke::new(1.5, t.accent)));
+        if !end {
+            self.reports.drawing = Some(points);
+            return;
+        }
+        self.status.clear();
+        if points.len() > 1 {
+            let area = Rect::from_points(&points);
+            let size = area.size().max(Vec2::splat(1.0));
+            let part = |p: &egui::Pos2| ((*p - area.min) / size * 1_000.0).round();
+            let list: Vec<[i32; 2]> = points.iter().map(part).map(|p| [p.x as i32, p.y as i32]).collect();
+            let place = |v: f32| (v * 10.0).round() as i32;
+            let fill = if closed { json!("Theme 1") } else { Value::Null };
+            let object = json!({
+                "type": "Shape", "shape": "Freeform", "points": list, "closed": closed, "fill": fill,
+                "x": place(area.left()), "y": place(area.top()), "width": place(size.x), "height": place(size.y),
+            });
+            self.add_objects(name, vec![object], json!([]));
+        }
     }
 
     /// The eight squares an object is sized by. Returns the drag that ended.
@@ -493,6 +573,10 @@ impl App {
             return None;
         }
         let t = Tokens::get(ui.ctx());
+        // One that follows what it joins has no size of its own.
+        if matches!(&o.kind, ObjectKind::Shape(s) if s.is_joined()) {
+            return None;
+        }
         // The box it was given: a table's rows can go on below it.
         let given = Vec2::new(o.width as f32, o.height as f32) / 10.0;
         let mut rect = Rect::from_min_size(origin + Vec2::new(d.x, d.y) * scale, given * scale);
@@ -523,6 +607,43 @@ impl App {
                 done = self.reports.drag.take();
             }
         }
+        // lean: a freeform of more points than these is drawn again rather than changed.
+        let ObjectKind::Shape(s) = &o.kind else { return done };
+        for (i, p) in tips(s).iter().enumerate().take(60) {
+            let part = Vec2::new(if s.back { 1_000 - p.0 } else { p.0 } as f32, if s.up { 1_000 - p.1 } else { p.1 } as f32) / 1_000.0;
+            let mut at = rect.min + part * rect.size();
+            if let Some((Drag::Point(n), by)) = self.reports.drag
+                && n == i
+            {
+                at += by * scale;
+            }
+            let r = ui.interact(Rect::from_center_size(at, Vec2::splat(12.0)), ui.scope_id().with(("point", i)), Sense::click_and_drag());
+            let r = r.on_hover_cursor(egui::CursorIcon::Move);
+            let name = i18n::fmt(tl!("Point {number}"), &[("number", &(i + 1).to_string())]);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+            if r.has_focus() {
+                self.reports.point = true;
+                let keep = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+                ui.memory_mut(|m| m.set_focus_lock_filter(r.id, keep));
+                for (key, by) in
+                    [(Key::ArrowLeft, (-1.0, 0.0)), (Key::ArrowRight, (1.0, 0.0)), (Key::ArrowUp, (0.0, -1.0)), (Key::ArrowDown, (0.0, 1.0))]
+                {
+                    if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                        done = Some((Drag::Point(i), Vec2::from(by)));
+                    } else if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key)) {
+                        done = Some((Drag::Point(i), Vec2::from(by) * 10.0));
+                    }
+                }
+            }
+            ui.painter().circle(at, if r.has_focus() { 6.0 } else { 4.5 }, t.accent, Stroke::new(1.0, theme::page_colour(Rgb(255, 255, 255))));
+            if r.dragged_by(egui::PointerButton::Primary) {
+                let so_far = if let Some((Drag::Point(_), by)) = self.reports.drag { by } else { Vec2::ZERO };
+                self.reports.drag = Some((Drag::Point(i), so_far + r.drag_delta() / scale));
+            }
+            if r.drag_stopped() {
+                done = self.reports.drag.take();
+            }
+        }
         done
     }
 
@@ -540,6 +661,16 @@ impl App {
                 let whole = |v: f32| v.round().max(0.0) as i32;
                 let set = json!({"x": whole(to.left()), "y": whole(to.top()), "width": whole(to.width()), "height": whole(to.height())});
                 self.run("report.setObject", json!({"report": report.name, "object": o.id, "set": set}));
+            }
+            Drag::Point(i) => {
+                let Some(o) = picked.first().and_then(|id| report.object(*id).ok()) else { return };
+                let ObjectKind::Shape(s) = &o.kind else { return };
+                let mut points = tips(s);
+                let Some(p) = points.get_mut(i) else { return };
+                let part = |by: f32, size: i32, turned: bool| (by * 10_000.0 / size.max(1) as f32 * if turned { -1.0 } else { 1.0 }).round() as i32;
+                let held = |v: i32| v.clamp(*SHAPE_REACH.start(), *SHAPE_REACH.end());
+                *p = (held(p.0.saturating_add(part(by.x, o.width, s.back))), held(p.1.saturating_add(part(by.y, o.height, s.up))));
+                self.run("report.setObject", json!({"report": report.name, "object": o.id, "set": {"points": points}}));
             }
             Drag::Move => {}
         }
@@ -750,10 +881,30 @@ fn show_pages(ui: &mut egui::Ui, name: &str, pages: &Rc<Vec<Page>>) {
     });
 }
 
+/// A shape's points that are dragged: a freeform's, or the end of a callout's tail.
+fn tips(s: &projectcraft_engine::model::ReportShape) -> Vec<(i32, i32)> {
+    match s.shape {
+        ShapeKind::Freeform => s.points.clone(),
+        ShapeKind::Callout => vec![s.points.first().copied().unwrap_or(CALLOUT_TIP)],
+        _ => Vec::new(),
+    }
+}
+
 /// The picked objects as text for the clipboard, which [`pasted`] reads in this plan or another.
 fn copy(ctx: &egui::Context, session: &projectcraft_engine::Session, report: &CustomReport, picked: &BTreeSet<u32>) {
-    let list: Vec<&ReportObject> = report.objects.iter().filter(|o| picked.contains(&o.id)).collect();
-    let shows = |id: &str| list.iter().any(|o| matches!(&o.kind, ObjectKind::Picture(q) if q.picture.as_deref() == Some(id)));
+    let on: Vec<&ReportObject> = report.objects.iter().filter(|o| picked.contains(&o.id)).collect();
+    let mut list: Vec<Value> = on.iter().filter_map(|o| serde_json::to_value(o).ok()).collect();
+    // A line copied with what it joins joins the copies; without it, nothing.
+    for o in list.iter_mut().filter_map(Value::as_object_mut) {
+        for end in ["joinFrom", "joinTo"] {
+            if let Some(id) = o.remove(end)
+                && let Some(n) = on.iter().position(|x| id == json!(x.id))
+            {
+                o.insert(end.to_owned(), json!(-(n as i64) - 1));
+            }
+        }
+    }
+    let shows = |id: &str| on.iter().any(|o| matches!(&o.kind, ObjectKind::Picture(q) if q.picture.as_deref() == Some(id)));
     let pictures: Vec<_> = session.project.pictures.iter().filter(|q| shows(&q.id)).collect();
     // The objects first: that is how a paste is known.
     let texts = (serde_json::to_string(&list), serde_json::to_string(&pictures), serde_json::to_string(&session.links_from()));
@@ -887,6 +1038,9 @@ fn object_settings(ui: &mut egui::Ui, p: &Project, o: &mut ReportObject, edit: &
             data_settings(ui, p, &mut c.data, true, edit);
             edit.chose(ui.checkbox(&mut c.legend, tl!("Legend")).changed());
             edit.chose(ui.checkbox(&mut c.labels, tl!("Values")).changed());
+            if c.chart.can_be_solid() {
+                edit.chose(ui.checkbox(&mut c.solid, tl!("With depth")).changed());
+            }
         }
         ObjectKind::Table(t) => {
             data_settings(ui, p, &mut t.data, false, edit);
@@ -910,6 +1064,8 @@ fn object_settings(ui: &mut egui::Ui, p: &Project, o: &mut ReportObject, edit: &
                 edit.chose(choose(ui, "Align", &mut t.align, &all, |a| tl!(named(*a as usize, &ReportAlign::NAMES)).to_owned()))
             });
             colour(ui, "Colour", &mut t.colour, tl!("Black"), edit);
+            colour(ui, "Colour to", &mut t.colour_to, tl!("One colour"), edit);
+            colour(ui, "Outline", &mut t.outline, tl!("None"), edit);
         }
         ObjectKind::Picture(q) => {
             if let Some(link) = &q.link {
@@ -919,14 +1075,34 @@ fn object_settings(ui: &mut egui::Ui, p: &Project, o: &mut ReportObject, edit: &
         }
         ObjectKind::Shape(s) => {
             // A line has a size of nothing, which a box can't.
-            let all: &[ShapeKind] =
-                if s.shape.is_line() { &[ShapeKind::Line, ShapeKind::Arrow] } else { &[ShapeKind::Rectangle, ShapeKind::Ellipse] };
-            row(ui, tl!("Kind"), |ui| edit.chose(choose(ui, "Kind", &mut s.shape, all, |k| tl!(named(*k as usize, &ShapeKind::NAMES)).to_owned())));
-            if s.shape.is_line() {
+            let line = s.shape.is_line();
+            // A freeform is its points; another shape has none to be one with.
+            let own = |k: &ShapeKind| k.is_line() == line && (s.shape == ShapeKind::Freeform) == (*k == ShapeKind::Freeform);
+            let all: Vec<ShapeKind> = ShapeKind::ALL.into_iter().filter(own).collect();
+            row(ui, tl!("Kind"), |ui| edit.chose(choose(ui, "Kind", &mut s.shape, &all, |k| tl!(named(*k as usize, &ShapeKind::NAMES)).to_owned())));
+            if s.is_joined() {
+                ui.label(tl!("It follows the objects it joins."));
+                if ui.button(tl!("Let Go of Them")).clicked() {
+                    (s.join_from, s.join_to) = (None, None);
+                    edit.chose(true);
+                }
+            } else if s.shape.is_line() {
                 edit.chose(ui.checkbox(&mut s.up, tl!("From the bottom")).changed());
                 edit.chose(ui.checkbox(&mut s.back, tl!("From the right")).changed());
             } else {
                 colour(ui, "Fill", &mut s.fill, tl!("None"), edit);
+                if s.fill.is_some() {
+                    colour(ui, "Fill to", &mut s.fill_to, tl!("One colour"), edit);
+                }
+                if s.fill.is_some() && s.fill_to.is_some() {
+                    row(ui, tl!("Angle"), |ui| edit.typed(&ui.add(egui::DragValue::new(&mut s.angle).range(0..=359).suffix("°"))));
+                }
+                if s.shape == ShapeKind::Freeform {
+                    edit.chose(ui.checkbox(&mut s.curved, tl!("Curved")).changed());
+                    edit.chose(ui.checkbox(&mut s.closed, tl!("Closed")).changed());
+                }
+                edit.chose(ui.checkbox(&mut s.back, tl!("Turned over from side to side")).changed());
+                edit.chose(ui.checkbox(&mut s.up, tl!("Turned over from top to bottom")).changed());
             }
             colour(ui, "Line", &mut s.outline, tl!("None"), edit);
             row(ui, tl!("Width"), |ui| {
@@ -936,6 +1112,10 @@ fn object_settings(ui: &mut egui::Ui, p: &Project, o: &mut ReportObject, edit: &
             });
         }
     }
+    if !matches!(o.kind, ObjectKind::Chart(_) | ObjectKind::Table(_)) {
+        ui.collapsing(tl!("Effects"), |ui| effects_settings(ui, o, edit));
+    }
+    row(ui, tl!("See-through"), |ui| edit.typed(&ui.add(egui::DragValue::new(&mut o.clear).range(0..=100).suffix("%"))));
     ui.collapsing(tl!("Place and Size"), |ui| {
         for (label, n, least) in [("Left", &mut o.x, 0.0), ("Top", &mut o.y, 0.0), ("Width", &mut o.width, 0.0), ("Height", &mut o.height, 0.0)] {
             row(ui, tl!(label), |ui| {
@@ -948,6 +1128,84 @@ fn object_settings(ui: &mut egui::Ui, p: &Project, o: &mut ReportObject, edit: &
             });
         }
     });
+}
+
+/// Looks of our own to start from: what each sets, and nothing else.
+const STYLES: [&str; 6] = ["Plain", "Lifted", "Lamplight", "Dusk", "Paper Cut", "Stamped"];
+
+fn styled(o: &mut ReportObject, style: &str) {
+    let shadow = |blur, right, down, clear| Some(ReportShadow { colour: ReportColour::Rgb(0, 0, 0), blur, right, down, clear });
+    o.effects = match style {
+        "Lifted" => ReportEffects { shadow: shadow(8, 2, 5, 55), ..ReportEffects::default() },
+        "Lamplight" => ReportEffects { glow: Some(ReportGlow { colour: ReportColour::Rgb(255, 196, 90), size: 9 }), ..ReportEffects::default() },
+        "Dusk" => ReportEffects { shadow: shadow(5, 0, 3, 65), ..ReportEffects::default() },
+        "Paper Cut" => ReportEffects { shadow: shadow(0, 2, 2, 70), ..ReportEffects::default() },
+        _ => ReportEffects::default(),
+    };
+    let theme = |n| Some(ReportColour::Theme(n));
+    match &mut o.kind {
+        ObjectKind::Text(t) => {
+            (t.colour, t.colour_to, t.outline) = match style {
+                "Lifted" => (theme(0), None, None),
+                "Lamplight" => (theme(1), None, None),
+                "Dusk" => (theme(3), theme(1), None),
+                "Paper Cut" => (Some(ReportColour::Rgb(255, 255, 255)), None, theme(0)),
+                "Stamped" => (theme(4), theme(5), theme(5)),
+                _ => (None, None, None),
+            }
+        }
+        _ if style == "Stamped" => o.effects.bevel = 6,
+        _ => {}
+    }
+}
+
+fn effects_settings(ui: &mut egui::Ui, o: &mut ReportObject, edit: &mut Edit) {
+    let r = ui.menu_button(tl!("Style"), |ui| STYLES.into_iter().find(|s| ui.button(tl!(s)).clicked()));
+    if let Some(style) = r.inner.flatten() {
+        styled(o, style);
+        edit.chose(true);
+    }
+    let text = matches!(o.kind, ObjectKind::Text(_));
+    let e = &mut o.effects;
+    let far = |ui: &mut egui::Ui, label: &str, n: &mut u8, most: u8, unit: &str, edit: &mut Edit| {
+        row(ui, tl!(label), |ui| edit.typed(&ui.add(egui::DragValue::new(n).range(0..=most).suffix(unit))));
+    };
+    let mut on = e.shadow.is_some();
+    if ui.checkbox(&mut on, tl!("Shadow")).changed() {
+        e.shadow = on.then(ReportShadow::default);
+        edit.chose(true);
+    }
+    if let Some(s) = &mut e.shadow {
+        let mut c = Some(s.colour);
+        colour(ui, "Shadow colour", &mut c, tl!("Black"), edit);
+        s.colour = c.unwrap_or(ReportColour::Rgb(0, 0, 0));
+        far(ui, "Blur", &mut s.blur, MAX_EFFECT, " pt", edit);
+        for (label, n) in [("Right by", &mut s.right), ("Down by", &mut s.down)] {
+            row(ui, tl!(label), |ui| edit.typed(&ui.add(egui::DragValue::new(n).range(-50..=50).suffix(" pt"))));
+        }
+        far(ui, "Its see-through", &mut s.clear, 100, "%", edit);
+    }
+    let mut on = e.glow.is_some();
+    if ui.checkbox(&mut on, tl!("Glow")).changed() {
+        e.glow = on.then(ReportGlow::default);
+        edit.chose(true);
+    }
+    if let Some(g) = &mut e.glow {
+        let mut c = Some(g.colour);
+        colour(ui, "Glow colour", &mut c, tl!("Black"), edit);
+        g.colour = c.unwrap_or(ReportColour::Rgb(0, 0, 0));
+        far(ui, "Glow size", &mut g.size, MAX_EFFECT, " pt", edit);
+    }
+    if text {
+        return;
+    }
+    far(ui, "Soft edges", &mut e.soft, MAX_EFFECT, " pt", edit);
+    far(ui, "Reflection", &mut e.reflection, 100, "%", edit);
+    far(ui, "Bevel", &mut e.bevel, MAX_EFFECT, " pt", edit);
+    let [x, y, z] = &mut e.turn;
+    for (label, n, most) in [("Turn back", x, 80), ("Turn away", y, 80), ("Turn round", z, 180)] {
+        row(ui, tl!(label), |ui| edit.typed(&ui.add(egui::DragValue::new(n).range(-most..=most).suffix("°"))));
+    }
 }
 
 fn named<'a>(at: usize, names: &[&'a str]) -> &'a str {
@@ -1279,5 +1537,92 @@ mod tests {
         let whole = projectcraft_engine::Session::open(&dir.join("whole.projectcraft")).unwrap().project;
         assert!(whole.report_pictures().all(|q| q.link.is_none()) && whole.pictures.len() == 1);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// Two objects are joined by a line that follows them and is copied with them; a freeform is
+    /// clicked out and closed on its first corner; a callout's tail is dragged.
+    #[test]
+    fn shapes_are_connected_drawn_and_pointed() {
+        let mut s = projectcraft_engine::sample();
+        s.run("report.create", &json!({"name": "R"})).unwrap();
+        let shape = |kind: &str, x: i32| json!({"type": "Shape", "shape": kind, "x": x, "y": 0, "width": 1_000, "height": 500, "title": kind});
+        s.run("report.addObjects", &json!({"report": "R", "objects": [shape("Star", 0), shape("Callout", 3_000)]})).unwrap();
+        let mut app = App::new(s, None);
+        app.show_report(Shown::Own("R".into()));
+        app.reports.picked = [1, 2].into();
+        let mut h = Harness::builder().with_size(egui::vec2(1300.0, 1000.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(4);
+        let on = |h: &Harness<App>| h.state().session.project.reports[0].objects.clone();
+        click(&mut h, "Connect");
+        let line = on(&h).pop().unwrap();
+        assert_eq!((line.x, line.y, line.width, line.height), (1_000, 250, 2_000, 0));
+        let report = h.state().session.project.reports[0].clone();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        copy(&ctx, &h.state().session, &report, &[1, 2, 3].into());
+        let out = ctx.end_pass();
+        let text = out.platform_output.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None });
+        let mut out = out;
+        out.textures_delta.clear();
+        let (objects, pictures, _) = pasted(&text.unwrap()).unwrap();
+        h.state_mut().add_objects("R", objects, pictures);
+        let ObjectKind::Shape(copied) = on(&h).pop().unwrap().kind else { panic!("a line") };
+        assert_eq!((copied.join_from, copied.join_to), (Some(4), Some(5)), "the copies");
+        // The star's box is where the canvas starts.
+        let star = h.get_all_by_label("Shape: Star").next().unwrap().rect();
+        let scale = star.width() / 100.0;
+        let at = |x: f32, y: f32| star.min + Vec2::new(x, y) * scale;
+        click(&mut h, "Shape");
+        click(&mut h, "Draw Freeform");
+        for p in [at(50.0, 200.0), at(150.0, 200.0), at(150.0, 260.0), at(50.0, 200.0)] {
+            h.hover_at(p);
+            h.run_steps(1);
+            h.drag_at(p);
+            h.run_steps(1);
+            h.drop_at(p);
+            // Slow enough not to be a double-click.
+            h.run_steps(40);
+        }
+        let drawn = on(&h).pop().unwrap();
+        let ObjectKind::Shape(f) = &drawn.kind else { panic!("a shape") };
+        assert!(h.state().reports.drawing.is_none() && f.closed && f.points == [(0, 0), (1_000, 0), (1_000, 1_000)], "{f:?}");
+        assert!((drawn.x - 500).abs() < 15 && (drawn.width - 1_000).abs() < 15 && (drawn.height - 600).abs() < 15, "{drawn:?}");
+        // Another report isn't drawn on by what was begun here.
+        h.state_mut().reports.drawing = Some(vec![egui::pos2(1.0, 1.0), egui::pos2(9.0, 9.0)]);
+        h.state_mut().show_report(Shown::Own("R".into()));
+        assert!(h.state().reports.drawing.is_none());
+        h.state_mut().reports.picked = [2].into();
+        h.run_steps(2);
+        let (tip, to) = (at(320.0, 70.0), at(320.0, 120.0));
+        h.hover_at(tip);
+        h.run_steps(1);
+        h.drag_at(tip);
+        h.run_steps(1);
+        h.hover_at(to);
+        h.run_steps(2);
+        h.drop_at(to);
+        h.run_steps(2);
+        let ObjectKind::Shape(c) = &on(&h)[1].kind else { panic!("a shape") };
+        assert!((c.points[0].1 - 2_400).abs() < 30, "{:?}", c.points);
+        // And by the keyboard, a point at a time.
+        let was = c.points[0].0;
+        h.get_by_label("Point 1").focus();
+        h.run_steps(2);
+        h.key_press(Key::ArrowRight);
+        h.run_steps(3);
+        let ObjectKind::Shape(c) = &on(&h)[1].kind else { panic!("a shape") };
+        assert_eq!((c.points[0].0, on(&h)[1].x), (was + 10, 3_000), "the point, not the object");
+    }
+    #[test]
+    fn every_style_is_one_the_plan_takes() {
+        for kind in [ObjectKind::Text(Default::default()), ObjectKind::Shape(Default::default())] {
+            let base = json!({"id": 1, "x": 0, "y": 0, "width": 100, "height": 100, "type": kind.name()});
+            for style in STYLES {
+                let mut o: ReportObject = serde_json::from_value(base.clone()).unwrap();
+                styled(&mut o, style);
+                o.check().unwrap();
+                styled(&mut o, "Plain");
+                assert_eq!(o.effects, ReportEffects::default());
+            }
+        }
     }
 }

@@ -130,7 +130,7 @@ have produced.
   arithmetic, saturating) and clamped to the model's limits (`MAX_MONEY`, `MAX_UNITS`,
   `MAX_QUANTITY`, `MAX_WORK`); resource calendars' recurring exceptions share one budget of
   steps, and the exception days given to resources one cap, so a calendar shared by many
-  resources can't multiply. Progress records: at most 500 a plan and 500,000 task rows together, checked on load for order, range and names. Reports: at most 100 a plan and 500 objects each, with the size, place, text, fields and tests of every object capped and checked on load, and 1,000 points a chart, 10,000 rows a table and 1,000 pages when drawn; objects pasted from the clipboard go through the same command as any other. Tracking: at most 22 `Baseline` elements are kept a task or
+  resources can't multiply. Progress records: at most 500 a plan and 500,000 task rows together, checked on load for order, range and names. Reports: at most 100 a plan and 500 objects each, with the size, place, text, fields and tests of every object capped and checked on load, and 1,000 points a chart, 10,000 rows a table and 1,000 pages when drawn; a shape at most 500 points, each held to a few times its box, and effects reaching at most 50 points and 6 million dots a report, with at most 50 million dots of pictures read for them and decorated text counted too; the screen fills shapes up to a million corners a frame; objects pasted from the clipboard go through the same command as any other. Tracking: at most 22 `Baseline` elements are kept a task or
   assignment (numbers outside 0–10 and repeats dropped, so at most 11 reach the project), actual
   dates more than a century from the project start are left out, actual durations kept within
   the duration, and baseline amounts clamped as other amounts are; a progress import needing
@@ -382,3 +382,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-27 | minor | Reports capped and checked on load |
 | 2026-12-27 | minor | Pictures: decoding, links and what a PDF holds of them |
 | 2026-12-27 | minor | The report library and shared reports |
+| 2026-12-27 | minor | Shapes and effects capped |

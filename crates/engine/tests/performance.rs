@@ -924,6 +924,24 @@ fn a_full_report_on_a_large_plan_is_gated() {
     }
 }
 
+/// A report of 40 shapes with every effect, whose blurred ones are pictures made as it is laid out.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn a_report_full_of_effects_is_gated() {
+    let mut s = projectcraft_engine::sample();
+    let effects = json!({"shadow": {"blur": 10}, "glow": {"size": 10}, "soft": 8, "reflection": 50, "bevel": 8, "turn": [20, 30, 10]});
+    let place = |n: i32| json!({"type": "Shape", "shape": "Star", "x": n % 5 * 1_400, "y": n / 5 * 1_400, "width": 1_200, "height": 1_200, "effects": effects});
+    s.run("report.create", &json!({"name": "Effects"})).unwrap();
+    s.run("report.addObjects", &json!({"report": "Effects", "objects": (0..40).map(place).collect::<Vec<_>>()})).unwrap();
+    let t = Instant::now();
+    assert_eq!(s.report_canvas("Effects", model::DateFormat::Iso).unwrap().len(), 40);
+    let took = t.elapsed();
+    println!("perf: a report of 40 shapes with every effect {took:.2?} (gate: under 1.5 s)");
+    if !cfg!(debug_assertions) {
+        assert!(took < Duration::from_millis(1_500), "the report took {took:.2?}, over the 1.5 s gate");
+    }
+}
+
 /// The most working out the rows to show may take on a large plan, in release: once per change.
 const ROWS_GATE: Duration = Duration::from_millis(250);
 

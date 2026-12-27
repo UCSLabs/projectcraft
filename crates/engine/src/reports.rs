@@ -28,6 +28,10 @@ impl Session {
         let before = self.project.clone();
         let result = catch_unwind(AssertUnwindSafe(|| change(&mut self.project)))
             .unwrap_or_else(|_| Err(CmdError::Params(format!("{} failed unexpectedly; nothing was changed", spec.id))));
+        if result.is_ok() {
+            // First: a line moved off what it joins goes back, and nothing has changed.
+            self.project.reports.iter_mut().for_each(CustomReport::settle);
+        }
         if result.is_err() {
             self.project = before;
         } else if self.project.reports != before.reports {
@@ -69,12 +73,14 @@ pub(crate) fn create(p: &mut Project, v: &Value) -> Result<(), CmdError> {
         x,
         y: 0,
         width,
+        clear: 0,
+        effects: Default::default(),
         height: 2_600.min(tall),
         title: title.to_owned(),
         alt: String::new(),
         kind,
     };
-    let chart = |data| ObjectKind::Chart(ReportChart { chart: ChartKind::Column, data, legend: true, labels: false });
+    let chart = |data| ObjectKind::Chart(ReportChart { chart: ChartKind::Column, data, legend: true, labels: false, solid: false });
     match opt_str_param(v, "template") {
         Some("Chart") => {
             r.add(at(0, wide, "Work", chart(data())))?;
@@ -165,8 +171,8 @@ pub(crate) fn delete(p: &mut Project, v: &Value) -> Result<(), CmdError> {
     Ok(p.delete_report(str_param(v, "report")?)?)
 }
 
-const PLACE: &str = "x, y, width and height are in tenths of a point from the top left inside the page's margins (72 points an inch), and the canvas runs on down over as many pages as it needs. title is written over a chart or table; alt describes any object for somebody who can't see it. ";
-const KINDS: &str = "type is Chart, Table, Text, Shape or Picture. A Chart has chart (Column, Stacked Column, Bar, Stacked Bar, Line, Area, Stacked Area, Pie or Doughnut), legend and labels (true or false), and what it shows; a Table has what it shows, and cards (true: each figure large under its name, for by Project). What they show: by (Tasks, Resources, Time for a chart, Project for a table), fields (a list of names, custom fields by their first ones such as Text1), filter (a list of lists of {field, compare, value}, where compare is a test as view.setFilter has them, such as is greater than: a row passes when it passes every test of any one list), sort and group (lists of up to three {field, descending}), level (tasks down to this outline level; absent: every task that isn't a summary), and over Time period (Days, Weeks, Months, Quarters or Years; absent: what fits), from and to (YYYY-MM-DD) and recorded (true: from the progress records, not by day). A Text has text, size in points, bold, italic, underline, align (Left, Centre or Right) and colour. A Shape has shape (Rectangle, Ellipse, Line or Arrow), fill, outline, weight (tenths of a point), and for a line up and back (it goes from the bottom, from the right). A Picture has picture (what one stored in the plan is known by) or link (where its file is), only when it is added: report.addPicture adds one from a file; and stretch (true: it fills its box whatever its shape). A colour is Theme 1 to Theme 6 or #RRGGBB.";
+const PLACE: &str = "x, y, width and height are in tenths of a point from the top left inside the page's margins (72 points an inch), and the canvas runs on down over as many pages as it needs. title is written over a chart or table; alt describes any object for somebody who can't see it; clear is how far what is behind shows through it, 0 to 100 percent. effects is {shadow: {colour, blur, right, down, clear}, glow: {colour, size}, soft, reflection, bevel, turn}, with lengths in points up to 50, reflection the percent of it shown under it, and turn three degrees: back at the top, away at the right, and round; a Shape or a Picture has any of them, a Text only shadow and glow, a Chart or a Table none, and what is set replaces all it had. ";
+const KINDS: &str = "type is Chart, Table, Text, Shape or Picture. A Chart has chart (Column, Stacked Column, Bar, Stacked Bar, Line, Area, Stacked Area, Pie, Doughnut, Radar, Filled Radar, Stock, which takes four fields: open, high, low and close, or Surface, which takes two fields or more), legend, labels and solid (true or false; solid is with depth, for columns, bars, lines, areas and pies), and what it shows; a Table has what it shows, and cards (true: each figure large under its name, for by Project). What they show: by (Tasks, Resources, Time for a chart, Project for a table), fields (a list of names, custom fields by their first ones such as Text1), filter (a list of lists of {field, compare, value}, where compare is a test as view.setFilter has them, such as is greater than: a row passes when it passes every test of any one list), sort and group (lists of up to three {field, descending}), level (tasks down to this outline level; absent: every task that isn't a summary), and over Time period (Days, Weeks, Months, Quarters or Years; absent: what fits), from and to (YYYY-MM-DD) and recorded (true: from the progress records, not by day). A Text has text, size in points, bold, italic, underline, align (Left, Centre or Right), colour, colourTo (what the colour runs to, down each line) and outline (the colour of a line round each letter). A Shape has shape (Rectangle, Ellipse, Line, Arrow, Rounded Rectangle, Triangle, Right Triangle, Diamond, Parallelogram, Trapezoid, Pentagon, Hexagon, Octagon, Star, Cross, Chevron, Block Arrow, Callout or Freeform), fill, fillTo (the colour the fill runs to) at an angle (0 to 359 degrees, 0 from left to right), outline, weight (tenths of a point), up and back (a line goes from the bottom, from the right; any other is turned over that way), and points, each [across, down] in thousandths of its box: where a Callout's tail ends, or what a Freeform goes through, with curved and closed. A Line or Arrow with joinFrom and joinTo, the ids of objects that aren't lines, runs between them wherever they go; when it is added, -1 is the first of the objects added with it, -2 the second. A Picture has picture (what one stored in the plan is known by) or link (where its file is), only when it is added: report.addPicture adds one from a file; and stretch (true: it fills its box whatever its shape). A colour is Theme 1 to Theme 6 or #RRGGBB.";
 
 pub(crate) fn add_schema() -> Value {
     named(
@@ -179,10 +185,10 @@ pub(crate) fn add_schema() -> Value {
 /// The keys an object of each type has, past those they all have.
 fn keys(kind: &str) -> &'static [&'static str] {
     match kind {
-        "Chart" => &["chart", "legend", "labels", "by", "fields", "filter", "sort", "group", "level", "period", "from", "to", "recorded"],
+        "Chart" => &["chart", "legend", "labels", "solid", "by", "fields", "filter", "sort", "group", "level", "period", "from", "to", "recorded"],
         "Table" => &["cards", "by", "fields", "filter", "sort", "group", "level"],
-        "Text" => &["text", "size", "bold", "italic", "underline", "align", "colour"],
-        "Shape" => &["shape", "fill", "outline", "weight", "up", "back"],
+        "Text" => &["text", "size", "bold", "italic", "underline", "align", "colour", "colourTo", "outline"],
+        "Shape" => &["shape", "fill", "fillTo", "angle", "outline", "weight", "up", "back", "points", "curved", "closed", "joinFrom", "joinTo"],
         "Picture" => &["picture", "link", "stretch"],
         _ => &[],
     }
@@ -195,7 +201,7 @@ fn changed(from: Value, given: &Map<String, Value>) -> Result<ReportObject, CmdE
     if !ObjectKind::NAMES.contains(&kind.as_str()) || given.get("type").is_some_and(|t| t.as_str() != Some(&kind)) {
         return Err(CmdError::Params(format!("an object's `type` is one of {}, and stays as it was added", ObjectKind::NAMES.join(", "))));
     }
-    let every = ["type", "x", "y", "width", "height", "title", "alt"];
+    let every = ["type", "x", "y", "width", "height", "title", "alt", "clear", "effects"];
     for (k, v) in given {
         if !every.contains(&k.as_str()) && !keys(&kind).contains(&k.as_str()) {
             let known: Vec<&str> = every.iter().chain(keys(&kind)).copied().collect();
@@ -232,9 +238,16 @@ pub(crate) fn add(p: &mut Project, v: &Value) -> Result<(), CmdError> {
     let stored: Vec<String> = p.pictures.iter().map(|q| q.id.clone()).collect();
     let r = p.report_mut(str_param(v, "report")?)?;
     let list = v.get("objects").and_then(Value::as_array).filter(|l| !l.is_empty());
+    let first = u64::from(r.next_id.max(1));
+    let mut added = Vec::new();
     for given in list.ok_or_else(|| CmdError::Params("`objects` lists at least one object".into()))? {
-        let given = given.as_object().ok_or_else(|| CmdError::Params("each of `objects` is a JSON object".into()))?;
-        let mut new = changed(json!({"id": 0, "x": 0, "y": 0, "width": 3_000, "height": 2_000}), given)?;
+        let mut given = given.as_object().cloned().ok_or_else(|| CmdError::Params("each of `objects` is a JSON object".into()))?;
+        for end in ["joinFrom", "joinTo"] {
+            if let Some(n) = given.get(end).and_then(Value::as_i64).filter(|n| *n < 0) {
+                given.insert(end.to_owned(), json!(first.saturating_add(n.unsigned_abs()).saturating_sub(1)));
+            }
+        }
+        let mut new = changed(json!({"id": 0, "x": 0, "y": 0, "width": 3_000, "height": 2_000}), &given)?;
         if let ObjectKind::Picture(q) = &mut new.kind
             && let Some(id) = q.picture.as_mut()
             && let Some(here) = brought.get(id)
@@ -244,10 +257,26 @@ pub(crate) fn add(p: &mut Project, v: &Value) -> Result<(), CmdError> {
         if matches!(&new.kind, ObjectKind::Picture(q) if q.picture.as_ref().is_some_and(|id| !stored.contains(id))) {
             return Err(CmdError::Params("the picture isn't in this plan: add it from its file with report.addPicture".into()));
         }
-        r.add(new)?;
+        added.push(r.add(new)?);
     }
+    added.into_iter().try_for_each(|id| joins(r, id))?;
     if !brought.is_empty() {
         p.drop_unused_pictures();
+    }
+    Ok(())
+}
+
+/// Refuses a line joined to what isn't there, is a line itself, or is one thing at both ends.
+fn joins(r: &CustomReport, id: u32) -> Result<(), CmdError> {
+    let ObjectKind::Shape(s) = &r.object(id)?.kind else { return Ok(()) };
+    let line = |id: u32| r.object(id).map(|o| matches!(&o.kind, ObjectKind::Shape(s) if s.shape.is_line()));
+    for to in [s.join_from, s.join_to].into_iter().flatten() {
+        if !s.shape.is_line() || line(to)? {
+            return Err(CmdError::Params("joinFrom and joinTo are a Line's or an Arrow's, and name objects that aren't lines".into()));
+        }
+    }
+    if s.join_from.is_some() && s.join_from == s.join_to {
+        return Err(CmdError::Params("joinFrom and joinTo are two objects".into()));
     }
     Ok(())
 }
@@ -270,7 +299,8 @@ pub(crate) fn change(p: &mut Project, v: &Value) -> Result<(), CmdError> {
         return Err(CmdError::Params("a picture isn't changed to another: add that one, and delete this".into()));
     }
     let now = serde_json::to_value(r.object(id)?).map_err(|e| CmdError::Params(e.to_string()))?;
-    Ok(r.replace(changed(now, given)?)?)
+    r.replace(changed(now, given)?)?;
+    joins(r, id)
 }
 
 fn ids_schema() -> Value {

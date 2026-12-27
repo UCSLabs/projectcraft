@@ -178,7 +178,19 @@ mod tests {
         assert!(p.add_picture(b"GIF89a").is_err() && p.add_picture(&[png(3), vec![0; MAX_PICTURE_BYTES]].concat()).is_err());
         let kind = ObjectKind::Picture(ReportPicture { picture: Some(b.clone()), ..Default::default() });
         let mut r = CustomReport::new("R");
-        r.add(ReportObject { id: 0, x: 0, y: 0, width: 100, height: 100, title: String::new(), alt: String::new(), kind }).unwrap();
+        r.add(ReportObject {
+            id: 0,
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            title: String::new(),
+            alt: String::new(),
+            clear: 0,
+            effects: Default::default(),
+            kind,
+        })
+        .unwrap();
         p.add_report(r).unwrap();
         p.drop_unused_pictures();
         assert!(p.picture(&a).is_none() && p.picture(&b).is_some() && p.check_pictures().is_ok());

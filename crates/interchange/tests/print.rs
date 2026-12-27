@@ -65,7 +65,8 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
                     for page in pages(&p, Some(&s), what, &Table::Cost.columns(&p)).pages {
                         for m in &page.marks {
                             let points = match m {
-                                Mark::Fill { points, .. } | Mark::Line { points, .. } => points.clone(),
+                                Mark::Fill { points, .. } | Mark::Line { points, .. } | Mark::Blend { points, .. } => points.clone(),
+                                Mark::Solid(_) => vec![],
                                 Mark::Text { x, y, size, bold, text, .. } => {
                                     vec![(*x, *y), (x + projectcraft_interchange::page::text_width(text, *size, *bold), y - size)]
                                 }

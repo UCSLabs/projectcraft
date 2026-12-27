@@ -24,6 +24,21 @@ pub const MAX_REPORT_FIELDS: usize = 50;
 pub const MAX_REPORT_SPAN: i32 = 1_600_000;
 /// The least an object measures, in tenths of a point.
 pub const MIN_REPORT_SIZE: i32 = 10;
+/// Most points a freeform has, and how far from its box they lie, in thousandths of it.
+pub const MAX_SHAPE_POINTS: usize = 500;
+/// Where a callout's tail ends until it is said.
+pub const CALLOUT_TIP: (i32, i32) = (200, 1_400);
+pub const SHAPE_REACH: std::ops::RangeInclusive<i32> = -5_000..=6_000;
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // as serde calls it
+fn is_zero(n: &u16) -> bool {
+    *n == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // as serde calls it
+fn is_none_of_it(n: &u8) -> bool {
+    *n == 0
+}
 const MAX_REPORT_NAME: usize = 60;
 /// Most bytes in the name of a linked picture's file.
 /// The longest link to a picture, in bytes.
@@ -105,6 +120,70 @@ impl TryFrom<String> for ReportColour {
         ReportColour::from_text(&text).ok_or_else(|| "a report's colour is `Theme 1` to `Theme 6` or `#RRGGBB`".to_owned())
     }
 }
+
+/// What is drawn round, over or in place of a shape, a picture or text.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReportEffects {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<ReportShadow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glow: Option<ReportGlow>,
+    /// How far in from its edges it fades, in points.
+    #[serde(skip_serializing_if = "is_none_of_it")]
+    pub soft: u8,
+    /// How much of it shows upside down under it, in hundredths.
+    #[serde(skip_serializing_if = "is_none_of_it")]
+    pub reflection: u8,
+    /// How far in from its edges light falls on them, in points.
+    #[serde(skip_serializing_if = "is_none_of_it")]
+    pub bevel: u8,
+    /// Degrees it is turned back at the top, away at the right, and round clockwise.
+    #[serde(skip_serializing_if = "flat")]
+    pub turn: [i16; 3],
+}
+
+fn plain(e: &ReportEffects) -> bool {
+    *e == ReportEffects::default()
+}
+
+fn flat(turn: &[i16; 3]) -> bool {
+    *turn == [0; 3]
+}
+
+/// Lengths in points; `clear` in hundredths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReportShadow {
+    pub colour: ReportColour,
+    pub blur: u8,
+    pub right: i8,
+    pub down: i8,
+    pub clear: u8,
+}
+
+impl Default for ReportShadow {
+    fn default() -> Self {
+        ReportShadow { colour: ReportColour::Rgb(0, 0, 0), blur: 6, right: 3, down: 3, clear: 60 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReportGlow {
+    pub colour: ReportColour,
+    /// In points.
+    pub size: u8,
+}
+
+impl Default for ReportGlow {
+    fn default() -> Self {
+        ReportGlow { colour: ReportColour::Theme(1), size: 8 }
+    }
+}
+
+/// The furthest a shadow, a glow, soft edges or a bevel goes, in points.
+pub const MAX_EFFECT: u8 = 50;
 
 /// What the rows of a table, or the bars of a chart, are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -199,10 +278,17 @@ pub enum ChartKind {
     StackedArea,
     Pie,
     Doughnut,
+    Radar,
+    #[serde(rename = "Filled Radar")]
+    FilledRadar,
+    /// Four fields of one kind: what each opened at, its highest, its lowest and what it closed at.
+    Stock,
+    /// A field after another going back, each a line of heights.
+    Surface,
 }
 
 impl ChartKind {
-    pub const ALL: [ChartKind; 9] = [
+    pub const ALL: [ChartKind; 13] = [
         ChartKind::Column,
         ChartKind::StackedColumn,
         ChartKind::Bar,
@@ -212,8 +298,26 @@ impl ChartKind {
         ChartKind::StackedArea,
         ChartKind::Pie,
         ChartKind::Doughnut,
+        ChartKind::Radar,
+        ChartKind::FilledRadar,
+        ChartKind::Stock,
+        ChartKind::Surface,
     ];
-    pub const NAMES: [&'static str; 9] = ["Column", "Stacked Column", "Bar", "Stacked Bar", "Line", "Area", "Stacked Area", "Pie", "Doughnut"];
+    pub const NAMES: [&'static str; 13] = [
+        "Column",
+        "Stacked Column",
+        "Bar",
+        "Stacked Bar",
+        "Line",
+        "Area",
+        "Stacked Area",
+        "Pie",
+        "Doughnut",
+        "Radar",
+        "Filled Radar",
+        "Stock",
+        "Surface",
+    ];
 
     pub fn name(self) -> &'static str {
         ChartKind::NAMES.get(self as usize).copied().unwrap_or("Column")
@@ -227,6 +331,11 @@ impl ChartKind {
     pub fn is_round(self) -> bool {
         matches!(self, ChartKind::Pie | ChartKind::Doughnut)
     }
+
+    /// Whether it can be drawn with depth ([`ReportChart::solid`]).
+    pub fn can_be_solid(self) -> bool {
+        !matches!(self, ChartKind::Doughnut | ChartKind::Radar | ChartKind::FilledRadar | ChartKind::Stock | ChartKind::Surface)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -239,6 +348,9 @@ pub struct ReportChart {
     pub legend: bool,
     /// Each value beside its bar, point or slice.
     pub labels: bool,
+    /// Its bars, lines, areas or slices have depth.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub solid: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -280,11 +392,27 @@ pub struct ReportText {
     pub align: ReportAlign,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub colour: Option<ReportColour>,
+    /// What the colour runs to, from the top of each line to its foot.
+    #[serde(rename = "colourTo", skip_serializing_if = "Option::is_none")]
+    pub colour_to: Option<ReportColour>,
+    /// A line round each letter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<ReportColour>,
 }
 
 impl Default for ReportText {
     fn default() -> Self {
-        ReportText { text: String::new(), size: 11, bold: false, italic: false, underline: false, align: ReportAlign::Left, colour: None }
+        ReportText {
+            text: String::new(),
+            size: 11,
+            bold: false,
+            italic: false,
+            underline: false,
+            align: ReportAlign::Left,
+            colour: None,
+            colour_to: None,
+            outline: None,
+        }
     }
 }
 
@@ -295,10 +423,71 @@ pub enum ShapeKind {
     Ellipse,
     Line,
     Arrow,
+    #[serde(rename = "Rounded Rectangle")]
+    Rounded,
+    Triangle,
+    #[serde(rename = "Right Triangle")]
+    RightTriangle,
+    Diamond,
+    Parallelogram,
+    Trapezoid,
+    Pentagon,
+    Hexagon,
+    Octagon,
+    Star,
+    Cross,
+    Chevron,
+    #[serde(rename = "Block Arrow")]
+    BlockArrow,
+    /// A box with a tail to its one point.
+    Callout,
+    /// Through its points.
+    Freeform,
 }
 
 impl ShapeKind {
-    pub const NAMES: [&'static str; 4] = ["Rectangle", "Ellipse", "Line", "Arrow"];
+    pub const ALL: [ShapeKind; 19] = [
+        ShapeKind::Rectangle,
+        ShapeKind::Ellipse,
+        ShapeKind::Line,
+        ShapeKind::Arrow,
+        ShapeKind::Rounded,
+        ShapeKind::Triangle,
+        ShapeKind::RightTriangle,
+        ShapeKind::Diamond,
+        ShapeKind::Parallelogram,
+        ShapeKind::Trapezoid,
+        ShapeKind::Pentagon,
+        ShapeKind::Hexagon,
+        ShapeKind::Octagon,
+        ShapeKind::Star,
+        ShapeKind::Cross,
+        ShapeKind::Chevron,
+        ShapeKind::BlockArrow,
+        ShapeKind::Callout,
+        ShapeKind::Freeform,
+    ];
+    pub const NAMES: [&'static str; 19] = [
+        "Rectangle",
+        "Ellipse",
+        "Line",
+        "Arrow",
+        "Rounded Rectangle",
+        "Triangle",
+        "Right Triangle",
+        "Diamond",
+        "Parallelogram",
+        "Trapezoid",
+        "Pentagon",
+        "Hexagon",
+        "Octagon",
+        "Star",
+        "Cross",
+        "Chevron",
+        "Block Arrow",
+        "Callout",
+        "Freeform",
+    ];
 
     pub fn is_line(self) -> bool {
         matches!(self, ShapeKind::Line | ShapeKind::Arrow)
@@ -312,6 +501,11 @@ pub struct ReportShape {
     /// What it is filled with; a line has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill: Option<ReportColour>,
+    /// What the fill runs to from there, `angle` degrees round from left to right; none: one colour.
+    #[serde(rename = "fillTo", skip_serializing_if = "Option::is_none")]
+    pub fill_to: Option<ReportColour>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub angle: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outline: Option<ReportColour>,
     /// Its line's width, in tenths of a point.
@@ -321,12 +515,70 @@ pub struct ReportShape {
     pub up: bool,
     #[serde(skip_serializing_if = "crate::is_false")]
     pub back: bool,
+    /// A freeform's points, and where a callout's tail ends: in thousandths of the box, across and down.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<(i32, i32)>,
+    /// A freeform's line bends through its points, and runs on from the last to the first.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub curved: bool,
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub closed: bool,
+    /// The objects a line starts and ends at, wherever they go ([`CustomReport::settle`]).
+    #[serde(rename = "joinFrom", skip_serializing_if = "Option::is_none")]
+    pub join_from: Option<u32>,
+    #[serde(rename = "joinTo", skip_serializing_if = "Option::is_none")]
+    pub join_to: Option<u32>,
+}
+
+impl ReportShape {
+    /// Whether it is a line held to an object.
+    pub fn is_joined(&self) -> bool {
+        self.shape.is_line() && (self.join_from.is_some() || self.join_to.is_some())
+    }
+}
+
+/// Where a line between two boxes (left, top, width, height) starts and ends: the middles of the sides
+/// that face each other most.
+pub fn joined(a: [f32; 4], b: [f32; 4]) -> [(f32, f32); 2] {
+    let middle = |[x, y, w, h]: [f32; 4]| (x + w / 2.0, y + h / 2.0);
+    let (from, to) = (middle(a), middle(b));
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    // The gap between them each way; below nothing they lie over one another there.
+    let (gap_x, gap_y) = (dx.abs() - (a[2] + b[2]) / 2.0, dy.abs() - (a[3] + b[3]) / 2.0);
+    if gap_x >= gap_y {
+        let way = if dx < 0.0 { -0.5 } else { 0.5 };
+        [(from.0 + a[2] * way, from.1), (to.0 - b[2] * way, to.1)]
+    } else {
+        let way = if dy < 0.0 { -0.5 } else { 0.5 };
+        [(from.0, from.1 + a[3] * way), (to.0, to.1 - b[3] * way)]
+    }
+}
+
+/// The ends of a line in its box, the one it starts at first.
+pub fn line_ends([x, y, w, h]: [f32; 4], up: bool, back: bool) -> [(f32, f32); 2] {
+    let (left, right) = if back { (x + w, x) } else { (x, x + w) };
+    let (top, foot) = if up { (y + h, y) } else { (y, y + h) };
+    [(left, top), (right, foot)]
 }
 
 impl Default for ReportShape {
     fn default() -> Self {
         let outline = Some(ReportColour::Theme(0));
-        ReportShape { shape: ShapeKind::Rectangle, fill: None, outline, weight: 10, up: false, back: false }
+        ReportShape {
+            shape: ShapeKind::Rectangle,
+            fill: None,
+            fill_to: None,
+            angle: 0,
+            outline,
+            weight: 10,
+            up: false,
+            back: false,
+            points: Vec::new(),
+            curved: false,
+            closed: false,
+            join_from: None,
+            join_to: None,
+        }
     }
 }
 
@@ -396,6 +648,11 @@ pub struct ReportObject {
     /// What it shows, for somebody who can't see it; empty: its title and kind say.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub alt: String,
+    /// How far what is behind it shows through, in hundredths: 0, not at all.
+    #[serde(default, skip_serializing_if = "is_none_of_it")]
+    pub clear: u8,
+    #[serde(default, skip_serializing_if = "plain")]
+    pub effects: ReportEffects,
     #[serde(flatten)]
     pub kind: ObjectKind,
 }
@@ -427,6 +684,25 @@ impl ReportObject {
                 return bad(format!("its {what} is one line of at most {MAX_REPORT_TITLE} characters"));
             }
         }
+        if self.clear > 100 {
+            return bad("it is at most 100% see-through".into());
+        }
+        let e = &self.effects;
+        if matches!(self.kind, ObjectKind::Chart(_) | ObjectKind::Table(_)) && !plain(e) {
+            return bad("a chart or a table has no effects".into());
+        }
+        if matches!(self.kind, ObjectKind::Text(_)) && (e.soft, e.reflection, e.bevel, e.turn) != (0, 0, 0, [0; 3]) {
+            return bad("text has a shadow and a glow, and no other effect".into());
+        }
+        let lengths = [e.soft, e.bevel, e.shadow.as_ref().map_or(0, |s| s.blur), e.glow.as_ref().map_or(0, |g| g.size)];
+        let moved = e.shadow.as_ref().is_some_and(|s| [s.right, s.down].iter().any(|n| n.unsigned_abs() > MAX_EFFECT) || s.clear > 100);
+        if lengths.iter().any(|n| *n > MAX_EFFECT) || moved || e.reflection > 100 {
+            return bad(format!("an effect reaches at most {MAX_EFFECT} points, and a part of it is at most 100%"));
+        }
+        let [x, y, z] = e.turn.map(i16::unsigned_abs);
+        if x > 80 || y > 80 || z > 180 {
+            return bad("it is turned at most 80 degrees back or away, and 180 round".into());
+        }
         match &self.kind {
             ObjectKind::Text(t) => {
                 if t.text.chars().count() > MAX_REPORT_TEXT {
@@ -439,6 +715,20 @@ impl ReportObject {
             ObjectKind::Shape(s) => {
                 if s.weight > 1_000 {
                     return bad("a line is at most 100 points wide".into());
+                }
+                if s.angle >= 360 {
+                    return bad("a fill's angle is from 0 to 359 degrees".into());
+                }
+                let far = s.points.iter().any(|(x, y)| !SHAPE_REACH.contains(x) || !SHAPE_REACH.contains(y));
+                if s.points.len() > MAX_SHAPE_POINTS || far {
+                    return bad(format!(
+                        "a shape has at most {MAX_SHAPE_POINTS} points, each from {} to {} thousandths of its box",
+                        SHAPE_REACH.start(),
+                        SHAPE_REACH.end()
+                    ));
+                }
+                if s.shape == ShapeKind::Freeform && s.points.len() < 2 {
+                    return bad("a freeform has at least two points".into());
                 }
             }
             ObjectKind::Picture(p) => {
@@ -560,6 +850,33 @@ impl CustomReport {
         self.all_there(ids)?;
         self.objects.retain(|o| !ids.contains(&o.id));
         Ok(())
+    }
+
+    /// Takes each joined line to where its objects are now. One whose object is gone stays where it was,
+    /// and is joined to it no more.
+    pub fn settle(&mut self) {
+        // A line isn't joined to a line: which would go first?
+        let boxes: std::collections::BTreeMap<u32, [f32; 4]> = (self.objects.iter())
+            .filter(|o| !matches!(&o.kind, ObjectKind::Shape(s) if s.shape.is_line()))
+            .map(|o| (o.id, [o.x, o.y, o.width, o.height].map(|n| n as f32)))
+            .collect();
+        for o in &mut self.objects {
+            let now = [o.x, o.y, o.width, o.height].map(|n| n as f32);
+            let ObjectKind::Shape(s) = &mut o.kind else { continue };
+            let line = s.shape.is_line();
+            s.join_from = s.join_from.filter(|id| line && boxes.contains_key(id));
+            s.join_to = s.join_to.filter(|id| line && boxes.contains_key(id) && s.join_from != Some(*id));
+            if !s.is_joined() {
+                continue;
+            }
+            let loose = line_ends(now, s.up, s.back).map(|(x, y)| [x, y, 0.0, 0.0]);
+            let end = |id: Option<u32>, loose: [f32; 4]| id.and_then(|id| boxes.get(&id)).copied().unwrap_or(loose);
+            let [a, b] = joined(end(s.join_from, loose[0]), end(s.join_to, loose[1]));
+            (s.back, s.up) = (b.0 < a.0, b.1 < a.1);
+            let whole = |v: f32| (v.round() as i32).clamp(0, MAX_REPORT_SPAN);
+            (o.x, o.y) = (whole(a.0.min(b.0)), whole(a.1.min(b.1)));
+            (o.width, o.height) = (whole(a.0.max(b.0)).saturating_sub(o.x), whole(a.1.max(b.1)).saturating_sub(o.y));
+        }
     }
 
     /// Moves objects together, as far as they all stay on the canvas.
@@ -730,7 +1047,18 @@ mod tests {
     use super::*;
 
     fn object(kind: ObjectKind) -> ReportObject {
-        ReportObject { id: 0, x: 0, y: 0, width: 1_000, height: 500, title: String::new(), alt: String::new(), kind }
+        ReportObject {
+            id: 0,
+            x: 0,
+            y: 0,
+            width: 1_000,
+            height: 500,
+            title: String::new(),
+            alt: String::new(),
+            clear: 0,
+            effects: ReportEffects::default(),
+            kind,
+        }
     }
 
     fn shape() -> ReportObject {
@@ -761,7 +1089,8 @@ mod tests {
             sort: vec![ReportKey { field: "Work".into(), descending: true }],
             ..ReportData::default()
         };
-        r.add(object(ObjectKind::Chart(ReportChart { chart: ChartKind::StackedBar, data: data.clone(), legend: true, labels: false }))).unwrap();
+        r.add(object(ObjectKind::Chart(ReportChart { chart: ChartKind::StackedBar, data: data.clone(), legend: true, labels: false, solid: false })))
+            .unwrap();
         r.add(object(ObjectKind::Table(ReportTable { data, cards: false }))).unwrap();
         r.add(object(ObjectKind::Text(ReportText {
             text: "Hello\n[Project]".into(),
@@ -826,5 +1155,55 @@ mod tests {
         assert!(data(ReportData { filter: vec![vec![]; 51], ..Default::default() }) && data(ReportData { level: Some(0), ..Default::default() }));
         assert!(["Theme 0", "Theme 7", "#12345", "#GGGGGG", "", "red"].iter().all(|t| ReportColour::from_text(t).is_none()));
         assert_eq!(ReportColour::from_text("theme 6"), Some(ReportColour::Theme(5)));
+    }
+    #[test]
+    fn a_joined_line_follows_its_objects() {
+        let mut r = CustomReport::new("R");
+        for (x, y) in [(0, 0), (3_000, 100), (0, 4_000)] {
+            r.add(ReportObject { x, y, ..shape() }).unwrap();
+        }
+        let line = |from, to| ReportShape { shape: ShapeKind::Arrow, join_from: from, join_to: to, ..ReportShape::default() };
+        r.add(object(ObjectKind::Shape(line(Some(1), Some(2))))).unwrap();
+        r.add(ReportObject { x: 500, y: 2_000, ..object(ObjectKind::Shape(line(Some(3), Some(4)))) }).unwrap();
+        r.settle();
+        let at = |r: &CustomReport, id| r.object(id).map(|o| (o.x, o.y, o.width, o.height)).unwrap();
+        assert_eq!(at(&r, 4), (1_000, 250, 2_000, 100));
+        // Not to another line; its loose end stays.
+        assert!(matches!(&r.object(5).unwrap().kind, ObjectKind::Shape(s) if s.join_from == Some(3) && s.join_to.is_none()));
+        r.shift(&[2], 0, 5_000).unwrap();
+        r.settle();
+        assert_eq!(at(&r, 4), (500, 500, 3_000, 4_600), "from below the one to above the other");
+        r.remove(&[1]).unwrap();
+        r.settle();
+        assert_eq!(at(&r, 4), (500, 500, 3_000, 4_600));
+        r.remove(&[2]).unwrap();
+        r.settle();
+        assert!(matches!(&r.object(4).unwrap().kind, ObjectKind::Shape(s) if !s.is_joined()) && r.check().is_ok());
+    }
+    #[test]
+    fn effects_have_limits_and_only_what_can_have_them_does() {
+        let with = |effects: ReportEffects, kind: ObjectKind| ReportObject { effects, ..object(kind) }.check();
+        let some = || ObjectKind::Shape(ReportShape::default());
+        let all = || ReportEffects {
+            shadow: Some(ReportShadow::default()),
+            glow: Some(ReportGlow::default()),
+            soft: 5,
+            reflection: 40,
+            bevel: 6,
+            turn: [30, -30, 90],
+        };
+        assert!(with(all(), some()).is_ok());
+        assert!(with(all(), ObjectKind::Text(ReportText::default())).is_err() && with(all(), ObjectKind::Chart(ReportChart::default())).is_err());
+        let only = ReportEffects { shadow: Some(ReportShadow::default()), ..ReportEffects::default() };
+        assert!(with(only, ObjectKind::Text(ReportText::default())).is_ok());
+        for bad in [
+            ReportEffects { soft: 51, ..all() },
+            ReportEffects { reflection: 101, ..all() },
+            ReportEffects { turn: [81, 0, 0], ..all() },
+            ReportEffects { turn: [0, 0, i16::MIN], ..all() },
+            ReportEffects { shadow: Some(ReportShadow { right: i8::MIN, ..ReportShadow::default() }), ..all() },
+        ] {
+            assert!(with(bad, some()).is_err());
+        }
     }
 }

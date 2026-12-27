@@ -82,3 +82,24 @@ fn what_an_object_does_not_have_is_refused() {
     assert!(s.run("report.create", &json!({"name": "weekly"})).is_err());
     assert_eq!(s.project, before);
 }
+
+/// A line goes where what it joins is: moving it alone is no change, and joining it to nothing, to
+/// itself or to a line is refused.
+#[test]
+fn a_joined_line_is_held_to_its_objects() {
+    let mut s = projectcraft_engine::sample();
+    s.run("report.create", &json!({"name": "R"})).unwrap();
+    let shape = |kind: &str, x: i32| json!({"type": "Shape", "shape": kind, "x": x, "y": 0, "width": 500, "height": 500});
+    let line = |from: i32, to: i32| json!({"type": "Shape", "shape": "Line", "joinFrom": from, "joinTo": to});
+    s.run("report.addObjects", &json!({"report": "R", "objects": [shape("Star", 0), shape("Cross", 3_000), line(-1, -2)]})).unwrap();
+    let before = s.project.reports.clone();
+    s.run("report.arrange", &json!({"report": "R", "objects": [3], "dy": 100})).unwrap();
+    assert_eq!(s.project.reports, before);
+    for bad in [line(1, 9), line(1, 1), line(1, 3), line(1, -1)] {
+        assert!(s.run("report.addObjects", &json!({"report": "R", "objects": [bad]})).is_err(), "{bad}");
+    }
+    assert!(s.run("report.setObject", &json!({"report": "R", "object": 3, "set": {"joinTo": 3}})).is_err());
+    assert_eq!(s.project.reports, before);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert!(s.project.reports[0].objects.is_empty(), "the add, not the move that changed nothing");
+}

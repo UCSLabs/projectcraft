@@ -78,6 +78,8 @@ A **custom report** (`model::report`) says what to show and where, never the fig
 
 A **picture** is kept in `Project.pictures` as the PNG or JPEG file it was, known by a number worked out from its bytes, so one used twice is stored once and undo's steps share it; one no report shows is dropped. A linked picture keeps only where its file is. `engine::pictures` alone reads links, when a report is drawn, printed or included, and hands `canvas` a copy of the plan with them stored in it, so nothing below the engine opens a file. `interchange::picture` reads the files; a page mark holds the file, which the screen decodes to a texture and the PDF embeds.
 
+**Shapes and effects** are drawn in code. `interchange::shapes` gives each shape's outline; `model::CustomReport::settle` moves a joined line to its objects after every `report.` command, and `canvas` again where a table has pushed them down. A fill between two colours and see-through marks are marks of their own (`Mark::Blend`, `Mark::Solid`), written to a PDF as shadings and graphics states. Charts with depth and the bevel are flat shapes drawn back to front. `interchange::effects` makes what is blurred (shadow, glow, soft edges, reflection) and turned pictures into PNGs, as a PDF can't blur, so screen and print show the same dots; together they are limited, and past that an object is drawn without its effects and says so. Text can't be made a picture without its font's outlines: its shadow and glow are faint copies of it, and it has no other effect.
+
 The **report library** (`engine::library`) is a folder of the settings, `reports`, with a file for each report: the report, its stored pictures, and what the custom fields it uses were called. The same file is what a report is shared as. The program says where the folder is; a page in a browser has it in memory, and the shell keeps each file in the browser's storage. Taking one into a plan makes a copy, as one undo step.
 
 ## Levelling
@@ -151,3 +153,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-27 | minor | Reports of one's own |
 | 2026-12-27 | minor | Pictures in reports |
 | 2026-12-27 | minor | The report library |
+| 2026-12-27 | minor | Shapes and effects |

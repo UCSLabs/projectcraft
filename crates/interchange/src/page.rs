@@ -21,6 +21,10 @@ pub enum Mark {
     Picture { x: f32, y: f32, width: f32, height: f32, shot: Shot },
     /// What follows shows only between these: left, top, right and bottom. None: anywhere again.
     Clip(Option<(f32, f32, f32, f32)>),
+    /// A shape filled from one colour, at the first of the ends, to another at the second.
+    Blend { points: Vec<(f32, f32)>, ends: [(f32, f32); 2], colours: (Rgb, Rgb) },
+    /// How solid what follows is, in hundredths: 100 until it is said.
+    Solid(u8),
 }
 
 impl Mark {
@@ -28,6 +32,8 @@ impl Mark {
     pub fn shift(&mut self, dx: f32, dy: f32) {
         match self {
             Mark::Fill { points, .. } | Mark::Line { points, .. } => points.iter_mut().for_each(|p| *p = (p.0 + dx, p.1 + dy)),
+            Mark::Blend { points, ends, .. } => points.iter_mut().chain(ends).for_each(|p| *p = (p.0 + dx, p.1 + dy)),
+            Mark::Solid(_) => {}
             Mark::Text { x, y, .. } | Mark::Picture { x, y, .. } => (*x, *y) = (*x + dx, *y + dy),
             Mark::Clip(area) => *area = area.map(|(a, b, c, d)| (a + dx, b + dy, c + dx, d + dy)),
         }
@@ -52,6 +58,8 @@ impl Page {
         for mark in &mut self.marks {
             match mark {
                 Mark::Fill { points, .. } => points.iter_mut().for_each(|p| *p = (p.0 * k, p.1 * k)),
+                Mark::Blend { points, ends, .. } => points.iter_mut().chain(ends).for_each(|p| *p = (p.0 * k, p.1 * k)),
+                Mark::Solid(_) => {}
                 Mark::Line { points, width, .. } => {
                     points.iter_mut().for_each(|p| *p = (p.0 * k, p.1 * k));
                     *width *= k;
