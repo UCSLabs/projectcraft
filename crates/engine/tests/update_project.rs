@@ -203,6 +203,13 @@ fn redoing_a_baseline_minds_the_budgets_it_saved() {
     run(&mut s, "project.setOptions", json!({"currencyDigits": 3}));
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(effect(&s), "Edit");
+    run(&mut s, "resource.set", json!({"id": id, "budget": false}));
+    run(&mut s, "task.setFixedCost", json!({"id": 1, "amount": 100}));
+    run(&mut s, "progress.record", json!({}));
+    run(&mut s, "project.setOptions", json!({"currencyDigits": 4}));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.project.progress_records[0].total.cost > 0);
+    assert_eq!(effect(&s), "Edit", "a record's too");
     // Undo too: taking back a baseline saved over another brings back the first, and loses the second.
     let undo = |s: &Session| format!("{:?}", s.effect("edit.undo", &json!({})).unwrap());
     run(&mut s, "baseline.set", json!({"slot": 5}));
