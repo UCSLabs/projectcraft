@@ -142,7 +142,12 @@ impl App {
 
     fn answered(&mut self, ask: Option<Ask>) {
         match ask {
-            Some(Ask::Replace(_)) => self.run("progress.record", json!({})),
+            Some(Ask::Replace(d)) if self.session.project.status_date == Some(d) => self.run("progress.record", json!({})),
+            // Undone while it was asked: another date's record isn't the one to replace.
+            Some(Ask::Replace(_)) => {
+                self.status = tl!("The status date has changed: nothing was recorded").to_owned();
+                false
+            }
             Some(Ask::Delete(date)) => self.run("progress.deleteRecord", json!({"date": date.to_string()})),
             None => false,
         };

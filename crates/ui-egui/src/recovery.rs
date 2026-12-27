@@ -229,7 +229,22 @@ impl App {
                     k.written = Some(copy);
                 }
             }
-            Err(e) => self.status = i18n::fmt(tl!("Couldn't restore: {error}"), &[("error", &e.to_string())]),
+            Err(e) => {
+                let error = e.to_string();
+                // Out of the way of the next copy, which would be written over it; else asked about again.
+                self.status = match set_aside(&copy) {
+                    Some(kept) => i18n::fmt(
+                        tl!("Couldn't restore: {error}. The recovery copy is kept as {file}"),
+                        &[("error", &error), ("file", &kept.display().to_string())],
+                    ),
+                    None => {
+                        if let Some(k) = &mut self.keeper {
+                            k.offer = Some(copy);
+                        }
+                        i18n::fmt(tl!("Couldn't restore: {error}"), &[("error", &error)])
+                    }
+                };
+            }
         }
     }
 
@@ -288,6 +303,13 @@ impl App {
             k.autosave_from = None;
         }
     }
+}
+
+/// Renames a recovery copy that can't be read to a name nothing writes to; none when it couldn't be.
+fn set_aside(copy: &Path) -> Option<PathBuf> {
+    let name = copy.file_name()?.to_string_lossy().into_owned();
+    let free = (1..1_000).map(|n| copy.with_file_name(format!("{name}.kept-{n}"))).find(|p| p.symlink_metadata().is_err())?;
+    std::fs::rename(copy, &free).ok().map(|()| free)
 }
 
 /// True when `copy` was modified after `file`, or `file` is gone. False when `copy` can't be read.
@@ -503,7 +525,9 @@ mod tests {
             a.restore(offered);
             assert!(a.status.contains("Couldn't restore"), "{}", a.status);
             assert_eq!(a.session.project.name, "Mine");
-            assert!(dir.join(UNTITLED_RECOVERY).exists(), "kept: the owner's data is never deleted unasked");
+            let kept = dir.join(format!("{UNTITLED_RECOVERY}.kept-1"));
+            assert!(kept.exists() && !dir.join(UNTITLED_RECOVERY).exists(), "kept, where the next copy isn't written");
+            std::fs::remove_file(kept).unwrap();
         }
     }
 

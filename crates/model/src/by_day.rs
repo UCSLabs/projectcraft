@@ -276,7 +276,10 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
     for (row, t) in p.tasks.iter().enumerate().filter(|(_, t)| !inactive.contains(&t.id)) {
         let Some(d) = s.tasks.get(&t.id) else { continue };
         let crew = crews.get(&t.id).map(Vec::as_slice).unwrap_or_default();
-        let split = |plan: &BTreeMap<Date, i64>, done: i64| done_of(plan, done, until(how.spread_percent && !t.is_complete()), d.start);
+        // Work typed day by day stays on its days.
+        let split = |plan: &BTreeMap<Date, i64>, done: i64, by_day: bool| {
+            done_of(plan, done, until(how.spread_percent && !t.is_complete() && !by_day), d.start)
+        };
         let by_task = t.fixed_cost != 0 || t.details.actual_fixed_cost.is_some() || crew.iter().any(|a| !matches!(a.units, Units::Work(_)));
         // The days of the task itself, and how much of them is done.
         let days = if by_task {
@@ -291,7 +294,7 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
         } else {
             crate::usage::part(length, d.actual_duration, d.actual_duration.saturating_add(d.remaining_duration))
         };
-        let (before, rest) = split(&days, share);
+        let (before, rest) = split(&days, share, false);
         for a in crew {
             let (Some(r), Some(amounts)) = (resources.get(&a.resource), s.assignment_amounts.get(&(a.task, a.resource))) else { continue };
             let work = spreader.days(a, r)?;
@@ -308,7 +311,7 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
             };
             let made = match &work {
                 Some(plan) => {
-                    let (before, rest) = split(plan, amounts.actual_work);
+                    let (before, rest) = split(plan, amounts.actual_work, a.shape.is_some());
                     let mut made = costs.spread(plan, &before, &rest, d.start, d.finish);
                     made.actual_work = before.iter().map(|(d, w)| (*d, i64::try_from(*w).unwrap_or(i64::MAX))).collect();
                     made

@@ -206,4 +206,21 @@ mod tests {
         p.options.actual_costs.spread_percent = true;
         assert_eq!(list(&of(&p)[&dig]), [(5, 320), (6, 320), (7, 320)]);
     }
+
+    /// 2h on Monday and 6h on Tuesday as typed; Wednesday's status date moves neither.
+    #[test]
+    fn work_typed_by_day_stays_there_when_progress_is_spread() {
+        let mut p = Project::new("t", day(5));
+        let dig = p.add_task("Dig", 5 * 480).unwrap();
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        p.assign(dig, ann, None).unwrap();
+        for (n, work) in [(5, 120), (6, 360)] {
+            let s = schedule(&p).unwrap();
+            p.set_day_actual_work(&s, dig, ann, day(n), work).unwrap();
+        }
+        let typed = list(&of(&p)[&dig]);
+        p.status_date = Some(day(7));
+        p.options.actual_costs.spread_percent = true;
+        assert_eq!((list(&of(&p)[&dig]), typed.iter().map(|(d, _)| *d).collect::<Vec<_>>()), (typed, vec![5, 6]));
+    }
 }

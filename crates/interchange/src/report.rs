@@ -550,7 +550,8 @@ impl Report<'_> {
 
     /// Each chart, with its figures in a table.
     fn charts(&self, which: &[Chart]) -> Vec<Block> {
-        let curves = match Curves::new(self.p, self.s) {
+        let status = which.iter().find_map(|c| if let Chart::Earned(day) = c { Some(*day) } else { None });
+        let curves = match Curves::new(self.p, self.s, status) {
             Ok(c) => c,
             Err(e) => return vec![Block::Note(e.to_string())],
         };
@@ -585,7 +586,8 @@ impl Report<'_> {
                 let cells = lines.iter().map(|c| c.points.get(i).map(|n| text(*n)).unwrap_or_default());
                 std::iter::once(dates.text(*end)).chain(cells).collect()
             };
-            let rows = curves.ends.iter().enumerate().skip(1).map(row).collect();
+            let ends = if let Chart::Earned(status) = chart { curves.ends_by(*status) } else { curves.ends.clone() };
+            let rows = ends.iter().enumerate().skip(1).map(row).collect();
             let right: Vec<usize> = (1..headings.len()).collect();
             let table = Block::table(&format!("{title} at the end of each {}", curves.period.to_lowercase()), &headings, &right, rows);
             out.push(Block::Chart {

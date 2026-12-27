@@ -268,20 +268,23 @@ impl Project {
     pub fn baseline_through(&self, slot: u8, days: &[Date], of: impl Fn(&Baseline) -> i64) -> Option<(Vec<i64>, i64)> {
         let children = Outline::of(self).children();
         let inactive = self.inactive_tasks();
-        let baseline = |row: usize| self.tasks.get(row).filter(|t| !inactive.contains(&t.id))?.baselines.iter().find(|b| b.slot == slot);
-        // What a task has in all, itself or in its subtasks.
+        let baseline = |row: usize| self.tasks.get(row)?.baselines.iter().find(|b| b.slot == slot);
+        let counts = |row: usize| self.tasks.get(row).is_some_and(|t| !inactive.contains(&t.id));
+        // What a task has in all, itself or in its subtasks, inactive ones too: the rest of a summary's is its own.
         let mut whole = vec![0i64; self.tasks.len()];
         let (mut due, mut total, mut any) = (vec![0i64; days.len()], 0i64, false);
         for row in (0..self.tasks.len()).rev() {
             let below = children.get(row).into_iter().flatten().filter_map(|c| whole.get(*c)).fold(0i64, |sum, n| sum.saturating_add(*n));
             let mut all = below;
             if let Some(b) = baseline(row) {
-                any = true;
                 let own = of(b).saturating_sub(below).max(0);
                 all = below.saturating_add(own);
-                total = total.saturating_add(own);
-                for (n, day) in due.iter_mut().zip(days) {
-                    *n = n.saturating_add(self.due(b, own, Moment { date: *day, minute: 1440 }));
+                if counts(row) {
+                    any = true;
+                    total = total.saturating_add(own);
+                    for (n, day) in due.iter_mut().zip(days) {
+                        *n = n.saturating_add(self.due(b, own, Moment { date: *day, minute: 1440 }));
+                    }
                 }
             }
             if let Some(w) = whole.get_mut(row) {
@@ -316,6 +319,8 @@ impl Project {
         let by = Moment { date: day, minute: 1440 };
         let inactive = self.inactive_tasks();
         let mut rows = vec![EarnedValue::default(); self.tasks.len()];
+        // What each has in its baseline with its subtasks', inactive ones too: the rest of a summary's is its own.
+        let mut whole = vec![0i64; self.tasks.len()];
         // Subtasks come after their summary, so from the last row up each is ready before it.
         for (row, t) in self.tasks.iter().enumerate().rev() {
             let mut v = EarnedValue::default();
@@ -324,10 +329,15 @@ impl Project {
                 v.actual = v.actual.saturating_add(c.actual);
             }
             let dates = s.tasks.get(&t.id);
+            let below = children.get(row).into_iter().flatten().filter_map(|c| whole.get(*c)).fold(0i64, |sum, n| sum.saturating_add(*n));
+            let baseline = t.baselines.iter().find(|b| b.slot == slot);
+            // Its own part: a summary's fixed cost.
+            let own = baseline.map_or(0, |b| b.cost.saturating_sub(below).max(0));
+            if let Some(w) = whole.get_mut(row) {
+                *w = below.saturating_add(own);
+            }
             // An inactive task is planned and earned no more than it is done.
-            if let Some(b) = t.baselines.iter().find(|b| b.slot == slot && !inactive.contains(&t.id)) {
-                // Its own part: a summary's fixed cost.
-                let own = b.cost.saturating_sub(v.budget).max(0);
+            if let Some(b) = baseline.filter(|_| !inactive.contains(&t.id)) {
                 let due = self.due(b, own, by);
                 let percent = i64::from(t.details.earned_by.percent.min(100));
                 let physical = t.details.earned_by.physical;
@@ -529,6 +539,22 @@ mod tests {
         let s = schedule(&p).unwrap();
         assert_eq!(p.earned_value(&s, d("2026-01-30")).1, EarnedValue::default());
         assert_eq!(p.baseline_through(0, &[d("2026-01-30")], |b| b.cost), None);
+    }
+
+    /// One of two subtasks made inactive: its budget goes, and doesn't come back as the summary's own.
+    #[test]
+    fn an_inactive_subtask_leaves_nothing_to_its_summary() {
+        let mut p = Project::new("t", d("2026-01-05"));
+        let [top, a, b] = ["Top", "A", "B"].map(|n| p.add_task(n, 480).unwrap());
+        p.indent(&[a, b]).unwrap();
+        [a, b].iter().for_each(|id| p.set_fixed_cost(*id, 10_000).unwrap());
+        let s = schedule(&p).unwrap();
+        p.set_baseline(&s, 0, None, None).unwrap();
+        p.task_mut(a).unwrap().inactive = true;
+        p.set_progress(b, &Progress { percent: Some(100), ..Progress::default() }).unwrap();
+        let v = value(&p, top, "2026-01-05");
+        assert_eq!((v.planned, v.earned, v.budget), (10_000, 10_000, 10_000));
+        assert_eq!(p.baseline_through(0, &[d("2026-01-05")], |b| b.cost), Some((vec![10_000], 10_000)));
     }
 
     proptest::proptest! {

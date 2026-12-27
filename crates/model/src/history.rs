@@ -35,6 +35,9 @@ pub struct Recorded {
     pub cost: i64,
     #[serde(default, skip_serializing_if = "none")]
     pub actual_cost: i64,
+    /// What of it was spent by the status date: earned value's own.
+    #[serde(default, skip_serializing_if = "none")]
+    pub actual_to_date: i64,
     /// Earned value against the baseline the options named then.
     #[serde(default, skip_serializing_if = "none")]
     pub planned_value: i64,
@@ -58,6 +61,7 @@ impl Recorded {
             actual_work: a.actual_work,
             cost: a.cost,
             actual_cost: a.actual_cost,
+            actual_to_date: v.actual,
             planned_value: v.planned,
             earned_value: v.earned,
             budget: v.budget,
@@ -66,7 +70,7 @@ impl Recorded {
 
     /// Its earned value figures, for the variances and indices they give.
     pub fn earned(&self) -> EarnedValue {
-        EarnedValue { planned: self.planned_value, earned: self.earned_value, actual: self.actual_cost, budget: self.budget }
+        EarnedValue { planned: self.planned_value, earned: self.earned_value, actual: self.actual_to_date, budget: self.budget }
     }
 }
 
@@ -93,7 +97,19 @@ pub struct ProgressRecord {
 
 type Tasks = BTreeMap<TaskId, RecordedTask>;
 
+impl Recorded {
+    /// Every amount of money in it, for a currency with other decimal places.
+    pub(crate) fn money(&mut self) -> [&mut i64; 6] {
+        [&mut self.cost, &mut self.actual_cost, &mut self.actual_to_date, &mut self.planned_value, &mut self.earned_value, &mut self.budget]
+    }
+}
+
 impl ProgressRecord {
+    /// Every task's figures it holds, and the whole project's.
+    pub(crate) fn figures_mut(&mut self) -> impl Iterator<Item = &mut Recorded> {
+        std::iter::once(&mut self.total).chain(self.tasks.values_mut().map(|t| &mut t.figures))
+    }
+
     fn rows(&self) -> usize {
         self.tasks.len().saturating_add(self.gone.len())
     }
@@ -175,8 +191,9 @@ impl Project {
         }
         let end = next.saturating_add(usize::from(after.is_some()));
         put.extend(after.map(|(date, total, tasks)| Arc::new(ProgressRecord::since(date, total, &before, &tasks))));
+        let was = self.progress_records.clone();
         self.progress_records.splice(at..end, put);
-        self.check_rows()
+        self.check_rows().inspect_err(|_| self.progress_records = was)
     }
 
     fn check_rows(&self) -> Result<(), ModelError> {
@@ -268,6 +285,37 @@ mod tests {
         assert!(p.recorded(day(6)).contains_key(&pour) && !p.recorded(day(7)).contains_key(&pour));
         p.check_records().unwrap();
         assert!(p.delete_record(day(6)).is_err());
+    }
+
+    /// 60% of ten days is done, 60,000 of cost, but only four days of it by the status date.
+    #[test]
+    fn a_record_earns_against_what_was_spent_by_then() {
+        let mut p = Project::new("t", day(5));
+        let dig = p.add_task("Dig", 4_800).unwrap();
+        p.set_fixed_cost(dig, 100_000).unwrap();
+        let s = schedule(&p).unwrap();
+        p.set_baseline(&s, 0, None, None).unwrap();
+        record(&mut p, 8, dig, 60);
+        let total = p.records().next().unwrap().total;
+        assert_eq!((total.actual_cost, total.earned().actual, total.earned().earned), (60_000, 40_000, 40_000));
+        assert_eq!(total.earned(), p.earned_value(&schedule(&p).unwrap(), day(8)).1);
+        // In yen it is as many whole ones.
+        p.set_currency(crate::Currency::new("JPY", None, None).unwrap()).unwrap();
+        let yen = p.records().next().unwrap().total;
+        assert_eq!((yen.actual_cost, yen.earned().earned, p.recorded(day(8))[&dig].figures.budget), (600, 400, 1_000));
+        assert_eq!(p.tasks[0].baselines[0].cost, 1_000);
+    }
+
+    #[test]
+    fn a_record_too_many_leaves_those_there_were() {
+        let (mut p, [dig, _]) = plan();
+        record(&mut p, 5, dig, 25);
+        let task = p.recorded(day(5))[&dig].clone();
+        let full: Tasks = (0..MAX_RECORD_ROWS).map(|n| (TaskId(u32::try_from(n).unwrap()), task.clone())).collect();
+        let total = p.records().next().unwrap().total;
+        let before = p.progress_records.clone();
+        assert!(p.put_record(day(6), Some((total, full))).is_err());
+        assert_eq!(p.progress_records, before);
     }
 
     /// An imported name can be longer than one typed.

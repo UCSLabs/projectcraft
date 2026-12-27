@@ -59,8 +59,9 @@ fn add<'a>(days: impl Iterator<Item = (&'a Date, &'a i64)>, to: &mut BTreeMap<Da
 }
 
 impl<'a> Curves<'a> {
-    pub(crate) fn new(p: &'a Project, s: &'a Schedule) -> Result<Curves<'a>, ModelError> {
-        let (period, spans, left_off) = periods(p, s, PERIODS);
+    /// Up to the plan's finish, or `until` when that is later.
+    pub(crate) fn new(p: &'a Project, s: &'a Schedule, until: Option<Date>) -> Result<Curves<'a>, ModelError> {
+        let (period, spans, left_off) = periods(p, s, PERIODS, until);
         let before = |d: Date| d.add_days(-1).unwrap_or(d);
         let first = spans.first().map(|(from, _)| before(*from));
         let ends: Vec<Date> = first.into_iter().chain(spans.iter().map(|(_, to)| before(*to))).collect();
@@ -124,12 +125,17 @@ impl<'a> Curves<'a> {
         self.lines(running(&all, &self.ends), running(&spent, &self.ends), baseline)
     }
 
+    /// The last day each point of [`Curves::earned`] counts: the period the status date is in counts up
+    /// to it.
+    pub(crate) fn ends_by(&self, status: Date) -> Vec<Date> {
+        self.ends.iter().enumerate().map(|(i, end)| if i < self.reported { (*end).min(status) } else { *end }).collect()
+    }
+
     /// What was to be earned by each point, what was, and what that cost, up to the status date
     /// `status`; by the days the work was done.
     pub(crate) fn earned(&self, status: Date) -> Result<Vec<Curve>, ModelError> {
         let slot = self.p.options.earned_baseline;
-        // The period the status date is in counts up to it, as what is earned does.
-        let ends: Vec<Date> = self.ends.iter().enumerate().map(|(i, end)| if i < self.reported { (*end).min(status) } else { *end }).collect();
+        let ends = self.ends_by(status);
         let planned = self.p.baseline_through(slot, &ends, |b: &Baseline| b.cost).map(|(through, _)| through);
         let by_then: Vec<Date> = self.ends.iter().copied().take(self.reported).collect();
         let values = self.p.earned_through(self.s, &by_then, status)?;

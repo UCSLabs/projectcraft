@@ -28,7 +28,7 @@ ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD 
 
 ## Changed since 0.1.0
 
-- Plans saved by this version don't open in 0.1.0: they can hold progress records, which it would lose.
+- A `.projectcraft` file saved by this version doesn't open in 0.1.0, as it can hold progress records. A Microsoft Project `.xml` saved by it does, without them, and 0.1.0 says so.
 - Earned value no longer counts work done after the status date until that date passes, as Microsoft Project's documentation says. Figures for such plans are lower than 0.1.0 gave.
 
 ## Not there yet
