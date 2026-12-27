@@ -45,6 +45,8 @@ pub(crate) struct ReportView {
     /// The object whose settings are being typed: as it was, and as they are so far.
     draft: Option<(ReportObject, ReportObject)>,
     pub form: Option<Form>,
+    /// What the library, or the report files, ask.
+    pub ask: Option<crate::library_view::Ask>,
     /// Scroll to what was just added.
     reveal: bool,
 }
@@ -53,6 +55,9 @@ pub(crate) enum Form {
     New {
         name: String,
         template: &'static str,
+        /// The library's reports, and the one picked in place of a template.
+        library: Vec<String>,
+        from: Option<String>,
     },
     /// The name typed for a copy of the first, and whether that is a built-in one.
     Copy(String, String, bool),
@@ -90,9 +95,10 @@ impl App {
     pub(crate) fn custom_reports_menu(&mut self, ui: &mut egui::Ui) {
         if ui.button(tl!("New Report…")).clicked() {
             let name = self.session.project.free_report_name("Report");
-            self.reports.form = Some(Form::New { name, template: "Blank" });
+            self.reports.form = Some(Form::New { name, template: "Blank", library: self.library_names(), from: None });
             self.status.clear();
         }
+        self.library_menu(ui);
         let own: Vec<String> = self.session.project.reports.iter().map(|r| r.name.clone()).collect();
         let mut show = None;
         if !own.is_empty() {
@@ -139,7 +145,7 @@ impl App {
                 ui.label(tl!("No report is open: choose one on the Report tab, or make a new one."));
                 if ui.button(tl!("New Report…")).clicked() {
                     let name = self.session.project.free_report_name("Report");
-                    self.reports.form = Some(Form::New { name, template: "Blank" });
+                    self.reports.form = Some(Form::New { name, template: "Blank", library: self.library_names(), from: None });
                 }
             }
             Some(Shown::BuiltIn(what)) => {
@@ -259,6 +265,7 @@ impl App {
                 if ui.button(tl!("Copy of This Report…")).clicked() {
                     self.reports.form = Some(Form::Copy(report.name.clone(), self.session.project.free_report_name(&report.name), false));
                 }
+                self.share_menu(ui, report);
                 if ui.button(tl!("Delete Report…")).clicked() {
                     self.reports.form = Some(Form::Delete(report.name.clone()));
                 }
@@ -607,6 +614,8 @@ impl App {
             };
             ui.heading(heading);
             match &mut form {
+                // One of the library's comes with its name.
+                Form::New { from: Some(_), .. } => {}
                 Form::New { name, .. } | Form::Copy(_, name, _) | Form::Rename(_, name) => {
                     ui.horizontal(|ui| {
                         let label = ui.label(tl!("Name"));
@@ -629,9 +638,22 @@ impl App {
                     ui.label(tl!("The plan has linked pictures: somebody given only its file won't see them. Include them in the plan, or keep the links?"));
                 }
             }
-            if let Form::New { template, .. } = &mut form {
+            if let Form::New { template, library, from, .. } = &mut form {
                 for (each, about) in TEMPLATES.into_iter().zip(["An empty page", "One chart", "One table", "Two charts side by side"]) {
-                    ui.radio_value(template, each, format!("{}: {}", tl!(each), tl!(about)));
+                    if ui.radio(from.is_none() && *template == each, format!("{}: {}", tl!(each), tl!(about))).clicked() {
+                        (*template, *from) = (each, None);
+                    }
+                }
+                if !library.is_empty() {
+                    ui.separator();
+                    ui.label(tl!("From your library"));
+                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                        for each in library.iter() {
+                            if ui.radio(from.as_ref() == Some(each), each).clicked() {
+                                *from = Some(each.clone());
+                            }
+                        }
+                    });
                 }
             }
             if !self.status.is_empty() {
@@ -657,8 +679,11 @@ impl App {
             if let Form::Allow(links) = form {
                 return self.session.allow_links(links);
             }
+            if let Form::New { from: Some(name), .. } = &form {
+                return self.use_library_report(name);
+            }
             let (command, params) = match &form {
-                Form::New { name, template } => ("report.create", json!({"name": name, "template": template})),
+                Form::New { name, template, .. } => ("report.create", json!({"name": name, "template": template})),
                 Form::Copy(of, name, built_in) => ("report.copy", json!({"report": of, "name": name, "builtIn": built_in})),
                 Form::Rename(of, name) => ("report.set", json!({"report": of, "name": name})),
                 Form::Delete(name) => ("report.delete", json!({"report": name})),

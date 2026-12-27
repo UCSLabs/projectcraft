@@ -72,6 +72,15 @@ pub(super) fn is_file(path: &Path) -> bool {
     DISK.with_borrow(|d| d.files.contains_key(path))
 }
 
+pub(super) fn list(folder: &Path) -> Vec<PathBuf> {
+    DISK.with_borrow(|d| d.files.keys().filter(|p| p.parent() == Some(folder)).cloned().collect())
+}
+
+/// Forgets a file the browser couldn't keep, and tells nobody.
+pub fn forget(path: &Path) {
+    DISK.with_borrow_mut(|d| _ = d.files.remove(path));
+}
+
 pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     DISK.with_borrow_mut(|d| {
         // Counted once: it is in one place or the other.
@@ -119,7 +128,7 @@ mod tests {
         let (a, b) = (Path::new("/r.recovery"), Path::new("/r.recovery.kept-1"));
         put(a, b"plan".to_vec()).unwrap();
         rename(a, b).unwrap();
-        assert!(!is_file(a) && read(b, 9).unwrap() == b"plan");
+        assert!(!is_file(a) && read(b, 9).unwrap() == b"plan" && list(Path::new("/")).contains(&b.to_path_buf()));
         assert_eq!(take_changes(), [Change::Renamed(a.into(), b.into())]);
     }
 }

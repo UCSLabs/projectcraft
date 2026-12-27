@@ -55,6 +55,10 @@ pub enum FileRequest {
     /// Report › Picture: a PNG or JPEG file to store in the plan, or to link to.
     Picture,
     LinkPicture,
+    /// Report › Custom and a report's own menu: a report in a file of its own, and a plan to copy one from.
+    OpenReport,
+    SaveReport,
+    ReportsOf,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
 }
@@ -179,6 +183,9 @@ impl App {
             (FileRequest::Followers, Some(p)) => self.show_followers(&p),
             (FileRequest::Picture, Some(p)) => self.add_picture(&p, false),
             (FileRequest::LinkPicture, Some(p)) => self.add_picture(&p, true),
+            (FileRequest::OpenReport, Some(p)) => self.open_report_from(&p),
+            (FileRequest::SaveReport, Some(p)) => self.save_report_to(p),
+            (FileRequest::ReportsOf, Some(p)) => self.reports_of(&p),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,
         }
@@ -248,6 +255,7 @@ impl App {
     /// Opens `session` in place of the one open; what was copied can be pasted into it.
     fn replace_session(&mut self, mut session: Session) {
         session.take_clipboard(&mut self.session);
+        session.set_library(self.session.library().cloned());
         // A table of the other plan's own.
         if matches!(self.table, crate::tracking::Table::Own(_)) {
             self.table = Default::default();
@@ -888,7 +896,7 @@ const SAVE_AS: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifi
 
 /// A project name made fit for a file name: path separators and other characters some systems
 /// refuse become spaces; an empty result is "Untitled".
-fn safe_name(name: &str) -> String {
+pub(crate) fn safe_name(name: &str) -> String {
     let s: String = name.chars().take(100).map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();
     let s = s.trim().trim_matches('.').trim();
     if s.is_empty() { "Untitled".into() } else { s.to_owned() }

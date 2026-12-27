@@ -28,6 +28,7 @@ ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD 
 
 ## Changed since 0.1.0
 
+- A report library: keep your reports for every plan, copy one from another plan, or share one as a file.
 - Reports of your own (Report › Custom): charts, tables, text, shapes and pictures (PNG and JPEG) on a page, saved with the plan. A picture can be linked to instead of stored; ProjectCraft asks before it reads one from outside the plan's folder, and never reads one from the web. Six of the built-in reports can be copied and changed. The Report tab's reports open in the window, with Print… there.
 - A `.projectcraft` file saved by this version doesn't open in 0.1.0, as it can hold progress records and reports of your own. A Microsoft Project `.xml` saved by it does, without them, and 0.1.0 says so. Before going back to 0.1.0, save your work and close ProjectCraft: 0.1.0 can't read a recovery copy (`.recovery`) this version left after a crash, and writes over it.
 - Earned value no longer counts work done after the status date until that date passes, as Microsoft Project's documentation says. Figures for such plans are lower than 0.1.0 gave.

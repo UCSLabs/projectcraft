@@ -64,6 +64,7 @@ mod windows;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
 mod critical_chain;
 mod level_options;
+mod library_view;
 mod records;
 mod recovery;
 mod report_view;
@@ -946,6 +947,7 @@ impl App {
         self.comparison_dialog(&ctx);
         self.records_dialog(&ctx);
         self.report_dialog_form(&ctx);
+        self.library_dialog(&ctx);
         self.external_dialog(&ctx);
         self.start_screen(&ctx);
         self.recurring_dialog(&ctx);
@@ -993,6 +995,7 @@ impl App {
             || self.comparison.is_some()
             || self.records.is_some()
             || self.reports.form.is_some()
+            || self.reports.ask.is_some()
             || self.external.is_some()
             || self.start.open
             || self.recurring.is_some()

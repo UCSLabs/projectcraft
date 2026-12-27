@@ -58,6 +58,8 @@ pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str]
         | FileRequest::NewWindow
         | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "xlsx", "xlsm", "csv", "txt"],
         FileRequest::Picture | FileRequest::LinkPicture => &["png", "jpg", "jpeg"],
+        FileRequest::OpenReport | FileRequest::SaveReport => &[projectcraft_engine::library::REPORT_EXTENSION],
+        FileRequest::ReportsOf => &[EXTENSION],
         FileRequest::SaveAs => &[EXTENSION, "xml"],
         FileRequest::Export(f) => match f {
             Format::Mspdi => &["xml"],
@@ -218,6 +220,8 @@ impl FileBrowser {
             | FileRequest::NewWindow
             | FileRequest::Picture
             | FileRequest::LinkPicture
+            | FileRequest::OpenReport
+            | FileRequest::ReportsOf
             | FileRequest::NewFrom => {
                 if path.is_file() {
                     return Step::Pick(path);
@@ -235,9 +239,10 @@ impl FileBrowser {
                 }
                 Step::Pick(path)
             }
-            FileRequest::Export(f) => {
+            FileRequest::Export(_) | FileRequest::SaveReport => {
+                let own = if let FileRequest::Export(f) = self.request { f.extension() } else { projectcraft_engine::library::REPORT_EXTENSION };
                 if path.extension().is_none() {
-                    path.set_extension(f.extension());
+                    path.set_extension(own);
                 }
                 if path.exists() && self.note != Note::Replace(path.clone()) {
                     self.note = Note::Replace(path);
@@ -287,9 +292,12 @@ impl App {
             | FileRequest::NewWindow
             | FileRequest::Picture
             | FileRequest::LinkPicture
+            | FileRequest::OpenReport
+            | FileRequest::ReportsOf
             | FileRequest::NewFrom => String::new(),
             FileRequest::SaveAs => self.save_as_name(),
             FileRequest::Export(f) => self.export_name(f),
+            FileRequest::SaveReport => self.report_file_name(),
         };
         self.browser = Some(Box::new(FileBrowser::new(request, start, name, unavailable)));
     }
@@ -332,6 +340,9 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::NewWindow => tl!("Open in New Window").to_owned(),
         FileRequest::Picture => tl!("Add Picture").to_owned(),
         FileRequest::LinkPicture => tl!("Link to Picture").to_owned(),
+        FileRequest::OpenReport => tl!("Open Report from a File").to_owned(),
+        FileRequest::SaveReport => tl!("Save Report to a File").to_owned(),
+        FileRequest::ReportsOf => tl!("Copy Report from Another Plan").to_owned(),
         FileRequest::SaveAs => tl!("Save As").to_owned(),
         FileRequest::Export(f) => i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]),
     });
@@ -456,6 +467,8 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::Compare => tl!("An earlier version of the open plan, in any format ProjectCraft opens; it is only read"),
         FileRequest::Picture => tl!("PNG (*.png) and JPEG (*.jpg) pictures: a copy is stored in the plan"),
         FileRequest::LinkPicture => tl!("PNG (*.png) and JPEG (*.jpg) pictures: read from the file each time, not stored in the plan"),
+        FileRequest::OpenReport | FileRequest::SaveReport => tl!("ProjectCraft reports (*.projectcraft-report)"),
+        FileRequest::ReportsOf => tl!("ProjectCraft projects (*.projectcraft); the plan is only read"),
         FileRequest::SaveAs => tl!("ProjectCraft projects (*.projectcraft), or Microsoft Project XML for a name ending in .xml"),
         FileRequest::Export(Format::Mspdi) => tl!("Microsoft Project XML (*.xml): a copy; the project stays as it is"),
         FileRequest::Export(Format::Csv) => tl!("CSV (*.csv): a copy; the project stays as it is"),
@@ -479,6 +492,9 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             FileRequest::Insert => tl!("Insert"),
             FileRequest::Picture => tl!("Add"),
             FileRequest::LinkPicture => tl!("Link"),
+            FileRequest::OpenReport => tl!("Open"),
+            FileRequest::SaveReport => tl!("Save"),
+            FileRequest::ReportsOf => tl!("Choose"),
             FileRequest::NewFrom => tl!("New"),
             FileRequest::SaveAs => tl!("Save"),
             FileRequest::Export(_) => tl!("Export"),

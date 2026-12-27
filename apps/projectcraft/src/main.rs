@@ -105,6 +105,9 @@ fn main() {
     // For the Status Date picker and when a baseline is saved; the project never reads the clock.
     app.today = Some(today());
     app.windows = true;
+    if let Some(folder) = settings::library_dir().filter(|_| !sample) {
+        app.keep_library(folder);
+    }
     app.recent = settings::load_recent();
     app.show_start_screen(settings::load_start_screen());
     app.show_dates_as(settings::load_date_format());

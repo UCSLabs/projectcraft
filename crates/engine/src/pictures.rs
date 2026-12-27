@@ -22,6 +22,8 @@ use crate::{CmdError, CommandSpec, Others, Session, opt_str_param, str_param};
 pub const ASK: &str = "it is outside the plan's folder, and isn't read until you allow it";
 const NOT_GIVEN: &str = "it isn't in a folder the owner gave (`--files`)";
 
+const NO_FOLDER: &str = "the plan isn't in a folder to look in";
+
 type Read = Result<Arc<[u8]>, String>;
 
 /// A linked file as it is on the disk, when it was last changed and how long it is; or why it isn't read.
@@ -105,12 +107,12 @@ fn follow(path: &Path, folder: Option<&Path>) -> Result<PathBuf, Stop> {
     Err(Stop::Never(GONE))
 }
 
-/// Refuses a plan with a link longer than opens again.
+/// Refuses to write a plan, or a report of one, with a link longer than opens again.
 pub(crate) fn check_links(p: &Project) -> Result<(), CmdError> {
     if p.report_pictures().filter_map(|q| q.link.as_ref()).all(|l| l.len() <= MAX_PICTURE_LINK) {
         return Ok(());
     }
-    Err(CmdError::Io("a linked picture's path from there is too long, so the plan wasn't saved: store the picture in the plan".into()))
+    Err(CmdError::Io("a linked picture's path from there is too long, so it wasn't saved: store the picture in the plan".into()))
 }
 
 /// Where the text of a link points, without a look at the disk.
@@ -163,11 +165,16 @@ fn place(link: &str, folder: Option<&Path>) -> Where {
     match folder {
         _ if !whole && (drive || plain.starts_with('/')) => Where::Outside(path.to_path_buf()),
         None if whole => Where::Outside(path.to_path_buf()),
-        None => Where::Never("the plan isn't in a folder to look in"),
+        None => Where::Never(NO_FOLDER),
         // Joined to a whole path, the folder is dropped.
         Some(f) if flat(&f.join(path)).starts_with(f) => Where::Inside(f.join(path)),
         Some(f) => Where::Outside(f.join(path)),
     }
+}
+
+/// Whether a link says where its file is by itself, or is one never read.
+pub(crate) fn is_whole(link: &str) -> bool {
+    !matches!(place(link, None), Where::Never(why) if why == NO_FOLDER)
 }
 
 /// `link`, in a plan in `was`, as it is written in one in `to`. The way back out of a folder is worked
@@ -302,7 +309,7 @@ impl Session {
     }
 
     /// The plan with every linked picture that can be read stored in it instead; the others stay links.
-    fn included(&self) -> Project {
+    pub(crate) fn included(&self) -> Project {
         let mut p = self.with_links(None).into_owned();
         for q in p.report_pictures_mut() {
             q.missing = None;
@@ -410,7 +417,12 @@ impl Session {
     /// `p`, this plan or a copy of it, as it is written to a file at `path`: with its links from there,
     /// but for any longer than `most`, which stay as they are.
     pub(crate) fn written_for<'a>(&self, p: Cow<'a, Project>, path: &Path, most: usize) -> Cow<'a, Project> {
-        let (was, to) = (self.folder.as_deref().map(home), path.parent().map(home));
+        self.placed(p, path.parent(), most)
+    }
+
+    /// The same for a file that will be in `folder`; none for one that may go anywhere.
+    pub(crate) fn placed<'a>(&self, p: Cow<'a, Project>, folder: Option<&Path>, most: usize) -> Cow<'a, Project> {
+        let (was, to) = (self.folder.as_deref().map(home), folder.map(home));
         if was == to || !p.report_pictures().any(|q| q.link.is_some()) {
             return p;
         }

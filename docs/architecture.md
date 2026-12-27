@@ -78,6 +78,8 @@ A **custom report** (`model::report`) says what to show and where, never the fig
 
 A **picture** is kept in `Project.pictures` as the PNG or JPEG file it was, known by a number worked out from its bytes, so one used twice is stored once and undo's steps share it; one no report shows is dropped. A linked picture keeps only where its file is. `engine::pictures` alone reads links, when a report is drawn, printed or included, and hands `canvas` a copy of the plan with them stored in it, so nothing below the engine opens a file. `interchange::picture` reads the files; a page mark holds the file, which the screen decodes to a texture and the PDF embeds.
 
+The **report library** (`engine::library`) is a folder of the settings, `reports`, with a file for each report: the report, its stored pictures, and what the custom fields it uses were called. The same file is what a report is shared as. The program says where the folder is; a page in a browser has it in memory, and the shell keeps each file in the browser's storage. Taking one into a plan makes a copy, as one undo step.
+
 ## Levelling
 `model::level` delays tasks until no resource has more regular work than room, a round at a time, each round a reschedule; the rounds are capped by the plan's size. `LevelOptions` says how much time to look at together, which task gives way, and what to leave alone. Its default is what Level All does.
 
@@ -148,3 +150,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-27 | minor | Progress by day and progress records |
 | 2026-12-27 | minor | Reports of one's own |
 | 2026-12-27 | minor | Pictures in reports |
+| 2026-12-27 | minor | The report library |
