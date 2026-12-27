@@ -420,8 +420,8 @@ impl Session {
             return Some(Effect::Destructive);
         }
         // A report that goes for another, or from the library for good.
-        let brings = id.starts_with("library.") || id == "report.openFile" || id == "report.copyFrom";
-        if id == "library.delete" || (brings && params.get("clash").is_some_and(|c| c == "Replace")) {
+        let brings = |id: &str| id.starts_with("library.") || id == "report.openFile" || id == "report.copyFrom";
+        if id == "library.delete" || (brings(id) && params.get("clash").is_some_and(|c| c == "Replace")) {
             return Some(Effect::Destructive);
         }
         // What a baseline saved is typed over.
@@ -446,7 +446,10 @@ impl Session {
             let again = COMMANDS.iter().find(|c| c.label == *label && id == "edit.redo").filter(|c| c.effect == Effect::Destructive);
             // Undo takes away a baseline saved where there was none; redo takes away nothing saved.
             let destroys = again.is_some_and(|c| c.id != "baseline.set") || changes_baselines(&now, then, id == "edit.redo");
-            let loses = !records || then.currency.digits < now.currency.digits;
+            // One of the plan's reports goes again for the one brought in.
+            let brought = id == "edit.redo" && COMMANDS.iter().any(|c| c.label == *label && brings(c.id));
+            let replaces = brought && now.reports.iter().any(|r| !then.reports.contains(r));
+            let loses = replaces || !records || then.currency.digits < now.currency.digits;
             return Some(if destroys || loses { Effect::Destructive } else { spec.effect });
         }
         // Fewer decimal places round every amount, saved ones too.
@@ -5280,7 +5283,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("projectcraft-hostile-library-{}-{:?}", std::process::id(), std::thread::current().id()));
         let _ = std::fs::remove_dir_all(&dir);
         let library = library::Library::new(dir);
-        library.save(&hostile_report(), true).unwrap();
+        library.save(&mut hostile_report(), true, false).unwrap();
         library
     }
 

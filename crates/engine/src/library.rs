@@ -256,8 +256,34 @@ impl Library {
         file.save(&there.unwrap_or_else(|| self.place(&file.report.name)))
     }
 
-    /// Keeps a report under its name; over one there only when `replace`.
-    pub fn save(&self, file: &ReportFile, replace: bool) -> Result<(), CmdError> {
+    /// Keeps every other window out of the library until what is given back goes: what is looked for
+    /// there is still so when it is written. A browser's page has its own.
+    fn alone(&self) -> Result<Option<std::fs::File>, CmdError> {
+        if cfg!(target_arch = "wasm32") {
+            return Ok(None);
+        }
+        let bad = |e: std::io::Error| CmdError::Io(format!("{}: {e}", self.folder.display()));
+        create_private_dir_all(&self.folder).map_err(bad)?;
+        let lock = std::fs::File::options().create(true).truncate(false).write(true).open(self.folder.join("library.lock")).map_err(bad)?;
+        for _ in 0..100 {
+            match lock.try_lock() {
+                Ok(()) => return Ok(Some(lock)),
+                Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                // lean: some network folders have no locks; two windows there may still save over each other.
+                Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
+                Err(std::fs::TryLockError::Error(e)) => return Err(bad(e)),
+            }
+        }
+        Err(CmdError::Io("another window is using the report library: try again".into()))
+    }
+
+    /// Keeps a report under its name, or with `keep_both` under the first free one after it; over one there
+    /// only when `replace`.
+    pub fn save(&self, file: &mut ReportFile, replace: bool, keep_both: bool) -> Result<(), CmdError> {
+        let _alone = self.alone()?;
+        if keep_both {
+            file.report.name = self.free_name(&file.report.name);
+        }
         let files = crate::disk::list(&self.folder).into_iter().filter(|p| p.extension().is_some_and(|e| e == REPORT_EXTENSION));
         self.save_as(file, replace, files.count() >= MAX_LIBRARY)
     }
@@ -274,12 +300,14 @@ impl Library {
     }
 
     pub fn delete(&self, name: &str) -> Result<(), CmdError> {
+        let _alone = self.alone()?;
         let path = self.found(name)?;
         crate::disk::remove(&path).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
     }
 
     /// The new file is written before the old one goes.
     pub fn rename(&self, name: &str, to: &str) -> Result<(), CmdError> {
+        let _alone = self.alone()?;
         let from = self.found(name)?;
         let mut file = ReportFile::open(&from)?;
         file.report.name = report_name(to)?;
@@ -384,7 +412,8 @@ impl Session {
 
     /// One of the plan's reports to go anywhere: its links are whole paths, or included.
     pub fn report_file(&self, name: &str, include: bool) -> Result<ReportFile, CmdError> {
-        let p = if include { Cow::Owned(self.included()) } else { Cow::Borrowed(&self.project) };
+        let own = &self.project.report(name)?.name;
+        let p = if include { Cow::Owned(self.included(Some(own))) } else { Cow::Borrowed(&self.project) };
         let p = self.placed(p, None, usize::MAX);
         crate::pictures::check_links(&p)?;
         ReportFile::of(&p, name)
@@ -423,10 +452,7 @@ impl Session {
         match spec.id {
             "library.save" => {
                 let (library, mut file) = (library()?, self.report_file(str_param(params, "report")?, include)?);
-                if clash == Some("Keep Both") {
-                    file.report.name = library.free_name(&file.report.name);
-                }
-                library.save(&file, clash == Some("Replace"))?;
+                library.save(&mut file, clash == Some("Replace"), clash == Some("Keep Both"))?;
                 self.left_linked = file.links().map(str::to_owned).collect();
                 Ok(())
             }
@@ -523,6 +549,26 @@ mod tests {
         assert!(ReportFile::read(b"").is_err() && ReportFile::read(b"[1]").is_err());
     }
 
+    /// Windows that save at the same moment: one gets the name, and Keep Both loses nobody's.
+    #[test]
+    fn windows_that_save_at_once_lose_nothing() {
+        let dir = std::env::temp_dir().join(format!("projectcraft-library-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = ReportFile::of(&plan().project, "Weekly").unwrap();
+        let save = |both: bool| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    let (mut file, folder) = (file.clone(), dir.clone());
+                    std::thread::spawn(move || Library::new(folder).save(&mut file, false, both).is_ok())
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count()
+        };
+        assert_eq!((save(false), Library::new(dir.clone()).list().reports.len()), (1, 1));
+        assert_eq!((save(true), Library::new(dir.clone()).list().reports.len()), (8, 9));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_library_keeps_renames_and_deletes() {
         let dir = std::env::temp_dir().join(format!("projectcraft-library-{}", std::process::id()));
@@ -530,12 +576,12 @@ mod tests {
         let shelf = Library::new(dir.join("reports"));
         assert_eq!(shelf.list(), Shelf::default());
         let mut file = ReportFile::of(&plan().project, "Weekly").unwrap();
-        shelf.save(&file, false).unwrap();
+        shelf.save(&mut file, false, false).unwrap();
         file.report.name = "WEEKLY".into();
-        assert!(shelf.save(&file, false).is_err() && shelf.has(" weekly"));
-        shelf.save(&file, true).unwrap();
+        assert!(shelf.save(&mut file, false, false).is_err() && shelf.has(" weekly"));
+        shelf.save(&mut file, true, false).unwrap();
         file.report.name = "../a: b".into();
-        shelf.save(&file, false).unwrap();
+        shelf.save(&mut file, false, false).unwrap();
         let names = |s: &Library| s.list().reports.into_iter().map(|(n, _)| n).collect::<Vec<_>>();
         assert_eq!(names(&shelf), ["../a: b", "WEEKLY"]);
         assert!(shelf.rename("weekly", "../A: b").is_err() && names(&shelf).len() == 2, "taken");
@@ -556,20 +602,20 @@ mod tests {
         file.save(&by_hand("0")).unwrap();
         std::fs::copy(shelf.place("Weekly"), by_hand("copy")).unwrap();
         assert_eq!((names(&shelf), shelf.list().damaged.len()), (vec!["Theirs".to_owned(), "Weekly".to_owned()], 2));
-        assert!(shelf.save(&file, false).is_err() && shelf.open("weekly").is_ok());
+        assert!(shelf.save(&mut file, false, false).is_err() && shelf.open("weekly").is_ok());
         shelf.rename("theirs", "Ours").unwrap();
         shelf.delete("Weekly").unwrap();
         assert_eq!(names(&shelf), ["Ours", "Weekly"], "the copy, now that it is the only one");
         // A picture the plan lost would leave a file that doesn't open: the good one stays.
         file.report.name = "Ours".into();
         file.pictures.clear();
-        assert!(shelf.save(&file, true).is_err() && shelf.open("Ours").is_ok());
+        assert!(shelf.save(&mut file, true, false).is_err() && shelf.open("Ours").is_ok());
         for n in 0..MAX_LIBRARY {
             std::fs::write(by_hand(&format!("z{n}")), "{").unwrap();
         }
         file.pictures = ReportFile::of(&plan().project, "Weekly").unwrap().pictures;
         file.report.name = "One more".into();
-        assert!(shelf.save(&file, false).is_err());
+        assert!(shelf.save(&mut file, false, false).is_err());
         shelf.rename("Ours", "Still ours").unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -610,10 +656,14 @@ mod tests {
         assert!(b.project.reports[0].name == "Weekly" && b.project.reports[0].objects.len() == 4 && b.project.reports.len() == 2);
         b.run("edit.undo", &json!({})).unwrap();
         assert_eq!(b.project, mine);
+        assert_eq!(b.effect("edit.redo", &json!({})), Some(crate::Effect::Destructive), "it replaces again");
         let (file, from) = (dir.join(format!("w.{REPORT_EXTENSION}")).display().to_string(), dir.join("a/a.projectcraft"));
         a.run("report.saveFile", &json!({"report": "Weekly", "path": file})).unwrap();
         assert!(a.run("report.saveFile", &json!({"report": "Weekly", "path": "w.txt"})).is_err());
         b.run("report.openFile", &json!({"path": file, "clash": "Keep Both"})).unwrap();
+        b.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(b.effect("edit.redo", &json!({})), Some(crate::Effect::Edit), "beside it, nothing goes");
+        b.run("edit.redo", &json!({})).unwrap();
         for id in ["library.use", "report.openFile", "report.copyFrom"] {
             let effect = |clash: &str| b.effect(id, &json!({"clash": clash}));
             assert_eq!((effect("Replace"), effect("Keep Both")), (Some(crate::Effect::Destructive), Some(crate::Effect::Edit)), "{id}");

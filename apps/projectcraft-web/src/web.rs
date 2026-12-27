@@ -306,10 +306,14 @@ impl Shell {
                 }
                 Change::Written(path, bytes) => download(path, bytes).map_err(|e| format!("The browser refused the download: {e:?}")),
                 Change::Removed(path) => {
+                    let mut left = Ok(());
                     if let (Some(key), Some(s)) = (shelved(path), storage()) {
                         // Not when it was to go under another name and couldn't, nor what another page has put there.
-                        if refused || changed_elsewhere(&key) {
+                        if refused {
+                            // Why was said of the other name.
+                        } else if changed_elsewhere(&key) {
                             refused = true;
+                            left = Err("Another page has changed that report, so it was left in the library".to_owned());
                         } else {
                             let _ = s.remove_item(&key);
                             KNOWN.with_borrow_mut(|k| k.remove(&key));
@@ -320,7 +324,7 @@ impl Shell {
                     {
                         let _ = s.remove_item(&self.recovery);
                     }
-                    Ok(())
+                    left
                 }
             };
             if let Err(why) = done {
