@@ -30,7 +30,7 @@ use crate::{CmdError, Session};
 /// The extension of a ProjectCraft project file.
 pub(crate) const EXTENSION: &str = "projectcraft";
 /// The version this build writes and the newest it reads.
-pub const FORMAT_VERSION: u64 = 6;
+pub const FORMAT_VERSION: u64 = 7;
 /// Most days the named exceptions and work weeks of all a file's calendars cover together, so a
 /// small hostile file can't fill memory. An edit that would pass it is refused ([`Session::apply`]),
 /// so every plan saved opens again; an import stops well short of it.
@@ -203,6 +203,7 @@ fn migrate(v: &mut Value, version: u64) -> Result<(), CmdError> {
     // 3 → 4: same fields; a version-3 file has one base calendar and no named exceptions or work weeks.
     // 4 → 5: same fields; a version-4 file has no notes, hyperlinks, WBS codes or estimates.
     // 5 → 6: same fields; a version-5 file's constraints have no time of day.
+    // 6 → 7: same fields; a version-6 file has no progress records.
     Ok(())
 }
 
@@ -942,7 +943,7 @@ mod tests {
     /// version-3 file reads its status date back; a bad one is refused.
     #[test]
     fn a_version_2_file_opens_unchanged_and_saves_as_the_newest() {
-        assert_eq!(FORMAT_VERSION, 6);
+        assert_eq!(FORMAT_VERSION, 7);
         let v2 = json!({"name": "Old", "start": "2026-01-05", "format_version": 2,
             "tasks": [{"id": 1, "name": "A", "duration": 960}, {"id": 2, "name": "B", "duration": 480, "preds": [{"pred": 1, "kind": "FS", "lag": 480}]}],
             "next_id": 3});
@@ -957,7 +958,7 @@ mod tests {
         assert_eq!((sch.tasks[&TaskId(2)].start, sch.tasks[&TaskId(2)].finish), (d("2026-01-08"), d("2026-01-08")));
         let text = s.save_json().unwrap();
         let saved = serde_json::from_str::<Value>(&text).unwrap();
-        assert_eq!(saved["format_version"], json!(6));
+        assert_eq!(saved["format_version"], json!(7));
         assert!(saved.get("status_date").is_none(), "no status date, none written");
         assert_eq!(Session::load_json(&text).unwrap().project, s.project);
 

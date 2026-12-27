@@ -507,6 +507,18 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A working-time delay written to Microsoft Project's files as the calendar time it comes to
 - [ ] An assignment's delay in elapsed time (the import report says it becomes working time)
 
+## M145 — Progress over time ✅ (2026-12-27)
+
+- [x] Earned value, planned value and actual cost over time in the Earned Value report, by the days the work was done
+- [x] Work done after the status date doesn't count in earned value until then, as Microsoft Project's documentation says (0.1.0 counted it)
+- [x] Progress records: what the plan said on each status date, kept when asked (Project ▸ Progress Records…, or with Update Project), listed, replaced and deleted
+
+## M146 to M148 — Reports of one's own
+
+- [ ] M146: a report view and a designer: charts, tables, text, pictures and shapes on a page of one's own
+- [ ] M147: a library of reports to use in every plan
+- [ ] M148: more shapes, effects and kinds of chart
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -793,6 +805,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | Fixed: importing a `.mpp` made from one of Microsoft Project's templates said that every task's baseline was dropped, though none had been set. |
 | 2026-12-26 | M143: a bar drawn on the Gantt Chart under the last task is a new task on those working days. It starts no earlier than the first of them, or is held to it if new tasks are manually scheduled. `task.add` takes `start` and `finish` for the same. |
 | 2026-12-26 | M144: the Resource Sheet's columns are dragged by their edges, and double-clicked for the width that fits. Saved with the plan (`view.setResourceColumnWidth`). |
+| 2026-12-27 | M145: progress by day; earned value over time in the Earned Value report, and none of it for work done after the status date; progress records (`progress.record`, `progress.deleteRecord`, `project.update` with `record`); file format 7 |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1039,3 +1052,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M143: a new task drawn on the chart |
 | 2026-12-26 | minor | M144: the Resource Sheet's column widths |
 | 2026-12-26 | minor | 0.1.0, the first release |
+| 2026-12-27 | minor | M145 progress over time; M146 to M148 planned |

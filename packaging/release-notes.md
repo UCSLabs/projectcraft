@@ -26,6 +26,11 @@ ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD 
 - Opens `.mpp` and `.xml`. It then lists what it knows it converted or left out, and where its dates differ from the file's; some things may be missing without a line.
 - Exports `.xml`, and `.mpp`, which is experimental: before you save, it lists what it knows won't be in the file, and it may miss things. Look an exported plan over in Microsoft Project before you rely on it.
 
+## Changed since 0.1.0
+
+- Plans saved by this version don't open in 0.1.0: they can hold progress records, which it would lose.
+- Earned value no longer counts work done after the status date until that date passes, as Microsoft Project's documentation says. Figures for such plans are lower than 0.1.0 gave.
+
 ## Not there yet
 
 - Custom fields on assignments are read from `.mpp` files, but not written to them, and their flag fields (Flag1 to Flag20) aren't read, with no line to say so.

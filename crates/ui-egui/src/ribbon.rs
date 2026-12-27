@@ -775,6 +775,10 @@ impl App {
             if button(ui, icons::UPDATE, true, tl!("Update Project…"), tl!("Mark the work scheduled up to the status date as done"), None) {
                 self.open_update_project();
             }
+            if button(ui, icons::STATISTICS, true, tl!("Progress Records…"), tl!("Keep what the plan says on a status date, to compare later"), None)
+            {
+                self.open_records();
+            }
         });
     }
 

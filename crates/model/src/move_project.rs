@@ -42,7 +42,7 @@ impl Project {
     }
 
     /// Makes the plan one that hasn't begun, to start (or finish) on `date`: no progress, money spent,
-    /// baselines or status date, and its typed dates moved with it. For a new plan made from an old one.
+    /// baselines, progress records or status date, and its typed dates moved with it. For a new plan made from an old one.
     pub fn start_over(&mut self, date: Date) -> Result<(), ModelError> {
         for t in &mut self.tasks {
             (t.actual_start, t.actual_finish, t.actual_duration) = (None, None, 0);
@@ -60,6 +60,7 @@ impl Project {
         }
         self.resources.iter_mut().for_each(|r| r.details.budget_baselines.clear());
         self.baselines_saved.clear();
+        self.progress_records.clear();
         self.other_plans.clear();
         self.status_date = None;
         self.move_to(date, true)

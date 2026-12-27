@@ -410,6 +410,7 @@ impl Project {
         self.wbs.check()?;
         self.arrangement.check()?;
         self.check_saved()?;
+        self.check_records()?;
         self.check_column_looks()?;
         for (f, v) in self.assignments.iter().flat_map(|a| &a.custom) {
             v.check(*f)?;

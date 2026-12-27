@@ -307,8 +307,8 @@ enum Chart {
     Work,
     Tasks,
     Cost,
-    /// The cost against this baseline.
-    Earned(u8),
+    /// Earned value up to this status date.
+    Earned(Date),
 }
 
 struct Report<'a> {
@@ -425,7 +425,7 @@ impl Report<'_> {
                     Block::Figures([EarnedColumn::Planned, EarnedColumn::Earned, EarnedColumn::Actual].map(of).to_vec()),
                     Block::Figures([EarnedColumn::ScheduleIndex, EarnedColumn::CostIndex, EarnedColumn::AtCompletion].map(of).to_vec()),
                 ];
-                out.extend(self.charts(&[Chart::Earned(slot)]));
+                out.extend(self.charts(&[Chart::Earned(day)]));
                 out.push(self.tasks("Tasks", &columns.map(|c| Tracking(TrackingColumn::Earned(c))), |row| self.cells.sheet.level(row) == 1));
                 out
             }
@@ -564,8 +564,14 @@ impl Report<'_> {
             let (title, lines, whole) = match chart {
                 Chart::Work => ("Work left", curves.work_left(), 60),
                 Chart::Tasks => ("Tasks left", curves.tasks_left(), 1),
-                Chart::Cost => ("Cost so far", curves.cost(0), 10i64.saturating_pow(digits)),
-                Chart::Earned(slot) => ("Cost so far", curves.cost(*slot), 10i64.saturating_pow(digits)),
+                Chart::Cost => ("Cost so far", curves.cost(), 10i64.saturating_pow(digits)),
+                Chart::Earned(status) => match curves.earned(*status) {
+                    Ok(lines) => ("Earned value so far", lines, 10i64.saturating_pow(digits)),
+                    Err(e) => {
+                        out.push(Block::Note(e.to_string()));
+                        continue;
+                    }
+                },
             };
             let (currency, options) = (self.p.currency.clone(), self.p.options);
             let text: Box<dyn Fn(i64) -> String> = match chart {

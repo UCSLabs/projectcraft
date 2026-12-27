@@ -190,6 +190,9 @@ pub(crate) fn losses(p: &Project, columns: &[SheetColumn], back: Option<&Project
     if !p.properties.is_empty() {
         lines.push(line("Project properties", "Project", "a CSV has no project fields"));
     }
+    if !p.progress_records.is_empty() {
+        lines.push(line("Progress records", "Project", "a CSV has no project fields"));
+    }
     if !p.baselines_saved.is_empty() {
         lines.push(line("Baseline saved dates", "Project", "a CSV has no project fields"));
     }

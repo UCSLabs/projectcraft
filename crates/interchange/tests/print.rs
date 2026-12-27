@@ -241,6 +241,10 @@ fn charts_count_down_and_up_a_day_at_a_time() {
     let slipping = shown(&p, Printout::SlippingTasks);
     assert!(slipping.contains("Task number 1") && !slipping.contains("Task number 0"), "done is done: {slipping}");
     has(&shown(&p, Printout::EarnedValue), "160.00");
+    // The first task's three days earn its two of baseline: 53.33 a day.
+    let earned = shown(&p, Printout::EarnedValue);
+    has(&earned, "Up to|Planned Value|Earned Value|Actual Cost|2026-01-05|");
+    has(&earned, &["80.00", "53.33", "80.00"].map(|n| p.currency.symbol.clone() + n).join("|"));
     // Two at once is too much for her.
     p.set_preds(tasks[2], vec![]).unwrap();
     has(&shown(&p, Printout::OverallocatedResources), "Ann|100%|200%|2|2026-01-05|2026-01-06");

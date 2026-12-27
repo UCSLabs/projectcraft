@@ -513,6 +513,10 @@ pub(crate) struct BaselineForm {
 pub(crate) struct UpdateForm {
     pub selected: bool,
     pub how: UpdateHow,
+    /// Keep a progress record too.
+    pub record: bool,
+    /// Asking whether to replace the one there is.
+    pub confirm: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -618,7 +622,7 @@ impl App {
     /// Opens Update Project, for the whole project.
     pub fn open_update_project(&mut self) {
         self.commit_editing();
-        self.update = Some(UpdateForm { selected: false, how: UpdateHow::Progress });
+        self.update = Some(UpdateForm { selected: false, how: UpdateHow::Progress, record: false, confirm: false });
         self.status.clear();
     }
 
@@ -720,9 +724,13 @@ impl App {
         let any = self.sel.cursor.is_some();
         form.selected &= any;
         let status = self.session.project.status_date;
-        let (mut ok, mut cancel, mut set_date) = (false, false, false);
+        let (mut ok, mut cancel, mut set_date, mut back) = (false, false, false, false);
         let modal = egui::Modal::new(egui::Id::unique("update_project")).show(ctx, |ui| {
             ui.set_width(340.0);
+            if let (true, Some(d)) = (form.confirm, status) {
+                (ok, back) = crate::records::ask_replace(ui, d);
+                return;
+            }
             ui.heading(tl!("Update Project"));
             ui.add_space(4.0);
             match status {
@@ -735,6 +743,9 @@ impl App {
                     ui.radio_value(&mut form.how, UpdateHow::Reschedule, tl!("Reschedule uncompleted work to start after it"));
                     ui.add_space(4.0);
                     scope_radios(ui, &mut form.selected, any);
+                    ui.add_space(4.0);
+                    let on = form.how != UpdateHow::Reschedule;
+                    ui.add_enabled(on, egui::Checkbox::new(&mut form.record, tl!("Record progress for this status date")));
                 }
                 None => {
                     ui.label(tl!("There is no status date to update the project to. Set one first."));
@@ -760,8 +771,16 @@ impl App {
         if cancel || modal.should_close() {
             return;
         }
-        if ok {
+        form.confirm &= !back;
+        let record = form.record && form.how != UpdateHow::Reschedule;
+        if ok && record && !form.confirm && status.is_some_and(|d| self.session.project.has_record(d)) {
+            form.confirm = true;
+        } else if ok {
+            form.confirm = false;
             let mut params = json!({});
+            if record {
+                params["record"] = json!(true);
+            }
             if let Some(ids) = self.scope(form.selected) {
                 params["tasks"] = json!(ids.iter().map(|t| t.0).collect::<Vec<_>>());
             }

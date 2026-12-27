@@ -863,6 +863,35 @@ fn printing_a_large_plan_is_gated() {
     }
 }
 
+/// Earned value at 24 points of a 2,000-task plan with half its tasks under way, and a progress record
+/// of it kept beside 100 others.
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn progress_over_time_on_a_large_plan_is_gated() {
+    let mut s = tracked(2_000, 19);
+    let start = s.project.start;
+    let days: Vec<Date> = (0..24).filter_map(|n| start.add_days(n * 14)).collect();
+    let status = days[20];
+    s.project.status_date = Some(status);
+    let schedule = model::schedule(&s.project).unwrap();
+    let t = Instant::now();
+    assert_eq!(s.project.earned_through(&schedule, &days, status).unwrap().len(), 24);
+    let over_time = t.elapsed();
+    for n in 0..100 {
+        s.project.status_date = start.add_days(n);
+        s.project.record_progress().unwrap();
+    }
+    let t = Instant::now();
+    s.project.status_date = Some(status);
+    s.project.record_progress().unwrap();
+    let record = t.elapsed();
+    println!("perf: earned value over time, 2,000 tasks, 24 points {over_time:.2?}; a progress record {record:.2?} (gate: under 100 ms each)");
+    if !cfg!(debug_assertions) {
+        let gate = Duration::from_millis(100);
+        assert!(over_time < gate && record < gate, "{over_time:.2?} and {record:.2?}, over {gate:?}");
+    }
+}
+
 /// The most working out the rows to show may take on a large plan, in release: once per change.
 const ROWS_GATE: Duration = Duration::from_millis(250);
 

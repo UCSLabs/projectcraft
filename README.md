@@ -31,7 +31,7 @@ ProjectCraft follows the architecture and conventions of [MailCraft](https://git
 - **Links:** finish-to-start, start-to-start, finish-to-finish and start-to-finish, with lag or lead, typed in the Predecessors column (`3, 5SS+2, 7FF-1`). Loops are refused.
 - **Scheduling:** forward from the start or back from the finish, over working time counted in minutes; several calendars, with repeating exceptions and work weeks; total and free slack, and the critical path.
 - **Resources:** work, material and cost resources, their own calendars, availability and rates over time, overtime, work contours and levelling.
-- **Tracking:** eleven baselines, progress, actuals, a status date, variances and earned value.
+- **Tracking:** eleven baselines, progress, actuals, a status date, variances, earned value over time, and records of what the plan said at each status date.
 - **Critical chain:** focused and safe durations, project, feeding and milestone buffers, a fever chart, and a simulation of the finish.
 - **Look:** a ribbon that folds to fit a narrower window, with key letters; light and dark following the system's setting unless you choose; the same icons on every platform.
 - **Views:** Gantt Chart, Tracking Gantt, Leveling Gantt, Multiple Baselines Gantt, Calendar, Network, Descriptive Network and Relationship Diagrams, Task Sheet, Task Usage, Resource Sheet, Resource Usage, Resource Graph, Team Planner and Timeline, with tables, filters, sorting, grouping, custom fields with formulas and indicators, and a details pane.

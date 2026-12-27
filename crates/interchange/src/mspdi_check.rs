@@ -1166,6 +1166,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         b.saved_tables.clone_from(&p.saved_tables);
         b.saved_views.clone_from(&p.saved_views);
     }
+    if p.progress_records != b.progress_records {
+        lines.push(line(Outcome::Dropped, "Progress records", "Project", "what the plan said on past status dates isn't in the file"));
+        b.progress_records.clone_from(&p.progress_records);
+    }
     let mut held = p.baselines_saved.clone();
     held.retain(|slot, _| p.tasks.iter().any(|t| t.baselines.iter().any(|x| x.slot == *slot)));
     if b.baselines_saved != p.baselines_saved && b.baselines_saved == held {

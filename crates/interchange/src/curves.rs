@@ -113,14 +113,32 @@ impl<'a> Curves<'a> {
         self.lines(left(planned, all), left(done, all), (saved > 0).then(|| left(due, saved)))
     }
 
-    /// The cost so far, against baseline `slot`.
-    pub(crate) fn cost(&self, slot: u8) -> Vec<Curve> {
+    /// The cost so far, against Baseline.
+    pub(crate) fn cost(&self) -> Vec<Curve> {
         let (mut all, mut spent) = (BTreeMap::new(), BTreeMap::new());
         for days in self.days.assignments.values().chain(self.days.fixed.values()) {
             add(days.cost.iter(), &mut all);
             add(days.actual_cost.iter(), &mut spent);
         }
-        let baseline = self.p.baseline_through(slot, &self.ends, |b: &Baseline| b.cost).map(|(through, _)| through);
+        let baseline = self.p.baseline_through(0, &self.ends, |b: &Baseline| b.cost).map(|(through, _)| through);
         self.lines(running(&all, &self.ends), running(&spent, &self.ends), baseline)
+    }
+
+    /// What was to be earned by each point, what was, and what that cost, up to the status date
+    /// `status`; by the days the work was done.
+    pub(crate) fn earned(&self, status: Date) -> Result<Vec<Curve>, ModelError> {
+        let slot = self.p.options.earned_baseline;
+        // The period the status date is in counts up to it, as what is earned does.
+        let ends: Vec<Date> = self.ends.iter().enumerate().map(|(i, end)| if i < self.reported { (*end).min(status) } else { *end }).collect();
+        let planned = self.p.baseline_through(slot, &ends, |b: &Baseline| b.cost).map(|(through, _)| through);
+        let by_then: Vec<Date> = self.ends.iter().copied().take(self.reported).collect();
+        let values = self.p.earned_through(self.s, &by_then, status)?;
+        let mut out: Vec<Curve> = planned.into_iter().map(|points| Curve { name: "Planned Value", colour: BASELINE, dashed: true, points }).collect();
+        // One point is no line: it is where the plan starts.
+        if values.len() > 1 {
+            out.push(Curve { name: "Earned Value", colour: BAR, dashed: false, points: values.iter().map(|v| v.earned).collect() });
+            out.push(Curve { name: "Actual Cost", colour: SUMMARY, dashed: false, points: values.iter().map(|v| v.actual).collect() });
+        }
+        Ok(out)
     }
 }

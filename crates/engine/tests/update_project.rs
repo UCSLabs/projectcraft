@@ -49,6 +49,36 @@ fn shown(s: &Session, id: u32) -> (u8, Option<Moment>, Option<Moment>, i64) {
     (d.percent_complete, d.actual_start, d.actual_finish, d.actual_duration)
 }
 
+/// `record` keeps the plan as the update leaves it, in the same undo step; again it is destructive.
+/// Saved and opened, as `.projectcraft` or `.xml`, the records are the same.
+#[test]
+fn update_project_can_record_what_it_leaves() {
+    let mut s = plan();
+    let effect = |s: &Session, id: &str, v| format!("{:?}", s.effect(id, &v).unwrap());
+    assert_eq!(effect(&s, "project.update", json!({"record": true})), "Edit");
+    run(&mut s, "project.update", json!({"record": true}));
+    let whole = s.schedule.as_ref().unwrap().project.unwrap().percent_complete;
+    assert_eq!(s.project.records().map(|r| r.total.percent_complete).collect::<Vec<_>>(), [whole]);
+    assert_eq!(effect(&s, "project.update", json!({"record": true})), "Destructive");
+    assert_eq!((effect(&s, "progress.record", json!({})), effect(&s, "project.update", json!({}))), ("Destructive".into(), "Edit".into()));
+    run(&mut s, "project.setStatusDate", json!({"date": "2026-01-20"}));
+    run(&mut s, "progress.record", json!({}));
+    for name in ["projectcraft", "xml"] {
+        let path = std::env::temp_dir().join(format!("projectcraft-records-{}.{name}", std::process::id()));
+        s.save_to(&path).unwrap();
+        assert_eq!(Session::open(&path).unwrap().project.progress_records, s.project.progress_records, "{name}");
+        std::fs::remove_file(&path).unwrap();
+    }
+    run(&mut s, "progress.deleteRecord", json!({"date": "2026-01-12"}));
+    assert_eq!(s.project.records().len(), 1);
+    assert!(s.run("progress.deleteRecord", &json!({"date": "2026-01-12"})).is_err());
+    assert!(s.run("project.update", &json!({"record": true, "rescheduleAfter": "2026-01-20"})).is_err());
+    for _ in 0..4 {
+        run(&mut s, "edit.undo", json!({}));
+    }
+    assert!(s.project.records().len() == 0 && shown(&s, 1).0 == 0, "one step with the update");
+}
+
 /// The whole project through Monday 12: A and M complete at their scheduled dates, B has Friday 9
 /// and Monday 12 done (2 of 4 days, 50%), C untouched. No date moves.
 #[test]
