@@ -43,21 +43,23 @@ pub struct Moved {
     agreed: BTreeSet<String>,
 }
 
-/// The file `path`, in the plan's [`home`] `folder`, with the symbolic links in that folder followed;
-/// or where one leads out of it, which isn't looked at: a look there can tell somebody too.
+/// The file `path` in `folder`, a real path, with the symbolic links in it followed; or where the way to it
+/// leaves the folder, which isn't looked at: a look there can tell somebody too. Every step is
+/// taken in turn, as `..` after a symbolic link isn't where its text says.
 fn within(path: &Path, folder: &Path) -> Result<PathBuf, PathBuf> {
     let mut path = path.to_path_buf();
     // As many links as systems follow.
     for _ in 0..40 {
-        let rest = path.strip_prefix(folder).map_or_else(|_| flat(&path).strip_prefix(folder).map(Path::to_path_buf), |r| Ok(r.to_path_buf()));
-        let Ok(rest) = rest else { return Err(path) };
-        let (mut at, mut parts) = (folder.to_path_buf(), rest.components());
-        let mut next = None;
+        let (mut at, mut parts, mut next) = (PathBuf::new(), path.components(), None);
         while let Some(c) = parts.next() {
             match c {
                 Component::ParentDir => _ = at.pop(),
                 Component::CurDir => {}
                 _ => at.push(c),
+            }
+            // The folders the folder is in are real too.
+            if folder.starts_with(&at) {
+                continue;
             }
             if !at.starts_with(folder) {
                 return Err(at.join(parts.as_path()));
@@ -70,8 +72,7 @@ fn within(path: &Path, folder: &Path) -> Result<PathBuf, PathBuf> {
         }
         match next {
             None => return Ok(at),
-            Some(to) if flat(&to).starts_with(folder) => path = to,
-            Some(to) => return Err(to),
+            Some(to) => path = to,
         }
     }
     Err(path)
@@ -186,21 +187,25 @@ impl Session {
             Where::Outside(p) => (p, false),
         };
         let agreed = self.links.agreed.contains(link);
-        let under = |p: &Path, folder: &Path| real(folder).is_some_and(|f| p.starts_with(f));
         let path = match &self.others {
             Others::None => return Err(NOT_GIVEN.into()),
-            Others::In(folder) => real(&path).filter(|p| under(p, folder)).ok_or(NOT_GIVEN)?,
+            Others::In(folder) => {
+                let folder = real(folder).ok_or(NOT_GIVEN)?;
+                within(&path, &folder).ok().and_then(|p| real(&p)).filter(|p| p.starts_with(&folder)).ok_or(NOT_GIVEN)?
+            }
             // Asked before the disk is: a look there can tell somebody too.
             Others::Any if !inside && !agreed => return Err(ASK.into()),
             Others::Any => {
-                let out = if inside { own.as_deref().and_then(|f| within(&path, f).err()) } else { None };
-                if out.as_ref().and_then(|o| o.to_str()).is_some_and(|o| matches!(place(o, own.as_deref()), Where::Never(_))) {
-                    return Err("pictures aren't read from the web or the network".into());
+                let found = own.as_deref().filter(|_| inside).map_or(Ok(path.clone()), |f| within(&path, f));
+                if let Err(out) = &found {
+                    if out.to_str().is_some_and(|o| matches!(place(o, own.as_deref()), Where::Never(_))) {
+                        return Err("pictures aren't read from the web or the network".into());
+                    }
+                    if !agreed {
+                        return Err(ASK.into());
+                    }
                 }
-                if out.is_some() && !agreed {
-                    return Err(ASK.into());
-                }
-                real(&path).ok_or("the file isn't there")?
+                real(&found.unwrap_or(path)).ok_or("the file isn't there")?
             }
         };
         let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file).ok_or("the file isn't there")?;
@@ -293,6 +298,16 @@ impl Session {
         within(&path, &own).err()
     }
 
+    /// The folder the plan's links are from.
+    pub fn links_from(&self) -> Option<PathBuf> {
+        self.folder.as_deref().map(home)
+    }
+
+    /// A link of a plan in `folder` as it is written in this one. The disk isn't asked.
+    pub fn link_here(&self, link: &str, folder: &Path) -> String {
+        moved(link, Some(folder), self.links_from().as_deref(), false).unwrap_or_else(|| link.to_owned())
+    }
+
     /// The owner agrees to these being read, until the plan is closed.
     pub fn allow_links(&mut self, links: Vec<String>) {
         self.links.agreed.extend(links);
@@ -342,15 +357,18 @@ impl Session {
         self.forget_reports();
     }
 
-    /// `p`, this plan or a copy of it, as it is written to a file at `path`: with its links from there.
-    pub(crate) fn written_for<'a>(&self, p: Cow<'a, Project>, path: &Path) -> Cow<'a, Project> {
+    /// `p`, this plan or a copy of it, as it is written to a file at `path`: with its links from there,
+    /// but for any longer than `most`, which stay as they are.
+    pub(crate) fn written_for<'a>(&self, p: Cow<'a, Project>, path: &Path, most: usize) -> Cow<'a, Project> {
         let (was, to) = (self.folder.as_deref().map(home), path.parent().map(home));
         if was == to || !p.report_pictures().any(|q| q.link.is_some()) {
             return p;
         }
         let (may, mut p) = (self.readable(), p.into_owned());
         for link in p.report_pictures_mut().filter_map(|q| q.link.as_mut()) {
-            if let Some(text) = moved(link, was.as_deref(), to.as_deref(), may.contains(link)) {
+            if let Some(text) = moved(link, was.as_deref(), to.as_deref(), may.contains(link))
+                && text.len() <= most
+            {
                 *link = text;
             }
         }
@@ -359,7 +377,7 @@ impl Session {
 
     /// Saves a copy as [`Session::save_copy_to`] does, with the linked pictures that can be read stored in it.
     pub fn save_copy_with_pictures(&self, path: &Path) -> Result<(), CmdError> {
-        let p = self.written_for(Cow::Owned(self.included()), path);
+        let p = self.written_for(Cow::Owned(self.included()), path, usize::MAX);
         check_links(&p)?;
         Session::write_copy(&p, path)
     }
@@ -524,11 +542,39 @@ pub(crate) mod tests {
         assert!(kept(&s) <= 3 * MAX_PICTURES_BYTES);
         let long = format!("../{}.png", "x".repeat(MAX_PICTURE_LINK - 10));
         s.run("report.addObjects", &json!({"report": "R", "objects": [{"type": "Picture", "link": long}]})).unwrap();
+        s.run("report.addObjects", &json!({"report": "R", "objects": [{"type": "Picture", "link": "a.png"}]})).unwrap();
         let away = dir.join("plan/site/p.projectcraft");
         s.links.agreed.insert(long.clone());
         assert!(s.save_to(&away).unwrap_err().to_string().contains("too long") && !away.exists());
         s.save_copy_to(&away).unwrap();
-        Session::open(&away).unwrap();
+        let there = links(&Session::open(&away).unwrap());
+        assert!(there.contains(&long) && there.last() == Some(&dir.join("plan/a.png").display().to_string()), "{there:?}");
+        // One brought from a plan in another folder is still the same file.
+        assert_eq!((s.link_here("a.png", &dir), s.link_here("a.png", &dir.join("plan"))), (dir.join("a.png").display().to_string(), "a.png".into()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `..` after a symbolic link is asked about, by itself or in a link in the folder; the plan's own way round isn't.
+    #[cfg(unix)]
+    #[test]
+    fn a_way_round_by_a_symbolic_link_is_asked_about() {
+        let dir = folder("round");
+        std::fs::create_dir_all(dir.join("evil/sub")).unwrap();
+        std::fs::create_dir_all(dir.join("evil/plan")).unwrap();
+        std::fs::write(dir.join("evil/plan/a.png"), PNG).unwrap();
+        std::os::unix::fs::symlink(dir.join("evil/sub"), dir.join("bridge")).unwrap();
+        let round = dir.join("bridge/../plan/a.png").display().to_string();
+        std::os::unix::fs::symlink(&round, dir.join("plan/in.png")).unwrap();
+        std::os::unix::fs::symlink("site/../a.png", dir.join("plan/own.png")).unwrap();
+        let mut s = session(&dir);
+        let all = [round.as_str(), "in.png", "own.png", "../plan/a.png", "site/../a.png"];
+        for link in all {
+            s.run("report.addObjects", &json!({"report": "R", "objects": [{"type": "Picture", "link": link}]})).unwrap();
+        }
+        assert_eq!(s.links_to_allow(), [round.clone(), "in.png".into()]);
+        assert_eq!(s.leads_to("in.png"), Some(PathBuf::from(&round)));
+        s.hold_to(Others::In(dir.join("plan")));
+        assert_eq!(s.missing_links(), [(round, NOT_GIVEN.into()), ("in.png".into(), NOT_GIVEN.to_owned())]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -550,6 +596,23 @@ pub(crate) mod tests {
         for bad in ["!!!!", "AAAA"] {
             assert!(s.run("report.addObjects", &given(bad.into())).is_err() && s.project == was);
         }
+    }
+
+    /// Damaged before its size or after it, or not there at all: the export says each is lost.
+    #[test]
+    fn a_damaged_picture_is_a_loss_in_the_export() {
+        let mut s = crate::sample();
+        s.run("report.create", &json!({"name": "R"})).unwrap();
+        for bytes in [&PNG[..12], &PNG[..45]] {
+            let id = s.project.add_picture(bytes).unwrap();
+            s.run("report.addObjects", &json!({"report": "R", "objects": [{"type": "Picture", "picture": id}]})).unwrap();
+        }
+        let export =
+            |s: &Session| s.printed(crate::interchange::Printout::Own(0), crate::interchange::Table::Entry, &[], Default::default(), None).report;
+        let said = |r: &crate::interchange::Report| r.lines.iter().find(|l| l.feature == "Pictures").map(|l| l.why.clone()).unwrap();
+        assert!(export(&s).has_loss() && said(&export(&s)).starts_with("2 "));
+        s.project.pictures.clear();
+        assert!(said(&export(&s)).starts_with("2 "));
     }
 
     #[test]

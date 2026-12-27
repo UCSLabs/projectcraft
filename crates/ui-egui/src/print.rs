@@ -302,10 +302,19 @@ pub(crate) fn draw_marks(painter: &egui::Painter, marks: &[Mark], origin: egui::
                 if !p.clip_rect().intersects(rect) {
                     continue;
                 }
-                match texture(p.ctx(), shot, rect.size().max_elem() * p.ctx().pixels_per_point()) {
+                let drawn = texture(p.ctx(), shot, rect.size().max_elem() * p.ctx().pixels_per_point());
+                match drawn.as_ref().and_then(|d| d.made.as_ref()) {
                     Some(t) => _ = p.image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), theme::AS_IT_IS),
                     // As the PDF has one that can't be read.
-                    None => _ = p.rect_filled(rect, 0.0, theme::page_colour(projectcraft_engine::interchange::page::Rgb(230, 230, 230))),
+                    None => {
+                        use projectcraft_engine::interchange::page::Rgb;
+                        p.rect_filled(rect, 0.0, theme::page_colour(Rgb(230, 230, 230)));
+                        if drawn.is_some() {
+                            let (font, ink) = (egui::FontId::proportional((8.0 * scale).max(6.0)), theme::page_colour(Rgb(60, 60, 60)));
+                            let said = p.layout(tl!("The picture is damaged: add it again").into(), font, ink, rect.width());
+                            p.with_clip_rect(rect.intersect(p.clip_rect())).galley(rect.min, said, ink);
+                        }
+                    }
                 }
             }
             Mark::Fill { points, colour } => fill(&p, points.iter().map(|q| at(*q)).collect(), theme::page_colour(*colour)),
@@ -350,8 +359,8 @@ struct Textures {
 }
 
 /// A picture ready to draw `side` pixels long: decoded when that is more than it was before, one a
-/// frame, and kept while it is on the screen.
-fn texture(ctx: &egui::Context, shot: &projectcraft_engine::interchange::picture::Shot, side: f32) -> Option<egui::TextureHandle> {
+/// frame, and kept while it is on the screen. None while it waits; one that `made` nothing is damaged.
+fn texture(ctx: &egui::Context, shot: &projectcraft_engine::interchange::picture::Shot, side: f32) -> Option<Drawn> {
     let (key, now) = (egui::Id::unique("report-pictures"), ctx.cumulative_pass_nr());
     let most = (side as u32).clamp(64, 2_048).next_power_of_two();
     let mut t: Textures = ctx.data_mut(|d| d.remove_temp(key)).unwrap_or_default();
@@ -377,9 +386,9 @@ fn texture(ctx: &egui::Context, shot: &projectcraft_engine::interchange::picture
             }
         }
     }
-    let made = t.all.get_mut(&shot.id).and_then(|d| {
+    let made = t.all.get_mut(&shot.id).map(|d| {
         d.last = now;
-        d.made.clone()
+        d.clone()
     });
     ctx.data_mut(|d| d.insert_temp(key, t));
     made
@@ -490,17 +499,17 @@ mod tests {
         let ctx = egui::Context::default();
         let frame = |shots: &[(Shot, f32)]| {
             ctx.begin_pass(egui::RawInput::default());
-            let made: Vec<_> = shots.iter().map(|(s, side)| texture(&ctx, s, *side).map(|t| t.id())).collect();
+            let made: Vec<_> = shots.iter().map(|(s, side)| texture(&ctx, s, *side).map(|d| d.made.map(|t| t.id()))).collect();
             ctx.end_pass().textures_delta.clear();
             made
         };
         let two = [(shot("a", png), 10.0), (shot("b", png), 10.0)];
         let first = frame(&two);
-        assert!(first[0].is_some() && first[1].is_none());
+        assert!(first[0].flatten().is_some() && first[1].is_none(), "the other waits");
         let second = frame(&two);
-        assert!(second[0] == first[0] && second[1].is_some());
+        assert!(second[0] == first[0] && second[1].flatten().is_some());
         assert_ne!(frame(&[(shot("a", png), 900.0)])[0], first[0], "larger");
-        assert!(frame(&[(shot("a", b"not one"), 10.0)])[0].is_none(), "another of the same name");
+        assert_eq!(frame(&[(shot("a", b"not one"), 10.0)])[0], Some(None), "another of the same name, and damaged");
     }
 
     /// The triangles cover the shape and no more: their areas add up to its own.

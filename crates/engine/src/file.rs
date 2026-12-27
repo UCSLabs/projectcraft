@@ -151,7 +151,7 @@ impl Session {
     /// either. The previous save is kept as `<path>.bak`. A `.xml` is written as Microsoft Project
     /// XML, with a report of what other programs won't see in it and the [`file_mark`] of what was written.
     pub fn save_to(&self, path: &Path) -> Result<Option<(Report, u64)>, CmdError> {
-        let p = self.written_for(Cow::Borrowed(&self.project), path);
+        let p = self.written_for(Cow::Borrowed(&self.project), path, usize::MAX);
         crate::pictures::check_links(&p)?;
         let (text, report) = match is_xml(path) {
             true => self.save_xml(&p).map(|(text, report)| {
@@ -171,8 +171,7 @@ impl Session {
             return Session::write_copy(&Project { pictures: Vec::new(), ..self.project.clone() }, path);
         }
         // The plan matters more than its links: any too long to write from there stay as they are.
-        let p = self.written_for(Cow::Borrowed(&self.project), path);
-        Session::write_copy(crate::pictures::check_links(&p).map_or(&self.project, |()| &p), path)
+        Session::write_copy(&self.written_for(Cow::Borrowed(&self.project), path, crate::model::MAX_PICTURE_LINK), path)
     }
 
     pub(crate) fn write_copy(p: &Project, path: &Path) -> Result<(), CmdError> {

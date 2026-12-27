@@ -242,7 +242,7 @@ impl App {
                     }
                 });
                 if ui.button(tl!("Copy")).clicked() {
-                    copy(ui.ctx(), &self.session.project, report, &self.reports.picked);
+                    copy(ui.ctx(), &self.session, report, &self.reports.picked);
                 }
             });
             if ui.button(tl!("Paste")).clicked() {
@@ -342,7 +342,12 @@ impl App {
                 _ => true,
             });
         });
-        if let Some((objects, pictures)) = paste.as_deref().and_then(pasted) {
+        if let Some((mut objects, pictures, folder)) = paste.as_deref().and_then(pasted) {
+            for link in objects.iter_mut().filter_map(|o| o.get_mut("link")) {
+                if let (Some(text), Some(folder)) = (link.as_str(), &folder) {
+                    *link = json!(self.session.link_here(text, folder));
+                }
+            }
             self.add_objects(&report.name, objects, pictures);
             return;
         }
@@ -353,7 +358,7 @@ impl App {
             return;
         }
         if copied || cut {
-            copy(ctx, &self.session.project, report, &self.reports.picked);
+            copy(ctx, &self.session, report, &self.reports.picked);
         }
         let picked: Vec<u32> = self.reports.picked.iter().copied().collect();
         if cut || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)) {
@@ -721,20 +726,20 @@ fn show_pages(ui: &mut egui::Ui, name: &str, pages: &Rc<Vec<Page>>) {
 }
 
 /// The picked objects as text for the clipboard, which [`pasted`] reads in this plan or another.
-fn copy(ctx: &egui::Context, p: &Project, report: &CustomReport, picked: &BTreeSet<u32>) {
+fn copy(ctx: &egui::Context, session: &projectcraft_engine::Session, report: &CustomReport, picked: &BTreeSet<u32>) {
     let list: Vec<&ReportObject> = report.objects.iter().filter(|o| picked.contains(&o.id)).collect();
     let shows = |id: &str| list.iter().any(|o| matches!(&o.kind, ObjectKind::Picture(q) if q.picture.as_deref() == Some(id)));
-    let pictures: Vec<_> = p.pictures.iter().filter(|q| shows(&q.id)).collect();
+    let pictures: Vec<_> = session.project.pictures.iter().filter(|q| shows(&q.id)).collect();
     // The objects first: that is how a paste is known.
-    let texts = (serde_json::to_string(&list), serde_json::to_string(&pictures));
-    if let (Ok(list), Ok(pictures)) = texts {
-        ctx.copy_text(format!("{{\"projectcraftReportObjects\":{list},\"pictures\":{pictures}}}"));
+    let texts = (serde_json::to_string(&list), serde_json::to_string(&pictures), serde_json::to_string(&session.links_from()));
+    if let (Ok(list), Ok(pictures), Ok(folder)) = texts {
+        ctx.copy_text(format!("{{\"projectcraftReportObjects\":{list},\"pictures\":{pictures},\"folder\":{folder}}}"));
     }
 }
 
-/// Objects copied from a report and the pictures they show, ten points down and across; none for any other text. The command
+/// Objects copied from a report, the pictures they show and the folder their links are from, ten points down and across; none for any other text. The command
 /// checks them, as they come from outside.
-fn pasted(text: &str) -> Option<(Vec<Value>, Value)> {
+fn pasted(text: &str) -> Option<(Vec<Value>, Value, Option<std::path::PathBuf>)> {
     // All the pictures a plan can hold, as text, and as much again as the objects may be.
     if text.len() > 5_000_000 + MAX_PICTURES_BYTES / 3 * 4 || !text.starts_with("{\"projectcraftReportObjects\"") {
         return None;
@@ -748,7 +753,8 @@ fn pasted(text: &str) -> Option<(Vec<Value>, Value)> {
             o.insert(k.to_owned(), json!(at.saturating_add(100)));
         }
     }
-    Some((list, all.remove("pictures").unwrap_or_else(|| json!([]))))
+    let folder = all.get("folder").and_then(Value::as_str).map(Into::into);
+    Some((list, all.remove("pictures").unwrap_or_else(|| json!([])), folder))
 }
 
 /// What `report.setObject` needs to make `from` into `to`.
@@ -1223,13 +1229,14 @@ mod tests {
             p.reports[0].objects.iter().filter(|o| matches!(&o.kind, ObjectKind::Picture(q) if q.picture.is_some())).map(|o| o.id).collect();
         let ctx = egui::Context::default();
         ctx.begin_pass(egui::RawInput::default());
-        copy(&ctx, p, &p.reports[0], &stored);
+        copy(&ctx, &h.state().session, &p.reports[0], &stored);
         let mut out = ctx.end_pass();
         out.textures_delta.clear();
         let Some(egui::OutputCommand::CopyText(text)) = out.platform_output.commands.pop() else { panic!("copied") };
         let list: Vec<u32> = stored.into_iter().collect();
         assert!(h.state_mut().run("report.deleteObjects", json!({"report": "R", "objects": list})) && h.state().session.project.pictures.is_empty());
-        let (objects, pictures) = pasted(&text).unwrap();
+        let (objects, pictures, folder) = pasted(&text).unwrap();
+        assert_eq!(folder, h.state().session.links_from());
         h.state_mut().add_objects("R", objects, pictures);
         assert_eq!(h.state().session.project.pictures[0].id, id);
         h.state_mut().run("edit.undo", json!({}));

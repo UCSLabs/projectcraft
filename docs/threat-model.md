@@ -75,8 +75,10 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
 - **No picture bombs.** A stored picture is at most 10 MB, a plan's 50 MB together, and a file that
   isn't a PNG or a JPEG is refused on load. Its width and height are read from its header and held to
   50 million pixels before any of it is decoded, what the decoder may take is capped, and one that
-  fails, or panics, leaves an empty box. The window decodes one a frame, only those on the screen and
-  no larger than they are shown, and keeps at most 256 MB of them. A property test feeds the decoders altered files.
+  fails, or panics, leaves an empty box. The window makes
+  one a frame ready to show, only those on the screen, at the size they are shown or up to twice that and at
+  most 2,048 pixels, and keeps at most 256 MB of them. The whole picture is decoded for it, and a
+  linked one once more when its file is first read, on the screen or not. A property test feeds the decoders altered files.
 - **No links that tell on the owner.** A report can link to a picture's file, and opening a plan must
   not make a request somebody can see. An address on the web or the network (`https:`, `file:`,
   `\\server`, `//server`) is never read. A file in the plan's folder is, with every symbolic link
