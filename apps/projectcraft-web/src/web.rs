@@ -90,6 +90,10 @@ async fn claim(key: &str) -> bool {
     wasm_bindgen_futures::JsFuture::from(answered).await.is_ok_and(|x| x.is_truthy())
 }
 
+fn new_place() -> String {
+    format!("{RECOVERY}{}-{}", js_sys::Date::now(), js_sys::Math::random())
+}
+
 /// This page's place for its recovery copy, and the copy in it if one was left there by a page that
 /// is gone: the last one opened first. No other open page has the same place.
 async fn recovery_place() -> (String, Option<String>) {
@@ -104,7 +108,7 @@ async fn recovery_place() -> (String, Option<String>) {
             }
         }
     }
-    let key = format!("{RECOVERY}{}-{}", js_sys::Date::now(), js_sys::Math::random());
+    let key = new_place();
     claim(&key).await;
     (key, None)
 }
@@ -210,7 +214,7 @@ impl Shell {
 
     /// What the program wrote: the recovery copy goes to the browser's storage, the rest to the person.
     fn hand_out(&mut self) {
-        let mut refused = false;
+        let mut set_aside = false;
         for change in memory::take_changes() {
             let done = match &change {
                 Change::Written(path, bytes) if is_recovery(path) => {
@@ -220,12 +224,19 @@ impl Shell {
                         .and_then(|s| s.set_item(&self.recovery, &text))
                         .map_err(|_| "The recovery copy is too large for this browser: save the plan often".to_owned())
                 }
-                Change::Written(path, bytes) => download(path, bytes).map_err(|e| {
-                    refused = true;
-                    format!("The browser refused the download: {e:?}")
-                }),
-                // It may be the one that was to be downloaded.
-                Change::Removed(path) if refused && is_recovery(path) => Ok(()),
+                // A copy that couldn't be read stays where it is, to be offered by another page; this
+                // one's go to a place of their own from now on.
+                Change::Written(path, _) if path.to_string_lossy().contains(&format!("{RECOVERY_SUFFIX}.kept-")) => {
+                    set_aside = true;
+                    self.recovery = new_place();
+                    let key = self.recovery.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        claim(&key).await;
+                    });
+                    Ok(())
+                }
+                Change::Written(path, bytes) => download(path, bytes).map_err(|e| format!("The browser refused the download: {e:?}")),
+                Change::Removed(path) if set_aside && is_recovery(path) => Ok(()),
                 Change::Removed(path) => {
                     if is_recovery(path)
                         && let Some(s) = storage()

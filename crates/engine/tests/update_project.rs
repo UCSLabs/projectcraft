@@ -85,6 +85,31 @@ fn update_project_can_record_what_it_leaves() {
     assert!(s.project.records().len() == 0 && shown(&s, 1).0 == 0, "one step with the update");
 }
 
+/// Undo and redo are as destructive as what they lose.
+#[test]
+fn undo_and_redo_are_held_to_what_they_lose() {
+    let mut s = plan();
+    let effect = |s: &Session, id: &str, v| format!("{:?}", s.effect(id, &v).unwrap());
+    run(&mut s, "progress.record", json!({}));
+    run(&mut s, "project.setStatusDate", json!({"date": "2026-01-20"}));
+    run(&mut s, "progress.record", json!({}));
+    run(&mut s, "progress.deleteRecord", json!({"date": "2026-01-12"}));
+    assert_eq!(effect(&s, "edit.undo", json!({})), "Edit", "it brings the record back");
+    run(&mut s, "project.setOptions", json!({"currency": "JPY"}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s, "edit.redo", json!({})), "Destructive");
+    run(&mut s, "project.setStatusDate", json!({"date": "2026-01-27"}));
+    run(&mut s, "progress.record", json!({}));
+    assert_eq!(effect(&s, "edit.undo", json!({})), "Destructive", "it takes the record away");
+    for (first, want) in [(true, "Edit"), (false, "Destructive")] {
+        run(&mut s, "baseline.set", json!({"slot": 3}));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(effect(&s, "edit.redo", json!({})), want, "{first}");
+        run(&mut s, "edit.redo", json!({}));
+        run(&mut s, "task.setDuration", json!({"id": 1, "duration": 9}));
+    }
+}
+
 /// The whole project through Monday 12: A and M complete at their scheduled dates, B has Friday 9
 /// and Monday 12 done (2 of 4 days, 50%), C untouched. No date moves.
 #[test]

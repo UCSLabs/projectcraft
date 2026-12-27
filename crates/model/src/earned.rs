@@ -166,6 +166,13 @@ impl Timing {
                 _ => (minutes_between(&p.calendar, start, by).min(all), all),
             }
         };
+        // On the last day there is nothing is later.
+        let spread = |all: i64, now: i64| {
+            let mut days = BTreeMap::from([(later, all.saturating_sub(now))]);
+            let e = days.entry(day).or_insert(0);
+            *e = e.saturating_add(now);
+            days
+        };
         let mut costs = s.own_actual_costs.clone();
         for ((task, _), a) in s.assignment_amounts.iter() {
             let e = costs.entry(*task).or_insert(0);
@@ -178,13 +185,11 @@ impl Timing {
             let Some(d) = s.tasks.get(&t.id).filter(|_| !inactive.contains(&t.id)) else { continue };
             let (part, all) = split(d);
             let cost = costs.get(&t.id).copied().unwrap_or(0);
-            let now = share(cost, part, all);
-            spent.insert(t.id, BTreeMap::from([(day, now), (later, cost.saturating_sub(now))]));
+            spent.insert(t.id, spread(cost, share(cost, part, all)));
             let below = children.get(row).map(Vec::as_slice).unwrap_or_default();
             let mut out = crate::DoneDays { all: d.actual_duration.saturating_add(d.remaining_duration), ..Default::default() };
             if below.is_empty() {
-                let now = share(d.actual_duration, part, all);
-                out.days = BTreeMap::from([(day, now), (later, d.actual_duration.saturating_sub(now))]);
+                out.days = spread(d.actual_duration, share(d.actual_duration, part, all));
                 out.finished = d.actual_finish.map(|m| m.date);
             } else {
                 for (d, n) in below.iter().filter_map(|c| rows.get(*c)).flat_map(|x| &x.days) {
@@ -592,7 +597,7 @@ mod tests {
         let (mut p, id) = plan();
         p.set_progress(id, &Progress { percent: Some(60), ..Progress::default() }).unwrap();
         let s = schedule(&p).unwrap();
-        for day in ["2026-01-02", "2026-01-05", "2026-01-08", "2026-01-12", "2026-01-30"].map(d) {
+        for day in ["2026-01-02", "2026-01-05", "2026-01-08", "2026-01-12", "2026-01-30", "9999-12-31"].map(d) {
             let coarse = p.earned_by(&s, day, day, &Timing::coarse(&p, &s, day));
             assert_eq!(coarse, p.earned_by(&s, day, day, &Timing::new(&p, &s).unwrap()), "{day}");
         }

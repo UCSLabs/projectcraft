@@ -367,13 +367,22 @@ impl Session {
         if id == "resource.setDayBudget" && params.get("baseline").is_some() {
             return Some(Effect::Destructive);
         }
-        // A redone command is what it was, and so is losing a record by it.
-        if id == "edit.redo"
-            && let Some((label, then)) = self.redo.last()
+        // Undo and redo are as destructive as what they lose: a record, a decimal place; and redo as
+        // the command it does again, but for a baseline saved where there was none.
+        if let ("edit.undo", Some((label, then))) | ("edit.redo", Some((label, then))) =
+            (id, if id == "edit.undo" { self.undo.last() } else { self.redo.last() })
         {
-            let destroys = COMMANDS.iter().any(|c| c.label == *label && c.effect == Effect::Destructive);
-            let kept = |r| then.progress_records.contains(r);
-            return Some(if destroys || !self.project.progress_records.iter().all(kept) { Effect::Destructive } else { spec.effect });
+            let now = &self.project;
+            // One after a record that came or went is kept in other words, but says the same.
+            let same = |r: &model::ProgressRecord| {
+                then.records().any(|x| (x.date, x.total) == (r.date, r.total)) && then.recorded(r.date) == now.recorded(r.date)
+            };
+            let records = now.progress_records.iter().all(|r| then.progress_records.contains(r) || same(r));
+            let again = COMMANDS.iter().find(|c| c.label == *label && id == "edit.redo").filter(|c| c.effect == Effect::Destructive);
+            let baselines = || now.tasks.iter().all(|t| then.task(t.id).is_ok_and(|x| t.baselines.iter().all(|b| x.baselines.contains(b))));
+            let destroys = again.is_some_and(|c| c.id != "baseline.set" || !baselines());
+            let loses = !records || then.currency.digits < now.currency.digits;
+            return Some(if destroys || loses { Effect::Destructive } else { spec.effect });
         }
         // Fewer decimal places round every amount, saved ones too.
         if id == "project.setOptions" && (params.get("currency").is_some() || params.get("currencyDigits").is_some()) {

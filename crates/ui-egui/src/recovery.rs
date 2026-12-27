@@ -233,6 +233,11 @@ impl App {
                 let error = e.to_string();
                 // Out of the way of the next copy, which would be written over it; else asked about again.
                 self.status = match set_aside(&copy) {
+                    // It has no name there that somebody could look for.
+                    Some(_) if cfg!(target_arch = "wasm32") => i18n::fmt(
+                        tl!("Couldn't restore: {error}. The recovery copy is kept, and offered again when the page is next opened"),
+                        &[("error", &error)],
+                    ),
                     Some(kept) => i18n::fmt(
                         tl!("Couldn't restore: {error}. The recovery copy is kept as {file}"),
                         &[("error", &error), ("file", &kept.display().to_string())],
