@@ -326,6 +326,13 @@ pub fn export_pdf(
         let why = format!("{} printed as `?`: the PDF's font has Western European characters only", pdf.replaced);
         lines.push(line(Outcome::Dropped, "Characters", why));
     }
+    if pdf.spoilt > 0 {
+        lines.push(line(
+            Outcome::Dropped,
+            "Pictures",
+            format!("{} can't be read, so an empty box is printed: add it again from its file", pdf.spoilt),
+        ));
+    }
     Export { bytes: pdf.bytes, report: Report { direction: Direction::Export, format: Format::Pdf, tasks: project.tasks.len(), lines } }
 }
 

@@ -81,9 +81,11 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   not make a request somebody can see. An address on the web or the network (`https:`, `file:`,
   `\\server`, `//server`) is never read. A file in the plan's folder is, with every symbolic link
   followed first; one anywhere else, by a full path, `..` or a symbolic link, only after the owner
-  has been shown its path, and where a symbolic link leads, and agreed. That is never kept in the plan, and is asked again each time it
+  has been shown its path, and where a symbolic link in the plan's folder leads, and agreed. Until then
+  nothing outside the folder is looked at, not even to see whether a path there is itself a link. That is never kept in the plan, and is asked again each time it
   is opened. An assistant's commands read only pictures in its `--files` folder, whatever the owner
-  agreed to. A mapped network drive looks like any other, so it is asked about as outside the folder.
+  agreed to. A mapped network drive looks like any other: a picture on one is asked about when it is
+  outside the plan's folder, and read when the plan is on that drive with it.
 - **No calendar bombs.** A calendar holds at most `MAX_RULES` exceptions and as many work weeks,
   working out their days is bounded (`MAX_RULE_STEPS`), a file whose rules cover more than
   `MAX_RULE_DAYS` days in all is refused before any is worked out, and an edit past that is refused

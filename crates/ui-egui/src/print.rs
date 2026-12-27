@@ -366,7 +366,7 @@ fn texture(ctx: &egui::Context, shot: &projectcraft_engine::interchange::picture
         } else {
             t.all.retain(|_, d| now.saturating_sub(d.last) < 60);
             let others = t.all.iter().filter(|(id, _)| **id != shot.id).filter_map(|(_, d)| d.made.as_ref());
-            if others.fold(0usize, |n, made| n.saturating_add(made.byte_size())) < MOST_DRAWN {
+            if others.fold(0usize, |n, made| n.saturating_add(made.byte_size())) + 4 * (most as usize).pow(2) <= MOST_DRAWN {
                 // lean: decoded where the window is drawn, so a very large one holds it up once; a thread when it is felt.
                 let made = projectcraft_engine::interchange::picture::pixels(&shot.bytes, most).ok().map(|q| {
                     let size = [q.width as usize, q.height as usize];

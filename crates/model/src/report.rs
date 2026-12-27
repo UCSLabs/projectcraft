@@ -26,7 +26,8 @@ pub const MAX_REPORT_SPAN: i32 = 1_600_000;
 pub const MIN_REPORT_SIZE: i32 = 10;
 const MAX_REPORT_NAME: usize = 60;
 /// Most bytes in the name of a linked picture's file.
-const MAX_PICTURE_LINK: usize = 1_000;
+/// The longest link to a picture, in bytes.
+pub const MAX_PICTURE_LINK: usize = 1_000;
 const MAX_REPORT_TITLE: usize = 255;
 const MAX_REPORT_TESTS: usize = 50;
 const MAX_REPORT_KEYS: usize = 3;

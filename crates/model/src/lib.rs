@@ -67,9 +67,9 @@ pub use done::{DoneDays, progress_by_day};
 pub use earned::{EarnedBy, EarnedColumn, EarnedValue, EarnedValues};
 pub use history::{MAX_RECORD_ROWS, MAX_RECORDS, ProgressRecord, Recorded, RecordedTask};
 pub use report::{
-    ChartKind, CustomReport, MAX_REPORT_FIELDS, MAX_REPORT_OBJECTS, MAX_REPORT_SPAN, MAX_REPORT_TEXT, MAX_REPORTS, MIN_REPORT_SIZE, ObjectKind,
-    ReportAlign, ReportBy, ReportChart, ReportColour, ReportData, ReportEdge, ReportKey, ReportObject, ReportOrder, ReportPeriod, ReportPicture,
-    ReportShape, ReportTable, ReportTest, ReportText, ReportTheme, ShapeKind, report_name,
+    ChartKind, CustomReport, MAX_PICTURE_LINK, MAX_REPORT_FIELDS, MAX_REPORT_OBJECTS, MAX_REPORT_SPAN, MAX_REPORT_TEXT, MAX_REPORTS, MIN_REPORT_SIZE,
+    ObjectKind, ReportAlign, ReportBy, ReportChart, ReportColour, ReportData, ReportEdge, ReportKey, ReportObject, ReportOrder, ReportPeriod,
+    ReportPicture, ReportShape, ReportTable, ReportTest, ReportText, ReportTheme, ShapeKind, report_name,
 };
 mod rollup;
 pub use rollup::Rollup;

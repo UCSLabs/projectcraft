@@ -15,6 +15,8 @@ use crate::picture::{Embedded, embedded};
 pub struct Pdf {
     pub bytes: Vec<u8>,
     pub replaced: usize,
+    /// How many pictures couldn't be read: each is an empty box.
+    pub spoilt: usize,
 }
 
 /// A length as the file has it: finite, within any real page, to a hundredth of a point.
@@ -158,7 +160,7 @@ pub fn write(pages: &[Page], title: &str) -> Pdf {
     let start = bytes.len();
     bytes.extend(table.into_bytes());
     bytes.extend(format!("trailer\n<< /Size {} /Root 1 0 R /Info 7 0 R >>\nstartxref\n{start}\n%%EOF\n", objects.len() + 1).into_bytes());
-    Pdf { bytes, replaced }
+    Pdf { bytes, replaced, spoilt: pictures.values().filter(|n| n.is_none()).count() }
 }
 
 #[cfg(test)]
@@ -209,7 +211,9 @@ mod tests {
         let mut pages = sample();
         pages[0].marks.extend([mark("a", tests::png()), mark("b", tests::jpeg()), mark("c", tests::png()[..40].to_vec())]);
         pages[1].marks.push(mark("a", tests::png()));
-        let pdf = write(&pages, "t").bytes;
+        let pdf = write(&pages, "t");
+        assert_eq!(pdf.spoilt, 1);
+        let pdf = pdf.bytes;
         let text = String::from_utf8_lossy(&pdf);
         let count = |t: &str| text.matches(t).count();
         assert_eq!((count("/Subtype /Image"), count("/P12 Do"), count("/P14 Do"), count("/SMask 13 0 R"), count("/DCTDecode")), (3, 2, 1, 1, 1));

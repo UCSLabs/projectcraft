@@ -170,7 +170,8 @@ const KINDS: &str = "type is Chart, Table, Text, Shape or Picture. A Chart has c
 
 pub(crate) fn add_schema() -> Value {
     named(
-        json!({"objects": {"type": "array", "items": {"type": "object"}, "maxItems": MAX_REPORT_OBJECTS, "description": format!("the objects to put in front of the others; each gets an id of its own. {PLACE}{KINDS}")}}),
+        json!({"objects": {"type": "array", "items": {"type": "object"}, "maxItems": MAX_REPORT_OBJECTS, "description": format!("the objects to put in front of the others; each gets an id of its own. {PLACE}{KINDS}")},
+            "pictures": {"type": "array", "items": {"type": "object"}, "maxItems": MAX_REPORT_OBJECTS, "description": "the stored pictures of objects copied from another plan, as its file has them: `id` and `bytes` in base64. To add one from a file, use report.addPicture"}}),
         &["objects"],
     )
 }
@@ -220,16 +221,33 @@ fn changed(from: Value, given: &Map<String, Value>) -> Result<ReportObject, CmdE
 }
 
 pub(crate) fn add(p: &mut Project, v: &Value) -> Result<(), CmdError> {
+    // Those that came with the objects, by the names they had there.
+    let mut brought = std::collections::BTreeMap::new();
+    for given in v.get("pictures").and_then(Value::as_array).into_iter().flatten().take(MAX_REPORT_OBJECTS) {
+        let bad =
+            |e: serde_json::Error| CmdError::Params(format!("a picture can't be read: {}", e.to_string().chars().take(200).collect::<String>()));
+        let q = serde_json::from_value::<crate::model::Picture>(given.clone()).map_err(bad)?;
+        brought.insert(q.id, p.add_picture(&q.bytes)?);
+    }
     let stored: Vec<String> = p.pictures.iter().map(|q| q.id.clone()).collect();
     let r = p.report_mut(str_param(v, "report")?)?;
     let list = v.get("objects").and_then(Value::as_array).filter(|l| !l.is_empty());
     for given in list.ok_or_else(|| CmdError::Params("`objects` lists at least one object".into()))? {
         let given = given.as_object().ok_or_else(|| CmdError::Params("each of `objects` is a JSON object".into()))?;
-        let new = changed(json!({"id": 0, "x": 0, "y": 0, "width": 3_000, "height": 2_000}), given)?;
+        let mut new = changed(json!({"id": 0, "x": 0, "y": 0, "width": 3_000, "height": 2_000}), given)?;
+        if let ObjectKind::Picture(q) = &mut new.kind
+            && let Some(id) = q.picture.as_mut()
+            && let Some(here) = brought.get(id)
+        {
+            id.clone_from(here);
+        }
         if matches!(&new.kind, ObjectKind::Picture(q) if q.picture.as_ref().is_some_and(|id| !stored.contains(id))) {
             return Err(CmdError::Params("the picture isn't in this plan: add it from its file with report.addPicture".into()));
         }
         r.add(new)?;
+    }
+    if !brought.is_empty() {
+        p.drop_unused_pictures();
     }
     Ok(())
 }

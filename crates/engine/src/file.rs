@@ -83,9 +83,9 @@ impl Session {
 
     /// The project as Microsoft Project XML that opens here with nothing lost, and what other
     /// programs won't see in it.
-    fn save_xml(&self) -> Result<(String, Report), CmdError> {
-        let file = interchange::export(Format::Mspdi, &self.project, self.schedule.as_ref().ok()).map_err(|e| CmdError::Io(e.to_string()))?;
-        let text = interchange::with_own_part(file.text(), &self.json()?.to_string())
+    fn save_xml(&self, p: &Project) -> Result<(String, Report), CmdError> {
+        let file = interchange::export(Format::Mspdi, p, self.schedule.as_ref().ok()).map_err(|e| CmdError::Io(e.to_string()))?;
+        let text = interchange::with_own_part(file.text(), &Session::json_of(p)?.to_string())
             .ok_or_else(|| CmdError::Io(format!("larger than {} MB as XML: save it as a .projectcraft file", MAX_IMPORT_BYTES / 1024 / 1024)))?;
         Ok((text, file.report))
     }
@@ -151,12 +151,14 @@ impl Session {
     /// either. The previous save is kept as `<path>.bak`. A `.xml` is written as Microsoft Project
     /// XML, with a report of what other programs won't see in it and the [`file_mark`] of what was written.
     pub fn save_to(&self, path: &Path) -> Result<Option<(Report, u64)>, CmdError> {
+        let p = self.written_for(Cow::Borrowed(&self.project), path);
+        crate::pictures::check_links(&p)?;
         let (text, report) = match is_xml(path) {
-            true => self.save_xml().map(|(text, report)| {
+            true => self.save_xml(&p).map(|(text, report)| {
                 let mark = mark(text.as_bytes());
                 (text, Some((report, mark)))
             })?,
-            false => (Session::file_text(&self.written_for(Cow::Borrowed(&self.project), path), MAX_FILE_BYTES)?, None),
+            false => (Session::file_text(&p, MAX_FILE_BYTES)?, None),
         };
         replace_file(path, true, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))?;
         Ok(report)
@@ -168,7 +170,9 @@ impl Session {
         if cfg!(target_arch = "wasm32") && !self.project.pictures.is_empty() {
             return Session::write_copy(&Project { pictures: Vec::new(), ..self.project.clone() }, path);
         }
-        Session::write_copy(&self.written_for(Cow::Borrowed(&self.project), path), path)
+        // The plan matters more than its links: any too long to write from there stay as they are.
+        let p = self.written_for(Cow::Borrowed(&self.project), path);
+        Session::write_copy(crate::pictures::check_links(&p).map_or(&self.project, |()| &p), path)
     }
 
     pub(crate) fn write_copy(p: &Project, path: &Path) -> Result<(), CmdError> {

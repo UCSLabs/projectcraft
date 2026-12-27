@@ -13,7 +13,9 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 
 use crate::interchange::picture;
-use crate::model::{MAX_PICTURE_BYTES, MAX_REPORT_SPAN, ObjectKind, Project, ReportObject, ReportPicture, is_picture};
+use crate::model::{
+    MAX_PICTURE_BYTES, MAX_PICTURE_LINK, MAX_PICTURES_BYTES, MAX_REPORT_SPAN, ObjectKind, Project, ReportObject, ReportPicture, is_picture,
+};
 use crate::{CmdError, CommandSpec, Others, Session, opt_str_param, str_param};
 
 /// Why a linked picture isn't read yet: the owner is to say ([`Session::allow_links`]).
@@ -21,6 +23,9 @@ pub const ASK: &str = "it is outside the plan's folder, and isn't read until you
 const NOT_GIVEN: &str = "it isn't in a folder the owner gave (`--files`)";
 
 type Read = Result<Arc<[u8]>, String>;
+
+/// A linked file as it is on the disk, when it was last changed and how long it is; or why it isn't read.
+pub(crate) type Look = Result<(PathBuf, Option<SystemTime>, u64), String>;
 
 /// What is known of the linked files.
 #[derive(Default)]
@@ -36,6 +41,48 @@ pub struct Moved {
     folder: Option<PathBuf>,
     links: Vec<String>,
     agreed: BTreeSet<String>,
+}
+
+/// The file `path`, in the plan's [`home`] `folder`, with the symbolic links in that folder followed;
+/// or where one leads out of it, which isn't looked at: a look there can tell somebody too.
+fn within(path: &Path, folder: &Path) -> Result<PathBuf, PathBuf> {
+    let mut path = path.to_path_buf();
+    // As many links as systems follow.
+    for _ in 0..40 {
+        let rest = path.strip_prefix(folder).map_or_else(|_| flat(&path).strip_prefix(folder).map(Path::to_path_buf), |r| Ok(r.to_path_buf()));
+        let Ok(rest) = rest else { return Err(path) };
+        let (mut at, mut parts) = (folder.to_path_buf(), rest.components());
+        let mut next = None;
+        while let Some(c) = parts.next() {
+            match c {
+                Component::ParentDir => _ = at.pop(),
+                Component::CurDir => {}
+                _ => at.push(c),
+            }
+            if !at.starts_with(folder) {
+                return Err(at.join(parts.as_path()));
+            }
+            // A whole path takes the place of the folder the link is in.
+            if let Ok(to) = std::fs::read_link(&at) {
+                next = Some(at.parent().unwrap_or(folder).join(plain(to)).join(parts.as_path()));
+                break;
+            }
+        }
+        match next {
+            None => return Ok(at),
+            Some(to) if flat(&to).starts_with(folder) => path = to,
+            Some(to) => return Err(to),
+        }
+    }
+    Err(path)
+}
+
+/// Refuses a plan with a link longer than opens again.
+pub(crate) fn check_links(p: &Project) -> Result<(), CmdError> {
+    if p.report_pictures().filter_map(|q| q.link.as_ref()).all(|l| l.len() <= MAX_PICTURE_LINK) {
+        return Ok(());
+    }
+    Err(CmdError::Io("a linked picture's path from there is too long, so the plan wasn't saved: store the picture in the plan".into()))
 }
 
 /// Where the text of a link points, without a look at the disk.
@@ -127,8 +174,8 @@ fn picture_file(path: &Path) -> Read {
 }
 
 impl Session {
-    /// The bytes of a linked picture, or why they aren't read.
-    fn read_link(&self, link: &str) -> Read {
+    /// The file of a linked picture, unread, or why it isn't to be.
+    fn look(&self, link: &str) -> Look {
         if cfg!(target_arch = "wasm32") {
             return Err("the web version doesn't read linked pictures".into());
         }
@@ -146,21 +193,41 @@ impl Session {
             // Asked before the disk is: a look there can tell somebody too.
             Others::Any if !inside && !agreed => return Err(ASK.into()),
             Others::Any => {
-                let path = real(&path).ok_or("the file isn't there")?;
-                if !agreed && !own.as_deref().is_some_and(|f| path.starts_with(f)) {
+                let out = if inside { own.as_deref().and_then(|f| within(&path, f).err()) } else { None };
+                if out.as_ref().and_then(|o| o.to_str()).is_some_and(|o| matches!(place(o, own.as_deref()), Where::Never(_))) {
+                    return Err("pictures aren't read from the web or the network".into());
+                }
+                if out.is_some() && !agreed {
                     return Err(ASK.into());
                 }
-                path
+                real(&path).ok_or("the file isn't there")?
             }
         };
         let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file).ok_or("the file isn't there")?;
-        let (when, long) = (meta.modified().ok(), meta.len());
+        Ok((path, meta.modified().ok(), meta.len()))
+    }
+
+    /// The bytes of a linked picture, or why they aren't read.
+    fn read_link(&self, link: &str) -> Read {
+        let (path, when, long) = self.look(link)?;
         if let Some((_, _, read)) = self.links.read.borrow().get(&path).filter(|(w, l, _)| (*w, *l) == (when, long)) {
             return read.clone();
         }
         let read = picture_file(&path);
-        self.links.read.borrow_mut().insert(path, (when, long, read.clone()));
+        let mut all = self.links.read.borrow_mut();
+        // What two askings may use, and one picture more, so that neither drops what the other needs.
+        let kept = all.values().filter_map(|(_, _, r)| r.as_ref().ok()).fold(0usize, |n, b| n.saturating_add(b.len()));
+        if kept.saturating_add(MAX_PICTURE_BYTES) > 3 * MAX_PICTURES_BYTES {
+            all.clear();
+        }
+        all.insert(path, (when, long, read.clone()));
         read
+    }
+
+    /// The linked files of a report as they are now: what was drawn of them holds while these do.
+    pub(crate) fn looks(&self, report: &crate::model::CustomReport) -> Vec<Look> {
+        let link = |o: &ReportObject| if let ObjectKind::Picture(q) = &o.kind { q.link.as_ref().map(|l| self.look(l)) } else { None };
+        report.objects.iter().filter_map(link).collect()
     }
 
     /// The plan with the linked pictures of the report `only`, or of every one, stored in it beside
@@ -173,10 +240,14 @@ impl Session {
         }
         let mut p = self.project.clone();
         let mut found: BTreeMap<String, Result<String, String>> = BTreeMap::new();
+        // No more is read than a plan could store.
+        let mut room = MAX_PICTURES_BYTES;
         for r in self.project.reports.iter().filter(|r| wanted(&r.name)) {
             for link in r.objects.iter().filter_map(|o| if let ObjectKind::Picture(q) = &o.kind { q.link.as_ref() } else { None }) {
                 if !found.contains_key(link) {
-                    let id = self.read_link(link).and_then(|b| p.add_picture(&b).map_err(|e| e.to_string()));
+                    let read = if room > 0 { self.read_link(link) } else { Err("the report's pictures are too large together".to_owned()) };
+                    room = room.saturating_sub(read.as_ref().map_or(0, |b| b.len()));
+                    let id = read.and_then(|b| p.add_picture(&b).map_err(|e| e.to_string()));
                     found.insert(link.clone(), id);
                 }
             }
@@ -219,7 +290,7 @@ impl Session {
     pub fn leads_to(&self, link: &str) -> Option<PathBuf> {
         let own = self.folder.as_deref().map(home)?;
         let Where::Inside(path) = place(link, Some(&own)) else { return None };
-        real(&path).filter(|p| !p.starts_with(&own))
+        within(&path, &own).err()
     }
 
     /// The owner agrees to these being read, until the plan is closed.
@@ -231,7 +302,7 @@ impl Session {
     /// Which of the plan's links may be read as it stands: one that isn't there yet isn't agreed to.
     fn readable(&self) -> BTreeSet<String> {
         let links: BTreeSet<&String> = self.project.report_pictures().filter_map(|q| q.link.as_ref()).collect();
-        links.into_iter().filter(|l| self.links.agreed.contains(*l) || self.read_link(l).is_ok()).cloned().collect()
+        links.into_iter().filter(|l| self.links.agreed.contains(*l) || self.look(l).is_ok()).cloned().collect()
     }
 
     /// The links of the plan and of every step undo keeps, always in the same order.
@@ -288,7 +359,9 @@ impl Session {
 
     /// Saves a copy as [`Session::save_copy_to`] does, with the linked pictures that can be read stored in it.
     pub fn save_copy_with_pictures(&self, path: &Path) -> Result<(), CmdError> {
-        Session::write_copy(&self.written_for(Cow::Owned(self.included()), path), path)
+        let p = self.written_for(Cow::Owned(self.included()), path);
+        check_links(&p)?;
+        Session::write_copy(&p, path)
     }
 
     /// `report.addPicture`: stores the picture in the file, or links to it.
@@ -418,6 +491,65 @@ pub(crate) mod tests {
 
     fn links(s: &Session) -> Vec<String> {
         s.project.report_pictures().filter_map(|q| q.link.clone()).collect()
+    }
+
+    /// A link that changes on the disk is drawn again; many are let go; one too long to open isn't saved.
+    #[test]
+    fn links_are_looked_at_again_bounded_and_checked() {
+        let dir = folder("again");
+        let mut s = session(&dir);
+        add(&mut s, &dir.join("plan/a.png"), true).unwrap();
+        let shown = |s: &Session| s.report_canvas("R", Default::default()).unwrap();
+        let first = shown(&s);
+        assert!(std::rc::Rc::ptr_eq(&first, &shown(&s)) && first[0].warnings.is_empty());
+        std::fs::remove_file(dir.join("plan/a.png")).unwrap();
+        assert!(!shown(&s)[0].warnings.is_empty());
+        std::fs::write(dir.join("plan/a.png"), PNG).unwrap();
+        assert!(shown(&s)[0].warnings.is_empty());
+        // Saved as XML elsewhere, it is still found.
+        let xml = dir.join("there.xml");
+        s.save_to(&xml).unwrap();
+        assert_eq!(links(&Session::open(&xml).unwrap()), ["plan/a.png"]);
+        // Fourteen of nearly 10 MB: no more is read than a plan may hold, nor kept for ever.
+        for n in 0..14u8 {
+            let mut bytes = PNG.to_vec();
+            bytes.resize(MAX_PICTURE_BYTES - 1, n);
+            std::fs::write(dir.join(format!("plan/{n}.png")), bytes).unwrap();
+            add(&mut s, &dir.join(format!("plan/{n}.png")), true).unwrap();
+        }
+        let kept = |s: &Session| s.links.read.borrow().values().filter_map(|(_, _, r)| r.as_ref().ok()).map(|b| b.len()).sum::<usize>();
+        s.links.read.borrow_mut().clear();
+        assert!(!s.missing_links().is_empty() && kept(&s) <= MAX_PICTURES_BYTES + MAX_PICTURE_BYTES);
+        (0..14).for_each(|n| _ = s.read_link(&format!("{n}.png")).unwrap());
+        assert!(kept(&s) <= 3 * MAX_PICTURES_BYTES);
+        let long = format!("../{}.png", "x".repeat(MAX_PICTURE_LINK - 10));
+        s.run("report.addObjects", &json!({"report": "R", "objects": [{"type": "Picture", "link": long}]})).unwrap();
+        let away = dir.join("plan/site/p.projectcraft");
+        s.links.agreed.insert(long.clone());
+        assert!(s.save_to(&away).unwrap_err().to_string().contains("too long") && !away.exists());
+        s.save_copy_to(&away).unwrap();
+        Session::open(&away).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Copied with its bytes, a picture goes into a plan that hasn't it, and back after the last was cut.
+    #[test]
+    fn objects_bring_their_pictures() {
+        let mut s = crate::sample();
+        s.run("report.create", &json!({"name": "R"})).unwrap();
+        let given = |text: String| {
+            json!({"report": "R", "objects": [{"type": "Picture", "picture": "0123456789abcdef"}],
+                "pictures": [{"id": "0123456789abcdef", "bytes": text}, {"id": "unused", "bytes": text}]})
+        };
+        let id = s.project.clone().add_picture(PNG).unwrap();
+        let bytes = serde_json::to_value(crate::model::Picture { id: id.clone(), bytes: PNG.into() }).unwrap()["bytes"].as_str().unwrap().to_owned();
+        s.run("report.addObjects", &given(bytes)).unwrap();
+        assert_eq!(s.project.pictures.iter().map(|p| &p.id).collect::<Vec<_>>(), [&id]);
+        assert_eq!(s.project.report_pictures().next().unwrap().picture, Some(id));
+        let was = s.project.clone();
+        for bad in ["!!!!", "AAAA"] {
+            assert!(s.run("report.addObjects", &given(bad.into())).is_err() && s.project == was);
+        }
     }
 
     #[test]

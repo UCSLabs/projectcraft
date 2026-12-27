@@ -84,6 +84,9 @@ pub struct CommandSpec {
     pub run: fn(&mut Project, &Value) -> Result<(), CmdError>,
 }
 
+/// The report last drawn: its name, how it shows dates, its linked files then, and what was drawn.
+type Canvas = (String, model::DateFormat, Vec<pictures::Look>, Rc<Vec<interchange::canvas::Drawn>>);
+
 /// One project, its undo history, and the schedule computed from it.
 pub struct Session {
     pub project: Project,
@@ -106,7 +109,7 @@ pub struct Session {
     simulated: Option<model::Outcome>,
     buffers: OnceCell<std::collections::BTreeMap<TaskId, model::BufferStatus>>,
     /// The report last drawn, and in which dates.
-    canvas: RefCell<Option<(String, model::DateFormat, Rc<Vec<interchange::canvas::Drawn>>)>>,
+    canvas: RefCell<Option<Canvas>>,
     pages: RefCell<Option<(interchange::Printout, model::DateFormat, Rc<Vec<interchange::page::Page>>)>>,
     /// Earned value, and the date it is to.
     earned: OnceCell<(model::Date, model::EarnedValues)>,
@@ -255,13 +258,15 @@ impl Session {
     /// about. None when there is no such report, or no schedule.
     pub fn report_canvas(&self, name: &str, dates: model::DateFormat) -> Option<Rc<Vec<interchange::canvas::Drawn>>> {
         let (report, schedule) = (self.project.report(name).ok()?, self.schedule.as_ref().ok()?);
+        // A linked file may have changed since. lean: looked at each time; on a watch if a slow disk is felt.
+        let looks = self.looks(report);
         let mut last = self.canvas.borrow_mut();
-        if let Some((_, _, drawn)) = last.as_ref().filter(|(of, in_, _)| *of == report.name && *in_ == dates) {
+        if let Some((_, _, _, drawn)) = last.as_ref().filter(|(of, in_, was, _)| *of == report.name && *in_ == dates && *was == looks) {
             return Some(drawn.clone());
         }
         let p = self.with_links(Some(&report.name));
         let drawn = Rc::new(interchange::canvas::draw(p.report(&report.name).unwrap_or(report), &p, schedule, dates));
-        *last = Some((report.name.clone(), dates, drawn.clone()));
+        *last = Some((report.name.clone(), dates, looks, drawn.clone()));
         Some(drawn)
     }
 
