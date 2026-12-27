@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use projectcraft_engine::model::{Outline, duration_text, preds_text};
-use projectcraft_engine::{Effect, Others, commands};
+use projectcraft_engine::{Effect, Others, commands, library};
 use serde_json::{Value, json};
 
 use crate::{Allow, Plan, files};
@@ -127,6 +127,10 @@ impl Plan {
             }
             self.may(Allow::Save, id)?;
         }
+        // The owner's library is outside the plan and undo, and holds reports of their other plans.
+        if id.starts_with("library.") {
+            self.may(Allow::Save, id)?;
+        }
         // A task of an inserted plan is changed in a copy read from that plan's own file.
         let before = self.session.hold_to(self.others());
         let ran = self.run_held(id, params, effect, names_file);
@@ -140,6 +144,8 @@ impl Plan {
                 s.import_report().map(|r| r.text())
             }
             "file.export" | "file.exportCheck" => s.export_report().map(|r| r.text()),
+            "library.use" | "report.openFile" | "report.copyFrom" => s.brought().map(library::Brought::text).filter(|t| !t.is_empty()),
+            "library.save" | "report.saveFile" => s.left_linked_text(),
             "project.level" => s.level_report().map(|r| r.text(&s.project)),
             "chain.start" => Some(s.chain_text()),
             "chain.simulate" => s.simulated().map(|r| r.text(&s.project)),
@@ -168,12 +174,12 @@ impl Plan {
                 session.run(id, &params).map_err(|e| e.to_string())
             };
             match id {
-                "file.export" => files.new_file(&given, run),
+                "file.export" | "report.saveFile" => files.new_file(&given, run),
                 // It writes nothing, so it needs only a name that could be written.
                 "file.exportCheck" => run(&files.new_path(&given)?),
                 _ => run(&files.existing(&given)?),
             }
-        } else if effect == Effect::File {
+        } else if effect == Effect::File && !id.starts_with("library.") {
             Err(format!("{id} isn't for assistants"))
         } else {
             self.session.run(id, &params).map_err(|e| e.to_string())

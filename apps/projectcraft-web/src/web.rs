@@ -1,5 +1,7 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -14,12 +16,24 @@ use web_sys::{HtmlAnchorElement, HtmlCanvasElement, Storage};
 
 /// Where recovery copies are in the browser's storage: each page's own, by when it was opened.
 const RECOVERY: &str = "projectcraft.recovery.";
+/// And the report library, a report each.
+const LIBRARY: &str = "projectcraft.library.";
+/// Where the library is in the page's memory.
+const SHELF: &str = "library";
 const RIBBON: &str = "projectcraft.ribbon-folded";
 const START_SCREEN: &str = "projectcraft.start-screen";
 
 thread_local! {
     /// Whether leaving the page would lose changes.
     static UNSAVED: Cell<bool> = const { Cell::new(false) };
+    /// The library's reports as they were when last read or written here, by their keys.
+    static KNOWN: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
+    /// Whether another page has changed the browser's storage.
+    static STALE: Cell<bool> = const { Cell::new(false) };
+    /// How many times the library's changes are waiting for their turn at the browser's storage.
+    static KEEPING: Cell<u32> = const { Cell::new(0) };
+    /// What became of them, to be said.
+    static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Shell {
@@ -157,11 +171,90 @@ fn is_recovery(path: &Path) -> bool {
     path.to_string_lossy().ends_with(RECOVERY_SUFFIX)
 }
 
+/// The library's files, from the browser's storage: as another page has left them, too.
+fn fill_shelf() {
+    let Some(s) = storage() else { return };
+    KNOWN.with_borrow_mut(BTreeMap::clear);
+    let folder = PathBuf::from(SHELF);
+    projectcraft_engine::disk::list(&folder).iter().for_each(|p| memory::forget(p));
+    let keys: Vec<String> = (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok()?).collect();
+    for key in keys.into_iter().filter(|k| k.starts_with(LIBRARY)) {
+        if let (Some(name), Ok(Some(text))) = (key.strip_prefix(LIBRARY), s.get_item(&key)) {
+            // One that isn't here isn't known, so nothing is saved over it.
+            match memory::put(&Path::new(SHELF).join(name), text.clone().into_bytes()) {
+                Ok(()) => _ = KNOWN.with_borrow_mut(|k| k.insert(key, text)),
+                Err(e) => SAID.with_borrow_mut(|s| s.push(format!("A report of the library can't be shown: {e}"))),
+            }
+        }
+    }
+}
+
+/// Where a file of the library is in the browser's storage; none for any other.
+fn shelved(path: &Path) -> Option<String> {
+    let name = path.strip_prefix(SHELF).ok()?.to_str()?;
+    Some(format!("{LIBRARY}{name}"))
+}
+
+/// A change to the library that is to go to the browser's storage.
+struct Kept {
+    key: String,
+    /// What this page last knew to be there.
+    was: Option<String>,
+    /// None when it is to go.
+    now: Option<String>,
+}
+
+/// Does `work` while no other page does any under the same lock; at once where there are no locks.
+async fn alone(work: impl FnOnce() + 'static) {
+    let work = Rc::new(Cell::new(Some(work)));
+    let mine = work.clone();
+    let given = Closure::once_into_js(move |_: JsValue| {
+        if let Some(work) = mine.take() {
+            work();
+        }
+    });
+    if let Some(locks) = locks()
+        && let Some(request) = method(&locks, "request")
+        && let Ok(Ok(asked)) = request.call2(&locks, &LIBRARY.into(), &given).map(|p| p.dyn_into::<js_sys::Promise>())
+    {
+        let _ = wasm_bindgen_futures::JsFuture::from(asked).await;
+    }
+    if let Some(work) = work.take() {
+        work();
+    }
+}
+
+/// Puts what the library wrote and removed at once into the browser's storage, as far as it still
+/// holds what this page knew. What can't be kept isn't in the library: what was there still is. After
+/// one that couldn't, nothing goes: it was to be kept under another name first.
+fn keep(changes: &[Kept]) -> Result<(), String> {
+    let s = storage().ok_or("this browser keeps nothing for the page")?;
+    for c in changes {
+        if s.get_item(&c.key).ok().flatten() != c.was {
+            return Err(match c.now {
+                Some(_) => "Another page has just changed that report in the library, so this one isn't kept there: save it again",
+                None => "Another page has changed that report, so it was left in the library",
+            }
+            .into());
+        }
+        match &c.now {
+            Some(text) if s.set_item(&c.key, text).is_err() => {
+                return Err("This browser has no room for the report, so it isn't in the library: use Save Report to a File".into());
+            }
+            Some(_) => {}
+            None => _ = s.remove_item(&c.key),
+        }
+    }
+    Ok(())
+}
+
 impl Shell {
     fn new(sampled: bool, (recovery, kept): (String, Option<String>)) -> Shell {
         let session = if sampled { sample() } else { Session::new(Project::new("New project", today())) };
         let mut app = App::new(session, None);
         app.today = Some(today());
+        fill_shelf();
+        app.keep_library(PathBuf::from(SHELF));
         app.show_start_screen(setting(START_SCREEN).unwrap_or(true));
         app.fold_ribbon(setting(RIBBON).unwrap_or(false));
         if sampled {
@@ -186,6 +279,7 @@ impl Shell {
                 return self.app.file_picked(request, path);
             }
             FileRequest::Export(f) => return self.app.file_picked(request, Some(path_of(&self.app.export_name(f)))),
+            FileRequest::SaveReport => return self.app.file_picked(request, Some(path_of(&self.app.report_file_name()))),
             _ => {}
         }
         self.picking = true;
@@ -193,6 +287,8 @@ impl Shell {
         wasm_bindgen_futures::spawn_local(async move {
             let (name, kinds): (_, &[&str]) = if request == FileRequest::Picture {
                 ("Pictures", &["png", "jpg", "jpeg"])
+            } else if request == FileRequest::OpenReport {
+                ("Reports", &[projectcraft_engine::library::REPORT_EXTENSION])
             } else {
                 ("Plans", &[EXTENSION, "mpp", "mpt", "xml", "xlsx", "xlsm", "csv", "txt"])
             };
@@ -217,7 +313,8 @@ impl Shell {
     }
 
     /// What the program wrote: the recovery copy goes to the browser's storage, the rest to the person.
-    fn hand_out(&mut self) {
+    fn hand_out(&mut self, ctx: &egui::Context) {
+        let mut library = Vec::new();
         for change in memory::take_changes() {
             let done = match &change {
                 Change::Written(path, bytes) if is_recovery(path) => {
@@ -237,6 +334,17 @@ impl Shell {
                     });
                     Ok(())
                 }
+                Change::Written(path, _) | Change::Removed(path) if shelved(path).is_some() => {
+                    let key = shelved(path).unwrap_or_default();
+                    let now = if let Change::Written(_, bytes) = &change { Some(String::from_utf8_lossy(bytes).into_owned()) } else { None };
+                    // Known from now on, for the next change; read again if it can't be kept.
+                    let was = KNOWN.with_borrow_mut(|k| match &now {
+                        Some(text) => k.insert(key.clone(), text.clone()),
+                        None => k.remove(&key),
+                    });
+                    library.push(Kept { key, was, now });
+                    Ok(())
+                }
                 Change::Written(path, bytes) => download(path, bytes).map_err(|e| format!("The browser refused the download: {e:?}")),
                 Change::Removed(path) => {
                     if is_recovery(path)
@@ -251,12 +359,32 @@ impl Shell {
                 self.app.say(why);
             }
         }
+        if !library.is_empty() {
+            KEEPING.set(KEEPING.get().saturating_add(1));
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(alone(move || {
+                KEEPING.set(KEEPING.get().saturating_sub(1));
+                if let Err(why) = keep(&library) {
+                    SAID.with_borrow_mut(|s| s.push(why));
+                    STALE.set(true);
+                }
+                ctx.request_repaint();
+            }));
+        }
     }
 }
 
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Not while something of this page's is still on its way there.
+        if KEEPING.get() == 0 && STALE.take() {
+            fill_shelf();
+            self.app.library_changed();
+        }
+        for why in SAID.take() {
+            self.app.say(why);
+        }
         if let Some(dropped) = ctx.input_mut(|i| i.raw.dropped_files.pop()) {
             let (answer, ctx) = (self.answers.0.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
@@ -286,14 +414,14 @@ impl eframe::App for Shell {
             // Cancelled.
             self.dropped = None;
         }
-        self.hand_out();
+        self.hand_out(&ctx);
         if let Some(folded) = self.app.take_ribbon_folded_changed() {
             set(RIBBON, folded);
         }
         if let Some(on) = self.app.take_start_screen_changed() {
             set(START_SCREEN, on);
         }
-        UNSAVED.set(self.app.is_dirty());
+        UNSAVED.set(self.app.is_dirty() || KEEPING.get() > 0);
     }
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
@@ -314,6 +442,9 @@ pub fn start() {
         });
         let _ = window.add_event_listener_with_callback("beforeunload", leaving.as_ref().unchecked_ref());
         leaving.forget();
+        let changed = Closure::<dyn Fn()>::new(|| STALE.set(true));
+        let _ = window.add_event_listener_with_callback("storage", changed.as_ref().unchecked_ref());
+        changed.forget();
         let sampled = window.location().search().is_ok_and(|q| q.contains("sample"));
         // The sample keeps no recovery copy, and leaves those there are for a page that does.
         let recovery = if sampled { Default::default() } else { recovery_place().await };

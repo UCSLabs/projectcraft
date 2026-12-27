@@ -78,6 +78,10 @@ impl Dialogs {
                 .add_filter("CSV", &["csv"])
                 .add_filter("Text", &["txt"]),
             FileRequest::Picture | FileRequest::LinkPicture => dialog.add_filter("PNG or JPEG picture", &["png", "jpg", "jpeg"]),
+            FileRequest::OpenReport | FileRequest::SaveReport => {
+                dialog.add_filter("ProjectCraft report", &[projectcraft_engine::library::REPORT_EXTENSION])
+            }
+            FileRequest::ReportsOf => dialog.add_filter("ProjectCraft project", &[EXTENSION]),
             FileRequest::SaveAs if app.path.as_deref().is_some_and(projectcraft_engine::is_xml) => {
                 dialog.add_filter("Microsoft Project XML", &["xml"]).add_filter("ProjectCraft project", &[EXTENSION])
             }
@@ -100,8 +104,11 @@ impl Dialogs {
             | FileRequest::NewWindow
             | FileRequest::Picture
             | FileRequest::LinkPicture
+            | FileRequest::OpenReport
+            | FileRequest::ReportsOf
             | FileRequest::NewFrom => Box::pin(dialog.pick_file()),
             FileRequest::SaveAs => Box::pin(dialog.set_file_name(app.save_as_name()).save_file()),
+            FileRequest::SaveReport => Box::pin(dialog.set_file_name(app.report_file_name()).save_file()),
             FileRequest::Export(f) => Box::pin(dialog.set_file_name(app.export_name(f)).save_file()),
         };
         let (tx, rx) = channel();

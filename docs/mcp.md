@@ -53,6 +53,8 @@ You decide when you start it. Nothing the assistant says, and nothing written in
 | Delete tasks or resources, clear or overwrite a baseline or a budget it saved | no | `--allow destructive` |
 | Save over the plan's file | no | `--allow save`; never in a window |
 | Change tasks of a plan inserted in this one | only one already changed here and kept in this plan | `--files`, with that plan's file in the folder |
+| Use or change the owner's report library | no | `--allow save`; and `--allow destructive` to delete a report there or replace one with another |
+| Bring in a report from a file or another plan over one of the same name | no | `--allow destructive` |
 | Save an inserted plan to its own file | no | `--files` and `--allow save`; never in a window |
 | Read or write other files | no | `--files FOLDER`: only in that folder, and an export never over a file that is there |
 

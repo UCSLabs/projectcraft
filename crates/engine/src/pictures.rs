@@ -22,6 +22,8 @@ use crate::{CmdError, CommandSpec, Others, Session, opt_str_param, str_param};
 pub const ASK: &str = "it is outside the plan's folder, and isn't read until you allow it";
 const NOT_GIVEN: &str = "it isn't in a folder the owner gave (`--files`)";
 
+const NO_FOLDER: &str = "the plan isn't in a folder to look in";
+
 type Read = Result<Arc<[u8]>, String>;
 
 /// A linked file as it is on the disk, when it was last changed and how long it is; or why it isn't read.
@@ -105,12 +107,12 @@ fn follow(path: &Path, folder: Option<&Path>) -> Result<PathBuf, Stop> {
     Err(Stop::Never(GONE))
 }
 
-/// Refuses a plan with a link longer than opens again.
+/// Refuses to write a plan, or a report of one, with a link longer than opens again.
 pub(crate) fn check_links(p: &Project) -> Result<(), CmdError> {
     if p.report_pictures().filter_map(|q| q.link.as_ref()).all(|l| l.len() <= MAX_PICTURE_LINK) {
         return Ok(());
     }
-    Err(CmdError::Io("a linked picture's path from there is too long, so the plan wasn't saved: store the picture in the plan".into()))
+    Err(CmdError::Io("a linked picture's path from there is too long, so it wasn't saved: store the picture in the plan".into()))
 }
 
 /// Where the text of a link points, without a look at the disk.
@@ -163,11 +165,16 @@ fn place(link: &str, folder: Option<&Path>) -> Where {
     match folder {
         _ if !whole && (drive || plain.starts_with('/')) => Where::Outside(path.to_path_buf()),
         None if whole => Where::Outside(path.to_path_buf()),
-        None => Where::Never("the plan isn't in a folder to look in"),
+        None => Where::Never(NO_FOLDER),
         // Joined to a whole path, the folder is dropped.
         Some(f) if flat(&f.join(path)).starts_with(f) => Where::Inside(f.join(path)),
         Some(f) => Where::Outside(f.join(path)),
     }
+}
+
+/// Whether a link says where its file is by itself, or is one never read.
+pub(crate) fn is_whole(link: &str) -> bool {
+    !matches!(place(link, None), Where::Never(why) if why == NO_FOLDER)
 }
 
 /// `link`, in a plan in `was`, as it is written in one in `to`. The way back out of a folder is worked
@@ -278,6 +285,14 @@ impl Session {
             return Cow::Borrowed(&self.project);
         }
         let mut p = self.project.clone();
+        if only.is_some() {
+            // The others' pictures take none of its room.
+            let of = |r: &&crate::model::CustomReport| wanted(&r.name);
+            let objects = self.project.reports.iter().filter(of).flat_map(|r| &r.objects);
+            let used: BTreeSet<&String> =
+                objects.filter_map(|o| if let ObjectKind::Picture(q) = &o.kind { q.picture.as_ref() } else { None }).collect();
+            p.pictures.retain(|q| used.contains(&q.id));
+        }
         let mut found: BTreeMap<String, Result<String, String>> = BTreeMap::new();
         // No more is read than a plan could store.
         let mut room = MAX_PICTURES_BYTES;
@@ -302,8 +317,8 @@ impl Session {
     }
 
     /// The plan with every linked picture that can be read stored in it instead; the others stay links.
-    fn included(&self) -> Project {
-        let mut p = self.with_links(None).into_owned();
+    pub(crate) fn included(&self, only: Option<&str>) -> Project {
+        let mut p = self.with_links(only).into_owned();
         for q in p.report_pictures_mut() {
             q.missing = None;
             if q.picture.is_some() {
@@ -410,7 +425,12 @@ impl Session {
     /// `p`, this plan or a copy of it, as it is written to a file at `path`: with its links from there,
     /// but for any longer than `most`, which stay as they are.
     pub(crate) fn written_for<'a>(&self, p: Cow<'a, Project>, path: &Path, most: usize) -> Cow<'a, Project> {
-        let (was, to) = (self.folder.as_deref().map(home), path.parent().map(home));
+        self.placed(p, path.parent(), most)
+    }
+
+    /// The same for a file that will be in `folder`; none for one that may go anywhere.
+    pub(crate) fn placed<'a>(&self, p: Cow<'a, Project>, folder: Option<&Path>, most: usize) -> Cow<'a, Project> {
+        let (was, to) = (self.folder.as_deref().map(home), folder.map(home));
         if was == to || !p.report_pictures().any(|q| q.link.is_some()) {
             return p;
         }
@@ -428,7 +448,7 @@ impl Session {
 
     /// Saves a copy as [`Session::save_copy_to`] does, with the linked pictures that can be read stored in it.
     pub fn save_copy_with_pictures(&self, path: &Path) -> Result<(), CmdError> {
-        let p = self.written_for(Cow::Owned(self.included()), path, usize::MAX);
+        let p = self.written_for(Cow::Owned(self.included(None)), path, usize::MAX);
         check_links(&p)?;
         Session::write_copy(&p, path)
     }
@@ -489,7 +509,7 @@ impl Session {
     /// `report.includeLinks`: the linked pictures that can be read become the plan's own; the others
     /// stay links ([`Session::missing_links`]). An error when none can.
     pub(crate) fn include_links_command(&mut self, spec: &CommandSpec) -> Result<(), CmdError> {
-        let new = self.included();
+        let new = self.included(None);
         if new == self.project
             && let Some((link, why)) = self.missing_links().first()
         {
@@ -748,6 +768,29 @@ pub(crate) mod tests {
         assert_eq!(s.missing_links().iter().filter(|(_, why)| why == NOT_GIVEN).count(), ask.len() + 1);
         s.hold_to(Others::None);
         assert_eq!(s.missing_links().len(), ask.len() + never.len() + 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A report is included, drawn and printed with room of its own, whatever the others store.
+    #[test]
+    fn another_reports_pictures_take_no_room_from_a_link() {
+        let dir = folder("room");
+        let mut s = session(&dir);
+        let big = |n: u8| {
+            let mut bytes = PNG.to_vec();
+            bytes.resize(MAX_PICTURE_BYTES - 100, n);
+            bytes
+        };
+        s.run("report.create", &json!({"name": "Full"})).unwrap();
+        for n in 0..5 {
+            let id = s.project.add_picture(&big(n)).unwrap();
+            s.run("report.addObjects", &json!({"report": "Full", "objects": [{"type": "Picture", "picture": id}]})).unwrap();
+        }
+        std::fs::write(dir.join("plan/a.png"), big(9)).unwrap();
+        add(&mut s, &dir.join("plan/a.png"), true).unwrap();
+        let file = s.report_file("r", true).unwrap();
+        assert!(file.links().next().is_none());
+        assert!(s.report_canvas("R", Default::default()).unwrap()[0].warnings.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

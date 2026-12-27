@@ -3,7 +3,7 @@
 //! in and hands out what was written, as downloads.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(any(test, target_arch = "wasm32"))]
 pub mod memory;
@@ -26,6 +26,14 @@ pub fn is_file(path: &Path) -> bool {
     return path.is_file();
     #[cfg(target_arch = "wasm32")]
     memory::is_file(path)
+}
+
+/// The files in a folder, in no order; none when it can't be read.
+pub fn list(folder: &Path) -> Vec<PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok).map(|f| f.path()).collect();
+    #[cfg(target_arch = "wasm32")]
+    memory::list(folder)
 }
 
 /// In a browser the shell is told that it was renamed, not written.

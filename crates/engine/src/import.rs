@@ -210,7 +210,11 @@ impl Session {
         let format =
             Format::from_code(code).ok_or_else(|| CmdError::Params(format!("unknown format `{}`", code.chars().take(20).collect::<String>())))?;
         let path = crate::str_param(params, "path")?;
-        *self = Session::import_file(Path::new(path), Some(format))?;
+        let new = Session::import_file(Path::new(path), Some(format))?;
+        // The owner's library is theirs, whichever plan is open.
+        let library = self.library.take();
+        *self = new;
+        self.library = library;
         Ok(())
     }
 }
@@ -273,7 +277,9 @@ mod tests {
         let e = s.run("file.import", &json!({"format": "mspdi", "path": junk.to_str().unwrap()})).unwrap_err();
         assert!(e.to_string().contains("document type definition"), "{e}");
         assert_eq!(s.project, before);
+        s.set_library(Some(crate::library::Library::new(std::env::temp_dir().join("projectcraft-no-library"))));
         s.run("file.import", &json!({"format": "mspdi", "path": xml.to_str().unwrap()})).unwrap();
+        assert!(s.library().is_some(), "the owner's, whichever plan is open");
         assert_eq!(s.project.name, "Shed");
         assert!(!s.can_undo(), "an import is a new project, not an edit of the old one");
         assert!(s.import_report().is_some());

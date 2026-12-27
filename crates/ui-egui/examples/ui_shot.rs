@@ -6,7 +6,7 @@
 //!
 //! `cargo run -p projectcraft-ui-egui --example ui_shot -- script.jsonl` runs a script of JSON
 //! lines instead: `{"cmd": "task.add", "params": {…}}` runs a command (as the CLI's `--cmd`),
-//! `{"theme": "light" | "dark"}` switches the theme, `{"shot": "/abs/out.png"}` saves the window
+//! `{"theme": "light" | "dark"}` switches the theme, `{"library": "/abs/dir"}` keeps the report library there, `{"shot": "/abs/out.png"}` saves the window
 //! as PNG, `{"steps": n}` runs extra frames,
 //! `{"click": "label"}` clicks the first widget with that label (say `File`, or `Open` with
 //! unsaved changes for the Save changes? prompt; a task's name selects its row; `"last": true`
@@ -66,6 +66,8 @@ fn run() -> Result<(), String> {
         if let Some(theme) = l.get("theme").and_then(Value::as_str) {
             harness.state_mut().appearance = if theme == "dark" { ThemePreference::Dark } else { ThemePreference::Light };
             harness.run_steps(4);
+        } else if let Some(dir) = l.get("library").and_then(Value::as_str) {
+            harness.state_mut().keep_library(dir.into());
         } else if let Some(id) = l.get("cmd").and_then(Value::as_str) {
             let params = l.get("params").cloned().unwrap_or_else(|| json!({}));
             if let Err(e) = harness.state_mut().session.run(id, &params) {

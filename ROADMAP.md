@@ -524,7 +524,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 
 ## M147 and M148 — More for reports
 
-- [ ] M147: a library of reports to use in every plan
+- [x] M147: a library of reports to use in every plan, shared as files or copied from another plan
 - [ ] M148: more shapes, effects and kinds of chart
 
 ## Still to come from comparing with Microsoft Project
@@ -816,6 +816,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-27 | M145: progress by day; earned value over time in the Earned Value report, and none of it for work done after the status date; progress records (`progress.record`, `progress.deleteRecord`, `project.update` with `record`); file format 7 |
 | 2026-12-27 | M146: reports of one's own: the report view and designer, `report.create`, `report.copy`, `report.set`, `report.delete`, `report.addObjects`, `report.setObject`, `report.arrange`, `report.deleteObjects`, and `file.export` with `report`; six built-in reports drawn from the same definitions |
 | 2026-12-27 | M146: pictures in reports: `report.addPicture`, stored or linked, `report.includeLinks`, pictures in PDFs, and `includePictures` for an assistant's copy |
+| 2026-12-27 | M147: the report library: `library.save`, `library.use`, `library.rename`, `library.delete`, `report.saveFile`, `report.openFile` and `report.copyFrom` |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1065,3 +1066,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-27 | minor | M145 progress over time; M146 to M148 planned |
 | 2026-12-27 | minor | M146 reports of one's own |
 | 2026-12-27 | minor | M146 pictures in reports |
+| 2026-12-27 | minor | M147 the report library |

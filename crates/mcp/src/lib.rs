@@ -88,6 +88,11 @@ pub fn settings_dir() -> Option<PathBuf> {
     }
 }
 
+/// The folder of the owner's report library.
+pub fn library_dir() -> Option<PathBuf> {
+    settings_dir().map(|d| d.join("reports"))
+}
+
 /// The file the plan was opened from, and what it held then or when last saved.
 struct Own {
     path: PathBuf,
@@ -123,6 +128,10 @@ pub struct Plan {
 
 impl Plan {
     /// A plan of no file, such as the sample.
+    pub fn set_library(&mut self, library: Option<projectcraft_engine::library::Library>) {
+        self.session.set_library(library);
+    }
+
     pub fn new(session: Session, policy: Policy) -> Plan {
         Plan { session, own: None, in_window: false, which: None, another: false, policy }
     }

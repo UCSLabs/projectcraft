@@ -67,10 +67,11 @@ fn open(args: &[String]) -> Result<(Session, usize), String> {
     match args.first().map(String::as_str) {
         Some("--import") => {
             let f = args.get(1).ok_or_else(|| format!("--import needs a file\n\n{USAGE}"))?;
-            let s = Session::import_file(std::path::Path::new(f), None).map_err(|e| e.to_string())?;
+            let mut s = Session::import_file(std::path::Path::new(f), None).map_err(|e| e.to_string())?;
             if let Some(report) = s.import_report() {
                 note!("{}", report.text());
             }
+            s.set_library(library());
             Ok((s, 2))
         }
         source => Ok((open_one(source)?, 1)),
@@ -78,6 +79,17 @@ fn open(args: &[String]) -> Result<(Session, usize), String> {
 }
 
 fn open_one(source: Option<&str>) -> Result<Session, String> {
+    let mut s = open_plan(source)?;
+    s.set_library(library());
+    Ok(s)
+}
+
+/// The owner's report library: the window's.
+fn library() -> Option<projectcraft_engine::library::Library> {
+    projectcraft_mcp::library_dir().map(projectcraft_engine::library::Library::new)
+}
+
+fn open_plan(source: Option<&str>) -> Result<Session, String> {
     match source {
         Some("--sample") => Ok(projectcraft_engine::sample()),
         Some(f) => {
@@ -129,6 +141,14 @@ fn run(args: Vec<String>) -> Result<(), String> {
                             && let Some(report) = s.level_report()
                         {
                             noteln!("{}", report.text(&s.project));
+                        }
+                        let said = match id {
+                            "library.save" | "report.saveFile" => s.left_linked_text(),
+                            "library.use" | "report.openFile" | "report.copyFrom" => s.brought().map(projectcraft_engine::library::Brought::text),
+                            _ => None,
+                        };
+                        if let Some(said) = said.filter(|t| !t.is_empty()) {
+                            noteln!("{said}");
                         }
                         match (id, s.simulated()) {
                             ("chain.start", _) => noteln!("{}", s.chain_text()),
@@ -274,10 +294,11 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
     while let Some(a) = rest.next() {
         policy.option(a, rest.next().ok_or_else(|| format!("{a} needs a value"))?)?;
     }
-    let plan = match source.as_str() {
+    let mut plan = match source.as_str() {
         "--sample" => Plan::new(projectcraft_engine::sample(), policy),
         file => Plan::open(std::path::Path::new(file), policy)?,
     };
+    plan.set_library(library());
     written(Server::new(plan).serve(std::io::stdin().lock(), std::io::stdout().lock()))
 }
 

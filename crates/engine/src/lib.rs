@@ -14,6 +14,7 @@ mod export;
 mod file;
 mod import;
 mod inserted;
+pub mod library;
 pub mod pictures;
 pub mod reports;
 mod templates;
@@ -130,6 +131,9 @@ pub struct Session {
     found: std::collections::BTreeMap<String, std::path::PathBuf>,
     others: Others,
     links: pictures::Links,
+    library: Option<library::Library>,
+    brought: Option<library::Brought>,
+    left_linked: Vec<String>,
 }
 
 /// The plan and its undo history as they were when a group of commands started
@@ -183,6 +187,9 @@ impl Session {
             folder: None,
             others: Others::Any,
             links: pictures::Links::default(),
+            library: None,
+            brought: None,
+            left_linked: Vec::new(),
             found: std::collections::BTreeMap::new(),
         };
         s.reschedule();
@@ -377,6 +384,9 @@ impl Session {
             "file.exportCheck" => return self.export_command(params, false),
             "edit.copy" | "edit.cut" => return self.copy_command(id, params),
             "edit.paste" => return self.paste_command(params),
+            _ if id.starts_with("library.") || matches!(id, "report.saveFile" | "report.openFile" | "report.copyFrom") => {
+                return self.library_command(spec, params);
+            }
             _ if id.starts_with("report.") => return self.report_command(spec, params),
             _ => {}
         }
@@ -409,6 +419,11 @@ impl Session {
         if replaces && (id == "progress.record" || (id == "project.update" && records(params))) {
             return Some(Effect::Destructive);
         }
+        // A report that goes for another, or from the library for good.
+        let brings = |id: &str| id.starts_with("library.") || id == "report.openFile" || id == "report.copyFrom";
+        if id == "library.delete" || (brings(id) && params.get("clash").is_some_and(|c| c == "Replace")) {
+            return Some(Effect::Destructive);
+        }
         // What a baseline saved is typed over.
         if id == "resource.setDayBudget" && params.get("baseline").is_some() {
             return Some(Effect::Destructive);
@@ -431,7 +446,10 @@ impl Session {
             let again = COMMANDS.iter().find(|c| c.label == *label && id == "edit.redo").filter(|c| c.effect == Effect::Destructive);
             // Undo takes away a baseline saved where there was none; redo takes away nothing saved.
             let destroys = again.is_some_and(|c| c.id != "baseline.set") || changes_baselines(&now, then, id == "edit.redo");
-            let loses = !records || then.currency.digits < now.currency.digits;
+            // One of the plan's reports goes again for the one brought in.
+            let brought = id == "edit.redo" && COMMANDS.iter().any(|c| c.label == *label && brings(c.id));
+            let replaces = brought && now.reports.iter().any(|r| !then.reports.contains(r));
+            let loses = replaces || !records || then.currency.digits < now.currency.digits;
             return Some(if destroys || loses { Effect::Destructive } else { spec.effect });
         }
         // Fewer decimal places round every amount, saved ones too.
@@ -1461,6 +1479,31 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec { id: "report.set", label: "Report Settings", effect: Effect::Edit, schema: reports::set_schema, run: reports::set },
     CommandSpec { id: "report.delete", label: "Delete Report", effect: Effect::Destructive, schema: reports::delete_schema, run: reports::delete },
     CommandSpec { id: "report.addObjects", label: "Add to Report", effect: Effect::Edit, schema: reports::add_schema, run: reports::add },
+    CommandSpec { id: "library.save", label: "Save to Library", effect: Effect::File, schema: library::save_schema, run: |_, _| Ok(()) },
+    CommandSpec { id: "library.use", label: "Use Library Report", effect: Effect::Edit, schema: library::use_schema, run: |_, _| Ok(()) },
+    CommandSpec { id: "library.rename", label: "Rename Library Report", effect: Effect::File, schema: library::rename_schema, run: |_, _| Ok(()) },
+    CommandSpec { id: "library.delete", label: "Delete Library Report", effect: Effect::File, schema: library::name_schema, run: |_, _| Ok(()) },
+    CommandSpec {
+        id: "report.saveFile",
+        label: "Save Report to a File",
+        effect: Effect::File,
+        schema: library::save_file_schema,
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "report.openFile",
+        label: "Open Report from a File",
+        effect: Effect::Edit,
+        schema: library::open_file_schema,
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "report.copyFrom",
+        label: "Copy Report from Another Plan",
+        effect: Effect::Edit,
+        schema: library::copy_schema,
+        run: |_, _| Ok(()),
+    },
     CommandSpec { id: "report.addPicture", label: "Add Picture to Report", effect: Effect::Edit, schema: pictures::add_schema, run: |_, _| Ok(()) },
     // The linked pictures of every report become the plan's own.
     CommandSpec { id: "report.includeLinks", label: "Include Linked Pictures", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
@@ -5196,6 +5239,23 @@ mod tests {
                     json!({"format": "csv", "path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/kitchen-refit.csv")}),
                 ]
             }
+            "library.save" => vec![json!({"report": "Weekly"}), json!({"report": "Weekly", "clash": "Replace", "includeLinks": true})],
+            "library.use" => vec![json!({"name": "monthly"}), json!({"name": "Monthly", "clash": "Keep Both"})],
+            "library.rename" => vec![json!({"name": "Monthly", "newName": "Yearly"})],
+            "library.delete" => vec![json!({"name": "Monthly"})],
+            "report.saveFile" | "report.openFile" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-{}.{}", std::process::id(), library::REPORT_EXTENSION));
+                hostile_report().save(&path).unwrap();
+                let path = path.display().to_string();
+                vec![if c.id == "report.openFile" { json!({"path": path}) } else { json!({"report": "Weekly", "path": path}) }]
+            }
+            "report.copyFrom" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-reports-{}.projectcraft", std::process::id()));
+                let mut other = sample();
+                other.run("report.create", &json!({"name": "Monthly"})).unwrap();
+                std::fs::write(&path, other.save_json().unwrap()).unwrap();
+                vec![json!({"path": path.display().to_string(), "report": "Monthly"})]
+            }
             "file.export" | "file.exportCheck" => {
                 interchange::Format::EXPORTS.iter().map(|f| json!({"format": f.code(), "path": hostile_export_path(*f).to_string_lossy()})).collect()
             }
@@ -5218,6 +5278,21 @@ mod tests {
     /// The budget resource of [`hostile_base`].
     const BUDGET: u32 = 6;
 
+    /// A library with the one report "Monthly".
+    fn hostile_library() -> library::Library {
+        let dir = std::env::temp_dir().join(format!("projectcraft-hostile-library-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let library = library::Library::new(dir);
+        library.save(&mut hostile_report(), true, false).unwrap();
+        library
+    }
+
+    fn hostile_report() -> library::ReportFile {
+        let mut s = sample();
+        s.run("report.create", &json!({"name": "Monthly", "template": "Table"})).unwrap();
+        library::ReportFile::of(&s.project, "Monthly").unwrap()
+    }
+
     fn hostile_base() -> Session {
         thread_local!(static BASE: OnceCell<(Project, String)> = const { OnceCell::new() });
         BASE.with(|b| {
@@ -5238,6 +5313,10 @@ mod tests {
         }
         if id.starts_with("report.") {
             s.run("report.create", &json!({"name": "Weekly", "template": "Comparison"})).unwrap();
+        }
+        if id.starts_with("library.") {
+            s.run("report.create", &json!({"name": "Weekly", "template": "Comparison"})).unwrap();
+            s.set_library(Some(hostile_library()));
         }
         if id == "report.includeLinks" {
             let path = std::env::temp_dir().join(format!("projectcraft-hostile-link-{}.png", std::process::id()));
@@ -5418,6 +5497,19 @@ mod tests {
                         let written = std::fs::read(hostile_export_path(format)).unwrap_or_default();
                         if s.project != before || written != s.exported(format, None).unwrap().bytes {
                             shallow.push(format!("{} {valid} didn't write the export, or changed the project", c.id));
+                        }
+                    }
+                    // These change the library, or a report's file.
+                    Ok(()) if c.id.starts_with("library.") && c.effect == Effect::File => {
+                        let there: Vec<String> = s.library().unwrap().list().reports.into_iter().map(|(n, _)| n).collect();
+                        if s.project != before || there == ["Monthly"] {
+                            shallow.push(format!("{} {valid} left the library as it was, or changed the project", c.id));
+                        }
+                    }
+                    Ok(()) if c.id == "report.saveFile" => {
+                        let saved = library::ReportFile::open(std::path::Path::new(valid["path"].as_str().unwrap())).unwrap();
+                        if s.project != before || saved.report.name != "Weekly" {
+                            shallow.push(format!("{} {valid} didn't write the report, or changed the project", c.id));
                         }
                     }
                     // Nor does a comparison: it leaves what it found.

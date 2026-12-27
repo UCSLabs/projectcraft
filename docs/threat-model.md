@@ -15,6 +15,7 @@ one.
 | What a photograph's file says of where, when and with what it was taken | the plan, for one stored in it: the file is kept as it was. A PDF leaves it out |
 | Personal data: the names, initials and groups of the people in a plan's Resource Sheet, and an email address and notes when typed or imported | the same files, and every Microsoft Project export of them; a CSV has names only |
 | The owner's work in progress | memory (the session and its undo stack) until it is saved |
+| The owner's report library: layouts, texts and pictures, which may come from any of their plans | the `reports` folder of the settings, readable by its owner only, or the browser's storage; an assistant needs `--allow save` for it |
 | Which plans the owner has opened | the recent-files list (`recent-files.txt` in the settings folder: `apps/projectcraft/src/settings.rs`) |
 | The owner's trust that the dates are right | the scheduler (`crates/model/src/schedule.rs`), deterministic: the same plan gives the same dates |
 
@@ -92,6 +93,10 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   is opened. An assistant's commands read only pictures in its `--files` folder, whatever the owner
   agreed to. A mapped network drive looks like any other: a picture on one is asked about when it is
   outside the plan's folder, and read when the plan is on that drive with it.
+- **A shared report is as hostile as a plan.** A `.projectcraft-report` file is at most 80 MB, must say
+  its version, and is held to every limit a plan's own reports and pictures are. Its linked pictures
+  are asked about as any others outside the plan's folder. One damaged file in the library is named
+  and hides none of the others.
 - **No calendar bombs.** A calendar holds at most `MAX_RULES` exceptions and as many work weeks,
   working out their days is bounded (`MAX_RULE_STEPS`), a file whose rules cover more than
   `MAX_RULE_DAYS` days in all is refused before any is worked out, and an edit past that is refused
@@ -376,3 +381,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-27 | minor | Progress records capped and checked on load |
 | 2026-12-27 | minor | Reports capped and checked on load |
 | 2026-12-27 | minor | Pictures: decoding, links and what a PDF holds of them |
+| 2026-12-27 | minor | The report library and shared reports |

@@ -1,12 +1,12 @@
 //! The app's settings folder and what's kept in it: the recent-files list (`recent-files.txt`, one
 //! path a line), the autosave switch (`autosave.txt`, `off` when turned off) and an untitled
-//! project's recovery copy (`recovery/`).
+//! project's recovery copy (`recovery/`), and the report library (`reports/`).
 
 use std::path::PathBuf;
 
 use projectcraft_engine::model::DateFormat;
 
-pub use projectcraft_mcp::settings_dir;
+pub use projectcraft_mcp::{library_dir, settings_dir};
 
 fn recent_file() -> Option<PathBuf> {
     settings_dir().map(|d| d.join("recent-files.txt"))

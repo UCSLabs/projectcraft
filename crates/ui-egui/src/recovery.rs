@@ -215,7 +215,8 @@ impl App {
     /// as any file; one that can't be read leaves the project as it was and stays on disk.
     fn restore(&mut self, copy: PathBuf) {
         match Session::open(&copy) {
-            Ok(session) => {
+            Ok(mut session) => {
+                session.set_library(self.session.library().cloned());
                 self.session = session;
                 self.forget_chain();
                 self.plans_opened += 1;
