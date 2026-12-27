@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (fuzzing) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-26 · **Change:** patch (which builds are signed) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -310,8 +310,8 @@ A malicious or vulnerable dependency, GitHub Action or build step.
   encryption (BitLocker, FileVault, LUKS, GELI).
 - **The `.bak` file** keeps the previous save, so something deleted from a plan is still on disk
   there until the next save.
-- **Unsigned builds.** Nothing has been released yet, signed or not; build from source or check a download
-  against its published checksums once releases exist.
+- **Unsigned builds.** The macOS version isn't signed or notarized yet. Check a download against its
+  release's `SHA256SUMS.txt` and build attestation, or build from source.
 - **The web build** runs in the browser's sandbox and inherits the browser's security.
 
 ## Revision history
@@ -351,3 +351,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-25 | minor | The browser version |
 | 2026-12-25 | minor | The critical chain's buffers and simulation capped |
 | 2026-12-25 | minor | The parsers are fuzzed |
+| 2026-12-26 | patch | Which builds are signed |

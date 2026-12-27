@@ -2640,7 +2640,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "projectcraft"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "dispatch2",
  "eframe",
@@ -2658,7 +2658,7 @@ dependencies = [
 
 [[package]]
 name = "projectcraft-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "projectcraft-engine",
  "projectcraft-mcp",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "projectcraft-engine"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "projectcraft-interchange",
  "projectcraft-model",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "projectcraft-interchange"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "cfb",
  "miniz_oxide 0.9.1",
@@ -2695,7 +2695,7 @@ dependencies = [
 
 [[package]]
 name = "projectcraft-mcp"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "projectcraft-engine",
  "proptest",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "projectcraft-model"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "projectcraft-time",
  "proptest",
@@ -2715,14 +2715,14 @@ dependencies = [
 
 [[package]]
 name = "projectcraft-time"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "projectcraft-ui-egui"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "egui",
  "egui_extras",
@@ -2734,7 +2734,7 @@ dependencies = [
 
 [[package]]
 name = "projectcraft-web"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "eframe",
  "js-sys",
@@ -4325,7 +4325,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "serde_json",
 ]

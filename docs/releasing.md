@@ -1,6 +1,6 @@
 # Releasing ProjectCraft
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-25 · **Change:** minor (the browser version) · **Status:** the workflow is written; nothing has been released yet.
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-26 · **Change:** patch (0.1.0: Windows signed, macOS not yet) · **Status:** in use from 0.1.0.
 
 `.github/workflows/release.yml` and `package.yml` build, sign and draft a release, with the
 scripts in `packaging/`. They are MailCraft's, under the rules below; a change that breaks one
@@ -79,3 +79,4 @@ These are settings, not files, so the workflow can't set them:
 | 2026-10-16 | major | First version: no release workflow yet; the rules it must follow |
 | 2026-12-24 | major | The release workflow, how to make a release, and rule 9 |
 | 2026-12-25 | minor | The browser version |
+| 2026-12-26 | patch | 0.1.0: Windows signed through Azure, macOS not yet |

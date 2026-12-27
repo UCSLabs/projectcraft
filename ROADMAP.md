@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M144: the Resource Sheet's column widths) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (0.1.0, the first release) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -20,7 +20,7 @@ ProjectCraft aims for parity with Microsoft Project's scheduling, as its documen
 | Microsoft Project XML import | 2,000 tasks, 30 resources, 300 assignments (2 MB), as Open does it (read, scheduled, compared with the file's dates): ~20 ms (gate 1 s) | measured (`cargo xtask perf`, release) |
 | Microsoft Project XML export | the same plan: ~5 ms (gate 1 s) | measured (`cargo xtask perf`, release) |
 | CSV export | the same plan, every column (194 KB): ~3 ms, importing it again ~7 ms (gate 1 s); 20,000 tasks (2 MB) ~30 ms | measured (`cargo xtask perf`, release) |
-| Releases | none yet | measured |
+| Releases | 0.1.0 | measured |
 
 ## M0 — Foundations ✅ (2026-10-15)
 - [x] Workspace, layering, `cargo xtask ci`, CI on three systems
@@ -526,7 +526,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 ## Later
 - Milestone trend chart
 - XER (Primavera) import — moved after M4
-- Packaging and releases (as MailCraft: msi, AppImage, deb, rpm, flatpak, dmg): the workflow is in place ([`docs/releasing.md`](docs/releasing.md)); the first release is still to come
+- Packaging and releases (as MailCraft: msi, AppImage, deb, rpm, flatpak, dmg): 0.1.0 is the first ([`docs/releasing.md`](docs/releasing.md)); the macOS version isn't signed yet
 - Gap: currency exchange. Changing a project's currency keeps each amount's number (£12.50 becomes $12.50; rounded half to even when the new currency has fewer decimal places); converting amounts at an exchange rate is not done yet
 
 ## Progress log
@@ -1038,3 +1038,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | patch | No line for baselines never set in a `.mpp` |
 | 2026-12-26 | minor | M143: a new task drawn on the chart |
 | 2026-12-26 | minor | M144: the Resource Sheet's column widths |
+| 2026-12-26 | minor | 0.1.0, the first release |
