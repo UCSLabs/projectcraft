@@ -333,6 +333,21 @@ fn what_is_left_out_is_said() {
     assert!(drawn[0].warnings.iter().all(|w| !w.contains("more amounts")) && drawn[7].warnings.iter().any(|w| w.contains("more amounts")));
 }
 
+/// More pages than were asked for lose nothing.
+#[test]
+fn too_few_pages_asked_for_is_no_loss() {
+    let mut p = plan();
+    for n in 0..1_000 {
+        let id = p.add_task(format!("T{n}"), 480).unwrap();
+        p.set_fixed_cost(id, 100).unwrap();
+    }
+    p.page.fit = Some(1);
+    let s = schedule(&p).unwrap();
+    let e = projectcraft_interchange::export_pdf(&p, Some(&s), projectcraft_interchange::Printout::TaskCosts, &[], &[], DateFormat::Iso, None);
+    assert!(e.report.lines.iter().any(|l| l.feature == "Scale" && l.why.contains("on 1 pages")), "{:?}", e.report.lines);
+    assert!(!e.report.has_loss() && e.report.lines.iter().all(|l| l.feature != "Pages"));
+}
+
 /// Names are read in any case, and what is earned goes on to a status date after the finish.
 #[test]
 fn an_earned_field_in_any_case_covers_the_same_days() {

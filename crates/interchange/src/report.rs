@@ -190,7 +190,7 @@ pub fn pages(
     p.page.scale = low;
     let mut best = scaled(&p, schedule, what, columns, figures, format, path);
     if best.pages.len() > most {
-        best.left_off.push(format!("everything on {most} pages"));
+        best.left_off.push(format!("{} {most} pages", crate::print::EVERYTHING_ON));
         return best;
     }
     while high.saturating_sub(low) > 1 {

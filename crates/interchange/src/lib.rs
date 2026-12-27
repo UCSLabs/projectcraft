@@ -309,8 +309,12 @@ pub fn export_pdf(
     let pdf = pdf::write(&printed.pages, &project.name);
     let line = |outcome, feature: &str, why: String| ReportLine { outcome, feature: feature.to_owned(), place: "Project".to_owned(), why };
     let mut lines = vec![line(Outcome::Converted, "The plan", "printed as pages to read; ProjectCraft doesn't open PDFs".to_owned())];
-    if !printed.left_off.is_empty() {
-        let off = printed.left_off.join(", ");
+    let (fit, off): (Vec<_>, Vec<_>) = printed.left_off.into_iter().partition(|o| o.starts_with(print::EVERYTHING_ON));
+    if let Some(all) = fit.first() {
+        lines.push(line(Outcome::Converted, "Scale", format!("{all} would be too small to read, so there are more")));
+    }
+    if !off.is_empty() {
+        let off = off.join(", ");
         lines.push(if matches!(what, Printout::Own(_)) || builtin::definition(what, project).is_some() {
             line(Outcome::Dropped, "Pages", format!("the last {off} aren't printed: filter the report's tables"))
         } else {
