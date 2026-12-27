@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** patch (late dates of Must constraints where links win) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (M144: the Resource Sheet's column widths) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -456,6 +456,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A heading's edge is dragged for the column's width, and double-clicked for the width that fits
 - [x] Text on the left, in the centre or on the right of a column, on screen and on paper
 - [x] An amount with no room for all of it shows as ###
+- [x] The same edges and ### on the Resource Sheet (M144)
 
 ## M133 — Editing on the chart
 - [x] A Gantt bar dragged: its middle for the dates, its end for the duration, its progress for the % complete
@@ -463,6 +464,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A menu for the tasks right-clicked, on the sheet and the chart
 - [x] An empty row under the tasks, to type the next one in
 - [x] Rows dragged by their numbers to another place in the plan
+- [x] A new task drawn on the chart under the last one (M143)
 
 ## M134 — The status bar
 - [x] How new tasks are scheduled, seen and changed from the status bar
@@ -787,7 +789,10 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | Fixed: a milestone delayed in calendar time to a moment outside working hours is at the next start of work; it was shown at the end of the day before. |
 | 2026-12-26 | Fixed: an elapsed lag after a milestone at the start of a day counts from there: two elapsed days after Monday 8:00 is Wednesday. It counted from the end of the working day before, Friday, and gave Monday. |
 | 2026-12-26 | Levelling the largest plans takes about a fifth less time. |
+| 2026-12-26 | Fixed: a milestone at the project's start is at the start of the working day in a plan where something works round the clock; it was at midnight, and so was a delay counted from it. |
 | 2026-12-26 | Fixed: importing a `.mpp` made from one of Microsoft Project's templates said that every task's baseline was dropped, though none had been set. |
+| 2026-12-26 | M143: a bar drawn on the Gantt Chart under the last task is a new task on those working days. It starts no earlier than the first of them, or is held to it if new tasks are manually scheduled. `task.add` takes `start` and `finish` for the same. |
+| 2026-12-26 | M144: the Resource Sheet's columns are dragged by their edges, and double-clicked for the width that fits. Saved with the plan (`view.setResourceColumnWidth`). |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1031,3 +1036,5 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | M142: levelling delays in calendar time |
 | 2026-12-26 | patch | Late dates of Must constraints where links win |
 | 2026-12-26 | patch | No line for baselines never set in a `.mpp` |
+| 2026-12-26 | minor | M143: a new task drawn on the chart |
+| 2026-12-26 | minor | M144: the Resource Sheet's column widths |

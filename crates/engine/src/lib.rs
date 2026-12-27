@@ -330,7 +330,8 @@ impl Session {
             "edit.paste" => return self.paste_command(params),
             _ => {}
         }
-        let today = self.today.filter(|_| matches!(id, "task.add" | "task.insert"));
+        // One given its dates has them.
+        let today = self.today.filter(|_| matches!(id, "task.add" | "task.insert") && params.get("start").is_none());
         self.apply_to(id, Some(&named_tasks(params)), |p| {
             // Unique IDs only count up.
             let first = p.next_id;
@@ -1552,8 +1553,16 @@ const COMMANDS: &[CommandSpec] = &[
         id: "task.add",
         label: "New Task",
         effect: Effect::Edit,
-        schema: || object(json!({"name": {"type": "string"}, "duration": duration()}), &[]),
+        schema: || {
+            let day = |what: &str| json!({"type": "string", "format": "date", "description": format!("YYYY-MM-DD: the {what} day it is worked; both together set its duration, whatever `duration` says")});
+            object(json!({"name": {"type": "string"}, "duration": duration(), "start": day("first"), "finish": day("last")}), &[])
+        },
         run: |p, v| {
+            if v.get("start").or(v.get("finish")).is_some() {
+                let n = v.get("name").and_then(Value::as_str).map_or_else(|| "New task".to_owned(), name);
+                p.add_task_on(n, date_param(v, "start")?, date_param(v, "finish")?)?;
+                return Ok(());
+            }
             let n = v.get("name").and_then(Value::as_str).map_or_else(|| "New task".to_owned(), name);
             let (duration, unit) = duration_param(p, v, Some(1))?;
             let id = p.add_task(n, duration)?;
@@ -3413,6 +3422,25 @@ const COMMANDS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        id: "view.setResourceColumnWidth",
+        label: "Resource Sheet Column Width",
+        effect: Effect::Edit,
+        schema: || {
+            let (least, most) = (model::ColumnLook::MIN_WIDTH, model::ColumnLook::MAX_WIDTH);
+            object(
+                json!({
+                    "column": {"type": "string", "description": "a Resource Sheet column's heading, \"Std. Rate\" or a custom field's own name (Text1)"},
+                    "width": {"type": "integer", "minimum": least, "maximum": most, "description": "in points; absent: back to the usual one"},
+                }),
+                &["column"],
+            )
+        },
+        run: |p, v| {
+            let width = if v.get("width").is_some() { Some(u16::try_from(int_param(v, "width")?).unwrap_or(0)) } else { None };
+            Ok(p.set_resource_width(str_param(v, "column")?, width)?)
+        },
+    },
+    CommandSpec {
         id: "view.setResourceColumns",
         label: "Resource Sheet Columns",
         effect: Effect::Edit,
@@ -4723,6 +4751,7 @@ mod tests {
                 json!({"column": "cost", "align": "centre"}),
                 json!({"column": "Text1", "usual": true, "width": 90}),
             ],
+            "view.setResourceColumnWidth" => vec![json!({"column": "std. rate", "width": 120})],
             "view.setResourceColumns" => vec![json!({"columns": ["Text1", "cost2"]})],
             "view.setBarStyles" => vec![
                 json!({"ordinary": "Green", "summary": "Grey"}),

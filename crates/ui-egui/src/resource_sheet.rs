@@ -37,6 +37,18 @@ pub(crate) enum RField {
     Figure(ResourceFigure),
 }
 
+impl RField {
+    /// The heading its width is kept under.
+    fn key(self) -> &'static str {
+        match self {
+            RField::Custom(f) => f.name(),
+            RField::Figure(f) => f.name(),
+            RField::Peak => "Peak",
+            own => COLUMNS.iter().find(|c| c.0 == own).map_or("", |c| c.1),
+        }
+    }
+}
+
 /// The Entry table's own columns, left to right: heading, width, and whether the text sits on the
 /// right (amounts).
 const COLUMNS: [(RField, &str, f32, bool); 11] = [
@@ -95,6 +107,8 @@ pub(crate) struct ResourceSheet {
     pub table: ResourceTable,
     pub editing: Option<(ResourceId, RField, String)>,
     focus_editor: bool,
+    /// The column whose edge is dragged, and its width so far.
+    pub column_drag: Option<(RField, f32)>,
     down_after_edit: bool,
     clicked: Option<(ResourceId, Option<RField>, Modifiers, bool)>,
     /// A type change waiting for the owner to agree: it drops the resource's assignments.
@@ -176,8 +190,17 @@ impl App {
         self.session.project.resources.iter().map(|r| r.id).collect()
     }
 
-    /// The columns of the table showing, left to right.
+    /// The columns of the table showing, left to right, as wide as the plan has them.
     fn resource_columns(&self) -> Vec<Shown> {
+        let mut columns = self.usual_columns();
+        for c in &mut columns {
+            let own = self.session.project.resource_widths.get(c.field.key()).copied().map(f32::from);
+            c.width = self.resources.column_drag.filter(|(f, _)| *f == c.field).map(|(_, w)| w).or(own).unwrap_or(c.width);
+        }
+        columns
+    }
+
+    fn usual_columns(&self) -> Vec<Shown> {
         use ResourceFigure as F;
         let p = &self.session.project;
         let own = |(field, heading, width, right): &(RField, &str, f32, bool)| Shown {
@@ -479,21 +502,37 @@ impl App {
             _ if row % 2 == 1 => Some(t.stripe),
             _ => None,
         };
+        let mut resized = None;
         egui::Grid::new("resource_sheet").with_row_color(row_colour).min_row_height(ROW_H).min_col_width(0.0).show(ui, |ui| {
             ui.add_sized([ID_W, ROW_H], egui::Label::new(RichText::new(tl!("ID")).strong()));
             // Each heading sits over its column's text: amounts on the right.
-            for Shown { heading, width, right, .. } in &columns {
+            for Shown { field, heading, width, right } in &columns {
                 let (text, width, right) = (heading.as_str(), *width, *right);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let colour = ui.visuals().strong_text_color();
                 let painter = ui.painter().with_clip_rect(rect);
-                if right {
+                // One with no room shows its beginning.
+                if right && !crate::too_wide(ui, text, &font, width) {
                     painter.text(rect.right_center() - Vec2::new(6.0, 0.0), egui::Align2::RIGHT_CENTER, text, font, colour);
                 } else {
                     painter.text(rect.left_center() + Vec2::new(4.0, 0.0), egui::Align2::LEFT_CENTER, text, font, colour);
                 }
+                let width = match crate::resize(ui, rect, *field, field.key(), text, &mut self.resources.column_drag) {
+                    Some(crate::Resized::To(w)) => w,
+                    Some(crate::Resized::Fit) => {
+                        let mark = |i| {
+                            if let RField::Custom(f) = field { fields.marks.get(&(i, *f)).map_or(0.0, |_| crate::indicator::MARK_W) } else { 0.0 }
+                        };
+                        let rows = self.session.project.resources.iter().enumerate();
+                        let cells: Vec<(f32, String)> =
+                            rows.map(|(i, r)| (mark(i), self.resource_text(i, r, *field, &fields, &totals).unwrap_or_default())).collect();
+                        crate::fitting(ui, text, cells.iter().map(|(lead, text)| (*lead, text.as_str()))) as u32
+                    }
+                    None => continue,
+                };
+                resized = Some(json!({"column": field.key(), "width": width}));
             }
             ui.end_row();
             for (i, id) in order.iter().copied().enumerate() {
@@ -505,19 +544,7 @@ impl App {
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row_id));
                 self.take_resource_click(ui, &resp, id, None);
                 for c in &columns {
-                    let value = match c.field {
-                        RField::Peak => {
-                            let u = self.session.usage().ok().and_then(|u| u.resource(id));
-                            u.map(|u| crate::resource_graph::units_text(&self.session.project, u.peak()))
-                        }
-                        RField::Figure(f) => totals.get(&id).map(|t| t.text(&self.session.project, id, f)),
-                        RField::Custom(f) if fields.errors.contains(&(i, f)) => Some(model::FORMULA_ERROR.to_owned()),
-                        RField::Custom(f) => {
-                            let values = fields.rows.get(&i).unwrap_or(&r.details.custom);
-                            Some(values.get(&f).map(|v| crate::dates::field(f, self.session.project.field_text(v))).unwrap_or_default())
-                        }
-                        f => cell_text(&r, f, &self.session.project),
-                    };
+                    let value = self.resource_text(i, &r, c.field, &fields, &totals);
                     let mark = if let RField::Custom(f) = c.field { fields.marks.get(&(i, f)).copied() } else { None };
                     if let Some(text) = self.resource_cell(ui, &r, c, value, mark, over.contains(&id)) {
                         edits.push((id, c.field, text));
@@ -526,6 +553,9 @@ impl App {
                 ui.end_row();
             }
         });
+        if let Some(params) = resized {
+            self.run("view.setResourceColumnWidth", params);
+        }
         for (id, field, text) in edits {
             self.commit_resource(id, field, text);
         }
@@ -544,6 +574,30 @@ impl App {
                     self.begin_resource_edit(None);
                 }
             }
+        }
+    }
+
+    /// The text of row `i`'s cell; `None` where the field doesn't apply to the resource.
+    fn resource_text(
+        &self,
+        i: usize,
+        r: &Resource,
+        field: RField,
+        fields: &model::ShownFields,
+        totals: &std::collections::BTreeMap<ResourceId, model::ResourceTotals>,
+    ) -> Option<String> {
+        match field {
+            RField::Peak => {
+                let u = self.session.usage().ok().and_then(|u| u.resource(r.id));
+                u.map(|u| crate::resource_graph::units_text(&self.session.project, u.peak()))
+            }
+            RField::Figure(f) => totals.get(&r.id).map(|t| t.text(&self.session.project, r.id, f)),
+            RField::Custom(f) if fields.errors.contains(&(i, f)) => Some(model::FORMULA_ERROR.to_owned()),
+            RField::Custom(f) => {
+                let values = fields.rows.get(&i).unwrap_or(&r.details.custom);
+                Some(values.get(&f).map(|v| crate::dates::field(f, self.session.project.field_text(v))).unwrap_or_default())
+            }
+            f => cell_text(r, f, &self.session.project),
         }
     }
 
@@ -602,6 +656,8 @@ impl App {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let painter = ui.painter().with_clip_rect(rect);
         let colour = if over { t.overallocated } else { t.text };
+        // An amount with no room for all of it, as in the task sheet.
+        let shown = if right && crate::too_wide(ui, &shown, &font, width - lead) { "###".to_owned() } else { shown };
         if right {
             painter.text(rect.right_center() - Vec2::new(6.0, 0.0), egui::Align2::RIGHT_CENTER, &shown, font, colour);
         } else {

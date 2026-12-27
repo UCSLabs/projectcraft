@@ -1,5 +1,5 @@
 //! Changing the plan where it is drawn: bars dragged on the Gantt Chart, the menu of the tasks
-//! right-clicked, and the empty row a new task is typed into. Each is a command, as from the ribbon.
+//! right-clicked, and under the last task the empty row a new one is typed into or drawn on. Each is a command, as from the ribbon.
 
 use std::collections::HashMap;
 
@@ -413,7 +413,9 @@ impl App {
                 add = name.map(|n| (n, enter));
             }
         }
+        let cell = ui.cursor().min;
         gantt_bar(ui, chart, &RowBar::default());
+        self.draw_task(ui, chart, cell);
         ui.end_row();
         let Some((name, more)) = add else { return };
         if !self.add_named(&name) {
@@ -423,6 +425,49 @@ impl App {
             self.adding = Some(String::new());
             self.focus_editor = true;
         }
+    }
+
+    /// The chart under the last task, from `at` down: a bar drawn along it is a new task.
+    fn draw_task(&mut self, ui: &egui::Ui, chart: &Chart, at: Pos2) {
+        let area = Rect::from_min_max(at, Pos2::new(at.x + chart.w, f32::INFINITY)).intersect(ui.clip_rect());
+        if chart.w <= 0.0 || !area.is_positive() {
+            self.drawing = None;
+            return;
+        }
+        let r = ui.interact(area, ui.scope_id().with("draw a task"), Sense::drag());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Drag to draw a new task")));
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+        }
+        if r.drag_started() {
+            self.drawing = ui.input(|i| i.pointer.press_origin()).map(|p| p.x);
+        }
+        let (Some(from), Some(to)) = (self.drawing, ui.input(|i| i.pointer.latest_pos())) else { return };
+        if ui.input(|i| i.key_pressed(Key::Escape)) || !(r.dragged() || r.drag_stopped()) {
+            self.drawing = None;
+            return;
+        }
+        let day = |x: f32| chart.scale.date_at((x - at.x).clamp(0.0, chart.w - 1.0));
+        let Some((first, last)) = day(from.min(to.x)).zip(day(from.max(to.x))) else { return };
+        // Its ends on working days: one drawn on days off alone is the working day after them.
+        let start = workday(chart.calendar, first, 1);
+        let finish = workday(chart.calendar, last, -1).max(start);
+        if r.drag_stopped() {
+            self.drawing = None;
+            let next = TaskId(self.session.project.next_id.max(1));
+            if self.run("task.add", json!({"start": start.to_string(), "finish": finish.to_string()})) && self.session.project.row_of(next).is_some()
+            {
+                self.sel.select_only(next);
+                self.field = Field::Name;
+            }
+            return;
+        }
+        let y = at.y + ROW_H / 2.0;
+        let bar =
+            Rect::from_x_y_ranges(at.x + chart.scale.x(start)..=at.x + chart.scale.x(finish) + chart.scale.day_w, y - ROW_H * 0.3..=y + ROW_H * 0.3);
+        ui.painter().rect_stroke(bar, 2.0, Stroke::new(1.5, Tokens::get(ui.ctx()).accent), egui::StrokeKind::Outside);
+        let says = i18n::fmt(tl!("New task: {dates}"), &[("dates", &dates::span(start, finish))]);
+        egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with("draw"), egui::PopupAnchor::Pointer).show(|ui| ui.label(says));
     }
 
     fn add_named(&mut self, name: &str) -> bool {

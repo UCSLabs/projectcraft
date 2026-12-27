@@ -179,6 +179,25 @@ pub enum ResourceFigure {
 }
 
 impl ResourceFigure {
+    pub const ALL: [ResourceFigure; 16] = [
+        ResourceFigure::PercentWorkComplete,
+        ResourceFigure::Work,
+        ResourceFigure::OvertimeWork,
+        ResourceFigure::BaselineWork,
+        ResourceFigure::WorkVariance,
+        ResourceFigure::ActualWork,
+        ResourceFigure::RemainingWork,
+        ResourceFigure::Cost,
+        ResourceFigure::BaselineCost,
+        ResourceFigure::CostVariance,
+        ResourceFigure::ActualCost,
+        ResourceFigure::RemainingCost,
+        ResourceFigure::BudgetWork,
+        ResourceFigure::BudgetCost,
+        ResourceFigure::BaselineBudgetWork,
+        ResourceFigure::BaselineBudgetCost,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             ResourceFigure::PercentWorkComplete => "% Complete",

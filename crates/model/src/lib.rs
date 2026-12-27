@@ -108,7 +108,7 @@ pub use by_day::{ByDay, DayAmounts, DayFigure, day_amounts};
 pub use calendar_rules::{CalendarException, DayItem, DaySource, MAX_RULES, Nth, Recurrence, Rules, WorkWeek, rule_dates};
 pub use chain::{Buffer, BufferKind, BufferStatus, Chain, ChainPlan, ChainSettings, Estimates, MAX_BUFFERS, Reading, Sizing, Zone};
 pub use chain_sim::{MAX_RUNS, Outcome, Simulation, Spread};
-pub use column_look::{Align, ColumnLook, ColumnLooks};
+pub use column_look::{Align, ColumnLook, ColumnLooks, RESOURCE_HEADINGS};
 pub use cost::{
     Currency, DEFAULT_CURRENCY_CODE, KNOWN_CURRENCIES, MAX_CURRENCY_DIGITS, MAX_CURRENCY_SYMBOL, SymbolPosition, assignment_cost, div_half_even,
 };
@@ -870,6 +870,10 @@ pub struct Project {
     /// The widths and sides of the task sheet's columns that aren't the usual ones.
     #[serde(default, skip_serializing_if = "ColumnLooks::is_empty")]
     pub column_looks: ColumnLooks,
+    /// The widths of the Resource Sheet's columns that aren't the usual ones, in points, by heading
+    /// (a custom field's by its own name, `Text1`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resource_widths: BTreeMap<String, u16>,
     /// Whether the task sheet shows the project summary task, the whole project as row 0.
     #[serde(default, skip_serializing_if = "is_false")]
     pub show_summary: bool,
@@ -953,6 +957,7 @@ impl Project {
             properties: Properties::default(),
             resource_columns: BTreeSet::new(),
             column_looks: ColumnLooks::new(),
+            resource_widths: BTreeMap::new(),
             arrangement: Arrangement::default(),
             saved_tables: Vec::new(),
             saved_views: Vec::new(),

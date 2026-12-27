@@ -1143,9 +1143,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         b.page = p.page;
         b.page_text.clone_from(&p.page_text);
     }
-    if p.column_looks != b.column_looks {
-        lines.push(line(Outcome::Dropped, "Column widths", "Project", "how wide the sheet's columns are, and their sides, isn't in the file"));
+    if (&p.column_looks, &p.resource_widths) != (&b.column_looks, &b.resource_widths) {
+        lines.push(line(Outcome::Dropped, "Column widths", "Project", "how wide the sheets' columns are, and their sides, isn't in the file"));
         b.column_looks.clone_from(&p.column_looks);
+        b.resource_widths.clone_from(&p.resource_widths);
     }
     if p.resource_columns != b.resource_columns {
         lines.push(line(

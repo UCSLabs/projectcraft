@@ -569,6 +569,8 @@ pub struct App {
     column_drag: Option<(Field, f32)>,
     /// The Gantt bar being dragged.
     bar_pull: Option<direct::Pull>,
+    /// Where on the chart a new task's bar is being drawn from.
+    drawing: Option<f32>,
     /// The selected rows are dragged by their numbers; true once let go.
     row_pull: Option<bool>,
     /// Where the selected tasks' menu was asked for.
@@ -698,6 +700,7 @@ impl App {
             reveal_days: None,
             column_drag: None,
             bar_pull: None,
+            drawing: None,
             row_pull: None,
             row_menu: None,
             adding: None,
@@ -834,6 +837,9 @@ impl App {
         // Undo, redo or a file opened can hide the focused column.
         let fields = self.fields();
         self.column_drag.take_if(|(f, _)| !fields.contains(f));
+        if self.view != View::ResourceSheet || resource_order.is_empty() {
+            self.resources.column_drag = None;
+        }
         if !fields.contains(&self.field) {
             self.field = Field::Name;
         }
@@ -1505,7 +1511,7 @@ impl App {
                 let whole = project_row.map(|d| (0.0, project_text(&self.session.project, &d, field, earned.get(k).map_or("", String::as_str))));
                 let rows = shown.tasks().zip(&cells).filter_map(|(row, c)| Some((lead(row), c.get(k)?.0.as_str())));
                 let width = fitting(ui, &heading, rows.chain(whole.iter().map(|(lead, text)| (*lead, text.as_str()))));
-                arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": width.min(MOST_W) as u32})));
+                arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": width as u32})));
             }
             let mut cells = cells.into_iter();
             let mut ends: std::collections::HashMap<TaskId, Ends> = std::collections::HashMap::new();
@@ -1800,13 +1806,37 @@ fn fitting<'a>(ui: &egui::Ui, heading: &str, cells: impl Iterator<Item = (f32, &
         let bound = lead + 2.0 * font.size * text.chars().count() as f32;
         if bound > most { most.max(lead + wide(text)) } else { most }
     });
-    (widest + 10.0).ceil()
+    (widest + 10.0).ceil().clamp(f32::from(projectcraft_engine::model::ColumnLook::MIN_WIDTH), MOST_W)
 }
 
 /// What was done to the edge of a heading.
 enum Resized {
     To(u32),
     Fit,
+}
+
+/// The right edge of a heading: dragged for the column's width, double-clicked for the one that fits.
+fn resize<K: Copy + PartialEq>(ui: &egui::Ui, heading: egui::Rect, column: K, id: &str, name: &str, drag: &mut Option<(K, f32)>) -> Option<Resized> {
+    let edge = egui::Rect::from_x_y_ranges(heading.right() - 3.0..=heading.right() + 4.0, heading.y_range());
+    let r = ui.interact(edge, ui.scope_id().with(("width", id)), Sense::click_and_drag());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, i18n::fmt(tl!("Width of {column}"), &[("column", name)])));
+    if r.hovered() || r.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        ui.painter().vline(heading.right(), heading.y_range(), Stroke::new(1.5, Tokens::get(ui.ctx()).accent));
+    }
+    if r.double_clicked() {
+        *drag = None;
+        return Some(Resized::Fit);
+    }
+    let least = f32::from(projectcraft_engine::model::ColumnLook::MIN_WIDTH);
+    if r.dragged()
+        && let Some(at) = r.interact_pointer_pos()
+    {
+        *drag = Some((column, (at.x - heading.left()).clamp(least, MOST_W)));
+    }
+    // Kept as one step when it is let go.
+    let (_, w) = drag.take_if(|(c, _)| *c == column && r.drag_stopped())?;
+    Some(Resized::To(w.round() as u32))
 }
 
 impl App {
@@ -1819,28 +1849,8 @@ impl App {
         (width.unwrap_or(field.column().1), look.align.unwrap_or(usual))
     }
 
-    /// The right edge of a heading: dragged for the column's width, double-clicked for the one that fits.
     fn resize(&mut self, ui: &egui::Ui, heading: egui::Rect, field: Field, name: &str) -> Option<Resized> {
-        let edge = egui::Rect::from_x_y_ranges(heading.right() - 3.0..=heading.right() + 4.0, heading.y_range());
-        let r = ui.interact(edge, ui.scope_id().with(("width", field.heading())), Sense::click_and_drag());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, i18n::fmt(tl!("Width of {column}"), &[("column", name)])));
-        if r.hovered() || r.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-            ui.painter().vline(heading.right(), heading.y_range(), Stroke::new(1.5, Tokens::get(ui.ctx()).accent));
-        }
-        if r.double_clicked() {
-            self.column_drag = None;
-            return Some(Resized::Fit);
-        }
-        let least = f32::from(projectcraft_engine::model::ColumnLook::MIN_WIDTH);
-        if r.dragged()
-            && let Some(at) = r.interact_pointer_pos()
-        {
-            self.column_drag = Some((field, (at.x - heading.left()).clamp(least, MOST_W)));
-        }
-        // Kept as one step when it is let go.
-        let (_, w) = self.column_drag.take_if(|(f, _)| *f == field && r.drag_stopped())?;
-        Some(Resized::To(w.round() as u32))
+        resize(ui, heading, field, field.heading(), name, &mut self.column_drag)
     }
 }
 
@@ -2797,6 +2807,79 @@ mod tests {
         press(&mut h, from + Vec2::new(3.0 * day, 0.0), egui::PointerButton::Primary, false);
         h.run_steps(2);
         assert_eq!(h.state().session.project, project);
+    }
+
+    /// A bar drawn under the last task is a new one on those working days, in one step to undo.
+    #[test]
+    fn a_new_task_is_drawn_on_the_chart() {
+        let mut h = sheet(projectcraft_engine::sample());
+        let day = h.state().day_w;
+        let before = h.state().session.project.clone();
+        // "Agree the brief" starts on Monday 2 November.
+        let monday = h.get_by_label("Bar of Agree the brief").rect().left();
+        let y = h.get_by_label("Drag to draw a new task").rect().top() + 10.0;
+        let on = |days: f32| egui::pos2(monday + days * day, y);
+        let drawn = |h: &Harness<App>| {
+            let t = h.state().session.project.tasks.last().unwrap();
+            let d = h.state().session.schedule.as_ref().unwrap().tasks[&t.id];
+            (t.duration, d.start.to_string(), d.finish.to_string())
+        };
+        // Wednesday to the Saturday after next, and the same from right to left.
+        for (from, to) in [(2.5, 12.5), (12.5, 2.5)] {
+            drag(&mut h, on(from), on(to));
+            assert_eq!(h.state().session.project.tasks.len(), before.tasks.len() + 1, "{}", h.state().status);
+            assert_eq!(drawn(&h), (8 * 480, "2026-11-04".to_owned(), "2026-11-13".to_owned()));
+            h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+            h.run_steps(3);
+            assert_eq!(h.state().session.project, before);
+        }
+        // On a weekend alone: the Monday after.
+        drag(&mut h, on(5.2), on(6.2));
+        assert_eq!(drawn(&h), (480, "2026-11-09".to_owned(), "2026-11-09".to_owned()));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        // Escape part way: nothing.
+        h.hover_at(on(2.5));
+        press(&mut h, on(2.5), egui::PointerButton::Primary, true);
+        h.event(egui::Event::PointerMoved(on(6.5)));
+        h.run_steps(1);
+        h.key_press(Key::Escape);
+        h.run_steps(1);
+        press(&mut h, on(6.5), egui::PointerButton::Primary, false);
+        h.run_steps(2);
+        assert_eq!(h.state().session.project, before);
+    }
+
+    /// The Resource Sheet's columns have widths of their own, dragged and double-clicked the same way.
+    #[test]
+    fn resource_columns_are_resized_by_their_edges() {
+        let build = Harness::builder().with_step_dt(0.02).with_size(egui::vec2(1600.0, 900.0));
+        let mut h = build.build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(projectcraft_engine::sample(), None));
+        h.state_mut().view = View::ResourceSheet;
+        h.run_steps(3);
+        let before = h.state().session.project.clone();
+        let next = |h: &Harness<App>| h.get_by_label("Initials").rect().left();
+        let was = next(&h);
+        let edge = h.get_by_label("Width of Material").rect().center();
+        drag(&mut h, edge, edge + Vec2::new(40.0, 0.0));
+        assert!((next(&h) - was - 40.0).abs() < 6.0, "{was} {}", next(&h));
+        assert!(h.state().session.project.resource_widths.contains_key("Material"));
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+        assert_eq!(h.state().session.project, before);
+        h.state_mut().run("resource.rename", json!({"id": 1, "name": "A person with a name a good deal longer than its column"}));
+        h.run_steps(60);
+        let edge = h.get_by_label("Width of Resource Name").rect().center();
+        for _ in 0..2 {
+            h.event(egui::Event::PointerMoved(edge));
+            press(&mut h, edge, egui::PointerButton::Primary, true);
+            press(&mut h, edge, egui::PointerButton::Primary, false);
+        }
+        h.run_steps(3);
+        let fitted = h.state().session.project.resource_widths["Resource Name"];
+        assert!(fitted > 250, "{fitted} {}", h.state().status);
+        h.state_mut().run("view.setResourceColumnWidth", json!({"column": "resource name"}));
+        assert_eq!(h.state().session.project.resource_widths, before.resource_widths);
     }
 
     /// Rows dragged by their numbers go where they are let go, in one step to undo.
