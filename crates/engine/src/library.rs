@@ -182,11 +182,11 @@ impl Library {
 
     /// Where it is: a file put in the folder by hand may be called anything.
     fn find(&self, name: &str) -> Option<PathBuf> {
-        let place = self.place(name);
-        if crate::disk::is_file(&place) {
+        let (place, low) = (self.place(name), name.trim().to_lowercase());
+        // One put there by hand may hold another report; a damaged one is taken for what it was.
+        if crate::disk::is_file(&place) && self.name_of(&place).map_or(true, |n| n.trim().to_lowercase() == low) {
             return Some(place);
         }
-        let low = name.trim().to_lowercase();
         self.list().reports.into_iter().find(|(n, _)| n.trim().to_lowercase() == low).map(|(_, path)| path)
     }
 
@@ -253,7 +253,12 @@ impl Library {
             return Err(CmdError::Params(format!("the library keeps at most {MAX_LIBRARY} files: delete one first")));
         }
         create_private_dir_all(&self.folder).map_err(|e| CmdError::Io(format!("{}: {e}", self.folder.display())))?;
-        file.save(&there.unwrap_or_else(|| self.place(&file.report.name)))
+        // Not over another report that somebody put there.
+        let place = self.place(&file.report.name);
+        let beside = |n: usize| place.with_file_name(format!("{n}-{}", place.file_name().unwrap_or_default().to_string_lossy()));
+        let free = || std::iter::once(place.clone()).chain((2..=MAX_LIBRARY.saturating_add(2)).map(beside)).find(|p| !crate::disk::is_file(p));
+        let to = there.or_else(free).ok_or_else(|| CmdError::Params("the library has no place for the report".into()))?;
+        file.save(&to)
     }
 
     /// Keeps every other window out of the library until what is given back goes: what is looked for
@@ -606,6 +611,14 @@ mod tests {
         shelf.rename("theirs", "Ours").unwrap();
         shelf.delete("Weekly").unwrap();
         assert_eq!(names(&shelf), ["Ours", "Weekly"], "the copy, now that it is the only one");
+        // Another report where one of this name goes: neither is taken for the other, nor saved over.
+        let ours = shelf.open("Ours").unwrap();
+        std::fs::rename(shelf.place("Ours"), shelf.place("Daily")).unwrap();
+        assert!(shelf.open("Daily").is_err() && shelf.delete("Daily").is_err() && shelf.open("Ours").is_ok());
+        file.report.name = "Daily".into();
+        shelf.save(&mut file, false, false).unwrap();
+        assert_eq!((names(&shelf), shelf.open("Ours").unwrap()), (vec!["Daily".to_owned(), "Ours".to_owned(), "Weekly".to_owned()], ours));
+        shelf.delete("Daily").unwrap();
         // A picture the plan lost would leave a file that doesn't open: the good one stays.
         file.report.name = "Ours".into();
         file.pictures.clear();

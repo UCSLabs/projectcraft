@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -29,6 +30,10 @@ thread_local! {
     static KNOWN: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
     /// Whether another page has changed the browser's storage.
     static STALE: Cell<bool> = const { Cell::new(false) };
+    /// How many times the library's changes are waiting for their turn at the browser's storage.
+    static KEEPING: Cell<u32> = const { Cell::new(0) };
+    /// What became of them, to be said.
+    static SAID: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Shell {
@@ -175,16 +180,13 @@ fn fill_shelf() {
     let keys: Vec<String> = (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok()?).collect();
     for key in keys.into_iter().filter(|k| k.starts_with(LIBRARY)) {
         if let (Some(name), Ok(Some(text))) = (key.strip_prefix(LIBRARY), s.get_item(&key)) {
-            KNOWN.with_borrow_mut(|k| k.insert(key.clone(), text.clone()));
-            let _ = memory::put(&Path::new(SHELF).join(name), text.into_bytes());
+            // One that isn't here isn't known, so nothing is saved over it.
+            match memory::put(&Path::new(SHELF).join(name), text.clone().into_bytes()) {
+                Ok(()) => _ = KNOWN.with_borrow_mut(|k| k.insert(key, text)),
+                Err(e) => SAID.with_borrow_mut(|s| s.push(format!("A report of the library can't be shown: {e}"))),
+            }
         }
     }
-}
-
-/// Whether another page has changed what is kept under this key since the shelf was filled.
-fn changed_elsewhere(key: &str) -> bool {
-    let now = storage().and_then(|s| s.get_item(key).ok()?);
-    KNOWN.with_borrow(|k| k.get(key) != now.as_ref())
 }
 
 /// Where a file of the library is in the browser's storage; none for any other.
@@ -193,24 +195,57 @@ fn shelved(path: &Path) -> Option<String> {
     Some(format!("{LIBRARY}{name}"))
 }
 
-/// Keeps a report in the browser's storage. One it has no room for isn't in the library: what was
-/// there of its name still is.
-fn shelve(path: &Path, key: &str, bytes: &[u8]) -> Result<(), String> {
-    // Asked and written in one go: no other page runs in between.
-    let other = changed_elsewhere(key);
-    let text = String::from_utf8_lossy(bytes).into_owned();
-    if !other && storage().and_then(|s| s.set_item(key, &text).ok()).is_some() {
-        KNOWN.with_borrow_mut(|k| k.insert(key.to_owned(), text));
-        return Ok(());
+/// A change to the library that is to go to the browser's storage.
+struct Kept {
+    key: String,
+    /// What this page last knew to be there.
+    was: Option<String>,
+    /// None when it is to go.
+    now: Option<String>,
+}
+
+/// Does `work` while no other page does any under the same lock; at once where there are no locks.
+async fn alone(work: impl FnOnce() + 'static) {
+    let work = Rc::new(Cell::new(Some(work)));
+    let mine = work.clone();
+    let given = Closure::once_into_js(move |_: JsValue| {
+        if let Some(work) = mine.take() {
+            work();
+        }
+    });
+    if let Some(locks) = locks()
+        && let Some(request) = method(&locks, "request")
+        && let Ok(Ok(asked)) = request.call2(&locks, &LIBRARY.into(), &given).map(|p| p.dyn_into::<js_sys::Promise>())
+    {
+        let _ = wasm_bindgen_futures::JsFuture::from(asked).await;
     }
-    memory::forget(path);
-    if let Some(was) = storage().and_then(|s| s.get_item(key).ok()?) {
-        let _ = memory::put(path, was.into_bytes());
+    if let Some(work) = work.take() {
+        work();
     }
-    if other {
-        return Err("Another page has just changed that report in the library, so this one isn't kept there: save it again".into());
+}
+
+/// Puts what the library wrote and removed at once into the browser's storage, as far as it still
+/// holds what this page knew. What can't be kept isn't in the library: what was there still is. After
+/// one that couldn't, nothing goes: it was to be kept under another name first.
+fn keep(changes: &[Kept]) -> Result<(), String> {
+    let s = storage().ok_or("this browser keeps nothing for the page")?;
+    for c in changes {
+        if s.get_item(&c.key).ok().flatten() != c.was {
+            return Err(match c.now {
+                Some(_) => "Another page has just changed that report in the library, so this one isn't kept there: save it again",
+                None => "Another page has changed that report, so it was left in the library",
+            }
+            .into());
+        }
+        match &c.now {
+            Some(text) if s.set_item(&c.key, text).is_err() => {
+                return Err("This browser has no room for the report, so it isn't in the library: use Save Report to a File".into());
+            }
+            Some(_) => {}
+            None => _ = s.remove_item(&c.key),
+        }
     }
-    Err("This browser has no room for the report, so it isn't in the library: use Save Report to a File".into())
+    Ok(())
 }
 
 impl Shell {
@@ -278,8 +313,8 @@ impl Shell {
     }
 
     /// What the program wrote: the recovery copy goes to the browser's storage, the rest to the person.
-    fn hand_out(&mut self) {
-        let mut refused = false;
+    fn hand_out(&mut self, ctx: &egui::Context) {
+        let mut library = Vec::new();
         for change in memory::take_changes() {
             let done = match &change {
                 Change::Written(path, bytes) if is_recovery(path) => {
@@ -299,41 +334,42 @@ impl Shell {
                     });
                     Ok(())
                 }
-                Change::Written(path, bytes) if shelved(path).is_some() => {
-                    let kept = shelve(path, &shelved(path).unwrap_or_default(), bytes);
-                    refused |= kept.is_err();
-                    kept
+                Change::Written(path, _) | Change::Removed(path) if shelved(path).is_some() => {
+                    let key = shelved(path).unwrap_or_default();
+                    let now = if let Change::Written(_, bytes) = &change { Some(String::from_utf8_lossy(bytes).into_owned()) } else { None };
+                    // Known from now on, for the next change; read again if it can't be kept.
+                    let was = KNOWN.with_borrow_mut(|k| match &now {
+                        Some(text) => k.insert(key.clone(), text.clone()),
+                        None => k.remove(&key),
+                    });
+                    library.push(Kept { key, was, now });
+                    Ok(())
                 }
                 Change::Written(path, bytes) => download(path, bytes).map_err(|e| format!("The browser refused the download: {e:?}")),
                 Change::Removed(path) => {
-                    let mut left = Ok(());
-                    if let (Some(key), Some(s)) = (shelved(path), storage()) {
-                        // Not when it was to go under another name and couldn't, nor what another page has put there.
-                        if refused {
-                            // Why was said of the other name.
-                        } else if changed_elsewhere(&key) {
-                            refused = true;
-                            left = Err("Another page has changed that report, so it was left in the library".to_owned());
-                        } else {
-                            let _ = s.remove_item(&key);
-                            KNOWN.with_borrow_mut(|k| k.remove(&key));
-                        }
-                    }
                     if is_recovery(path)
                         && let Some(s) = storage()
                     {
                         let _ = s.remove_item(&self.recovery);
                     }
-                    left
+                    Ok(())
                 }
             };
             if let Err(why) = done {
                 self.app.say(why);
             }
         }
-        if refused {
-            fill_shelf();
-            self.app.library_changed();
+        if !library.is_empty() {
+            KEEPING.set(KEEPING.get().saturating_add(1));
+            let ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(alone(move || {
+                KEEPING.set(KEEPING.get().saturating_sub(1));
+                if let Err(why) = keep(&library) {
+                    SAID.with_borrow_mut(|s| s.push(why));
+                    STALE.set(true);
+                }
+                ctx.request_repaint();
+            }));
         }
     }
 }
@@ -341,9 +377,13 @@ impl Shell {
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if STALE.take() {
+        // Not while something of this page's is still on its way there.
+        if KEEPING.get() == 0 && STALE.take() {
             fill_shelf();
             self.app.library_changed();
+        }
+        for why in SAID.take() {
+            self.app.say(why);
         }
         if let Some(dropped) = ctx.input_mut(|i| i.raw.dropped_files.pop()) {
             let (answer, ctx) = (self.answers.0.clone(), ctx.clone());
@@ -374,14 +414,14 @@ impl eframe::App for Shell {
             // Cancelled.
             self.dropped = None;
         }
-        self.hand_out();
+        self.hand_out(&ctx);
         if let Some(folded) = self.app.take_ribbon_folded_changed() {
             set(RIBBON, folded);
         }
         if let Some(on) = self.app.take_start_screen_changed() {
             set(START_SCREEN, on);
         }
-        UNSAVED.set(self.app.is_dirty());
+        UNSAVED.set(self.app.is_dirty() || KEEPING.get() > 0);
     }
 
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
