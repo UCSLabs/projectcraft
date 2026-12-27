@@ -153,7 +153,7 @@ impl<'a> SheetText<'a> {
     }
 
     /// A row's custom field as shown: a formula or a roll-up may work it out.
-    pub(crate) fn custom(&self, row: usize, f: crate::CustomField) -> Option<&crate::FieldValue> {
+    pub fn custom(&self, row: usize, f: crate::CustomField) -> Option<&crate::FieldValue> {
         let own = &self.project.tasks.get(row)?.details.custom;
         self.fields().rows.get(&row).unwrap_or(own).get(&f)
     }

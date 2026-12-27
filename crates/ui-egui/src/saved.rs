@@ -145,7 +145,9 @@ impl App {
         if !names.is_empty() {
             ui.separator();
         }
-        if ui.button(tl!("Save This View…")).on_hover_text(tl!("The view, its table, filter, sort, groups and bar styles")).clicked() {
+        // A report is kept already, by its name.
+        let save = egui::Button::new(tl!("Save This View…"));
+        if ui.add_enabled(self.view != View::Report, save).on_hover_text(tl!("The view, its table, filter, sort, groups and bar styles")).clicked() {
             self.status.clear();
             self.saved_form = Some(SavedForm::View { name: String::new() });
             ui.close();

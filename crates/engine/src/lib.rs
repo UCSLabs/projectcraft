@@ -14,6 +14,7 @@ mod export;
 mod file;
 mod import;
 mod inserted;
+pub mod reports;
 mod templates;
 
 use std::cell::{OnceCell, RefCell};
@@ -103,6 +104,9 @@ pub struct Session {
     /// What the last `chain.simulate` found ([`Session::simulated`]).
     simulated: Option<model::Outcome>,
     buffers: OnceCell<std::collections::BTreeMap<TaskId, model::BufferStatus>>,
+    /// The report last drawn, and in which dates.
+    canvas: RefCell<Option<(String, model::DateFormat, Rc<Vec<interchange::canvas::Drawn>>)>>,
+    pages: RefCell<Option<(interchange::Printout, model::DateFormat, Rc<Vec<interchange::page::Page>>)>>,
     /// Earned value, and the date it is to.
     earned: OnceCell<(model::Date, model::EarnedValues)>,
     /// When each task would be without levelling, once asked for.
@@ -161,6 +165,8 @@ impl Session {
             level_report: None,
             simulated: None,
             buffers: OnceCell::new(),
+            canvas: RefCell::new(None),
+            pages: RefCell::new(None),
             earned: OnceCell::new(),
             unlevelled: OnceCell::new(),
             export_report: None,
@@ -212,6 +218,7 @@ impl Session {
 
     /// The custom fields' formulas and roll-ups, once per change rather than each time they show.
     fn work_out_fields(&mut self) {
+        self.forget_reports();
         if let Ok(s) = &mut self.schedule {
             (s.today, s.fields) = (self.today, None);
             s.fields = Some(self.project.shown_fields(Some(s)));
@@ -235,6 +242,35 @@ impl Session {
         self.earned = OnceCell::new();
         self.unlevelled = OnceCell::new();
         self.path = RefCell::new(None);
+    }
+
+    fn forget_reports(&mut self) {
+        (self.canvas, self.pages) = (RefCell::new(None), RefCell::new(None));
+    }
+
+    /// One of the plan's own reports on its canvas; worked out once a change for the one last asked
+    /// about. None when there is no such report, or no schedule.
+    pub fn report_canvas(&self, name: &str, dates: model::DateFormat) -> Option<Rc<Vec<interchange::canvas::Drawn>>> {
+        let (report, schedule) = (self.project.report(name).ok()?, self.schedule.as_ref().ok()?);
+        let mut last = self.canvas.borrow_mut();
+        if let Some((_, _, drawn)) = last.as_ref().filter(|(of, in_, _)| *of == report.name && *in_ == dates) {
+            return Some(drawn.clone());
+        }
+        let drawn = Rc::new(interchange::canvas::draw(report, &self.project, schedule, dates));
+        *last = Some((report.name.clone(), dates, drawn.clone()));
+        Some(drawn)
+    }
+
+    /// The pages of a report that isn't the plan's own, worked out once a change.
+    pub fn report_pages(&self, what: interchange::Printout, dates: model::DateFormat) -> Rc<Vec<interchange::page::Page>> {
+        let mut last = self.pages.borrow_mut();
+        if let Some((_, _, pages)) = last.as_ref().filter(|(of, in_, _)| *of == what && *in_ == dates) {
+            return pages.clone();
+        }
+        let printed = interchange::report::pages(&self.project, self.schedule.as_ref().ok(), what, &[], &[], dates, None);
+        let pages = Rc::new(printed.pages);
+        *last = Some((what, dates, pages.clone()));
+        pages
     }
 
     /// Each work resource's work day by day and the days it is overallocated, over the current
@@ -332,6 +368,7 @@ impl Session {
             "file.exportCheck" => return self.export_command(params, false),
             "edit.copy" | "edit.cut" => return self.copy_command(id, params),
             "edit.paste" => return self.paste_command(params),
+            _ if id.starts_with("report.") => return self.report_command(spec, params),
             _ => {}
         }
         // One given its dates has them.
@@ -1409,6 +1446,26 @@ const COMMANDS: &[CommandSpec] = &[
             }
             Ok(())
         },
+    },
+    CommandSpec { id: "report.create", label: "New Report", effect: Effect::Edit, schema: reports::create_schema, run: reports::create },
+    CommandSpec { id: "report.copy", label: "Copy Report", effect: Effect::Edit, schema: reports::copy_schema, run: reports::copy },
+    CommandSpec { id: "report.set", label: "Report Settings", effect: Effect::Edit, schema: reports::set_schema, run: reports::set },
+    CommandSpec { id: "report.delete", label: "Delete Report", effect: Effect::Destructive, schema: reports::delete_schema, run: reports::delete },
+    CommandSpec { id: "report.addObjects", label: "Add to Report", effect: Effect::Edit, schema: reports::add_schema, run: reports::add },
+    CommandSpec { id: "report.setObject", label: "Change Report Object", effect: Effect::Edit, schema: reports::change_schema, run: reports::change },
+    CommandSpec {
+        id: "report.arrange",
+        label: "Arrange Report Objects",
+        effect: Effect::Edit,
+        schema: reports::arrange_schema,
+        run: reports::arrange,
+    },
+    CommandSpec {
+        id: "report.deleteObjects",
+        label: "Delete Report Objects",
+        effect: Effect::Destructive,
+        schema: reports::remove_schema,
+        run: reports::remove,
     },
     CommandSpec {
         id: "progress.record",
@@ -4286,6 +4343,7 @@ fn export_schema() -> Value {
             "format": {"type": "string", "enum": formats, "description": "mspdi: Microsoft Project XML, with every task, link, calendar, resource and assignment, and ProjectCraft's computed Start, Finish and slack; csv: the task sheet's shown columns (ID, Task Name and the column chooser's), each cell as the sheet shows it, UTF-8 with a byte order mark, CRLF line ends; txt: the same with tabs between the cells; xlsx: an Excel workbook of the tasks, resources and assignments, with dates, money, hours and percentages as numbers; pdf: the task sheet and its Gantt bars as pages, laid out as file.setPage has them"},
             "path": {"type": "string", "description": "the file to write, named with the format's extension (.xml, .csv, .txt, .xlsx or .pdf); a copy, written atomically: the open project and its undo history are unchanged, and a .projectcraft file is never written"},
             "print": {"type": "string", "enum": interchange::Printout::NAMES, "description": "pdf only: what to print; absent: the Task Sheet with its bars"},
+            "report": {"type": "string", "description": "pdf only, in place of print: one of the plan's own reports, by its name"},
             "figures": {"type": "string", "description": "Task Usage and Resource Usage only: what to print of each day, some of Work, Actual Work, Cost, Actual Cost, Cumulative Cost, with commas between; Work if absent"},
             "dates": {"type": "string", "enum": model::DateFormat::ALL.map(|(_, k)| k), "description": "pdf only: how dates are written, such as iso (2026-11-04), day (04/11/2026), month (11/04/2026) or day-month (4 Nov 2026); iso if absent"},
             "pathOf": {"type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "pdf of the Task Sheet only: a task's Unique ID (not its row ID), to colour the bars on its path; absent: the usual colours"},
@@ -4899,6 +4957,21 @@ mod tests {
                 json!({"rescheduleAfter": "2026-11-05"}),
                 json!({"record": true}),
             ],
+            "report.create" => reports::TEMPLATES.iter().map(|t| json!({"name": format!("A {t}"), "template": t})).collect(),
+            "report.copy" => vec![json!({"report": "weekly"}), json!({"report": "Weekly", "name": "Monthly"})],
+            "report.set" => vec![json!({"report": "Weekly", "name": "Monthly", "theme": "Ember"})],
+            "report.delete" => vec![json!({"report": "Weekly"})],
+            "report.addObjects" => vec![json!({"report": "Weekly", "objects": [
+                {"type": "Chart", "chart": "Line", "by": "Time", "fields": ["Work"], "period": "Weeks", "from": "2026-11-02", "to": "2026-12-01"},
+                {"type": "Table", "by": "Resources", "fields": ["Resource Name", "Work"], "filter": [[{"field": "Type", "compare": "equals", "value": "Work"}]], "sort": [{"field": "Work", "descending": true}]},
+                {"type": "Text", "text": "[Project]", "colour": "Theme 2"},
+                {"type": "Shape", "shape": "Ellipse", "fill": "#102030", "x": 10, "y": 20, "width": 100, "height": 50},
+            ]})],
+            "report.setObject" => {
+                vec![json!({"report": "Weekly", "object": 1, "set": {"chart": "Pie", "title": "Share", "width": 2000, "level": null}})]
+            }
+            "report.arrange" => vec![json!({"report": "Weekly", "objects": [1, 2], "dx": 5, "dy": -5, "align": "Left", "order": "Backward"})],
+            "report.deleteObjects" => vec![json!({"report": "Weekly", "objects": [1]})],
             "progress.record" => vec![json!({})],
             "progress.deleteRecord" => vec![json!({"date": "2026-11-06"})],
             "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
@@ -5140,6 +5213,9 @@ mod tests {
         let mut s = hostile_base();
         if id == "chain.stop" {
             s.run("chain.start", &json!({})).unwrap();
+        }
+        if id.starts_with("report.") {
+            s.run("report.create", &json!({"name": "Weekly", "template": "Comparison"})).unwrap();
         }
         if id == "progress.deleteRecord" {
             s.run("progress.record", &json!({})).unwrap();

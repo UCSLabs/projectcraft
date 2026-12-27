@@ -68,6 +68,16 @@ impl Session {
                 ReportLine { outcome: Outcome::Dropped, feature: "What only ProjectCraft holds".into(), place: "the project".into(), why },
             );
         }
+        if let Some(report) = s.import_report.as_mut().filter(|_| format == Format::Mpp) {
+            // Whether it has any isn't known: that part of the file isn't read.
+            let why = "any reports of the file's own aren't read; make them again on the Report tab";
+            report.lines.push(ReportLine {
+                outcome: Outcome::Dropped,
+                feature: "Custom reports".into(),
+                place: "the project".into(),
+                why: why.into(),
+            });
+        }
         if matches!(format, Format::Csv | Format::Txt | Format::Xlsx)
             && let Some(stem) = path
                 .file_stem()

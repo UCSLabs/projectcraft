@@ -28,11 +28,13 @@ ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD 
 
 ## Changed since 0.1.0
 
-- A `.projectcraft` file saved by this version doesn't open in 0.1.0, as it can hold progress records. A Microsoft Project `.xml` saved by it does, without them, and 0.1.0 says so. Before going back to 0.1.0, save your work and close ProjectCraft: 0.1.0 can't read a recovery copy (`.recovery`) this version left after a crash, and writes over it.
+- Reports of your own (Report › Custom): charts, tables, text and shapes on a page, saved with the plan. Six of the built-in reports can be copied and changed. The Report tab's reports open in the window, with Print… there.
+- A `.projectcraft` file saved by this version doesn't open in 0.1.0, as it can hold progress records and reports of your own. A Microsoft Project `.xml` saved by it does, without them, and 0.1.0 says so. Before going back to 0.1.0, save your work and close ProjectCraft: 0.1.0 can't read a recovery copy (`.recovery`) this version left after a crash, and writes over it.
 - Earned value no longer counts work done after the status date until that date passes, as Microsoft Project's documentation says. Figures for such plans are lower than 0.1.0 gave.
 
 ## Not there yet
 
+- Custom reports in `.mpp` files are neither read nor written.
 - Custom fields on assignments are read from `.mpp` files, but not written to them, and their flag fields (Flag1 to Flag20) aren't read, with no line to say so.
 - One currency for a whole plan, and English only.
 - Some of Microsoft Project's lesser-used features. [ROADMAP.md](https://github.com/UCSLabs/projectcraft/blob/main/ROADMAP.md) has what is done and what is next.

@@ -238,6 +238,7 @@ impl App {
         self.session = session;
         // What they ask is about the other plan.
         (self.records, self.update) = (None, None);
+        self.reports = Default::default();
         (self.painter, self.column_drag, self.bar_pull, self.drawing, self.row_pull, self.adding) = (None, None, None, None, None, None);
         self.forget_chain();
         self.plans_opened += 1;
@@ -249,7 +250,13 @@ impl App {
         if let (Format::Xlsx | Format::Pdf, Some(o)) = (format, params.as_object_mut()) {
             o.insert("table".into(), self.table.title(&self.session.project).into());
             if format == Format::Pdf {
-                o.insert("print".into(), self.printout.name().into());
+                match self.printout {
+                    projectcraft_engine::interchange::Printout::Own(i) => {
+                        let name = self.session.project.reports.get(usize::from(i)).map(|r| r.name.as_str());
+                        o.insert("report".into(), name.unwrap_or_default().into());
+                    }
+                    what => _ = o.insert("print".into(), what.name().into()),
+                }
                 let figures: Vec<&str> = self.usage_figures.iter().map(|f| f.name()).collect();
                 o.insert("figures".into(), figures.join(", ").into());
                 o.insert("dates".into(), self.dates.0.key().into());

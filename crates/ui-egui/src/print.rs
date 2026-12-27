@@ -37,6 +37,7 @@ impl App {
             // lean: the plain diagram of the whole plan; boxes with more in them when printing them is asked for.
             crate::View::Network | crate::View::DescriptiveNetwork | crate::View::Relationships => Printout::NetworkDiagram,
             crate::View::Calendar => Printout::Calendar,
+            crate::View::Report => self.report_printout().unwrap_or_default(),
             _ => Printout::Tasks,
         }
     }
@@ -72,6 +73,7 @@ impl App {
         let page = self.session.project.page;
         let (mut change, mut texts, mut save, mut what) = (None, None, false, self.printout);
         let room = ctx.content_rect().size();
+        let name = |p: Printout| if let Printout::Own(_) = p { p.title(&self.session.project) } else { tl!(p.name()).to_owned() };
         let modal = egui::Modal::new(egui::Id::unique("print")).show(ctx, |ui| {
             ui.set_width((room.x - 80.0).clamp(420.0, 1100.0));
             ui.heading(tl!("Print"));
@@ -82,10 +84,11 @@ impl App {
                     ui.horizontal(|ui| {
                         let label = ui.label(tl!("Print"));
                         egui::ComboBox::from_id_salt("printout")
-                            .selected_text(tl!(what.name()))
+                            .selected_text(name(what))
                             .show_ui(ui, |ui| {
-                                for p in Printout::ALL {
-                                    ui.selectable_value(&mut what, p, tl!(p.name()));
+                                let own = (0..self.session.project.reports.len()).filter_map(|i| u8::try_from(i).ok()).map(Printout::Own);
+                                for p in Printout::ALL.into_iter().chain(own) {
+                                    ui.selectable_value(&mut what, p, name(p));
                                 }
                             })
                             .response
@@ -258,12 +261,20 @@ fn preview(ui: &mut egui::Ui, page: Option<&Page>, room: Vec2) {
     ui.painter().rect_filled(sheet, 0.0, theme::page_colour(projectcraft_engine::interchange::page::Rgb(255, 255, 255)));
     ui.painter().rect_stroke(sheet, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Outside);
     let p = ui.painter().with_clip_rect(sheet.intersect(ui.clip_rect()));
-    let at = |(x, y): (f32, f32)| sheet.min + Vec2::new(x, y) * scale;
-    for mark in &page.marks {
+    draw_marks(&p, &page.marks, sheet.min, scale);
+}
+
+/// A page's marks from `origin`, `scale` pixels a point: the print preview's and the report view's.
+pub(crate) fn draw_marks(painter: &egui::Painter, marks: &[Mark], origin: egui::Pos2, scale: f32) {
+    let at = |(x, y): (f32, f32)| origin + Vec2::new(x, y) * scale;
+    let mut p = painter.clone();
+    for mark in marks {
         match mark {
-            Mark::Fill { points, colour } => {
-                p.add(egui::Shape::convex_polygon(points.iter().map(|q| at(*q)).collect(), theme::page_colour(*colour), Stroke::NONE));
+            Mark::Clip(area) => {
+                let own = area.map(|(x0, y0, x1, y1)| egui::Rect::from_min_max(at((x0, y0)), at((x1, y1))));
+                p = painter.with_clip_rect(own.map_or(painter.clip_rect(), |r| r.intersect(painter.clip_rect())));
             }
+            Mark::Fill { points, colour } => fill(&p, points.iter().map(|q| at(*q)).collect(), theme::page_colour(*colour)),
             Mark::Line { points, width, dashed, colour } => {
                 let (points, stroke) =
                     (points.iter().map(|q| at(*q)).collect::<Vec<_>>(), Stroke::new((width * scale).max(0.5), theme::page_colour(*colour)));
@@ -279,6 +290,88 @@ fn preview(ui: &mut egui::Ui, page: Option<&Page>, room: Vec2) {
                 let style = Font { bold: *bold, italic: *italic, underline: false };
                 crate::bar_styles::write(&p, at((*x, y + size * 0.22)), egui::Align2::LEFT_BOTTOM, text, font, theme::page_colour(*colour), style);
             }
+        }
+    }
+}
+
+/// Which way round three points go: above nothing is one way, below it the other.
+fn turn(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> f32 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+/// Fills a shape that may have hollows in its outline, such as a pie's largest slice.
+fn fill(p: &egui::Painter, points: Vec<egui::Pos2>, colour: theme::Colour) {
+    let around = || points.iter().zip(points.iter().cycle().skip(1)).zip(points.iter().cycle().skip(2));
+    let turns = around().map(|((a, b), c)| turn(*a, *b, *c));
+    let (left, right) = turns.fold((false, false), |(l, r), t| (l || t < -0.01, r || t > 0.01));
+    if !(left && right) {
+        p.add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    points.iter().for_each(|q| mesh.colored_vertex(*q, colour));
+    for [a, b, c] in triangles(&points) {
+        mesh.add_triangle(a, b, c);
+    }
+    p.add(egui::Shape::mesh(mesh));
+    let edge: Vec<_> = points.iter().chain(points.first()).copied().collect();
+    p.add(egui::Shape::line(edge, Stroke::new(0.6, colour)));
+}
+
+/// Cuts a shape whose sides don't cross into triangles, a corner at a time.
+/// lean: up to the square of its corners in steps; a sweep when shapes have thousands.
+fn triangles(points: &[egui::Pos2]) -> Vec<[u32; 3]> {
+    let get = |i: u32| points.get(i as usize).copied().unwrap_or_default();
+    let area: f32 = points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+    let way = if area < 0.0 { -1.0 } else { 1.0 };
+    let mut left: Vec<u32> = (0..u32::try_from(points.len()).unwrap_or(0)).collect();
+    let mut out = Vec::new();
+    let (mut at, mut since) = (0usize, 0usize);
+    while left.len() > 3 && since <= left.len() {
+        let n = left.len();
+        let pick = |k: usize| left.get((at + k) % n).copied().unwrap_or(0);
+        let (a, b, c) = (pick(0), pick(1), pick(2));
+        let (pa, pb, pc) = (get(a), get(b), get(c));
+        let out_there = |q: egui::Pos2| turn(pa, pb, q) * way < 0.0 || turn(pb, pc, q) * way < 0.0 || turn(pc, pa, q) * way < 0.0;
+        let clear = turn(pa, pb, pc) * way >= 0.0
+            && left.iter().filter(|i| **i != a && **i != b && **i != c).map(|i| get(*i)).all(|q| q == pa || q == pb || q == pc || out_there(q));
+        if clear {
+            out.push([a, b, c]);
+            left.remove((at + 1) % n);
+            since = 0;
+            at %= left.len().max(1);
+        } else {
+            at = (at + 1) % n;
+            since += 1;
+        }
+    }
+    if let [a, b, c] = left.as_slice() {
+        out.push([*a, *b, *c]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The triangles cover the shape and no more: their areas add up to its own.
+    #[test]
+    fn a_shape_with_hollows_is_cut_into_all_of_it() {
+        let ring: Vec<egui::Pos2> = (0..=20)
+            .map(|i| (i, 10.0))
+            .chain((0..=20).rev().map(|i| (i, 5.0)))
+            .map(|(i, r): (u8, f32)| {
+                let a = f32::from(i) * 0.25;
+                egui::pos2(r * a.sin(), r * a.cos())
+            })
+            .collect();
+        let steps: Vec<egui::Pos2> = [(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (2.0, 1.0), (2.0, 3.0), (0.0, 3.0)].map(|(x, y)| egui::pos2(x, y)).to_vec();
+        for shape in [ring, steps] {
+            let whole: f32 = shape.iter().zip(shape.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f32>().abs();
+            let cut = triangles(&shape);
+            let sum: f32 = cut.iter().map(|[a, b, c]| turn(shape[*a as usize], shape[*b as usize], shape[*c as usize]).abs()).sum();
+            assert!(cut.len() == shape.len() - 2 && (sum - whole).abs() < whole * 0.001, "{sum} {whole}");
         }
     }
 }

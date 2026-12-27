@@ -22,7 +22,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod breaks;
+pub mod builtin;
+pub mod canvas;
 mod chain_fields;
+mod chart;
 mod csv;
 mod csv_export;
 mod csv_loss;
@@ -42,6 +45,7 @@ pub mod pdf;
 pub mod print;
 mod progress;
 pub mod report;
+pub mod report_data;
 mod rows;
 mod table;
 mod usage_print;
@@ -281,6 +285,9 @@ pub fn export_xlsx(project: &Project, schedule: Option<&Schedule>, columns: &[Sh
         place: "Project".to_owned(),
         why: "a workbook holds what the sheets show; calendars, constraints, notes and baselines the columns don't show stay in the project, and ProjectCraft doesn't open workbooks".to_owned(),
     }];
+    if !project.reports.is_empty() {
+        lines.push(dropped("Your own reports", "a workbook doesn't hold reports: export one as a PDF"));
+    }
     if !project.progress_records.is_empty() {
         lines.push(dropped("Progress records", "a workbook has no place for what the plan said on past status dates"));
     }
@@ -303,8 +310,12 @@ pub fn export_pdf(
     let line = |outcome, feature: &str, why: String| ReportLine { outcome, feature: feature.to_owned(), place: "Project".to_owned(), why };
     let mut lines = vec![line(Outcome::Converted, "The plan", "printed as pages to read; ProjectCraft doesn't open PDFs".to_owned())];
     if !printed.left_off.is_empty() {
-        let why = format!("{} didn't fit across the page; print fewer columns, on larger paper or without the bars", printed.left_off.join(", "));
-        lines.push(line(Outcome::Converted, "Columns", why));
+        let off = printed.left_off.join(", ");
+        lines.push(if matches!(what, Printout::Own(_)) {
+            line(Outcome::Dropped, "Pages", format!("the last {off} aren't printed: filter the report's tables"))
+        } else {
+            line(Outcome::Converted, "Columns", format!("{off} didn't fit across the page; print fewer columns, on larger paper or without the bars"))
+        });
     }
     if pdf.replaced > 0 {
         let why = format!("{} printed as `?`: the PDF's font has Western European characters only", pdf.replaced);

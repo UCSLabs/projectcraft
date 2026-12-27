@@ -91,7 +91,7 @@ impl<'a> Curves<'a> {
         self.used.resources.iter().flat_map(|r| &r.assignments).for_each(|(_, days)| add(days.iter(), &mut all));
         self.days.assignments.values().for_each(|a| add(a.actual_work.iter(), &mut done));
         let total = all.values().fold(0i64, |sum, n| sum.saturating_add(*n));
-        let baseline = self.p.baseline_through(0, &self.ends, |b: &Baseline| b.work).map(|(through, all)| left(through, all));
+        let baseline = self.p.baseline_through(0, &self.ends, |_| true, |b: &Baseline| b.work).map(|(through, all)| left(through, all));
         self.lines(left(running(&all, &self.ends), total), left(running(&done, &self.ends), total), baseline)
     }
 
@@ -121,7 +121,7 @@ impl<'a> Curves<'a> {
             add(days.cost.iter(), &mut all);
             add(days.actual_cost.iter(), &mut spent);
         }
-        let baseline = self.p.baseline_through(0, &self.ends, |b: &Baseline| b.cost).map(|(through, _)| through);
+        let baseline = self.p.baseline_through(0, &self.ends, |_| true, |b: &Baseline| b.cost).map(|(through, _)| through);
         self.lines(running(&all, &self.ends), running(&spent, &self.ends), baseline)
     }
 
@@ -136,7 +136,7 @@ impl<'a> Curves<'a> {
     pub(crate) fn earned(&self, status: Date) -> Result<Vec<Curve>, ModelError> {
         let slot = self.p.options.earned_baseline;
         let ends = self.ends_by(status);
-        let planned = self.p.baseline_through(slot, &ends, |b: &Baseline| b.cost).map(|(through, _)| through);
+        let planned = self.p.baseline_through(slot, &ends, |_| true, |b: &Baseline| b.cost).map(|(through, _)| through);
         let by_then: Vec<Date> = self.ends.iter().copied().take(self.reported).collect();
         let values = self.p.earned_through(self.s, &by_then, status)?;
         let mut out: Vec<Curve> = planned.into_iter().map(|points| Curve { name: "Planned Value", colour: BASELINE, dashed: true, points }).collect();
