@@ -43,30 +43,52 @@ pub struct Moved {
     agreed: BTreeSet<String>,
 }
 
-/// The file `path` in `folder`, a real path, with the symbolic links in it followed; or where the way to it
-/// leaves the folder, which isn't looked at: a look there can tell somebody too. Every step is
-/// taken in turn, as `..` after a symbolic link isn't where its text says.
-fn within(path: &Path, folder: &Path) -> Result<PathBuf, PathBuf> {
+/// Why a path wasn't followed to its end.
+enum Stop {
+    /// Where the way leaves the folder.
+    Out(PathBuf),
+    /// It leads to the web or the network, or round and round.
+    Never(&'static str),
+}
+
+const NETWORK: &str = "pictures aren't read from the web or the network";
+
+/// Whether text names something on the web or a server: `https:`, `file:` and the like, and `\\server`.
+fn on_network(text: &str) -> bool {
+    let plain = text.replace('\\', "/");
+    let drive = plain.as_bytes().get(1) == Some(&b':');
+    plain.starts_with("//") || !drive && plain.split('/').next().is_some_and(|first| first.contains(':'))
+}
+
+/// The file `path` with its symbolic links followed, each looked at before it is. Where the way to it leaves `folder`,
+/// a real path, it stops: a look there can tell somebody too. Every step is taken in turn, as
+/// `..` after a symbolic link isn't where its text says.
+fn follow(path: &Path, folder: Option<&Path>) -> Result<PathBuf, Stop> {
     let mut path = path.to_path_buf();
     // As many links as systems follow.
     for _ in 0..40 {
         let (mut at, mut parts, mut next) = (PathBuf::new(), path.components(), None);
         while let Some(c) = parts.next() {
             match c {
+                // Nothing is up from a folder that isn't there: left for the system to refuse.
+                Component::ParentDir if !at.as_os_str().is_empty() && !at.is_dir() => return Ok(path),
                 Component::ParentDir => _ = at.pop(),
                 Component::CurDir => {}
                 _ => at.push(c),
             }
             // The folders the folder is in are real too.
-            if folder.starts_with(&at) {
+            if folder.is_some_and(|f| f.starts_with(&at)) {
                 continue;
             }
-            if !at.starts_with(folder) {
-                return Err(at.join(parts.as_path()));
+            if folder.is_some_and(|f| !at.starts_with(f)) {
+                return Err(Stop::Out(at.join(parts.as_path())));
             }
             // A whole path takes the place of the folder the link is in.
-            if let Ok(to) = std::fs::read_link(&at) {
-                next = Some(at.parent().unwrap_or(folder).join(plain(to)).join(parts.as_path()));
+            if let Ok(to) = std::fs::read_link(&at).map(plain) {
+                if on_network(&to.to_string_lossy()) {
+                    return Err(Stop::Never(NETWORK));
+                }
+                next = Some(at.parent().unwrap_or(Path::new("")).join(to).join(parts.as_path()));
                 break;
             }
         }
@@ -75,7 +97,7 @@ fn within(path: &Path, folder: &Path) -> Result<PathBuf, PathBuf> {
             Some(to) => path = to,
         }
     }
-    Err(path)
+    Err(Stop::Never("the file isn't there"))
 }
 
 /// Refuses a plan with a link longer than opens again.
@@ -126,13 +148,11 @@ fn flat(path: &Path) -> PathBuf {
 
 /// `folder` is the plan's [`home`].
 fn place(link: &str, folder: Option<&Path>) -> Where {
+    if on_network(link) {
+        return Where::Never(NETWORK);
+    }
     let plain = link.replace('\\', "/");
     let drive = plain.as_bytes().get(1) == Some(&b':');
-    // `https:`, `file:` and the like, and `\\server`.
-    let scheme = !drive && plain.split('/').next().is_some_and(|first| first.contains(':'));
-    if scheme || plain.starts_with("//") {
-        return Where::Never("pictures aren't read from the web or the network");
-    }
     let path = Path::new(link);
     let whole = path.is_absolute();
     match folder {
@@ -191,21 +211,22 @@ impl Session {
             Others::None => return Err(NOT_GIVEN.into()),
             Others::In(folder) => {
                 let folder = real(folder).ok_or(NOT_GIVEN)?;
-                within(&path, &folder).ok().and_then(|p| real(&p)).filter(|p| p.starts_with(&folder)).ok_or(NOT_GIVEN)?
+                follow(&path, Some(&folder)).ok().and_then(|p| real(&p)).filter(|p| p.starts_with(&folder)).ok_or(NOT_GIVEN)?
             }
             // Asked before the disk is: a look there can tell somebody too.
             Others::Any if !inside && !agreed => return Err(ASK.into()),
             Others::Any => {
-                let found = own.as_deref().filter(|_| inside).map_or(Ok(path.clone()), |f| within(&path, f));
-                if let Err(out) = &found {
-                    if out.to_str().is_some_and(|o| matches!(place(o, own.as_deref()), Where::Never(_))) {
-                        return Err("pictures aren't read from the web or the network".into());
-                    }
-                    if !agreed {
-                        return Err(ASK.into());
-                    }
-                }
-                real(&found.unwrap_or(path)).ok_or("the file isn't there")?
+                let held = own.as_deref().filter(|_| inside);
+                let found = match follow(&path, held) {
+                    // Agreed to: from there on too, a step at a time.
+                    Err(Stop::Out(_)) if agreed => follow(&path, None),
+                    found => found,
+                };
+                let found = found.map_err(|stop| match stop {
+                    Stop::Out(_) => ASK,
+                    Stop::Never(why) => why,
+                })?;
+                real(&found).ok_or("the file isn't there")?
             }
         };
         let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file).ok_or("the file isn't there")?;
@@ -295,7 +316,10 @@ impl Session {
     pub fn leads_to(&self, link: &str) -> Option<PathBuf> {
         let own = self.folder.as_deref().map(home)?;
         let Where::Inside(path) = place(link, Some(&own)) else { return None };
-        within(&path, &own).err()
+        match follow(&path, Some(&own)) {
+            Err(Stop::Out(to)) => Some(to),
+            _ => None,
+        }
     }
 
     /// The folder the plan's links are from.
@@ -546,7 +570,8 @@ pub(crate) mod tests {
         let away = dir.join("plan/site/p.projectcraft");
         s.links.agreed.insert(long.clone());
         assert!(s.save_to(&away).unwrap_err().to_string().contains("too long") && !away.exists());
-        s.save_copy_to(&away).unwrap();
+        assert!(s.save_copy_to(&away).is_err() && !away.exists());
+        s.save_recovery_to(&away).unwrap();
         let there = links(&Session::open(&away).unwrap());
         assert!(there.contains(&long) && there.last() == Some(&dir.join("plan/a.png").display().to_string()), "{there:?}");
         // One brought from a plan in another folder is still the same file.
@@ -573,6 +598,12 @@ pub(crate) mod tests {
         }
         assert_eq!(s.links_to_allow(), [round.clone(), "in.png".into()]);
         assert_eq!(s.leads_to("in.png"), Some(PathBuf::from(&round)));
+        // Agreed to, each step on is still looked at: one to a server is never taken.
+        std::os::unix::fs::symlink("\\\\server\\share\\a.png", dir.join("far.png")).unwrap();
+        std::os::unix::fs::symlink(dir.join("far.png"), dir.join("plan/two.png")).unwrap();
+        s.allow_links(vec!["two.png".into(), "in.png".into(), round.clone()]);
+        assert!(s.read_link("two.png").unwrap_err() == NETWORK && s.read_link("in.png").is_ok() && s.read_link(&round).is_ok());
+        assert!(s.read_link("gone/../a.png").is_err() && s.read_link("a.png/../a.png").is_err(), "up from nowhere");
         s.hold_to(Others::In(dir.join("plan")));
         assert_eq!(s.missing_links(), [(round, NOT_GIVEN.into()), ("in.png".into(), NOT_GIVEN.to_owned())]);
         std::fs::remove_dir_all(dir).unwrap();

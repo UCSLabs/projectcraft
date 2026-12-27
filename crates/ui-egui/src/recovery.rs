@@ -193,7 +193,7 @@ impl App {
             return;
         };
         let result = target.parent().filter(|d| !d.as_os_str().is_empty()).map_or(Ok(()), projectcraft_engine::create_private_dir_all);
-        let result = result.map_err(|e| e.to_string()).and_then(|()| self.session.save_copy_to(&target).map_err(|e| e.to_string()));
+        let result = result.map_err(|e| e.to_string()).and_then(|()| self.session.save_recovery_to(&target).map_err(|e| e.to_string()));
         let Some(k) = &mut self.keeper else {
             return;
         };

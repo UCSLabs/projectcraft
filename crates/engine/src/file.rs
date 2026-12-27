@@ -164,13 +164,20 @@ impl Session {
         Ok(report)
     }
 
-    /// Saves a copy atomically, always as `.projectcraft` JSON and without a `.bak` (for the recovery
-    /// copy). A browser keeps too little for pictures: there they are left out.
+    /// Saves a copy atomically, always as `.projectcraft` JSON and without a `.bak`.
     pub fn save_copy_to(&self, path: &Path) -> Result<(), CmdError> {
+        let p = self.written_for(Cow::Borrowed(&self.project), path, usize::MAX);
+        crate::pictures::check_links(&p)?;
+        Session::write_copy(&p, path)
+    }
+
+    /// The recovery copy: [`Session::save_copy_to`], but the plan matters more than its links, so any too
+    /// long to write from there stay as they are. A browser keeps too little for pictures: there they are left out.
+    pub fn save_recovery_to(&self, path: &Path) -> Result<(), CmdError> {
         if cfg!(target_arch = "wasm32") && !self.project.pictures.is_empty() {
             return Session::write_copy(&Project { pictures: Vec::new(), ..self.project.clone() }, path);
         }
-        // The plan matters more than its links: any too long to write from there stay as they are.
+        // The plan matters more than its links: any too long to write from there stay as they are. A browser keeps too little for pictures: there they are left out.
         Session::write_copy(&self.written_for(Cow::Borrowed(&self.project), path, crate::model::MAX_PICTURE_LINK), path)
     }
 
