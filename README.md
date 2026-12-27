@@ -23,7 +23,7 @@ ProjectCraft follows the architecture and conventions of [MailCraft](https://git
 
 </div>
 
-> **Status: before the first release.** There is nothing to download yet: [build it](#build-and-run). What is done and what is next is in [ROADMAP.md](ROADMAP.md).
+> **Status: early.** [Download the latest release](https://github.com/UCSLabs/projectcraft/releases/latest) or [build it](#build-and-run), and keep a copy of any plan you open with it. The macOS version isn't signed yet. What is done and what is next is in [ROADMAP.md](ROADMAP.md).
 
 ## What works today
 

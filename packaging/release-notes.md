@@ -1,12 +1,14 @@
 <!-- The next release's text on GitHub, as it is written here. Bring it up to date in the pull request that sets the version. -->
-ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD and the browser. **This is an early test build: keep a copy of any plan you open with it.**
+ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD and the browser. It has the task sheet with its Gantt Chart, links, working calendars, the critical path, resources and costs, baselines and tracking, and it opens and exports Microsoft Project's files.
+
+**This is the first release: keep a copy of any plan you open with it.**
 
 ## Which file
 
 | System | File |
 |---|---|
 | Windows | `windows-x64.msi` (or `x86`, `arm64`); `-portable.zip` needs no installing |
-| macOS 11 or later | `macos-universal.dmg` |
+| macOS 11 or later | `macos-universal.dmg` (not signed: see below) |
 | Debian, Ubuntu, Mint | `.deb` |
 | Fedora, openSUSE | `.rpm` |
 | Other Linux | `.flatpak`; or `.AppImage`, which needs glibc 2.35 or later (2022) |
@@ -14,3 +16,20 @@ ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD 
 | A browser | `web.zip`: put it on a web server, or run one on your own computer (`HOSTING.md` in it) |
 
 `SHA256SUMS.txt` has every file's checksum, and `gh attestation verify <file> -R UCSLabs/projectcraft` says which build made it.
+
+**On a Mac:** this version isn't signed with an Apple certificate, so macOS stops it the first time. Open it once, then choose **Open Anyway** in System Settings › Privacy & Security. Check the file against `SHA256SUMS.txt` first.
+
+**On Windows:** the publisher is UCS Care Group Limited.
+
+## Microsoft Project files
+
+- Opens `.mpp` and `.xml`. It then lists what it knows it converted or left out, and where its dates differ from the file's; some things may be missing without a line.
+- Exports `.xml`, and `.mpp`, which is experimental: before you save, it lists what it knows won't be in the file, and it may miss things. Look an exported plan over in Microsoft Project before you rely on it.
+
+## Not there yet
+
+- Custom fields on assignments are read from `.mpp` files, but not written to them, and their flag fields (Flag1 to Flag20) aren't read, with no line to say so.
+- One currency for a whole plan, and English only.
+- Some of Microsoft Project's lesser-used features. [ROADMAP.md](https://github.com/UCSLabs/projectcraft/blob/main/ROADMAP.md) has what is done and what is next.
+
+Something wrong, or a plan that comes out differently? [Open an issue](https://github.com/UCSLabs/projectcraft/issues); please don't attach a plan you wouldn't make public.
