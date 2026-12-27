@@ -27,11 +27,14 @@ type Read = Result<Arc<[u8]>, String>;
 /// A linked file as it is on the disk, when it was last changed and how long it is; or why it isn't read.
 pub(crate) type Look = Result<(PathBuf, Option<SystemTime>, u64), String>;
 
+/// Links, each with where it leaves the plan's folder and the file it leads to in the end, when that was known.
+type Agreed = BTreeMap<String, (PathBuf, Option<PathBuf>)>;
+
 /// What is known of the linked files.
 #[derive(Default)]
 pub(crate) struct Links {
     /// Those outside the plan's folder the owner agreed to.
-    agreed: BTreeSet<String>,
+    agreed: Agreed,
     /// Those read, and when each was last changed and how long it was then.
     read: RefCell<BTreeMap<PathBuf, (Option<SystemTime>, u64, Read)>>,
 }
@@ -40,7 +43,7 @@ pub(crate) struct Links {
 pub struct Moved {
     folder: Option<PathBuf>,
     links: Vec<String>,
-    agreed: BTreeSet<String>,
+    agreed: Agreed,
 }
 
 /// Why a path wasn't followed to its end.
@@ -51,6 +54,7 @@ enum Stop {
     Never(&'static str),
 }
 
+const GONE: &str = "the file isn't there";
 const NETWORK: &str = "pictures aren't read from the web or the network";
 
 /// Whether text names something on the web or a server: `https:`, `file:` and the like, and `\\server`.
@@ -70,8 +74,8 @@ fn follow(path: &Path, folder: Option<&Path>) -> Result<PathBuf, Stop> {
         let (mut at, mut parts, mut next) = (PathBuf::new(), path.components(), None);
         while let Some(c) = parts.next() {
             match c {
-                // Nothing is up from a folder that isn't there: left for the system to refuse.
-                Component::ParentDir if !at.as_os_str().is_empty() && !at.is_dir() => return Ok(path),
+                // Nothing is up from a folder that isn't there. Not every system says so.
+                Component::ParentDir if !at.as_os_str().is_empty() && !at.is_dir() => return Err(Stop::Never(GONE)),
                 Component::ParentDir => _ = at.pop(),
                 Component::CurDir => {}
                 _ => at.push(c),
@@ -97,7 +101,7 @@ fn follow(path: &Path, folder: Option<&Path>) -> Result<PathBuf, Stop> {
             Some(to) => path = to,
         }
     }
-    Err(Stop::Never("the file isn't there"))
+    Err(Stop::Never(GONE))
 }
 
 /// Refuses a plan with a link longer than opens again.
@@ -206,30 +210,32 @@ impl Session {
             Where::Inside(p) => (p, true),
             Where::Outside(p) => (p, false),
         };
-        let agreed = self.links.agreed.contains(link);
         let path = match &self.others {
             Others::None => return Err(NOT_GIVEN.into()),
             Others::In(folder) => {
                 let folder = real(folder).ok_or(NOT_GIVEN)?;
                 follow(&path, Some(&folder)).ok().and_then(|p| real(&p)).filter(|p| p.starts_with(&folder)).ok_or(NOT_GIVEN)?
             }
-            // Asked before the disk is: a look there can tell somebody too.
-            Others::Any if !inside && !agreed => return Err(ASK.into()),
             Others::Any => {
-                let held = own.as_deref().filter(|_| inside);
-                let found = match follow(&path, held) {
-                    // Agreed to: from there on too, a step at a time.
-                    Err(Stop::Out(_)) if agreed => follow(&path, None),
-                    found => found,
+                let held = own.as_deref().filter(|_| inside).map_or_else(|| Err(Stop::Out(path.clone())), |f| follow(&path, Some(f)));
+                let found = match held {
+                    Ok(found) => found,
+                    Err(Stop::Never(why)) => return Err(why.into()),
+                    // Asked before the disk is: a look there can tell somebody too. What was agreed to is a
+                    // file, whatever the link has been made to lead to since.
+                    Err(Stop::Out(out)) => {
+                        let (_, end) = self.links.agreed.get(link).filter(|(was, _)| *was == out).ok_or(ASK)?;
+                        let found = follow(&path, None).map_err(|stop| if let Stop::Never(why) = stop { why } else { ASK })?;
+                        if end.as_ref().is_some_and(|end| *end != found) {
+                            return Err(ASK.into());
+                        }
+                        found
+                    }
                 };
-                let found = found.map_err(|stop| match stop {
-                    Stop::Out(_) => ASK,
-                    Stop::Never(why) => why,
-                })?;
-                real(&found).ok_or("the file isn't there")?
+                real(&found).ok_or(GONE)?
             }
         };
-        let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file).ok_or("the file isn't there")?;
+        let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file).ok_or(GONE)?;
         Ok((path, meta.modified().ok(), meta.len()))
     }
 
@@ -332,16 +338,31 @@ impl Session {
         moved(link, Some(folder), self.links_from().as_deref(), false).unwrap_or_else(|| link.to_owned())
     }
 
+    fn agree(&mut self, link: String) {
+        let own = self.links_from();
+        let (path, out) = match place(&link, own.as_deref()) {
+            Where::Outside(p) => (p.clone(), p),
+            Where::Inside(p) => match follow(&p, own.as_deref()) {
+                Err(Stop::Out(to)) => (p, to),
+                // Read without asking, or never.
+                _ => return,
+            },
+            Where::Never(_) => return,
+        };
+        self.links.agreed.insert(link, (out, follow(&path, None).ok()));
+    }
+
     /// The owner agrees to these being read, until the plan is closed.
     pub fn allow_links(&mut self, links: Vec<String>) {
-        self.links.agreed.extend(links);
+        links.into_iter().for_each(|l| self.agree(l));
         self.forget_reports();
     }
 
     /// Which of the plan's links may be read as it stands: one that isn't there yet isn't agreed to.
     fn readable(&self) -> BTreeSet<String> {
         let links: BTreeSet<&String> = self.project.report_pictures().filter_map(|q| q.link.as_ref()).collect();
-        links.into_iter().filter(|l| self.links.agreed.contains(*l) || self.look(l).is_ok()).cloned().collect()
+        let may = |l: &str| self.look(l).map_or_else(|why| why == GONE && self.links.agreed.contains_key(l), |_| true);
+        links.into_iter().filter(|l| may(l)).cloned().collect()
     }
 
     /// The links of the plan and of every step undo keeps, always in the same order.
@@ -357,8 +378,7 @@ impl Session {
         let before = Moved { folder: self.folder.clone(), links, agreed: self.links.agreed.clone() };
         if self.folder.as_deref() != folder {
             let (was, to) = (self.folder.as_deref().map(home), folder.map(home));
-            let mut may = self.readable();
-            may.extend(self.links.agreed.iter().cloned());
+            let may = self.readable();
             let mut agreed = BTreeSet::new();
             for link in self.every_link() {
                 if let Some(text) = moved(link, was.as_deref(), to.as_deref(), may.contains(link)) {
@@ -366,8 +386,8 @@ impl Session {
                     *link = text;
                 }
             }
-            self.links.agreed.extend(agreed);
             self.set_folder(folder);
+            agreed.into_iter().for_each(|l| self.agree(l));
             self.forget_reports();
         }
         before
@@ -427,7 +447,7 @@ impl Session {
         };
         // Whoever picks a file agrees to its being read; an assistant isn't the owner.
         if let Some(link) = link.as_ref().filter(|_| self.others == Others::Any) {
-            self.links.agreed.insert(link.clone());
+            self.agree(link.clone());
         }
         self.report_step(spec, |p| {
             let (across, _) = crate::interchange::canvas::paper(p);
@@ -568,12 +588,12 @@ pub(crate) mod tests {
         s.run("report.addObjects", &json!({"report": "R", "objects": [{"type": "Picture", "link": long}]})).unwrap();
         s.run("report.addObjects", &json!({"report": "R", "objects": [{"type": "Picture", "link": "a.png"}]})).unwrap();
         let away = dir.join("plan/site/p.projectcraft");
-        s.links.agreed.insert(long.clone());
+        s.allow_links(vec![long.clone()]);
         assert!(s.save_to(&away).unwrap_err().to_string().contains("too long") && !away.exists());
         assert!(s.save_copy_to(&away).is_err() && !away.exists());
         s.save_recovery_to(&away).unwrap();
         let there = links(&Session::open(&away).unwrap());
-        assert!(there.contains(&long) && there.last() == Some(&dir.join("plan/a.png").display().to_string()), "{there:?}");
+        assert!(there.contains(&long) && there.last() == Some(&dir.join("plan").join("a.png").display().to_string()), "{there:?}");
         // One brought from a plan in another folder is still the same file.
         assert_eq!((s.link_here("a.png", &dir), s.link_here("a.png", &dir.join("plan"))), (dir.join("a.png").display().to_string(), "a.png".into()));
         std::fs::remove_dir_all(dir).unwrap();
@@ -604,6 +624,19 @@ pub(crate) mod tests {
         s.allow_links(vec!["two.png".into(), "in.png".into(), round.clone()]);
         assert!(s.read_link("two.png").unwrap_err() == NETWORK && s.read_link("in.png").is_ok() && s.read_link(&round).is_ok());
         assert!(s.read_link("gone/../a.png").is_err() && s.read_link("a.png/../a.png").is_err(), "up from nowhere");
+        // What was agreed to is that file: led somewhere else, at the first step or after it, it is asked about again.
+        let lead = |link: &str, to: &str| {
+            std::fs::remove_file(dir.join(link)).unwrap();
+            std::os::unix::fs::symlink(dir.join(to), dir.join(link)).unwrap();
+        };
+        lead("plan/two.png", "away.png");
+        assert_eq!(s.read_link("two.png").unwrap_err(), ASK);
+        std::os::unix::fs::symlink(dir.join("away.png"), dir.join("mid.png")).unwrap();
+        lead("plan/two.png", "mid.png");
+        s.allow_links(vec!["two.png".into()]);
+        assert!(s.read_link("two.png").is_ok());
+        lead("mid.png", "evil/plan/a.png");
+        assert_eq!(s.read_link("two.png").unwrap_err(), ASK);
         s.hold_to(Others::In(dir.join("plan")));
         assert_eq!(s.missing_links(), [(round, NOT_GIVEN.into()), ("in.png".into(), NOT_GIVEN.to_owned())]);
         std::fs::remove_dir_all(dir).unwrap();

@@ -222,7 +222,8 @@ impl App {
                 self.editing = None;
                 self.status = tl!("Restored unsaved changes").to_owned();
                 let p = &self.session.project;
-                if p.report_pictures().filter_map(|q| q.picture.as_deref()).any(|id| p.picture(id).is_none()) {
+                let stored: std::collections::HashSet<&str> = p.pictures.iter().map(|q| q.id.as_str()).collect();
+                if p.report_pictures().filter_map(|q| q.picture.as_deref()).any(|id| !stored.contains(id)) {
                     self.status = format!("{} · {}", self.status, tl!("The pictures on its reports weren't kept: add them again"));
                 }
                 if let Some(notice) = crate::calendar_notice(&self.session.project) {

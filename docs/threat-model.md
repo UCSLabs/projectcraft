@@ -85,7 +85,8 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   followed first; one anywhere else, by a full path, `..` or a symbolic link, only after the owner
   has been shown its path, and where a symbolic link in the plan's folder leads, and agreed. Until then
   nothing outside the folder is looked at, not even to see whether a path there is itself a link. Links are
-  followed a step at a time after that too, and one that leads to a server is never taken. That is never kept in the plan, and is asked again each time it
+  followed a step at a time after that too, and one that leads to a server is never taken. What is agreed to is that
+  file: a link since led to another is asked about again. That is never kept in the plan, and is asked again each time it
   is opened. An assistant's commands read only pictures in its `--files` folder, whatever the owner
   agreed to. A mapped network drive looks like any other: a picture on one is asked about when it is
   outside the plan's folder, and read when the plan is on that drive with it.

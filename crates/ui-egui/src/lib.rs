@@ -861,7 +861,11 @@ impl App {
         egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui));
         egui::Panel::bottom("status").show(ui, |ui| {
             let text = match &self.session.schedule {
-                Err(e) => i18n::fmt(tl!("Can't schedule: {error}"), &[("error", &e.to_string())]),
+                Err(e) => {
+                    let (e, said) = (e.to_string(), self.status.as_str());
+                    let why = i18n::fmt(tl!("Can't schedule: {error}"), &[("error", &e)]);
+                    if said.is_empty() || said.contains(&e) { why } else { format!("{why} · {said}") }
+                }
                 Ok(s) if self.status.is_empty() => {
                     let p = &self.session.project;
                     i18n::fmt(
