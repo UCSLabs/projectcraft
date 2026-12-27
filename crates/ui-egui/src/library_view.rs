@@ -11,7 +11,7 @@ use projectcraft_engine::model::CustomReport;
 use serde_json::{Value, json};
 
 use crate::files::FileRequest;
-use crate::report_view::Shown;
+use crate::report_view::{Form, Shown};
 use crate::theme::Tokens;
 use crate::{App, i18n};
 
@@ -49,6 +49,21 @@ impl App {
 
     pub(crate) fn library_names(&self) -> Vec<String> {
         self.session.library().map(|l| l.list().reports.into_iter().map(|(name, _)| name).collect()).unwrap_or_default()
+    }
+
+    /// What the shelf shows, read again: another page of the browser changed it, or it couldn't be written.
+    pub fn library_changed(&mut self) {
+        let names = self.library_names();
+        if let Some(Ask::Shelf { shelf, picked, delete, .. }) = &mut self.reports.ask {
+            *shelf = self.session.library().map(|l| l.list()).unwrap_or_default();
+            if picked.as_ref().is_some_and(|p| !names.contains(p)) {
+                (*picked, *delete) = (None, false);
+            }
+        }
+        if let Some(Form::New { library, from, .. }) = &mut self.reports.form {
+            *from = from.take().filter(|f| names.contains(f));
+            *library = names;
+        }
     }
 
     /// The Custom menu's part.

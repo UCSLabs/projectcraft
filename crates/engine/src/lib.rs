@@ -420,7 +420,8 @@ impl Session {
             return Some(Effect::Destructive);
         }
         // A report that goes for another, or from the library for good.
-        if id == "library.delete" || (id.starts_with("library.") && params.get("clash").is_some_and(|c| c == "Replace")) {
+        let brings = id.starts_with("library.") || id == "report.openFile" || id == "report.copyFrom";
+        if id == "library.delete" || (brings && params.get("clash").is_some_and(|c| c == "Replace")) {
             return Some(Effect::Destructive);
         }
         // What a baseline saved is typed over.

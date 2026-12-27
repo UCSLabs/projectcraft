@@ -67,10 +67,11 @@ fn open(args: &[String]) -> Result<(Session, usize), String> {
     match args.first().map(String::as_str) {
         Some("--import") => {
             let f = args.get(1).ok_or_else(|| format!("--import needs a file\n\n{USAGE}"))?;
-            let s = Session::import_file(std::path::Path::new(f), None).map_err(|e| e.to_string())?;
+            let mut s = Session::import_file(std::path::Path::new(f), None).map_err(|e| e.to_string())?;
             if let Some(report) = s.import_report() {
                 note!("{}", report.text());
             }
+            s.set_library(library());
             Ok((s, 2))
         }
         source => Ok((open_one(source)?, 1)),

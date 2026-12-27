@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -83,6 +83,9 @@ impl ReportFile {
             _ => return Err(unreadable("it doesn't say which version it is")),
         }
         let mut file: ReportFile = serde_json::from_value(v).map_err(unreadable)?;
+        if file.report.objects.len() > crate::model::MAX_REPORT_OBJECTS || file.pictures.len() > crate::model::MAX_REPORT_OBJECTS {
+            return Err(unreadable(format!("a report has at most {} objects", crate::model::MAX_REPORT_OBJECTS)));
+        }
         file.report.name = report_name(&file.report.name)?;
         // One from a folder would be looked for in the folder of whoever opens it, unasked.
         if file.links().any(|l| !crate::pictures::is_whole(l)) {
@@ -118,9 +121,9 @@ impl ReportFile {
         let mut report = self.report.clone();
         // A picture may go by another number there.
         let mut ids = BTreeMap::new();
-        let used: Vec<&String> =
+        let used: BTreeSet<&String> =
             report.objects.iter().filter_map(|o| if let ObjectKind::Picture(q) = &o.kind { q.picture.as_ref() } else { None }).collect();
-        for q in self.pictures.iter().filter(|q| used.contains(&&q.id)) {
+        for q in self.pictures.iter().filter(|q| used.contains(&q.id)) {
             ids.insert(q.id.as_str(), p.add_picture(&q.bytes)?);
         }
         for o in &mut report.objects {
@@ -510,6 +513,13 @@ mod tests {
         let mut p = crate::sample().project;
         ReportFile::read(v.to_string().as_bytes()).unwrap().put(&mut p).unwrap();
         assert!(p.reports.len() == 1 && p.pictures.is_empty());
+        let many = |n: usize| {
+            (0..n)
+                .map(|i| json!({"id": i + 1, "x": 0, "y": 0, "width": 10, "height": 10, "type": "Picture", "picture": format!("p{i}")}))
+                .collect::<Vec<_>>()
+        };
+        v["report"]["objects"] = json!(many(501));
+        assert!(ReportFile::read(v.to_string().as_bytes()).unwrap_err().to_string().contains("at most 500"));
         assert!(ReportFile::read(b"").is_err() && ReportFile::read(b"[1]").is_err());
     }
 
@@ -604,6 +614,10 @@ mod tests {
         a.run("report.saveFile", &json!({"report": "Weekly", "path": file})).unwrap();
         assert!(a.run("report.saveFile", &json!({"report": "Weekly", "path": "w.txt"})).is_err());
         b.run("report.openFile", &json!({"path": file, "clash": "Keep Both"})).unwrap();
+        for id in ["library.use", "report.openFile", "report.copyFrom"] {
+            let effect = |clash: &str| b.effect(id, &json!({"clash": clash}));
+            assert_eq!((effect("Replace"), effect("Keep Both")), (Some(crate::Effect::Destructive), Some(crate::Effect::Edit)), "{id}");
+        }
         a.save_to(&from).unwrap();
         let held = std::fs::read(&from).unwrap();
         b.run("report.copyFrom", &json!({"path": from.display().to_string(), "report": "weekly", "clash": "Keep Both"})).unwrap();

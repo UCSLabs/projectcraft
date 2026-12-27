@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -24,6 +25,8 @@ const START_SCREEN: &str = "projectcraft.start-screen";
 thread_local! {
     /// Whether leaving the page would lose changes.
     static UNSAVED: Cell<bool> = const { Cell::new(false) };
+    /// The library's reports as they were when last read or written here, by their keys.
+    static KNOWN: RefCell<BTreeMap<String, String>> = const { RefCell::new(BTreeMap::new()) };
     /// Whether another page has changed the browser's storage.
     static STALE: Cell<bool> = const { Cell::new(false) };
 }
@@ -166,14 +169,22 @@ fn is_recovery(path: &Path) -> bool {
 /// The library's files, from the browser's storage: as another page has left them, too.
 fn fill_shelf() {
     let Some(s) = storage() else { return };
+    KNOWN.with_borrow_mut(BTreeMap::clear);
     let folder = PathBuf::from(SHELF);
     projectcraft_engine::disk::list(&folder).iter().for_each(|p| memory::forget(p));
     let keys: Vec<String> = (0..s.length().unwrap_or(0)).filter_map(|i| s.key(i).ok()?).collect();
     for key in keys.into_iter().filter(|k| k.starts_with(LIBRARY)) {
         if let (Some(name), Ok(Some(text))) = (key.strip_prefix(LIBRARY), s.get_item(&key)) {
+            KNOWN.with_borrow_mut(|k| k.insert(key.clone(), text.clone()));
             let _ = memory::put(&Path::new(SHELF).join(name), text.into_bytes());
         }
     }
+}
+
+/// Whether another page has changed what is kept under this key since the shelf was filled.
+fn changed_elsewhere(key: &str) -> bool {
+    let now = storage().and_then(|s| s.get_item(key).ok()?);
+    KNOWN.with_borrow(|k| k.get(key) != now.as_ref())
 }
 
 /// Where a file of the library is in the browser's storage; none for any other.
@@ -185,13 +196,19 @@ fn shelved(path: &Path) -> Option<String> {
 /// Keeps a report in the browser's storage. One it has no room for isn't in the library: what was
 /// there of its name still is.
 fn shelve(path: &Path, key: &str, bytes: &[u8]) -> Result<(), String> {
-    let kept = storage().and_then(|s| s.set_item(key, &String::from_utf8_lossy(bytes)).ok());
-    if kept.is_some() {
+    // Asked and written in one go: no other page runs in between.
+    let other = changed_elsewhere(key);
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    if !other && storage().and_then(|s| s.set_item(key, &text).ok()).is_some() {
+        KNOWN.with_borrow_mut(|k| k.insert(key.to_owned(), text));
         return Ok(());
     }
     memory::forget(path);
     if let Some(was) = storage().and_then(|s| s.get_item(key).ok()?) {
         let _ = memory::put(path, was.into_bytes());
+    }
+    if other {
+        return Err("Another page has just changed that report in the library, so this one isn't kept there: save it again".into());
     }
     Err("This browser has no room for the report, so it isn't in the library: use Save Report to a File".into())
 }
@@ -262,7 +279,7 @@ impl Shell {
 
     /// What the program wrote: the recovery copy goes to the browser's storage, the rest to the person.
     fn hand_out(&mut self) {
-        let mut full = false;
+        let mut refused = false;
         for change in memory::take_changes() {
             let done = match &change {
                 Change::Written(path, bytes) if is_recovery(path) => {
@@ -284,17 +301,18 @@ impl Shell {
                 }
                 Change::Written(path, bytes) if shelved(path).is_some() => {
                     let kept = shelve(path, &shelved(path).unwrap_or_default(), bytes);
-                    full |= kept.is_err();
+                    refused |= kept.is_err();
                     kept
                 }
                 Change::Written(path, bytes) => download(path, bytes).map_err(|e| format!("The browser refused the download: {e:?}")),
                 Change::Removed(path) => {
                     if let (Some(key), Some(s)) = (shelved(path), storage()) {
-                        if full {
-                            // It was to go under another name, and there was no room for that.
-                            fill_shelf();
+                        // Not when it was to go under another name and couldn't, nor what another page has put there.
+                        if refused || changed_elsewhere(&key) {
+                            refused = true;
                         } else {
                             let _ = s.remove_item(&key);
+                            KNOWN.with_borrow_mut(|k| k.remove(&key));
                         }
                     }
                     if is_recovery(path)
@@ -309,6 +327,10 @@ impl Shell {
                 self.app.say(why);
             }
         }
+        if refused {
+            fill_shelf();
+            self.app.library_changed();
+        }
     }
 }
 
@@ -317,6 +339,7 @@ impl eframe::App for Shell {
         let ctx = ui.ctx().clone();
         if STALE.take() {
             fill_shelf();
+            self.app.library_changed();
         }
         if let Some(dropped) = ctx.input_mut(|i| i.raw.dropped_files.pop()) {
             let (answer, ctx) = (self.answers.0.clone(), ctx.clone());
