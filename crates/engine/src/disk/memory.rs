@@ -71,6 +71,11 @@ pub(super) fn is_file(path: &Path) -> bool {
     DISK.with_borrow(|d| d.files.contains_key(path))
 }
 
+pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    write(to, read(from, u64::MAX)?)?;
+    remove(from)
+}
+
 pub(super) fn remove(path: &Path) -> io::Result<()> {
     DISK.with_borrow_mut(|d| {
         d.files.remove(path).ok_or_else(missing)?;
@@ -98,5 +103,14 @@ mod tests {
         let of = |c: &[u8]| Change::Written(b.into(), c.into());
         assert_eq!(take_changes(), [of(b"1"), of(b"2"), Change::Removed(a.into())]);
         assert!(take_changes().is_empty() && read(b, 9).unwrap() == b"2");
+    }
+
+    #[test]
+    fn a_renamed_file_is_handed_out_before_the_old_one_goes() {
+        let (a, b) = (Path::new("/r.recovery"), Path::new("/r.recovery.kept-1"));
+        put(a, b"plan".to_vec()).unwrap();
+        rename(a, b).unwrap();
+        assert!(!is_file(a) && read(b, 9).unwrap() == b"plan");
+        assert_eq!(take_changes(), [Change::Written(b.into(), b"plan".as_slice().into()), Change::Removed(a.into())]);
     }
 }

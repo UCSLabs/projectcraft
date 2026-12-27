@@ -5168,6 +5168,12 @@ mod tests {
         click(&mut h, "Delete the record for 2026-11-09", Modifiers::NONE);
         click(&mut h, "Cancel", Modifiers::NONE);
         assert_eq!(h.state().session.project.records().len(), 1);
+        // Changed while it is asked: what is there now stays.
+        click(&mut h, "Delete the record for 2026-11-09", Modifiers::NONE);
+        h.state_mut().run("task.setProgress", json!({"id": 1, "percent": 30}));
+        h.state_mut().run("progress.record", json!({}));
+        click(&mut h, "Delete", Modifiers::NONE);
+        assert!(h.state().session.project.records().len() == 1 && h.state().status.contains("has changed"));
         click(&mut h, "Delete the record for 2026-11-09", Modifiers::NONE);
         click(&mut h, "Delete", Modifiers::NONE);
         assert!(h.state().session.project.records().len() == 0 && h.query_by_label_contains("Nothing is recorded").is_some());

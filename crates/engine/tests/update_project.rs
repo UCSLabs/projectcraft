@@ -71,6 +71,12 @@ fn update_project_can_record_what_it_leaves() {
     }
     run(&mut s, "progress.deleteRecord", json!({"date": "2026-01-12"}));
     assert_eq!(s.project.records().len(), 1);
+    // Taken back, doing it again is as destructive; so is rounding what is saved.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s, "edit.redo", json!({})), "Destructive");
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(effect(&s, "project.setOptions", json!({"currency": "JPY"})), "Destructive");
+    assert_eq!(effect(&s, "project.setOptions", json!({"currency": "EUR"})), "Edit");
     assert!(s.run("progress.deleteRecord", &json!({"date": "2026-01-12"})).is_err());
     assert!(s.run("project.update", &json!({"record": true, "rescheduleAfter": "2026-01-20"})).is_err());
     for _ in 0..4 {

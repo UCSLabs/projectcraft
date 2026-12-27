@@ -210,6 +210,7 @@ impl Shell {
 
     /// What the program wrote: the recovery copy goes to the browser's storage, the rest to the person.
     fn hand_out(&mut self) {
+        let mut refused = false;
         for change in memory::take_changes() {
             let done = match &change {
                 Change::Written(path, bytes) if is_recovery(path) => {
@@ -219,7 +220,12 @@ impl Shell {
                         .and_then(|s| s.set_item(&self.recovery, &text))
                         .map_err(|_| "The recovery copy is too large for this browser: save the plan often".to_owned())
                 }
-                Change::Written(path, bytes) => download(path, bytes).map_err(|e| format!("The browser refused the download: {e:?}")),
+                Change::Written(path, bytes) => download(path, bytes).map_err(|e| {
+                    refused = true;
+                    format!("The browser refused the download: {e:?}")
+                }),
+                // It may be the one that was to be downloaded.
+                Change::Removed(path) if refused && is_recovery(path) => Ok(()),
                 Change::Removed(path) => {
                     if is_recovery(path)
                         && let Some(s) = storage()

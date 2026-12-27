@@ -1,8 +1,10 @@
 //! Progress Records: what the plan said on past status dates, a line each, with Record Now
 //! (`progress.record`, which asks before it replaces one) and Delete (`progress.deleteRecord`).
 
+use std::sync::Arc;
+
 use egui::RichText;
-use projectcraft_engine::model::EarnedColumn;
+use projectcraft_engine::model::{EarnedColumn, ProgressRecord, Project};
 use projectcraft_engine::time::Date;
 use serde_json::json;
 
@@ -12,6 +14,13 @@ use crate::{App, i18n};
 /// The dialog while it is open.
 pub(crate) struct RecordsForm {
     ask: Option<Ask>,
+    /// The record it asks about, as it was then: undo, or an assistant, can change it meanwhile.
+    about: Option<Arc<ProgressRecord>>,
+}
+
+/// The record of `date`.
+pub(crate) fn record_of(p: &Project, date: Date) -> Option<Arc<ProgressRecord>> {
+    p.progress_records.iter().find(|r| r.date == date).cloned()
 }
 
 /// What it is asking first.
@@ -44,7 +53,7 @@ pub(crate) fn ask_replace(ui: &mut egui::Ui, date: Date) -> (bool, bool) {
 impl App {
     pub fn open_records(&mut self) {
         self.commit_editing();
-        self.records = Some(RecordsForm { ask: None });
+        self.records = Some(RecordsForm { ask: None, about: None });
         self.status.clear();
     }
 
@@ -125,7 +134,7 @@ impl App {
         if form.ask.is_some() {
             // Escape goes back to the list, as Cancel does.
             if yes {
-                self.answered(form.ask.take());
+                self.answered(form.ask.take(), form.about.take());
             } else if no || modal.should_close() {
                 form.ask = None;
             }
@@ -133,16 +142,23 @@ impl App {
             return;
         } else if matches!(ask, Some(Ask::Replace(d)) if !self.session.project.has_record(d)) {
             // Nothing to replace.
-            self.answered(ask);
+            self.answered(ask, None);
         } else {
+            form.about = ask.and_then(|(Ask::Replace(d) | Ask::Delete(d))| record_of(&self.session.project, d));
             form.ask = ask;
         }
         self.records = Some(form);
     }
 
-    fn answered(&mut self, ask: Option<Ask>) {
+    fn answered(&mut self, ask: Option<Ask>, about: Option<Arc<ProgressRecord>>) {
+        let p = &self.session.project;
         match ask {
-            Some(Ask::Replace(d)) if self.session.project.status_date == Some(d) => self.run("progress.record", json!({})),
+            // Changed while it was asked: it isn't what the answer was about.
+            Some(Ask::Replace(d) | Ask::Delete(d)) if record_of(p, d) != about => {
+                self.status = tl!("The record has changed since: look at it again").to_owned();
+                false
+            }
+            Some(Ask::Replace(d)) if p.status_date == Some(d) => self.run("progress.record", json!({})),
             // Undone while it was asked: another date's record isn't the one to replace.
             Some(Ask::Replace(_)) => {
                 self.status = tl!("The status date has changed: nothing was recorded").to_owned();

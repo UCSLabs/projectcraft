@@ -367,6 +367,21 @@ impl Session {
         if id == "resource.setDayBudget" && params.get("baseline").is_some() {
             return Some(Effect::Destructive);
         }
+        // A redone command is what it was, and so is losing a record by it.
+        if id == "edit.redo"
+            && let Some((label, then)) = self.redo.last()
+        {
+            let destroys = COMMANDS.iter().any(|c| c.label == *label && c.effect == Effect::Destructive);
+            let kept = |r| then.progress_records.contains(r);
+            return Some(if destroys || !self.project.progress_records.iter().all(kept) { Effect::Destructive } else { spec.effect });
+        }
+        // Fewer decimal places round every amount, saved ones too.
+        if id == "project.setOptions" && (params.get("currency").is_some() || params.get("currencyDigits").is_some()) {
+            let mut p = self.project.clone();
+            if (spec.run)(&mut p, params).is_ok() && p.currency.digits < self.project.currency.digits {
+                return Some(Effect::Destructive);
+            }
+        }
         Some(spec.effect)
     }
 

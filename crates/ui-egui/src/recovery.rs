@@ -308,8 +308,10 @@ impl App {
 /// Renames a recovery copy that can't be read to a name nothing writes to; none when it couldn't be.
 fn set_aside(copy: &Path) -> Option<PathBuf> {
     let name = copy.file_name()?.to_string_lossy().into_owned();
-    let free = (1..1_000).map(|n| copy.with_file_name(format!("{name}.kept-{n}"))).find(|p| p.symlink_metadata().is_err())?;
-    std::fs::rename(copy, &free).ok().map(|()| free)
+    let free = (1..1_000)
+        .map(|n| copy.with_file_name(format!("{name}.kept-{n}")))
+        .find(|p| p.symlink_metadata().is_err() && !projectcraft_engine::disk::is_file(p))?;
+    projectcraft_engine::disk::rename(copy, &free).ok().map(|()| free)
 }
 
 /// True when `copy` was modified after `file`, or `file` is gone. False when `copy` can't be read.

@@ -516,7 +516,7 @@ pub(crate) struct UpdateForm {
     /// Keep a progress record too.
     pub record: bool,
     /// Asking whether to replace the one there is.
-    pub confirm: bool,
+    pub asked: Option<std::sync::Arc<projectcraft_engine::model::ProgressRecord>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -622,7 +622,7 @@ impl App {
     /// Opens Update Project, for the whole project.
     pub fn open_update_project(&mut self) {
         self.commit_editing();
-        self.update = Some(UpdateForm { selected: false, how: UpdateHow::Progress, record: false, confirm: false });
+        self.update = Some(UpdateForm { selected: false, how: UpdateHow::Progress, record: false, asked: None });
         self.status.clear();
     }
 
@@ -727,7 +727,7 @@ impl App {
         let (mut ok, mut cancel, mut set_date, mut back) = (false, false, false, false);
         let modal = egui::Modal::new(egui::Id::unique("update_project")).show(ctx, |ui| {
             ui.set_width(340.0);
-            if let (true, Some(d)) = (form.confirm, status) {
+            if let (Some(_), Some(d)) = (&form.asked, status) {
                 (ok, back) = crate::records::ask_replace(ui, d);
                 return;
             }
@@ -771,12 +771,16 @@ impl App {
         if cancel || modal.should_close() {
             return;
         }
-        form.confirm &= !back;
+        if back {
+            form.asked = None;
+        }
         let record = form.record && form.how != UpdateHow::Reschedule;
-        if ok && record && !form.confirm && status.is_some_and(|d| self.session.project.has_record(d)) {
-            form.confirm = true;
+        // The record there is: asked about, and again when it isn't the one asked about.
+        let there = status.filter(|_| record).and_then(|d| crate::records::record_of(&self.session.project, d));
+        if ok && there.is_some() && form.asked != there {
+            form.asked = there;
         } else if ok {
-            form.confirm = false;
+            form.asked = None;
             let mut params = json!({});
             if record {
                 params["record"] = json!(true);

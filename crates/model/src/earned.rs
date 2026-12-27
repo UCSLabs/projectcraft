@@ -149,6 +149,57 @@ impl Timing {
         Ok(Timing { done, spent })
     }
 
+    /// The same without the days between, for a plan of more than are walked: what is done by the end
+    /// of `day`, evenly over the project's working time from its start to where it has got, and the
+    /// rest the day after.
+    fn coarse(p: &Project, s: &Schedule, day: Date) -> Timing {
+        let by = Moment { date: day, minute: 1440 };
+        let later = day.add_days(1).unwrap_or(day);
+        // Of so many minutes from the actual start, those by then.
+        let split = |d: &crate::TaskDates| {
+            let start = d.actual_start.unwrap_or(d.start_at);
+            let end = d.actual_finish.or(d.complete_through).unwrap_or(start);
+            let all = minutes_between(&p.calendar, start, end);
+            match all {
+                _ if by >= end => (1, 1),
+                _ if by <= start || all == 0 => (0, 1),
+                _ => (minutes_between(&p.calendar, start, by).min(all), all),
+            }
+        };
+        let mut costs = s.own_actual_costs.clone();
+        for ((task, _), a) in s.assignment_amounts.iter() {
+            let e = costs.entry(*task).or_insert(0);
+            *e = e.saturating_add(a.actual_cost);
+        }
+        let inactive = p.inactive_tasks();
+        let children = Outline::of(p).children();
+        let (mut rows, mut spent) = (vec![crate::DoneDays::default(); p.tasks.len()], BTreeMap::new());
+        for (row, t) in p.tasks.iter().enumerate().rev() {
+            let Some(d) = s.tasks.get(&t.id).filter(|_| !inactive.contains(&t.id)) else { continue };
+            let (part, all) = split(d);
+            let cost = costs.get(&t.id).copied().unwrap_or(0);
+            let now = share(cost, part, all);
+            spent.insert(t.id, BTreeMap::from([(day, now), (later, cost.saturating_sub(now))]));
+            let below = children.get(row).map(Vec::as_slice).unwrap_or_default();
+            let mut out = crate::DoneDays { all: d.actual_duration.saturating_add(d.remaining_duration), ..Default::default() };
+            if below.is_empty() {
+                let now = share(d.actual_duration, part, all);
+                out.days = BTreeMap::from([(day, now), (later, d.actual_duration.saturating_sub(now))]);
+                out.finished = d.actual_finish.map(|m| m.date);
+            } else {
+                for (d, n) in below.iter().filter_map(|c| rows.get(*c)).flat_map(|x| &x.days) {
+                    let e = out.days.entry(*d).or_insert(0);
+                    *e = e.saturating_add(*n);
+                }
+                out.finished = d.actual_finish.map(|m| m.date);
+            }
+            if let Some(r) = rows.get_mut(row) {
+                *r = out;
+            }
+        }
+        Timing { done: p.tasks.iter().map(|t| t.id).zip(rows).collect(), spent }
+    }
+
     /// A task's own actual cost by the end of `day`.
     fn spent(&self, task: TaskId, day: Date) -> i64 {
         self.spent.get(&task).map_or(0, |days| days.range(..=day).fold(0, |sum, (_, n)| sum.saturating_add(*n)))
@@ -297,9 +348,8 @@ impl Project {
     /// Each task's earned value to the end of `status`, a summary's with its subtasks', against the
     /// baseline the options name, and the whole project's.
     pub fn earned_value(&self, s: &Schedule, status: Date) -> EarnedValues {
-        // lean: a plan of more days than are walked counts all its progress, whenever it was.
-        let timing = Timing::new(self, s).ok();
-        let (rows, total) = self.earned_by(s, status, status, timing.as_ref());
+        let timing = Timing::new(self, s).unwrap_or_else(|_| Timing::coarse(self, s, status));
+        let (rows, total) = self.earned_by(s, status, status, &timing);
         (self.tasks.iter().map(|t| t.id).zip(rows).collect(), total)
     }
 
@@ -307,12 +357,12 @@ impl Project {
     /// after it is as at `status` itself. An error when the plan spans more days than are walked.
     pub fn earned_through(&self, s: &Schedule, days: &[Date], status: Date) -> Result<Vec<EarnedValue>, ModelError> {
         let timing = Timing::new(self, s)?;
-        Ok(days.iter().map(|day| self.earned_by(s, (*day).min(status), status, Some(&timing)).1).collect())
+        Ok(days.iter().map(|day| self.earned_by(s, (*day).min(status), status, &timing).1).collect())
     }
 
     /// Each row's earned value at the end of `day`, and the project's; `status` is when the plan is
-    /// reported as of. Without `timing` all progress counts.
-    fn earned_by(&self, s: &Schedule, day: Date, status: Date, timing: Option<&Timing>) -> (Vec<EarnedValue>, EarnedValue) {
+    /// reported as of.
+    fn earned_by(&self, s: &Schedule, day: Date, status: Date, timing: &Timing) -> (Vec<EarnedValue>, EarnedValue) {
         let slot = self.options.earned_baseline;
         let outline = Outline::of(self);
         let children = outline.children();
@@ -350,17 +400,14 @@ impl Project {
                 } else {
                     share(own, t.actual_duration.clamp(0, t.duration.max(0)), t.duration)
                 };
-                let earned = match timing {
-                    Some(_) if physical => self.physical_by(dates, earned, by, status),
-                    Some(timing) => timing.done.get(&t.id).map_or(0, |done| done.share_through(earned, day)),
-                    None => earned,
+                let earned = if physical {
+                    self.physical_by(dates, earned, by, status)
+                } else {
+                    timing.done.get(&t.id).map_or(0, |done| done.share_through(earned, day))
                 };
                 v.add(&EarnedValue { planned: due, earned, actual: 0, budget: own });
             }
-            v.actual = match timing {
-                Some(timing) => v.actual.saturating_add(timing.spent(t.id, day)),
-                None => dates.map_or(0, |d| d.amounts.actual_cost),
-            };
+            v.actual = v.actual.saturating_add(timing.spent(t.id, day));
             if let Some(r) = rows.get_mut(row) {
                 *r = v;
             }
@@ -369,9 +416,6 @@ impl Project {
         for (_, v) in rows.iter().enumerate().filter(|(row, _)| outline.level(*row) <= 1) {
             total.add(v);
             total.actual = total.actual.saturating_add(v.actual);
-        }
-        if timing.is_none() {
-            total.actual = s.totals.actual_cost;
         }
         (rows, total)
     }
@@ -539,6 +583,35 @@ mod tests {
         let s = schedule(&p).unwrap();
         assert_eq!(p.earned_value(&s, d("2026-01-30")).1, EarnedValue::default());
         assert_eq!(p.baseline_through(0, &[d("2026-01-30")], |b| b.cost), None);
+    }
+
+    /// Without the days between, the figures still stop at the status date: ten days for 1,000.00, 60%
+    /// done, four of them by Thursday; and the same for its summary.
+    #[test]
+    fn a_plan_of_too_many_days_to_walk_still_stops_at_the_status_date() {
+        let (mut p, id) = plan();
+        p.set_progress(id, &Progress { percent: Some(60), ..Progress::default() }).unwrap();
+        let s = schedule(&p).unwrap();
+        for day in ["2026-01-02", "2026-01-05", "2026-01-08", "2026-01-12", "2026-01-30"].map(d) {
+            let coarse = p.earned_by(&s, day, day, &Timing::coarse(&p, &s, day));
+            assert_eq!(coarse, p.earned_by(&s, day, day, &Timing::new(&p, &s).unwrap()), "{day}");
+        }
+        assert_eq!(p.earned_by(&s, d("2026-01-08"), d("2026-01-08"), &Timing::coarse(&p, &s, d("2026-01-08"))).1.actual, 40_000);
+        // More days in all than are walked.
+        let mut big = Project::new("t", d("2026-01-05"));
+        for n in 0..=crate::MAX_USAGE_DAYS / 2_000 {
+            let id = big.add_task(n.to_string(), 2_000 * 480).unwrap();
+            big.set_fixed_cost(id, 200_000).unwrap();
+        }
+        let s = schedule(&big).unwrap();
+        big.set_baseline(&s, 0, None, None).unwrap();
+        let ids: Vec<_> = big.tasks.iter().map(|t| t.id).collect();
+        ids.iter().for_each(|id| big.set_progress(*id, &Progress { percent: Some(50), ..Progress::default() }).unwrap());
+        let s = schedule(&big).unwrap();
+        assert!(big.earned_through(&s, &[d("2026-01-05")], d("2026-01-05")).is_err());
+        let total = big.earned_value(&s, d("2026-01-05")).1;
+        let each = i64::try_from(ids.len()).unwrap() * 100;
+        assert_eq!((total.planned, total.earned, total.actual), (each, each, each), "the first day of each");
     }
 
     /// One of two subtasks made inactive: its budget goes, and doesn't come back as the summary's own.
