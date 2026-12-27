@@ -193,4 +193,10 @@ fn redoing_a_baseline_minds_the_budgets_it_saved() {
     run(&mut s, "baseline.set", json!({"slot": 4}));
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(effect(&s), "Destructive", "only the budget differs");
+    run(&mut s, "resource.setDayBudget", json!({"resource": id, "date": "2026-01-06", "amount": "900", "baseline": 4}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Destructive", "typed over");
+    run(&mut s, "resource.add", json!({"name": "Another"}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Edit", "nothing to do with it");
 }

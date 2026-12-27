@@ -379,18 +379,21 @@ impl Session {
             };
             let records = now.progress_records.iter().all(|r| then.progress_records.contains(r) || same(r));
             let again = COMMANDS.iter().find(|c| c.label == *label && id == "edit.redo").filter(|c| c.effect == Effect::Destructive);
+            // Any command may type over the budgets a baseline saved.
+            let there: std::collections::BTreeMap<_, _> = then.resources.iter().map(|r| (r.id, &r.details.budget_baselines)).collect();
+            let kept = |r: &model::Resource| {
+                let saved = &r.details.budget_baselines;
+                saved.is_empty() || there.get(&r.id).is_some_and(|x| saved.iter().all(|(slot, b)| x.get(slot) == Some(b)))
+            };
+            let budgets = id == "edit.undo" || now.resources.iter().all(kept);
             // Saving one adds, removes and moves nothing, so what is in one place is the same thing.
             let baselines = || {
-                let saved = |r: &model::Resource, x: &model::Resource| {
-                    r.details.budget_baselines.iter().all(|(slot, b)| x.details.budget_baselines.get(slot) == Some(b))
-                };
-                (now.tasks.len(), now.assignments.len(), now.resources.len()) == (then.tasks.len(), then.assignments.len(), then.resources.len())
+                (now.tasks.len(), now.assignments.len()) == (then.tasks.len(), then.assignments.len())
                     && now.tasks.iter().zip(then.tasks.iter()).all(|(t, x)| t.id == x.id && t.baselines.iter().all(|b| x.baselines.contains(b)))
                     && (now.assignments.iter().zip(then.assignments.iter()))
                         .all(|(a, x)| (a.task, a.resource) == (x.task, x.resource) && a.baselines.iter().all(|b| x.baselines.contains(b)))
-                    && now.resources.iter().zip(then.resources.iter()).all(|(r, x)| r.id == x.id && saved(r, x))
             };
-            let destroys = again.is_some_and(|c| c.id != "baseline.set" || !baselines());
+            let destroys = !budgets || again.is_some_and(|c| c.id != "baseline.set" || !baselines());
             let loses = !records || then.currency.digits < now.currency.digits;
             return Some(if destroys || loses { Effect::Destructive } else { spec.effect });
         }

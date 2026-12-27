@@ -74,9 +74,12 @@ pub(super) fn is_file(path: &Path) -> bool {
 
 pub(super) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     DISK.with_borrow_mut(|d| {
-        let bytes = d.files.get(from).cloned().ok_or_else(missing)?;
-        d.put(to, bytes)?;
-        d.files.remove(from);
+        // Counted once: it is in one place or the other.
+        let bytes = d.files.remove(from).ok_or_else(missing)?;
+        if let Err(e) = d.put(to, bytes.clone()) {
+            d.files.insert(from.to_path_buf(), bytes);
+            return Err(e);
+        }
         d.changes.push(Change::Renamed(from.to_path_buf(), to.to_path_buf()));
         Ok(())
     })
