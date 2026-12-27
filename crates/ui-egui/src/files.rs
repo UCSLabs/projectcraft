@@ -236,6 +236,8 @@ impl App {
             self.table = Default::default();
         }
         self.session = session;
+        // What they ask is about the other plan.
+        (self.records, self.update) = (None, None);
         (self.painter, self.column_drag, self.bar_pull, self.drawing, self.row_pull, self.adding) = (None, None, None, None, None, None);
         self.forget_chain();
         self.plans_opened += 1;

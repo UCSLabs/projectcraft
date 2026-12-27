@@ -32,17 +32,18 @@ struct Columns {
 }
 
 /// The periods the plan's dates, or those chosen to print, are in: the shortest there are no more
-/// than `most` of; and whether there are more years than that, left off the end.
-pub(crate) fn periods(p: &Project, s: &Schedule, most: usize) -> (Unit, Vec<(Date, Date)>, bool) {
-    let c = Columns::new(p, s, 0.0, most as f32, 1.0);
+/// than `most` of, and `until` when it is later than the plan; and whether there are more years than that, left off the end.
+pub(crate) fn periods(p: &Project, s: &Schedule, most: usize, until: Option<Date>) -> (Unit, Vec<(Date, Date)>, bool) {
+    let c = Columns::new(p, s, 0.0, most as f32, 1.0, until);
     (c.unit, c.spans, c.left_off)
 }
 
 impl Columns {
-    fn new(p: &Project, s: &Schedule, left: f32, right: f32, cell: f32) -> Columns {
+    /// To the plan's finish, or `until` when that is later, unless the days to print are chosen.
+    fn new(p: &Project, s: &Schedule, left: f32, right: f32, cell: f32, until: Option<Date>) -> Columns {
         let whole = s.project.as_ref();
         let from = p.page.from.unwrap_or_else(|| whole.map_or(p.start, |d| d.start.min(p.start)));
-        let to = p.page.to.unwrap_or_else(|| whole.map_or(from, |d| d.finish)).max(from);
+        let to = p.page.to.unwrap_or_else(|| whole.map_or(from, |d| d.finish).max(until.unwrap_or(from))).max(from);
         let end = to.add_days(1).unwrap_or(to);
         let room = (((right - left) / cell).floor() as usize).max(1);
         // One more than there is room for tells that it doesn't fit.
@@ -259,7 +260,7 @@ pub(crate) fn usage(p: &Project, s: &Schedule, tasks: bool, title: &str, figures
     let (total_w, cell_w) = if money { (62.0, 40.0) } else { (WORK_W, CELL_W) };
     let several = figures.len() > 1;
     let total_at = left + NAME_W + if several { DETAIL_W } else { 0.0 };
-    let columns = Columns::new(p, s, total_at + total_w, right, cell_w);
+    let columns = Columns::new(p, s, total_at + total_w, right, cell_w, None);
     let first = top + HEAD;
     let per_page = (((height - margin - 14.0 - first) / ROW).floor() as usize).max(1);
     let lines = rows.len().saturating_mul(figures.len());
@@ -335,7 +336,7 @@ pub(crate) fn graph(p: &Project, s: &Schedule, title: &str) -> Printed {
     let (left, right, top) = (margin, width - margin, margin + 20.0);
     let used = crate::model::usage(p, s).unwrap_or_default();
     let all: Vec<_> = used.resources.iter().filter(|u| u.peak() > 0).collect();
-    let columns = Columns::new(p, s, left + NAME_W, right, CELL_W);
+    let columns = Columns::new(p, s, left + NAME_W, right, CELL_W, None);
     let first = top + HEAD;
     let per_page = (((height - margin - 14.0 - first) / GRAPH_H).floor() as usize).max(1);
     let whole = all.len().div_ceil(per_page).max(1);

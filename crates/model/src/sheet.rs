@@ -27,7 +27,9 @@ pub struct SheetText<'a> {
     today: Option<Date>,
     inactive: std::cell::OnceCell<Vec<bool>>,
     buffers: std::cell::OnceCell<BTreeMap<TaskId, crate::BufferStatus>>,
-    earned: std::cell::OnceCell<(BTreeMap<TaskId, crate::EarnedValue>, crate::EarnedValue)>,
+    earned: std::cell::OnceCell<crate::EarnedValues>,
+    /// The same, when the caller has it.
+    known: Option<&'a crate::EarnedValues>,
 }
 
 /// What Task Mode says of a manually scheduled task, or of another.
@@ -57,6 +59,7 @@ impl<'a> SheetText<'a> {
             today: None,
             buffers: std::cell::OnceCell::new(),
             earned: std::cell::OnceCell::new(),
+            known: None,
         }
     }
 
@@ -67,7 +70,17 @@ impl<'a> SheetText<'a> {
         self
     }
 
-    fn earned_values(&self) -> Option<&(BTreeMap<TaskId, crate::EarnedValue>, crate::EarnedValue)> {
+    /// Uses earned value worked out before, not again for each sheet.
+    #[must_use]
+    pub fn with_earned(mut self, known: Option<&'a crate::EarnedValues>) -> Self {
+        self.known = known;
+        self
+    }
+
+    fn earned_values(&self) -> Option<&crate::EarnedValues> {
+        if self.known.is_some() {
+            return self.known;
+        }
         let (s, date) = (self.schedule?, self.project.status_date.or(self.today)?);
         Some(self.earned.get_or_init(|| self.project.earned_value(s, date)))
     }

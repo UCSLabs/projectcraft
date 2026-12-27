@@ -149,12 +149,13 @@ fn finish_after(cal: &Calendar, from: Moment, minutes: i64, limit: Moment) -> Op
 }
 
 impl Project {
-    /// Whether any of `tasks` (every task when `None`), or their assignments, holds baseline `slot`:
+    /// Whether any of `tasks` (every task, and the budgets, when `None`), or their assignments, holds baseline `slot`:
     /// setting it again overwrites a saved baseline.
     pub fn baseline_used(&self, slot: u8, tasks: Option<&[TaskId]>) -> bool {
         let chosen = |id: TaskId| tasks.is_none_or(|ids| ids.contains(&id));
         self.tasks.iter().any(|t| chosen(t.id) && t.baselines.iter().any(|b| b.slot == slot))
             || self.assignments.iter().any(|a| chosen(a.task) && a.baselines.iter().any(|b| b.slot == slot))
+            || (tasks.is_none() && self.resources.iter().any(|r| r.details.budget_baselines.contains_key(&slot)))
     }
 
     /// The tasks `tasks` names (every task when `None`), refusing a missing one or an empty list.

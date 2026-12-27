@@ -145,11 +145,11 @@ impl Project {
 }
 
 /// Days with their share of something.
-type Shares = Vec<(Date, i128)>;
+pub(crate) type Shares = Vec<(Date, i128)>;
 
 /// Adds `total` to `out` in proportion to `shares`, to the unit exactly; all of it on `day` when
 /// they are nothing.
-fn put(out: &mut BTreeMap<Date, i64>, total: i64, shares: &[(Date, i128)], day: Date) {
+pub(crate) fn put(out: &mut BTreeMap<Date, i64>, total: i64, shares: &[(Date, i128)], day: Date) {
     let mut add = |d: Date, n: i64| {
         if n != 0 {
             let e = out.entry(d).or_insert(0);
@@ -183,6 +183,19 @@ fn cut(plan: &BTreeMap<Date, i64>, done: i64) -> (Shares, Shares) {
         }
     }
     (before, after)
+}
+
+/// `done` of a plan and the rest of it: the first of it, or the same amount spread over its days up
+/// to `until`.
+pub(crate) fn done_of(plan: &BTreeMap<Date, i64>, done: i64, until: Option<Date>, start: Date) -> (Shares, Shares) {
+    let (before, rest) = cut(plan, done);
+    let to_date: Shares = until.map(|u| plan.range(..=u).map(|(d, w)| (*d, i128::from(*w))).collect()).unwrap_or_default();
+    if to_date.is_empty() || done <= 0 {
+        return (before, rest);
+    }
+    let mut days = BTreeMap::new();
+    put(&mut days, done, &to_date, start);
+    (days.into_iter().map(|(d, w)| (d, i128::from(w))).collect(), rest)
 }
 
 /// What the costs of one assignment, or a task's fixed cost, are made of.
@@ -263,32 +276,25 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
     for (row, t) in p.tasks.iter().enumerate().filter(|(_, t)| !inactive.contains(&t.id)) {
         let Some(d) = s.tasks.get(&t.id) else { continue };
         let crew = crews.get(&t.id).map(Vec::as_slice).unwrap_or_default();
-        // Done of a plan: the first of it, or the same amount spread over its days up to the status date.
-        let split = |plan: &BTreeMap<Date, i64>, done: i64| -> (Shares, Shares) {
-            let (before, rest) = cut(plan, done);
-            match until(how.spread_percent && !t.is_complete()) {
-                Some(u) => {
-                    let to_date: Shares = plan.range(..=u).map(|(d, w)| (*d, i128::from(*w))).collect();
-                    if to_date.is_empty() || done <= 0 {
-                        return (before, rest);
-                    }
-                    let mut days = BTreeMap::new();
-                    put(&mut days, done, &to_date, d.start);
-                    (days.into_iter().map(|(d, w)| (d, i128::from(w))).collect(), rest)
-                }
-                None => (before, rest),
-            }
+        // Work typed day by day stays on its days.
+        let split = |plan: &BTreeMap<Date, i64>, done: i64, by_day: bool| {
+            done_of(plan, done, until(how.spread_percent && !t.is_complete() && !by_day), d.start)
         };
         let by_task = t.fixed_cost != 0 || t.details.actual_fixed_cost.is_some() || crew.iter().any(|a| !matches!(a.units, Units::Work(_)));
         // The days of the task itself, and how much of them is done.
-        let days = if by_task { spreader.task_days(t, d, outline.is_summary(row))? } else { BTreeMap::new() };
+        let days = if by_task {
+            let workers: Vec<_> = crew.iter().filter_map(|a| Some((*a, *resources.get(&a.resource)?))).collect();
+            spreader.worked_on(t, d, outline.is_summary(row), &workers)?
+        } else {
+            BTreeMap::new()
+        };
         let length = days.values().fold(0i64, |sum, w| sum.saturating_add(*w));
         let share = if d.percent_complete == 100 {
             length
         } else {
             crate::usage::part(length, d.actual_duration, d.actual_duration.saturating_add(d.remaining_duration))
         };
-        let (before, rest) = split(&days, share);
+        let (before, rest) = split(&days, share, false);
         for a in crew {
             let (Some(r), Some(amounts)) = (resources.get(&a.resource), s.assignment_amounts.get(&(a.task, a.resource))) else { continue };
             let work = spreader.days(a, r)?;
@@ -305,7 +311,7 @@ pub fn day_amounts(p: &Project, s: &Schedule) -> Result<DayAmounts, ModelError> 
             };
             let made = match &work {
                 Some(plan) => {
-                    let (before, rest) = split(plan, amounts.actual_work);
+                    let (before, rest) = split(plan, amounts.actual_work, a.shape.is_some());
                     let mut made = costs.spread(plan, &before, &rest, d.start, d.finish);
                     made.actual_work = before.iter().map(|(d, w)| (*d, i64::try_from(*w).unwrap_or(i64::MAX))).collect();
                     made

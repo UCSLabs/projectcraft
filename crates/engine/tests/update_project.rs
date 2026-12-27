@@ -49,6 +49,67 @@ fn shown(s: &Session, id: u32) -> (u8, Option<Moment>, Option<Moment>, i64) {
     (d.percent_complete, d.actual_start, d.actual_finish, d.actual_duration)
 }
 
+/// `record` keeps the plan as the update leaves it, in the same undo step; again it is destructive.
+/// Saved and opened, as `.projectcraft` or `.xml`, the records are the same.
+#[test]
+fn update_project_can_record_what_it_leaves() {
+    let mut s = plan();
+    let effect = |s: &Session, id: &str, v| format!("{:?}", s.effect(id, &v).unwrap());
+    assert_eq!(effect(&s, "project.update", json!({"record": true})), "Edit");
+    run(&mut s, "project.update", json!({"record": true}));
+    let whole = s.schedule.as_ref().unwrap().project.unwrap().percent_complete;
+    assert_eq!(s.project.records().map(|r| r.total.percent_complete).collect::<Vec<_>>(), [whole]);
+    assert_eq!(effect(&s, "project.update", json!({"record": true})), "Destructive");
+    assert_eq!((effect(&s, "progress.record", json!({})), effect(&s, "project.update", json!({}))), ("Destructive".into(), "Edit".into()));
+    run(&mut s, "project.setStatusDate", json!({"date": "2026-01-20"}));
+    run(&mut s, "progress.record", json!({}));
+    for name in ["projectcraft", "xml"] {
+        let path = std::env::temp_dir().join(format!("projectcraft-records-{}.{name}", std::process::id()));
+        s.save_to(&path).unwrap();
+        assert_eq!(Session::open(&path).unwrap().project.progress_records, s.project.progress_records, "{name}");
+        std::fs::remove_file(&path).unwrap();
+    }
+    run(&mut s, "progress.deleteRecord", json!({"date": "2026-01-12"}));
+    assert_eq!(s.project.records().len(), 1);
+    // Taken back, doing it again is as destructive; so is rounding what is saved.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s, "edit.redo", json!({})), "Destructive");
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(effect(&s, "project.setOptions", json!({"currency": "JPY"})), "Destructive");
+    assert_eq!(effect(&s, "project.setOptions", json!({"currency": "EUR"})), "Edit");
+    assert!(s.run("progress.deleteRecord", &json!({"date": "2026-01-12"})).is_err());
+    assert!(s.run("project.update", &json!({"record": true, "rescheduleAfter": "2026-01-20"})).is_err());
+    for _ in 0..4 {
+        run(&mut s, "edit.undo", json!({}));
+    }
+    assert!(s.project.records().len() == 0 && shown(&s, 1).0 == 0, "one step with the update");
+}
+
+/// Undo and redo are as destructive as what they lose.
+#[test]
+fn undo_and_redo_are_held_to_what_they_lose() {
+    let mut s = plan();
+    let effect = |s: &Session, id: &str, v| format!("{:?}", s.effect(id, &v).unwrap());
+    run(&mut s, "progress.record", json!({}));
+    run(&mut s, "project.setStatusDate", json!({"date": "2026-01-20"}));
+    run(&mut s, "progress.record", json!({}));
+    run(&mut s, "progress.deleteRecord", json!({"date": "2026-01-12"}));
+    assert_eq!(effect(&s, "edit.undo", json!({})), "Edit", "it brings the record back");
+    run(&mut s, "project.setOptions", json!({"currency": "JPY"}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s, "edit.redo", json!({})), "Destructive");
+    run(&mut s, "project.setStatusDate", json!({"date": "2026-01-27"}));
+    run(&mut s, "progress.record", json!({}));
+    assert_eq!(effect(&s, "edit.undo", json!({})), "Destructive", "it takes the record away");
+    for (first, want) in [(true, "Edit"), (false, "Destructive")] {
+        run(&mut s, "baseline.set", json!({"slot": 3}));
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(effect(&s, "edit.redo", json!({})), want, "{first}");
+        run(&mut s, "edit.redo", json!({}));
+        run(&mut s, "task.setDuration", json!({"id": 1, "duration": 9}));
+    }
+}
+
 /// The whole project through Monday 12: A and M complete at their scheduled dates, B has Friday 9
 /// and Monday 12 done (2 of 4 days, 50%), C untouched. No date moves.
 #[test]
@@ -114,4 +175,47 @@ fn update_project_is_one_undo_step_and_never_lowers_progress() {
     run(&mut s, "project.update", json!({}));
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.project, before, "one step undoes it all; the second run added none");
+}
+
+/// A baseline of the whole project saves the budgets too: replacing only those is still replacing.
+#[test]
+fn redoing_a_baseline_minds_the_budgets_it_saved() {
+    let mut s = plan();
+    let effect = |s: &Session| format!("{:?}", s.effect("edit.redo", &json!({})).unwrap());
+    run(&mut s, "resource.add", json!({"name": "Fees", "type": "Cost"}));
+    let id = s.project.resources.last().unwrap().id.0;
+    run(&mut s, "resource.set", json!({"id": id, "budget": true, "budgetAmount": "500"}));
+    run(&mut s, "baseline.set", json!({"slot": 4}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Edit", "nothing was saved there");
+    run(&mut s, "edit.redo", json!({}));
+    run(&mut s, "resource.set", json!({"id": id, "budgetAmount": "700"}));
+    run(&mut s, "baseline.set", json!({"slot": 4}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Destructive", "only the budget differs");
+    run(&mut s, "resource.setDayBudget", json!({"resource": id, "date": "2026-01-06", "amount": "900", "baseline": 4}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Destructive", "typed over");
+    run(&mut s, "resource.add", json!({"name": "Another"}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Edit", "nothing to do with it");
+    // More decimal places are the same amounts.
+    run(&mut s, "project.setOptions", json!({"currencyDigits": 3}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Edit");
+    run(&mut s, "resource.set", json!({"id": id, "budget": false}));
+    run(&mut s, "task.setFixedCost", json!({"id": 1, "amount": 100}));
+    run(&mut s, "progress.record", json!({}));
+    run(&mut s, "project.setOptions", json!({"currencyDigits": 4}));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.project.progress_records[0].total.cost > 0);
+    assert_eq!(effect(&s), "Edit", "a record's too");
+    // Undo too: taking back a baseline saved over another brings back the first, and loses the second.
+    let undo = |s: &Session| format!("{:?}", s.effect("edit.undo", &json!({})).unwrap());
+    run(&mut s, "baseline.set", json!({"slot": 5}));
+    assert_eq!(undo(&s), "Edit", "saved where there was none");
+    run(&mut s, "task.setDuration", json!({"id": 1, "duration": 8}));
+    assert_eq!(undo(&s), "Edit");
+    run(&mut s, "baseline.set", json!({"slot": 5}));
+    assert_eq!(undo(&s), "Destructive");
 }

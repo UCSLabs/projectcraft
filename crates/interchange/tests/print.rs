@@ -241,9 +241,33 @@ fn charts_count_down_and_up_a_day_at_a_time() {
     let slipping = shown(&p, Printout::SlippingTasks);
     assert!(slipping.contains("Task number 1") && !slipping.contains("Task number 0"), "done is done: {slipping}");
     has(&shown(&p, Printout::EarnedValue), "160.00");
+    // The first task's three days earn its two of baseline: 53.33 a day.
+    let earned = shown(&p, Printout::EarnedValue);
+    has(&earned, "Up to|Planned Value|Earned Value|Actual Cost|2026-01-05|");
+    has(&earned, &["80.00", "53.33", "80.00"].map(|n| p.currency.symbol.clone() + n).join("|"));
     // Two at once is too much for her.
     p.set_preds(tasks[2], vec![]).unwrap();
     has(&shown(&p, Printout::OverallocatedResources), "Ann|100%|200%|2|2026-01-05|2026-01-06");
+}
+
+/// The chart goes on to a status date after the finish, and a period the status date is in is up to it.
+#[test]
+fn earned_value_is_charted_up_to_the_status_date() {
+    let shown = |days: i64, status: &str| {
+        let mut p = model::Project::new("t", "2026-01-05".parse().unwrap());
+        let dig = p.add_task("Dig", days * 480).unwrap();
+        p.set_fixed_cost(dig, 10_000).unwrap();
+        p.set_baseline(&model::schedule(&p).unwrap(), 0, None, None).unwrap();
+        p.set_earned_by_physical(dig, true).unwrap();
+        p.set_physical_percent(dig, 50).unwrap();
+        p.status_date = Some(status.parse().unwrap());
+        pages(&p, Some(&model::schedule(&p).unwrap()), Printout::EarnedValue, &[]).pages.iter().flat_map(texts).collect::<Vec<_>>().join("|")
+    };
+    let late = shown(1, "2026-01-12");
+    assert!(late.contains("|2026-01-12|£100.00|£50.00|"), "{late}");
+    // Thirty days, so weeks: the first is up to Wednesday, three days of the thirty.
+    let part = shown(30, "2026-01-07");
+    assert!(part.contains("|2026-01-07|£10.00|£50.00|") && !part.contains("|2026-01-11|"), "{part}");
 }
 
 /// Dig, two days of Ann at 10.00 an hour and 40.00 of fixed cost: a line for each figure, the

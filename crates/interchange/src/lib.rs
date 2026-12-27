@@ -269,12 +269,21 @@ fn separated(format: Format, sep: char, project: &Project, schedule: Option<&Sch
 /// and the assignments.
 pub fn export_xlsx(project: &Project, schedule: Option<&Schedule>, columns: &[SheetColumn]) -> Result<Export, ExportError> {
     let bytes = xlsx::export(project, schedule, columns).ok_or(ExportError::TooLarge)?;
-    let lines = vec![ReportLine {
+    let dropped = |feature: &str, why: &str| ReportLine {
+        outcome: Outcome::Dropped,
+        feature: feature.to_owned(),
+        place: "Project".to_owned(),
+        why: why.to_owned(),
+    };
+    let mut lines = vec![ReportLine {
         outcome: Outcome::Dropped,
         feature: "The rest of the plan".to_owned(),
         place: "Project".to_owned(),
         why: "a workbook holds what the sheets show; calendars, constraints, notes and baselines the columns don't show stay in the project, and ProjectCraft doesn't open workbooks".to_owned(),
     }];
+    if !project.progress_records.is_empty() {
+        lines.push(dropped("Progress records", "a workbook has no place for what the plan said on past status dates"));
+    }
     Ok(Export { bytes, report: Report { direction: Direction::Export, format: Format::Xlsx, tasks: project.tasks.len(), lines } })
 }
 

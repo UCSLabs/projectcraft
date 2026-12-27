@@ -103,6 +103,8 @@ pub struct Session {
     /// What the last `chain.simulate` found ([`Session::simulated`]).
     simulated: Option<model::Outcome>,
     buffers: OnceCell<std::collections::BTreeMap<TaskId, model::BufferStatus>>,
+    /// Earned value, and the date it is to.
+    earned: OnceCell<(model::Date, model::EarnedValues)>,
     /// When each task would be without levelling, once asked for.
     unlevelled: OnceCell<std::collections::BTreeMap<TaskId, (model::Moment, model::Moment)>>,
     /// What the last export or export check found the file loses ([`Session::export_report`]).
@@ -159,6 +161,7 @@ impl Session {
             level_report: None,
             simulated: None,
             buffers: OnceCell::new(),
+            earned: OnceCell::new(),
             unlevelled: OnceCell::new(),
             export_report: None,
             comparison: None,
@@ -229,6 +232,7 @@ impl Session {
         self.day_amounts = OnceCell::new();
         self.rows = OnceCell::new();
         self.buffers = OnceCell::new();
+        self.earned = OnceCell::new();
         self.unlevelled = OnceCell::new();
         self.path = RefCell::new(None);
     }
@@ -355,9 +359,41 @@ impl Session {
         {
             return Some(Effect::Edit);
         }
+        let replaces = self.project.status_date.is_some_and(|d| self.project.has_record(d));
+        if replaces && (id == "progress.record" || (id == "project.update" && records(params))) {
+            return Some(Effect::Destructive);
+        }
         // What a baseline saved is typed over.
         if id == "resource.setDayBudget" && params.get("baseline").is_some() {
             return Some(Effect::Destructive);
+        }
+        // Undo and redo are as destructive as what they lose: a record, a decimal place, what a baseline
+        // saved; and redo as the command it does again, but for saving a baseline where there was none.
+        if let ("edit.undo", Some((label, then))) | ("edit.redo", Some((label, then))) =
+            (id, if id == "edit.undo" { self.undo.last() } else { self.redo.last() })
+        {
+            // In the same money: more decimal places change every number and no amount.
+            let mut now = std::borrow::Cow::Borrowed(&self.project);
+            if then.currency.digits > now.currency.digits && now.to_mut().set_currency(then.currency.clone()).is_err() {
+                return Some(Effect::Destructive);
+            }
+            // One after a record that came or went is kept in other words, but says the same.
+            let same = |r: &model::ProgressRecord| {
+                then.records().any(|x| (x.date, x.total) == (r.date, r.total)) && then.recorded(r.date) == now.recorded(r.date)
+            };
+            let records = now.progress_records.iter().all(|r| then.progress_records.contains(r) || same(r));
+            let again = COMMANDS.iter().find(|c| c.label == *label && id == "edit.redo").filter(|c| c.effect == Effect::Destructive);
+            // Undo takes away a baseline saved where there was none; redo takes away nothing saved.
+            let destroys = again.is_some_and(|c| c.id != "baseline.set") || changes_baselines(&now, then, id == "edit.redo");
+            let loses = !records || then.currency.digits < now.currency.digits;
+            return Some(if destroys || loses { Effect::Destructive } else { spec.effect });
+        }
+        // Fewer decimal places round every amount, saved ones too.
+        if id == "project.setOptions" && (params.get("currency").is_some() || params.get("currencyDigits").is_some()) {
+            let mut p = self.project.clone();
+            if (spec.run)(&mut p, params).is_ok() && p.currency.digits < self.project.currency.digits {
+                return Some(Effect::Destructive);
+            }
         }
         Some(spec.effect)
     }
@@ -370,6 +406,14 @@ impl Session {
     /// What the last `chain.simulate` found.
     pub fn simulated(&self) -> Option<&model::Outcome> {
         self.simulated.as_ref()
+    }
+
+    /// Earned value to the status date, or `today` without one, worked out once a change; none without
+    /// either, or a schedule, or for another day than it was worked out to.
+    pub fn earned_values(&self, today: Option<model::Date>) -> Option<&model::EarnedValues> {
+        let (s, date) = (self.schedule.as_ref().ok()?, self.project.status_date.or(today)?);
+        let (to, values) = self.earned.get_or_init(|| (date, self.project.earned_value(s, date)));
+        (*to == date).then_some(values)
     }
 
     /// How each of the critical chain's buffers stands, worked out once a change.
@@ -1022,6 +1066,11 @@ fn simulation() -> Value {
     })
 }
 
+/// Whether `project.update` is to keep a progress record too.
+fn records(v: &Value) -> bool {
+    v.get("record").and_then(Value::as_bool).unwrap_or(false)
+}
+
 /// The critical chain's settings: the project's own, with those given in place.
 fn chain_settings(p: &Project, v: &Value) -> Result<model::ChainSettings, CmdError> {
     let mut s = p.chain.as_ref().map(|c| c.settings.clone()).unwrap_or_default();
@@ -1332,10 +1381,12 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         id: "project.update",
         label: "Update Project",
+        // Destructive when it records over a progress record: [`Session::effect`].
         effect: Effect::Edit,
         schema: || {
             object(
                 json!({
+                    "record": {"type": "boolean", "description": "keep a progress record of the plan as it then is, for the status date (as progress.record), in place of the one it has; not with rescheduleAfter; default false"},
                     "wholeOnly": {"type": "boolean", "description": "set only the tasks that finish by the status date, to 100%, and none part done; default false"},
                     "rescheduleAfter": {"type": "string", "format": "date", "description": "YYYY-MM-DD: instead, starts the work not done yet after this day: a task in progress is split there, and one not started gets a Start No Earlier Than of the day after unless it has another kind of constraint. Needs no status date"},
                     "tasks": ids_for("the selected tasks (a summary stands for its subtasks); absent, the whole project. Each gets the % complete scheduled through the end of the status date: complete if it finishes by then, the working time up to it done if it starts before; progress already entered is never lowered")}),
@@ -1346,11 +1397,38 @@ const COMMANDS: &[CommandSpec] = &[
             let tasks = scope_param(v)?;
             let schedule = model::schedule(p)?;
             if v.get("rescheduleAfter").is_some() {
+                if records(v) {
+                    return Err(CmdError::Params("give `rescheduleAfter` or `record`, not both".into()));
+                }
                 return Ok(p.reschedule_after(&schedule, tasks.as_deref(), date_param(v, "rescheduleAfter")?)?);
             }
             let whole = v.get("wholeOnly").and_then(Value::as_bool).unwrap_or(false);
-            Ok(p.update_progress(&schedule, tasks.as_deref(), whole)?)
+            p.update_progress(&schedule, tasks.as_deref(), whole)?;
+            if records(v) {
+                p.record_progress()?;
+            }
+            Ok(())
         },
+    },
+    CommandSpec {
+        id: "progress.record",
+        label: "Record Progress",
+        // Destructive over a record the status date has: [`Session::effect`].
+        effect: Effect::Edit,
+        schema: no_params,
+        run: |p, _| Ok(p.record_progress()?),
+    },
+    CommandSpec {
+        id: "progress.deleteRecord",
+        label: "Delete Progress Record",
+        effect: Effect::Destructive,
+        schema: || {
+            object(
+                json!({"date": {"type": "string", "format": "date", "description": "YYYY-MM-DD, the status date the record is for; the others stay as they are"}}),
+                &["date"],
+            )
+        },
+        run: |p, v| Ok(p.delete_record(date_param(v, "date")?)?),
     },
     CommandSpec {
         id: "project.setOptions",
@@ -4143,6 +4221,23 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec { id: "file.exportCheck", label: "Export check", effect: Effect::Read, schema: export_schema, run: |_, _| Ok(()) },
 ];
 
+/// Whether what a baseline saved in `now` is something else in `then`; or, if `gone`, not there.
+fn changes_baselines(now: &Project, then: &Project, gone: bool) -> bool {
+    use std::collections::BTreeMap;
+    let tasks: BTreeMap<_, _> = then.tasks.iter().map(|t| (t.id, &t.baselines)).collect();
+    let assignments: BTreeMap<_, _> = then.assignments.iter().map(|a| ((a.task, a.resource), &a.baselines)).collect();
+    let budgets: BTreeMap<_, _> = then.resources.iter().map(|r| (r.id, &r.details.budget_baselines)).collect();
+    now.tasks.iter().any(|t| t.baselines.iter().any(|b| tasks.get(&t.id).and_then(|x| x.iter().find(|x| x.slot == b.slot)).map_or(gone, |x| x != b)))
+        || now.assignments.iter().any(|a| {
+            let there = assignments.get(&(a.task, a.resource));
+            a.baselines.iter().any(|b| there.and_then(|x| x.iter().find(|x| x.slot == b.slot)).map_or(gone, |x| x != b))
+        })
+        || now
+            .resources
+            .iter()
+            .any(|r| r.details.budget_baselines.iter().any(|(slot, b)| budgets.get(&r.id).and_then(|x| x.get(slot)).map_or(gone, |x| x != b)))
+}
+
 /// The assignment whose day is typed.
 fn day_of(v: &Value) -> Result<(TaskId, ResourceId), CmdError> {
     let id = |k: &str| {
@@ -4797,7 +4892,15 @@ mod tests {
             "view.setGroup" => vec![json!({"by": [{"field": "Resource Names"}]})],
             "view.setOutline" => vec![json!({"collapse": [2]}), json!({"level": 1})],
             "view.setProjectSummary" => vec![json!({"show": true})],
-            "project.update" => vec![json!({}), json!({"tasks": [2, 4]}), json!({"wholeOnly": true}), json!({"rescheduleAfter": "2026-11-05"})],
+            "project.update" => vec![
+                json!({}),
+                json!({"tasks": [2, 4]}),
+                json!({"wholeOnly": true}),
+                json!({"rescheduleAfter": "2026-11-05"}),
+                json!({"record": true}),
+            ],
+            "progress.record" => vec![json!({})],
+            "progress.deleteRecord" => vec![json!({"date": "2026-11-06"})],
             "baseline.set" => vec![json!({"slot": 0, "tasks": [2], "saved": "2026-11-02"}), json!({"slot": 10}), json!({"slot": 3, "tasks": [3, 4]})],
             "baseline.clear" => vec![json!({"slot": 0}), json!({"slot": 0, "tasks": [2, 3]})],
             "task.setProgress" => vec![
@@ -5037,6 +5140,9 @@ mod tests {
         let mut s = hostile_base();
         if id == "chain.stop" {
             s.run("chain.start", &json!({})).unwrap();
+        }
+        if id == "progress.deleteRecord" {
+            s.run("progress.record", &json!({})).unwrap();
         }
         if matches!(id, "task.clear" | "task.copyFormat") {
             s.run("task.setNotes", &json!({"id": 2, "notes": "Ring first"})).unwrap();

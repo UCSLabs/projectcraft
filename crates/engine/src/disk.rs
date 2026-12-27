@@ -28,6 +28,14 @@ pub fn is_file(path: &Path) -> bool {
     memory::is_file(path)
 }
 
+/// In a browser the shell is told that it was renamed, not written.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return std::fs::rename(from, to);
+    #[cfg(target_arch = "wasm32")]
+    memory::rename(from, to)
+}
+
 pub fn remove(path: &Path) -> io::Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     return std::fs::remove_file(path);

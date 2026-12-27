@@ -64,6 +64,7 @@ mod windows;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
 mod critical_chain;
 mod level_options;
+mod records;
 mod recovery;
 mod resource_graph;
 mod resource_info;
@@ -554,6 +555,7 @@ pub struct App {
     print_dialog: Option<print::PrintDialog>,
     find: Option<find::FindForm>,
     comparison: Option<compare::Comparison>,
+    records: Option<records::RecordsForm>,
     external: Option<external::ExternalForm>,
     start: start::StartScreen,
     recurring: Option<recurring::RecurringForm>,
@@ -689,6 +691,7 @@ impl App {
             print_dialog: None,
             find: None,
             comparison: None,
+            records: None,
             external: None,
             start: Default::default(),
             recurring: None,
@@ -924,6 +927,7 @@ impl App {
         self.find_window(&ctx);
         self.go_to_dialog(&ctx);
         self.comparison_dialog(&ctx);
+        self.records_dialog(&ctx);
         self.external_dialog(&ctx);
         self.start_screen(&ctx);
         self.recurring_dialog(&ctx);
@@ -969,6 +973,7 @@ impl App {
             || self.print_dialog.is_some()
             || self.go_to.is_some()
             || self.comparison.is_some()
+            || self.records.is_some()
             || self.external.is_some()
             || self.start.open
             || self.recurring.is_some()
@@ -1475,7 +1480,9 @@ impl App {
             // Every row's cells, read in one pass over the project: what a CSV export writes too.
             let (cells, earned): (Vec<Vec<(String, bool)>>, Vec<String>) = {
                 let (p, s) = (&self.session.project, self.session.schedule.as_ref().ok());
-                let sheet = SheetText::new(p, s).as_of(self.today);
+                let earned = fields.iter().any(|f| matches!(f, Field::Earned(_)));
+                let earned = if earned { self.session.earned_values(self.today) } else { None };
+                let sheet = SheetText::new(p, s).as_of(self.today).with_earned(earned);
                 let whole = fields
                     .iter()
                     .map(|f| match f {
@@ -5123,6 +5130,55 @@ mod tests {
         assert_eq!(h.state().status_date.as_ref().unwrap().date, jiff::civil::date(2026, 11, 9), "starts at the status date");
         click(&mut h, "No Status Date", Modifiers::NONE);
         assert_eq!(h.state().session.project.status_date, None);
+    }
+
+    /// Update Project records when ticked; Progress Records lists it, asks before replacing it and
+    /// deletes it.
+    #[test]
+    fn progress_is_recorded_listed_replaced_and_deleted() {
+        let mut h = sheet(projectcraft_engine::sample());
+        click(&mut h, "Project", Modifiers::NONE);
+        click(&mut h, "Progress Records…", Modifiers::NONE);
+        assert!(h.query_by_label_contains("Set one first").is_some() && h.query_by_label_contains("Record Progress for").is_none());
+        click(&mut h, "Close", Modifiers::NONE);
+        h.state_mut().run("project.setStatusDate", json!({"date": "2026-11-09"}));
+        click(&mut h, "Update Project…", Modifiers::NONE);
+        click(&mut h, "Record progress for this status date", Modifiers::NONE);
+        click(&mut h, "OK", Modifiers::NONE);
+        let first = h.state().session.project.records().next().unwrap().total;
+        assert!(first.percent_complete > 0);
+        // Again: it asks, and Cancel leaves all as it is.
+        click(&mut h, "Update Project…", Modifiers::NONE);
+        click(&mut h, "Record progress for this status date", Modifiers::NONE);
+        click(&mut h, "OK", Modifiers::NONE);
+        assert!(h.query_by_label_contains("Replace it with").is_some());
+        click(&mut h, "Cancel", Modifiers::NONE);
+        click(&mut h, "Cancel", Modifiers::NONE);
+
+        h.state_mut().run("task.setProgress", json!({"id": 1, "percent": 0}));
+        click(&mut h, "Progress Records…", Modifiers::NONE);
+        click(&mut h, "Record Progress for 2026-11-09", Modifiers::NONE);
+        assert_eq!(h.state().session.project.records().next().unwrap().total, first, "not before it is said");
+        click(&mut h, "Replace", Modifiers::NONE);
+        assert_ne!(h.state().session.project.records().next().unwrap().total, first);
+        // Escape goes back a step; so does Cancel.
+        click(&mut h, "Record Progress for 2026-11-09", Modifiers::NONE);
+        key(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(h.query_by_label_contains("Replace it with").is_none() && h.state().records.is_some());
+        click(&mut h, "Delete the record for 2026-11-09", Modifiers::NONE);
+        click(&mut h, "Cancel", Modifiers::NONE);
+        assert_eq!(h.state().session.project.records().len(), 1);
+        // Changed while it is asked: what is there now stays.
+        click(&mut h, "Delete the record for 2026-11-09", Modifiers::NONE);
+        h.state_mut().run("task.setProgress", json!({"id": 1, "percent": 30}));
+        h.state_mut().run("progress.record", json!({}));
+        click(&mut h, "Delete", Modifiers::NONE);
+        assert!(h.state().session.project.records().len() == 1 && h.state().status.contains("has changed"));
+        click(&mut h, "Delete the record for 2026-11-09", Modifiers::NONE);
+        click(&mut h, "Delete", Modifiers::NONE);
+        assert!(h.state().session.project.records().len() == 0 && h.query_by_label_contains("Nothing is recorded").is_some());
+        key(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(h.state().records.is_none());
     }
 
     /// Set Baseline saves Baseline with today's date; setting it again asks first, and Cancel

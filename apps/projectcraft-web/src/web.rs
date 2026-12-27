@@ -90,6 +90,10 @@ async fn claim(key: &str) -> bool {
     wasm_bindgen_futures::JsFuture::from(answered).await.is_ok_and(|x| x.is_truthy())
 }
 
+fn new_place() -> String {
+    format!("{RECOVERY}{}-{}", js_sys::Date::now(), js_sys::Math::random())
+}
+
 /// This page's place for its recovery copy, and the copy in it if one was left there by a page that
 /// is gone: the last one opened first. No other open page has the same place.
 async fn recovery_place() -> (String, Option<String>) {
@@ -104,7 +108,7 @@ async fn recovery_place() -> (String, Option<String>) {
             }
         }
     }
-    let key = format!("{RECOVERY}{}-{}", js_sys::Date::now(), js_sys::Math::random());
+    let key = new_place();
     claim(&key).await;
     (key, None)
 }
@@ -218,6 +222,16 @@ impl Shell {
                         .ok_or("this browser keeps nothing for the page".into())
                         .and_then(|s| s.set_item(&self.recovery, &text))
                         .map_err(|_| "The recovery copy is too large for this browser: save the plan often".to_owned())
+                }
+                // Only a recovery copy that couldn't be read is: it stays where it is, to be offered by another page; this
+                // one's go to a place of their own from now on.
+                Change::Renamed(..) => {
+                    self.recovery = new_place();
+                    let key = self.recovery.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        claim(&key).await;
+                    });
+                    Ok(())
                 }
                 Change::Written(path, bytes) => download(path, bytes).map_err(|e| format!("The browser refused the download: {e:?}")),
                 Change::Removed(path) => {

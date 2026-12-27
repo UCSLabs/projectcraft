@@ -25,6 +25,11 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "unmaintained, via eframe's accesskit_unix (zbus 5); no fix upstream yet" },
     { id = "RUSTSEC-2026-0371", reason = "unmaintained, via eframe's accesskit_unix (zbus 5); no fix upstream yet" },
     { id = "RUSTSEC-2026-0372", reason = "unmaintained, via eframe's accesskit_unix (zbus 5); no fix upstream yet" },
+    # 2026-12-27: a vulnerability, accepted by the owner until there is a fix to take. A D-Bus message
+    # with an unknown header field can cut the program off the bus: on Linux and BSD the screen reader loses
+    # it until it is restarted; no plan is read or lost. Fixed in zbus 6.9.0, which accesskit_unix
+    # (0.24.2, the newest) can't use yet. Look again at each release, and drop it with the three above.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 can be cut off D-Bus, via eframe's accesskit_unix (Linux and BSD); no fix upstream yet" },
 ]
 
 [licenses]

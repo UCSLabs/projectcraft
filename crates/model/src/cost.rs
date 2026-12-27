@@ -379,6 +379,15 @@ impl Project {
                     t.details.actual_fixed_cost = Some(check_money(crate::actual_cost::sum(&t.details.actual_fixed_days))?);
                 }
             }
+            let saved = p.tasks.iter_mut().flat_map(|t| t.baselines.iter_mut().map(|b| &mut b.cost));
+            for n in saved.chain(p.assignments.iter_mut().flat_map(|a| a.baselines.iter_mut().map(|b| &mut b.cost))) {
+                *n = scale(n.saturating_abs())?.saturating_mul(n.signum());
+            }
+            for r in &mut p.progress_records {
+                for n in std::sync::Arc::make_mut(r).figures_mut().flat_map(crate::Recorded::money) {
+                    *n = scale(n.saturating_abs())?.saturating_mul(n.signum());
+                }
+            }
             p.options.standard_rate = scale(p.options.standard_rate)?;
             p.options.overtime_rate = scale(p.options.overtime_rate)?;
         }

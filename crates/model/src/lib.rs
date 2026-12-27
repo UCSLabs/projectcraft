@@ -33,6 +33,7 @@ mod figures;
 mod find;
 mod formula;
 mod gantt;
+mod history;
 mod indicator;
 mod page_setup;
 mod path;
@@ -51,6 +52,7 @@ pub use indicator::{Indicator, MAX_INDICATORS, Mark, MarkColour};
 pub use page_setup::{MAX_PAGE_TEXT, PageSetup, PageText, Paper};
 pub use pool::{Busy, MAX_OTHER_DAYS, MAX_OTHER_PLANS, OtherPlan};
 pub use recurring::InterimFrom;
+mod done;
 mod earned;
 mod external;
 mod inserted_crew;
@@ -59,7 +61,9 @@ pub use inserted_crew::ResourceFrom;
 mod level;
 mod linking;
 mod lookup;
-pub use earned::{EarnedBy, EarnedColumn, EarnedValue};
+pub use done::{DoneDays, progress_by_day};
+pub use earned::{EarnedBy, EarnedColumn, EarnedValue, EarnedValues};
+pub use history::{MAX_RECORD_ROWS, MAX_RECORDS, ProgressRecord, Recorded, RecordedTask};
 mod rollup;
 pub use rollup::Rollup;
 mod wbs;
@@ -912,6 +916,9 @@ pub struct Project {
     /// Views of one's own ([`Project::save_view`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub saved_views: Vec<SavedView>,
+    /// What the plan said on past status dates ([`Project::record_progress`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub progress_records: Vec<std::sync::Arc<ProgressRecord>>,
     /// How WBS codes are made; the default is the outline number.
     #[serde(default, skip_serializing_if = "WbsCodes::is_default")]
     pub wbs: WbsCodes,
@@ -961,6 +968,7 @@ impl Project {
             arrangement: Arrangement::default(),
             saved_tables: Vec::new(),
             saved_views: Vec::new(),
+            progress_records: Vec::new(),
             wbs: WbsCodes::default(),
             task_fields: BTreeMap::new(),
             resource_fields: BTreeMap::new(),

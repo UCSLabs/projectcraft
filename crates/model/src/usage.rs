@@ -191,6 +191,27 @@ impl<'a> Spreader<'a> {
         Ok(if summary || t.splits.is_empty() { minutes } else { worked_days(t, &minutes) }.into_iter().collect())
     }
 
+    /// The working minutes of each day somebody works on a task: with work resources, the most any of
+    /// them has that day, on their own calendars; else, or where those are fewer than its duration,
+    /// [`Spreader::task_days`].
+    pub(crate) fn worked_on(
+        &mut self,
+        t: &crate::Task,
+        d: &crate::TaskDates,
+        summary: bool,
+        crew: &[(&crate::Assignment, &'a crate::Resource)],
+    ) -> Result<BTreeMap<Date, i64>, ModelError> {
+        let mut out: BTreeMap<Date, i64> = BTreeMap::new();
+        for (a, r) in crew.iter().filter(|_| !summary) {
+            for (day, m) in self.minutes(a, r, None)?.into_iter().flatten() {
+                let e = out.entry(day).or_insert(0);
+                *e = m.max(*e);
+            }
+        }
+        let all = out.values().fold(0i64, |sum, m| sum.saturating_add(*m));
+        if out.is_empty() || all < d.actual_duration.saturating_add(d.remaining_duration) { self.task_days(t, d, summary) } else { Ok(out) }
+    }
+
     /// The project calendar's minutes on each day between two moments.
     pub(crate) fn project_days(&mut self, from: Moment, to: Moment) -> Result<Vec<(Date, i64)>, ModelError> {
         walk(&self.p.calendar, from, Some(to), MAX_MINUTES, &mut self.steps).ok_or_else(too_long)
