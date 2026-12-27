@@ -367,8 +367,8 @@ impl Session {
         if id == "resource.setDayBudget" && params.get("baseline").is_some() {
             return Some(Effect::Destructive);
         }
-        // Undo and redo are as destructive as what they lose: a record, a decimal place; and redo as
-        // the command it does again, but for a baseline saved where there was none.
+        // Undo and redo are as destructive as what they lose: a record, a decimal place, what a baseline
+        // saved; and redo as the command it does again, but for saving a baseline where there was none.
         if let ("edit.undo", Some((label, then))) | ("edit.redo", Some((label, then))) =
             (id, if id == "edit.undo" { self.undo.last() } else { self.redo.last() })
         {
@@ -379,21 +379,8 @@ impl Session {
             };
             let records = now.progress_records.iter().all(|r| then.progress_records.contains(r) || same(r));
             let again = COMMANDS.iter().find(|c| c.label == *label && id == "edit.redo").filter(|c| c.effect == Effect::Destructive);
-            // Any command may type over the budgets a baseline saved.
-            let there: std::collections::BTreeMap<_, _> = then.resources.iter().map(|r| (r.id, &r.details.budget_baselines)).collect();
-            let kept = |r: &model::Resource| {
-                let saved = &r.details.budget_baselines;
-                saved.is_empty() || there.get(&r.id).is_some_and(|x| saved.iter().all(|(slot, b)| x.get(slot) == Some(b)))
-            };
-            let budgets = id == "edit.undo" || now.resources.iter().all(kept);
-            // Saving one adds, removes and moves nothing, so what is in one place is the same thing.
-            let baselines = || {
-                (now.tasks.len(), now.assignments.len()) == (then.tasks.len(), then.assignments.len())
-                    && now.tasks.iter().zip(then.tasks.iter()).all(|(t, x)| t.id == x.id && t.baselines.iter().all(|b| x.baselines.contains(b)))
-                    && (now.assignments.iter().zip(then.assignments.iter()))
-                        .all(|(a, x)| (a.task, a.resource) == (x.task, x.resource) && a.baselines.iter().all(|b| x.baselines.contains(b)))
-            };
-            let destroys = !budgets || again.is_some_and(|c| c.id != "baseline.set" || !baselines());
+            // Undo takes away a baseline saved where there was none; redo takes away nothing saved.
+            let destroys = again.is_some_and(|c| c.id != "baseline.set") || changes_baselines(now, then, id == "edit.redo");
             let loses = !records || then.currency.digits < now.currency.digits;
             return Some(if destroys || loses { Effect::Destructive } else { spec.effect });
         }
@@ -4229,6 +4216,28 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec { id: "file.export", label: "Export", effect: Effect::File, schema: export_schema, run: |_, _| Ok(()) },
     CommandSpec { id: "file.exportCheck", label: "Export check", effect: Effect::Read, schema: export_schema, run: |_, _| Ok(()) },
 ];
+
+/// Whether what a baseline saved in `now` is something else in `then`; or, if `gone`, not there.
+fn changes_baselines(now: &Project, then: &Project, gone: bool) -> bool {
+    use std::collections::BTreeMap;
+    // In the same money: more decimal places change every number and no amount.
+    let mut same = std::borrow::Cow::Borrowed(now);
+    if then.currency.digits > now.currency.digits && same.to_mut().set_currency(then.currency.clone()).is_err() {
+        return true;
+    }
+    let tasks: BTreeMap<_, _> = then.tasks.iter().map(|t| (t.id, &t.baselines)).collect();
+    let assignments: BTreeMap<_, _> = then.assignments.iter().map(|a| ((a.task, a.resource), &a.baselines)).collect();
+    let budgets: BTreeMap<_, _> = then.resources.iter().map(|r| (r.id, &r.details.budget_baselines)).collect();
+    same.tasks.iter().any(|t| t.baselines.iter().any(|b| tasks.get(&t.id).and_then(|x| x.iter().find(|x| x.slot == b.slot)).map_or(gone, |x| x != b)))
+        || same.assignments.iter().any(|a| {
+            let there = assignments.get(&(a.task, a.resource));
+            a.baselines.iter().any(|b| there.and_then(|x| x.iter().find(|x| x.slot == b.slot)).map_or(gone, |x| x != b))
+        })
+        || same
+            .resources
+            .iter()
+            .any(|r| r.details.budget_baselines.iter().any(|(slot, b)| budgets.get(&r.id).and_then(|x| x.get(slot)).map_or(gone, |x| x != b)))
+}
 
 /// The assignment whose day is typed.
 fn day_of(v: &Value) -> Result<(TaskId, ResourceId), CmdError> {

@@ -199,4 +199,16 @@ fn redoing_a_baseline_minds_the_budgets_it_saved() {
     run(&mut s, "resource.add", json!({"name": "Another"}));
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(effect(&s), "Edit", "nothing to do with it");
+    // More decimal places are the same amounts.
+    run(&mut s, "project.setOptions", json!({"currencyDigits": 3}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Edit");
+    // Undo too: taking back a baseline saved over another brings back the first, and loses the second.
+    let undo = |s: &Session| format!("{:?}", s.effect("edit.undo", &json!({})).unwrap());
+    run(&mut s, "baseline.set", json!({"slot": 5}));
+    assert_eq!(undo(&s), "Edit", "saved where there was none");
+    run(&mut s, "task.setDuration", json!({"id": 1, "duration": 8}));
+    assert_eq!(undo(&s), "Edit");
+    run(&mut s, "baseline.set", json!({"slot": 5}));
+    assert_eq!(undo(&s), "Destructive");
 }
