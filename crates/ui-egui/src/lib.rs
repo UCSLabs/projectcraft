@@ -861,7 +861,11 @@ impl App {
         egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui));
         egui::Panel::bottom("status").show(ui, |ui| {
             let text = match &self.session.schedule {
-                Err(e) => i18n::fmt(tl!("Can't schedule: {error}"), &[("error", &e.to_string())]),
+                Err(e) => {
+                    let (e, said) = (e.to_string(), self.status.as_str());
+                    let why = i18n::fmt(tl!("Can't schedule: {error}"), &[("error", &e)]);
+                    if said.is_empty() || said.contains(&e) { why } else { format!("{why} · {said}") }
+                }
                 Ok(s) if self.status.is_empty() => {
                     let p = &self.session.project;
                     i18n::fmt(
@@ -872,7 +876,12 @@ impl App {
                 Ok(_) => self.status.clone(),
             };
             ui.horizontal(|ui| {
-                ui.label(text);
+                // No wider than leaves room for the tools at the right; pointed at, it shows whole.
+                let room = ui.available_width() - 480.0;
+                ui.scope(|ui| {
+                    ui.set_max_width(if room > 200.0 { room } else { ui.available_width() });
+                    ui.add(egui::Label::new(text).truncate());
+                });
                 if let Some(note) = self.filter_note() {
                     ui.separator();
                     ui.label(note);

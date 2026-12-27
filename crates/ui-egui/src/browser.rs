@@ -57,6 +57,7 @@ pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str]
         | FileRequest::Followers
         | FileRequest::NewWindow
         | FileRequest::NewFrom => &[EXTENSION, "mpp", "mpt", "xml", "xlsx", "xlsm", "csv", "txt"],
+        FileRequest::Picture | FileRequest::LinkPicture => &["png", "jpg", "jpeg"],
         FileRequest::SaveAs => &[EXTENSION, "xml"],
         FileRequest::Export(f) => match f {
             Format::Mspdi => &["xml"],
@@ -215,6 +216,8 @@ impl FileBrowser {
             | FileRequest::Insert
             | FileRequest::Followers
             | FileRequest::NewWindow
+            | FileRequest::Picture
+            | FileRequest::LinkPicture
             | FileRequest::NewFrom => {
                 if path.is_file() {
                     return Step::Pick(path);
@@ -282,6 +285,8 @@ impl App {
             | FileRequest::Insert
             | FileRequest::Followers
             | FileRequest::NewWindow
+            | FileRequest::Picture
+            | FileRequest::LinkPicture
             | FileRequest::NewFrom => String::new(),
             FileRequest::SaveAs => self.save_as_name(),
             FileRequest::Export(f) => self.export_name(f),
@@ -325,6 +330,8 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::Insert => tl!("Insert Project").to_owned(),
         FileRequest::NewFrom => tl!("New from Existing").to_owned(),
         FileRequest::NewWindow => tl!("Open in New Window").to_owned(),
+        FileRequest::Picture => tl!("Add Picture").to_owned(),
+        FileRequest::LinkPicture => tl!("Link to Picture").to_owned(),
         FileRequest::SaveAs => tl!("Save As").to_owned(),
         FileRequest::Export(f) => i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]),
     });
@@ -447,6 +454,8 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             tl!("A plan whose resources to take, in any format ProjectCraft opens; it is only read. Resources both have become the pool's")
         }
         FileRequest::Compare => tl!("An earlier version of the open plan, in any format ProjectCraft opens; it is only read"),
+        FileRequest::Picture => tl!("PNG (*.png) and JPEG (*.jpg) pictures: a copy is stored in the plan"),
+        FileRequest::LinkPicture => tl!("PNG (*.png) and JPEG (*.jpg) pictures: read from the file each time, not stored in the plan"),
         FileRequest::SaveAs => tl!("ProjectCraft projects (*.projectcraft), or Microsoft Project XML for a name ending in .xml"),
         FileRequest::Export(Format::Mspdi) => tl!("Microsoft Project XML (*.xml): a copy; the project stays as it is"),
         FileRequest::Export(Format::Csv) => tl!("CSV (*.csv): a copy; the project stays as it is"),
@@ -468,6 +477,8 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             FileRequest::OtherPlan => tl!("Count"),
             FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers => tl!("Choose"),
             FileRequest::Insert => tl!("Insert"),
+            FileRequest::Picture => tl!("Add"),
+            FileRequest::LinkPicture => tl!("Link"),
             FileRequest::NewFrom => tl!("New"),
             FileRequest::SaveAs => tl!("Save"),
             FileRequest::Export(_) => tl!("Export"),

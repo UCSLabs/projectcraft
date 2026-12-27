@@ -191,8 +191,12 @@ impl Shell {
         self.picking = true;
         let (answer, ctx) = (self.answers.0.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let kinds = [EXTENSION, "mpp", "mpt", "xml", "xlsx", "xlsm", "csv", "txt"];
-            let file = match rfd::AsyncFileDialog::new().add_filter("Plans", &kinds).pick_file().await {
+            let (name, kinds): (_, &[&str]) = if request == FileRequest::Picture {
+                ("Pictures", &["png", "jpg", "jpeg"])
+            } else {
+                ("Plans", &[EXTENSION, "mpp", "mpt", "xml", "xlsx", "xlsm", "csv", "txt"])
+            };
+            let file = match rfd::AsyncFileDialog::new().add_filter(name, kinds).pick_file().await {
                 Some(file) => Some((file.file_name(), Ok(file.read().await))),
                 None => None,
             };

@@ -42,6 +42,7 @@ mod mspdi_links;
 mod own_part;
 pub mod page;
 pub mod pdf;
+pub mod picture;
 pub mod print;
 mod progress;
 pub mod report;
@@ -324,6 +325,17 @@ pub fn export_pdf(
     if pdf.replaced > 0 {
         let why = format!("{} printed as `?`: the PDF's font has Western European characters only", pdf.replaced);
         lines.push(line(Outcome::Dropped, "Characters", why));
+    }
+    // Those whose size can't be read either, which aren't on the page; linked ones say so themselves.
+    let own = if let Printout::Own(i) = what { project.reports.get(usize::from(i)) } else { None };
+    let gone = |q: &model::ReportPicture| {
+        q.missing.is_none() && q.picture.as_deref().is_some_and(|id| project.picture(id).is_none_or(|s| picture::size(&s.bytes).is_err()))
+    };
+    let objects = own.into_iter().flat_map(|r| &r.objects);
+    let spoilt = pdf.spoilt + objects.filter(|o| matches!(&o.kind, model::ObjectKind::Picture(q) if gone(q))).count();
+    if spoilt > 0 {
+        let why = format!("{spoilt} can't be read, so an empty box is printed: add it again from its file");
+        lines.push(line(Outcome::Dropped, "Pictures", why));
     }
     Export { bytes: pdf.bytes, report: Report { direction: Direction::Export, format: Format::Pdf, tasks: project.tasks.len(), lines } }
 }

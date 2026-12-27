@@ -156,13 +156,20 @@ impl Plan {
 
     /// Saves the plan to its own file, unless that has changed since it was opened or last saved;
     /// or, given `copy`, to a new file in the folder of files.
-    fn save(&mut self, copy: Option<&str>) -> Result<PathBuf, String> {
+    fn save(&mut self, copy: Option<&str>, include: bool) -> Result<PathBuf, String> {
         if let Some(name) = copy {
             let files = files::folder(self.policy.files.as_ref())?;
             if Path::new(name).extension().and_then(|e| e.to_str()) != Some("projectcraft") {
                 return Err("a plan is saved as a .projectcraft file; file.export writes other kinds".into());
             }
-            return files.new_file(name, |to| self.session.save_copy_to(to).map_err(|e| e.to_string()).map(|()| to.to_path_buf()));
+            // Pictures it links to are read only from the folder the owner gave.
+            let before = self.session.hold_to(projectcraft_engine::Others::In(files.root().to_path_buf()));
+            let saved = files.new_file(name, |to| {
+                let done = if include { self.session.save_copy_with_pictures(to) } else { self.session.save_copy_to(to) };
+                done.map_err(|e| e.to_string()).map(|()| to.to_path_buf())
+            });
+            self.session.hold_to(before);
+            return saved;
         }
         if self.in_window {
             return Err("the plan is open in its owner's window: they save it there. Tell them it has changed".into());

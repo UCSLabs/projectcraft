@@ -297,6 +297,26 @@ pub(crate) fn draw_marks(painter: &egui::Painter, marks: &[Mark], origin: egui::
                 let own = area.map(|(x0, y0, x1, y1)| egui::Rect::from_min_max(at((x0, y0)), at((x1, y1))));
                 p = painter.with_clip_rect(own.map_or(painter.clip_rect(), |r| r.intersect(painter.clip_rect())));
             }
+            Mark::Picture { x, y, width, height, shot } => {
+                let rect = egui::Rect::from_min_size(at((*x, *y)), Vec2::new(*width, *height) * scale);
+                if !p.clip_rect().intersects(rect) {
+                    continue;
+                }
+                let drawn = texture(p.ctx(), shot, rect.size().max_elem() * p.ctx().pixels_per_point());
+                match drawn.as_ref().and_then(|d| d.made.as_ref()) {
+                    Some(t) => _ = p.image(t.id(), rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), theme::AS_IT_IS),
+                    // As the PDF has one that can't be read.
+                    None => {
+                        use projectcraft_engine::interchange::page::Rgb;
+                        p.rect_filled(rect, 0.0, theme::page_colour(Rgb(230, 230, 230)));
+                        if drawn.is_some() {
+                            let (font, ink) = (egui::FontId::proportional((8.0 * scale).max(6.0)), theme::page_colour(Rgb(60, 60, 60)));
+                            let said = p.layout(tl!("The picture is damaged: add it again").into(), font, ink, rect.width());
+                            p.with_clip_rect(rect.intersect(p.clip_rect())).galley(rect.min, said, ink);
+                        }
+                    }
+                }
+            }
             Mark::Fill { points, colour } => fill(&p, points.iter().map(|q| at(*q)).collect(), theme::page_colour(*colour)),
             Mark::Line { points, width, dashed, colour } => {
                 let (points, stroke) =
@@ -315,6 +335,63 @@ pub(crate) fn draw_marks(painter: &egui::Painter, marks: &[Mark], origin: egui::
             }
         }
     }
+}
+
+/// The most bytes of pictures drawn at once; past it one is a grey box.
+const MOST_DRAWN: usize = 256 * 1024 * 1024;
+
+/// A picture drawn of late.
+#[derive(Clone)]
+struct Drawn {
+    bytes: std::sync::Arc<[u8]>,
+    /// The longest side it was decoded for, in pixels.
+    most: u32,
+    last: u64,
+    /// None when it can't be read.
+    made: Option<egui::TextureHandle>,
+}
+
+#[derive(Clone, Default)]
+struct Textures {
+    all: std::collections::HashMap<String, Drawn>,
+    /// When one was last decoded.
+    decoded: Option<u64>,
+}
+
+/// A picture ready to draw `side` pixels long: decoded when that is more than it was before, one a
+/// frame, and kept while it is on the screen. None while it waits; one that `made` nothing is damaged.
+fn texture(ctx: &egui::Context, shot: &projectcraft_engine::interchange::picture::Shot, side: f32) -> Option<Drawn> {
+    let (key, now) = (egui::Id::unique("report-pictures"), ctx.cumulative_pass_nr());
+    let most = (side as u32).clamp(64, 2_048).next_power_of_two();
+    let mut t: Textures = ctx.data_mut(|d| d.remove_temp(key)).unwrap_or_default();
+    // Another plan's may be called the same.
+    let same = |d: &Drawn| std::sync::Arc::ptr_eq(&d.bytes, &shot.bytes) || d.bytes == shot.bytes;
+    if t.all.get(&shot.id).is_some_and(|d| !same(d)) {
+        t.all.remove(&shot.id);
+    }
+    if t.all.get(&shot.id).is_none_or(|d| d.made.is_some() && d.most < most) {
+        if t.decoded == Some(now) {
+            ctx.request_repaint();
+        } else {
+            t.all.retain(|_, d| now.saturating_sub(d.last) < 60);
+            let others = t.all.iter().filter(|(id, _)| **id != shot.id).filter_map(|(_, d)| d.made.as_ref());
+            if others.fold(0usize, |n, made| n.saturating_add(made.byte_size())) + 4 * (most as usize).pow(2) <= MOST_DRAWN {
+                // lean: decoded where the window is drawn, so a very large one holds it up once; a thread when it is felt.
+                let made = projectcraft_engine::interchange::picture::pixels(&shot.bytes, most).ok().map(|q| {
+                    let size = [q.width as usize, q.height as usize];
+                    ctx.load_texture(&shot.id, theme::picture(size, &q.rgba), egui::TextureOptions::LINEAR)
+                });
+                t.all.insert(shot.id.clone(), Drawn { bytes: shot.bytes.clone(), most, last: now, made });
+                t.decoded = Some(now);
+            }
+        }
+    }
+    let made = t.all.get_mut(&shot.id).map(|d| {
+        d.last = now;
+        d.clone()
+    });
+    ctx.data_mut(|d| d.insert_temp(key, t));
+    made
 }
 
 /// Which way round three points go: above nothing is one way, below it the other.
@@ -412,6 +489,28 @@ fn triangles(points: &[egui::Pos2]) -> Option<Vec<[u32; 3]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One is decoded a frame, again when it is shown larger, and never taken for another plan's.
+    #[test]
+    fn pictures_are_decoded_one_a_frame() {
+        use projectcraft_engine::interchange::picture::Shot;
+        let png = include_bytes!("../tests/square.png");
+        let shot = |id: &str, bytes: &[u8]| Shot { id: id.into(), bytes: bytes.into() };
+        let ctx = egui::Context::default();
+        let frame = |shots: &[(Shot, f32)]| {
+            ctx.begin_pass(egui::RawInput::default());
+            let made: Vec<_> = shots.iter().map(|(s, side)| texture(&ctx, s, *side).map(|d| d.made.map(|t| t.id()))).collect();
+            ctx.end_pass().textures_delta.clear();
+            made
+        };
+        let two = [(shot("a", png), 10.0), (shot("b", png), 10.0)];
+        let first = frame(&two);
+        assert!(first[0].flatten().is_some() && first[1].is_none(), "the other waits");
+        let second = frame(&two);
+        assert!(second[0] == first[0] && second[1].flatten().is_some());
+        assert_ne!(frame(&[(shot("a", png), 900.0)])[0], first[0], "larger");
+        assert_eq!(frame(&[(shot("a", b"not one"), 10.0)])[0], Some(None), "another of the same name, and damaged");
+    }
 
     /// The triangles cover the shape and no more: their areas add up to its own.
     #[test]

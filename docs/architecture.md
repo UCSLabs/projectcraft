@@ -76,6 +76,8 @@ Tasks and resources each have the same 130 spare fields (`model::custom`): Text,
 ## Reports
 A **custom report** (`model::report`) says what to show and where, never the figures: its objects lie on one canvas as long as it needs to be, in tenths of a point, back to front. `interchange::report_data` works out what a chart or table shows (its own filter, sort and groups; the text is the sheets' own), `interchange::canvas` lays the objects out as page marks, and the screen draws the canvas while print and PDF cut the same marks into pages, so they can't differ. Fields are kept by their English names, custom fields by their original ones, and one a plan doesn't have is said on the object. Six built-in reports are definitions too (`interchange::builtin`); the others are drawn by `interchange::report`. The `report.` commands change nothing the schedule reads, so they don't schedule again.
 
+A **picture** is kept in `Project.pictures` as the PNG or JPEG file it was, known by a number worked out from its bytes, so one used twice is stored once and undo's steps share it; one no report shows is dropped. A linked picture keeps only where its file is. `engine::pictures` alone reads links, when a report is drawn, printed or included, and hands `canvas` a copy of the plan with them stored in it, so nothing below the engine opens a file. `interchange::picture` reads the files; a page mark holds the file, which the screen decodes to a texture and the PDF embeds.
+
 ## Levelling
 `model::level` delays tasks until no resource has more regular work than room, a round at a time, each round a reschedule; the rounds are capped by the plan's size. `LevelOptions` says how much time to look at together, which task gives way, and what to leave alone. Its default is what Level All does.
 
@@ -145,3 +147,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-26 | minor | Levelling delays in calendar time |
 | 2026-12-27 | minor | Progress by day and progress records |
 | 2026-12-27 | minor | Reports of one's own |
+| 2026-12-27 | minor | Pictures in reports |

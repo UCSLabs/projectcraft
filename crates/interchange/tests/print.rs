@@ -69,6 +69,7 @@ fn nothing_is_drawn_off_the_page_however_far_the_dates_run() {
                                 Mark::Text { x, y, size, bold, text, .. } => {
                                     vec![(*x, *y), (x + projectcraft_interchange::page::text_width(text, *size, *bold), y - size)]
                                 }
+                                Mark::Picture { x, y, width, height, .. } => vec![(*x, *y), (x + width, y + height)],
                                 Mark::Clip(area) => area.map(|(x0, y0, x1, y1)| vec![(x0, y0), (x1, y1)]).unwrap_or_default(),
                             };
                             // A link steps out up to 9 points round a bar at the edge.

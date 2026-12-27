@@ -14,6 +14,7 @@ mod export;
 mod file;
 mod import;
 mod inserted;
+pub mod pictures;
 pub mod reports;
 mod templates;
 
@@ -83,6 +84,9 @@ pub struct CommandSpec {
     pub run: fn(&mut Project, &Value) -> Result<(), CmdError>,
 }
 
+/// The report last drawn: its name, how it shows dates, its linked files then, and what was drawn.
+type Canvas = (String, model::DateFormat, Vec<pictures::Look>, Rc<Vec<interchange::canvas::Drawn>>);
+
 /// One project, its undo history, and the schedule computed from it.
 pub struct Session {
     pub project: Project,
@@ -105,7 +109,7 @@ pub struct Session {
     simulated: Option<model::Outcome>,
     buffers: OnceCell<std::collections::BTreeMap<TaskId, model::BufferStatus>>,
     /// The report last drawn, and in which dates.
-    canvas: RefCell<Option<(String, model::DateFormat, Rc<Vec<interchange::canvas::Drawn>>)>>,
+    canvas: RefCell<Option<Canvas>>,
     pages: RefCell<Option<(interchange::Printout, model::DateFormat, Rc<Vec<interchange::page::Page>>)>>,
     /// Earned value, and the date it is to.
     earned: OnceCell<(model::Date, model::EarnedValues)>,
@@ -125,6 +129,7 @@ pub struct Session {
     folder: Option<std::path::PathBuf>,
     found: std::collections::BTreeMap<String, std::path::PathBuf>,
     others: Others,
+    links: pictures::Links,
 }
 
 /// The plan and its undo history as they were when a group of commands started
@@ -177,6 +182,7 @@ impl Session {
             today: None,
             folder: None,
             others: Others::Any,
+            links: pictures::Links::default(),
             found: std::collections::BTreeMap::new(),
         };
         s.reschedule();
@@ -252,12 +258,15 @@ impl Session {
     /// about. None when there is no such report, or no schedule.
     pub fn report_canvas(&self, name: &str, dates: model::DateFormat) -> Option<Rc<Vec<interchange::canvas::Drawn>>> {
         let (report, schedule) = (self.project.report(name).ok()?, self.schedule.as_ref().ok()?);
+        // A linked file may have changed since. lean: looked at each time; on a watch if a slow disk is felt.
+        let looks = self.looks(report);
         let mut last = self.canvas.borrow_mut();
-        if let Some((_, _, drawn)) = last.as_ref().filter(|(of, in_, _)| *of == report.name && *in_ == dates) {
+        if let Some((_, _, _, drawn)) = last.as_ref().filter(|(of, in_, was, _)| *of == report.name && *in_ == dates && *was == looks) {
             return Some(drawn.clone());
         }
-        let drawn = Rc::new(interchange::canvas::draw(report, &self.project, schedule, dates));
-        *last = Some((report.name.clone(), dates, drawn.clone()));
+        let p = self.with_links(Some(&report.name));
+        let drawn = Rc::new(interchange::canvas::draw(p.report(&report.name).unwrap_or(report), &p, schedule, dates));
+        *last = Some((report.name.clone(), dates, looks, drawn.clone()));
         Some(drawn)
     }
 
@@ -1452,6 +1461,9 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec { id: "report.set", label: "Report Settings", effect: Effect::Edit, schema: reports::set_schema, run: reports::set },
     CommandSpec { id: "report.delete", label: "Delete Report", effect: Effect::Destructive, schema: reports::delete_schema, run: reports::delete },
     CommandSpec { id: "report.addObjects", label: "Add to Report", effect: Effect::Edit, schema: reports::add_schema, run: reports::add },
+    CommandSpec { id: "report.addPicture", label: "Add Picture to Report", effect: Effect::Edit, schema: pictures::add_schema, run: |_, _| Ok(()) },
+    // The linked pictures of every report become the plan's own.
+    CommandSpec { id: "report.includeLinks", label: "Include Linked Pictures", effect: Effect::Edit, schema: no_params, run: |_, _| Ok(()) },
     CommandSpec { id: "report.setObject", label: "Change Report Object", effect: Effect::Edit, schema: reports::change_schema, run: reports::change },
     CommandSpec {
         id: "report.arrange",
@@ -4967,6 +4979,16 @@ mod tests {
                 {"type": "Text", "text": "[Project]", "colour": "Theme 2"},
                 {"type": "Shape", "shape": "Ellipse", "fill": "#102030", "x": 10, "y": 20, "width": 100, "height": 50},
             ]})],
+            "report.addPicture" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-{}.png", std::process::id()));
+                std::fs::write(&path, crate::pictures::tests::PNG).unwrap();
+                let path = path.display().to_string();
+                vec![
+                    json!({"report": "Weekly", "path": path, "title": "Site"}),
+                    json!({"report": "Weekly", "path": path, "link": true, "width": 900}),
+                ]
+            }
+            "report.includeLinks" => vec![json!({})],
             "report.setObject" => {
                 vec![json!({"report": "Weekly", "object": 1, "set": {"chart": "Pie", "title": "Share", "width": 2000, "level": null}})]
             }
@@ -5216,6 +5238,11 @@ mod tests {
         }
         if id.starts_with("report.") {
             s.run("report.create", &json!({"name": "Weekly", "template": "Comparison"})).unwrap();
+        }
+        if id == "report.includeLinks" {
+            let path = std::env::temp_dir().join(format!("projectcraft-hostile-link-{}.png", std::process::id()));
+            std::fs::write(&path, crate::pictures::tests::PNG).unwrap();
+            s.run("report.addPicture", &json!({"report": "Weekly", "path": path.display().to_string(), "link": true})).unwrap();
         }
         if id == "progress.deleteRecord" {
             s.run("progress.record", &json!({})).unwrap();

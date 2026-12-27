@@ -9,12 +9,13 @@ use projectcraft_engine::interchange::canvas::{self, Drawn};
 use projectcraft_engine::interchange::page::{Page, Rgb};
 use projectcraft_engine::interchange::{Printout, builtin, report_data};
 use projectcraft_engine::model::{
-    ChartKind, Compare, CustomField, CustomReport, FieldTable, ObjectKind, Project, ReportAlign, ReportBy, ReportColour, ReportData, ReportEdge,
-    ReportKey, ReportObject, ReportOrder, ReportPeriod, ReportTest, ReportTheme, ShapeKind,
+    ChartKind, Compare, CustomField, CustomReport, FieldTable, MAX_PICTURES_BYTES, ObjectKind, Project, ReportAlign, ReportBy, ReportColour,
+    ReportData, ReportEdge, ReportKey, ReportObject, ReportOrder, ReportPeriod, ReportTest, ReportTheme, ShapeKind,
 };
 use projectcraft_engine::reports::TEMPLATES;
 use serde_json::{Map, Value, json};
 
+use crate::files::FileRequest;
 use crate::theme::{self, Tokens};
 use crate::{App, View, i18n};
 
@@ -57,6 +58,10 @@ pub(crate) enum Form {
     Copy(String, String, bool),
     Rename(String, String),
     Delete(String),
+    /// Whether to read these linked pictures, from outside the plan's folder.
+    Allow(Vec<String>),
+    /// What becomes of the linked pictures in the plan saved here.
+    SaveLinks(std::path::PathBuf),
 }
 
 /// How much of the paper's edge shows round the canvas, in points.
@@ -166,10 +171,21 @@ impl App {
         egui::Panel::right("report_settings").resizable(true).default_size(290.0).min_size(240.0).show(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.settings(ui, &report));
         });
+        self.session.set_folder(self.path.as_deref().and_then(std::path::Path::parent));
         let Some(drawn) = self.session.report_canvas(name, self.dates.0) else {
             ui.label(tl!("The plan can't be scheduled, so there are no dates or totals to show."));
             return;
         };
+        if drawn.iter().flat_map(|d| &d.warnings).any(|w| w.ends_with(projectcraft_engine::pictures::ASK)) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(tl!("Some linked pictures are outside the plan's folder, and aren't shown.")).color(Tokens::get(ui.ctx()).warning),
+                );
+                if ui.button(tl!("Show Them…")).clicked() {
+                    self.reports.form = Some(Form::Allow(self.session.links_to_allow()));
+                }
+            });
+        }
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| self.canvas(ui, &report, &drawn));
     }
 
@@ -192,6 +208,22 @@ impl App {
                     }
                 }
             });
+            ui.menu_button(tl!("Picture"), |ui| {
+                if ui.button(tl!("From File…")).on_hover_text(tl!("A PNG or JPEG file, stored in the plan")).clicked() {
+                    self.file_request = Some(FileRequest::Picture);
+                }
+                // A page in a browser can't read a file again.
+                if !cfg!(target_arch = "wasm32") {
+                    let hint = tl!("Read from its file each time: it is lost when the plan or the file goes elsewhere");
+                    if ui.button(tl!("Link to File…")).on_hover_text(hint).clicked() {
+                        self.file_request = Some(FileRequest::LinkPicture);
+                    }
+                    let linked = self.session.project.report_pictures().any(|q| q.link.is_some());
+                    if ui.add_enabled(linked, egui::Button::new(tl!("Include Linked Pictures"))).clicked() {
+                        run = Some(("report.includeLinks", json!({})));
+                    }
+                }
+            });
             ui.separator();
             ui.add_enabled_ui(some, |ui| {
                 ui.menu_button(tl!("Align"), |ui| {
@@ -210,7 +242,7 @@ impl App {
                     }
                 });
                 if ui.button(tl!("Copy")).clicked() {
-                    copy(ui.ctx(), report, &self.reports.picked);
+                    copy(ui.ctx(), &self.session, report, &self.reports.picked);
                 }
             });
             if ui.button(tl!("Paste")).clicked() {
@@ -257,12 +289,30 @@ impl App {
         if let (Some(o), Value::Object(more)) = (object.as_object_mut(), more) {
             o.extend(more);
         }
-        self.add_objects(&report.name, vec![object]);
+        self.add_objects(&report.name, vec![object], json!([]));
     }
 
-    fn add_objects(&mut self, name: &str, objects: Vec<Value>) {
+    /// Puts the picture in a file, stored or linked, under what is there, and picks it.
+    pub(crate) fn add_picture(&mut self, path: &std::path::Path, link: bool) {
+        let Some(Shown::Own(name)) = self.reports.shown.clone() else { return };
+        let Ok(report) = self.session.project.report(&name) else { return };
+        let foot = report.objects.iter().map(|o| o.y.saturating_add(o.height)).max().map_or(0, |y| y.saturating_add(100));
+        let id = report.next_id.max(1);
+        if self.run("report.addPicture", json!({"report": name, "path": path.display().to_string(), "link": link, "y": foot})) {
+            self.reports.picked = [id].into();
+            self.reports.reveal = true;
+            if link {
+                self.status =
+                    tl!("Linked: somebody given only the plan won't see it. Picture › Include Linked Pictures stores it in the plan").to_owned();
+            }
+        } else {
+            self.status = i18n::fmt(tl!("Couldn't add the picture: {error}"), &[("error", &self.status)]);
+        }
+    }
+
+    fn add_objects(&mut self, name: &str, objects: Vec<Value>, pictures: Value) {
         let first = self.session.project.report(name).map_or(0, |r| r.next_id);
-        if self.run("report.addObjects", json!({"report": name, "objects": objects})) {
+        if self.run("report.addObjects", json!({"report": name, "objects": objects, "pictures": pictures})) {
             let added = self.session.project.report(name).map(|r| r.objects.iter().map(|o| o.id).filter(|id| *id >= first).collect());
             self.reports.picked = added.unwrap_or_default();
             self.reports.reveal = true;
@@ -292,8 +342,13 @@ impl App {
                 _ => true,
             });
         });
-        if let Some(objects) = paste.as_deref().and_then(pasted) {
-            self.add_objects(&report.name, objects);
+        if let Some((mut objects, pictures, folder)) = paste.as_deref().and_then(pasted) {
+            for link in objects.iter_mut().filter_map(|o| o.get_mut("link")) {
+                if let (Some(text), Some(folder)) = (link.as_str(), &folder) {
+                    *link = json!(self.session.link_here(text, folder));
+                }
+            }
+            self.add_objects(&report.name, objects, pictures);
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
@@ -303,7 +358,7 @@ impl App {
             return;
         }
         if copied || cut {
-            copy(ctx, report, &self.reports.picked);
+            copy(ctx, &self.session, report, &self.reports.picked);
         }
         let picked: Vec<u32> = self.reports.picked.iter().copied().collect();
         if cut || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete) || i.consume_key(Modifiers::NONE, Key::Backspace)) {
@@ -359,7 +414,7 @@ impl App {
         }
         if drawn.is_empty() {
             let (at, font) = (paper.center_top() + Vec2::new(0.0, 60.0 * scale), egui::FontId::proportional(14.0));
-            let hint = tl!("Add a chart, a table, text or a shape from the buttons above");
+            let hint = tl!("Add a chart, a table, text, a shape or a picture from the buttons above");
             ui.painter().text(at, egui::Align2::CENTER_TOP, hint, font, theme::page_colour(Rgb(110, 110, 118)));
         }
         let drag = self.reports.drag;
@@ -539,7 +594,7 @@ impl App {
     pub(crate) fn report_dialog_form(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.reports.form.take() else { return };
         let t = Tokens::get(ctx);
-        let (mut ok, mut close) = (false, false);
+        let (mut ok, mut close, mut keep) = (false, false, false);
         let modal = egui::Modal::new(egui::Id::unique("report_form")).show(ctx, |ui| {
             ui.set_width(340.0);
             let (heading, button) = match &form {
@@ -547,6 +602,8 @@ impl App {
                 Form::Copy(..) => (tl!("Copy Report"), tl!("Copy")),
                 Form::Rename(..) => (tl!("Rename Report"), tl!("Rename")),
                 Form::Delete(_) => (tl!("Delete Report"), tl!("Delete")),
+                Form::Allow(_) => (tl!("Show Linked Pictures"), tl!("Show Them")),
+                Form::SaveLinks(_) => (tl!("Linked Pictures"), tl!("Include Them")),
             };
             ui.heading(heading);
             match &mut form {
@@ -560,6 +617,17 @@ impl App {
                 Form::Delete(name) => {
                     ui.label(i18n::fmt(tl!("Delete the report {name}? Undo brings it back."), &[("name", name)]));
                 }
+                Form::Allow(links) => {
+                    ui.label(tl!("This plan shows pictures from these files, which aren't in its folder. Show them only if you know the plan and trust who made it. You are asked again each time it is opened."));
+                    egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                        for l in links.iter() {
+                            ui.monospace(self.session.leads_to(l).map_or_else(|| l.clone(), |to| format!("{l} → {}", to.display())));
+                        }
+                    });
+                }
+                Form::SaveLinks(_) => {
+                    ui.label(tl!("The plan has linked pictures: somebody given only its file won't see them. Include them in the plan, or keep the links?"));
+                }
             }
             if let Form::New { template, .. } = &mut form {
                 for (each, about) in TEMPLATES.into_iter().zip(["An empty page", "One chart", "One table", "Two charts side by side"]) {
@@ -572,19 +640,34 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ok |= ui.button(button).clicked();
+                keep = matches!(form, Form::SaveLinks(_)) && ui.button(tl!("Keep Links")).clicked();
                 close = ui.button(tl!("Cancel")).clicked();
             });
         });
+        if let (Form::SaveLinks(path), true) = (&form, ok || keep) {
+            // One that can't be read stays a link; the canvas says so.
+            let why = (ok && !self.run("report.includeLinks", json!({}))).then(|| self.status.clone());
+            self.save_as(path.clone());
+            if let Some(why) = why {
+                self.status = format!("{}. {why}", self.status);
+            }
+            return;
+        }
         if ok {
+            if let Form::Allow(links) = form {
+                return self.session.allow_links(links);
+            }
             let (command, params) = match &form {
                 Form::New { name, template } => ("report.create", json!({"name": name, "template": template})),
                 Form::Copy(of, name, built_in) => ("report.copy", json!({"report": of, "name": name, "builtIn": built_in})),
                 Form::Rename(of, name) => ("report.set", json!({"report": of, "name": name})),
                 Form::Delete(name) => ("report.delete", json!({"report": name})),
+                Form::Allow(_) | Form::SaveLinks(_) => return,
             };
             if self.run(command, params) {
                 match form {
                     Form::Delete(_) => self.reports.shown = None,
+                    Form::Allow(_) | Form::SaveLinks(_) => {}
                     Form::New { .. } | Form::Copy(..) => {
                         if let Some(name) = self.session.project.reports.last().map(|r| r.name.clone()) {
                             self.show_report(Shown::Own(name));
@@ -601,6 +684,8 @@ impl App {
         }
         if !close && !modal.should_close() {
             self.reports.form = Some(form);
+        } else if matches!(form, Form::SaveLinks(_)) {
+            self.after_save = None;
         }
     }
 }
@@ -641,17 +726,22 @@ fn show_pages(ui: &mut egui::Ui, name: &str, pages: &Rc<Vec<Page>>) {
 }
 
 /// The picked objects as text for the clipboard, which [`pasted`] reads in this plan or another.
-fn copy(ctx: &egui::Context, report: &CustomReport, picked: &BTreeSet<u32>) {
+fn copy(ctx: &egui::Context, session: &projectcraft_engine::Session, report: &CustomReport, picked: &BTreeSet<u32>) {
     let list: Vec<&ReportObject> = report.objects.iter().filter(|o| picked.contains(&o.id)).collect();
-    if let Ok(text) = serde_json::to_string(&json!({"projectcraftReportObjects": list})) {
-        ctx.copy_text(text);
+    let shows = |id: &str| list.iter().any(|o| matches!(&o.kind, ObjectKind::Picture(q) if q.picture.as_deref() == Some(id)));
+    let pictures: Vec<_> = session.project.pictures.iter().filter(|q| shows(&q.id)).collect();
+    // The objects first: that is how a paste is known.
+    let texts = (serde_json::to_string(&list), serde_json::to_string(&pictures), serde_json::to_string(&session.links_from()));
+    if let (Ok(list), Ok(pictures), Ok(folder)) = texts {
+        ctx.copy_text(format!("{{\"projectcraftReportObjects\":{list},\"pictures\":{pictures},\"folder\":{folder}}}"));
     }
 }
 
-/// Objects copied from a report, ten points down and across; none for any other text. The command
+/// Objects copied from a report, the pictures they show and the folder their links are from, ten points down and across; none for any other text. The command
 /// checks them, as they come from outside.
-fn pasted(text: &str) -> Option<Vec<Value>> {
-    if text.len() > 5_000_000 || !text.starts_with("{\"projectcraftReportObjects\"") {
+fn pasted(text: &str) -> Option<(Vec<Value>, Value, Option<std::path::PathBuf>)> {
+    // All the pictures a plan can hold, as text, and as much again as the objects may be.
+    if text.len() > 5_000_000 + MAX_PICTURES_BYTES / 3 * 4 || !text.starts_with("{\"projectcraftReportObjects\"") {
         return None;
     }
     let Value::Object(mut all) = serde_json::from_str(text).ok()? else { return None };
@@ -663,7 +753,8 @@ fn pasted(text: &str) -> Option<Vec<Value>> {
             o.insert(k.to_owned(), json!(at.saturating_add(100)));
         }
     }
-    Some(list)
+    let folder = all.get("folder").and_then(Value::as_str).map(Into::into);
+    Some((list, all.remove("pictures").unwrap_or_else(|| json!([])), folder))
 }
 
 /// What `report.setObject` needs to make `from` into `to`.
@@ -794,6 +885,12 @@ fn object_settings(ui: &mut egui::Ui, p: &Project, o: &mut ReportObject, edit: &
                 edit.chose(choose(ui, "Align", &mut t.align, &all, |a| tl!(named(*a as usize, &ReportAlign::NAMES)).to_owned()))
             });
             colour(ui, "Colour", &mut t.colour, tl!("Black"), edit);
+        }
+        ObjectKind::Picture(q) => {
+            if let Some(link) = &q.link {
+                ui.label(RichText::new(i18n::fmt(tl!("Linked to {file}"), &[("file", link)])).small());
+            }
+            edit.chose(ui.checkbox(&mut q.stretch, tl!("Fill the box")).on_hover_text(tl!("Whatever that does to its shape")).changed());
         }
         ObjectKind::Shape(s) => {
             // A line has a size of nothing, which a box can't.
@@ -1073,5 +1170,89 @@ mod draft_tests {
         a.print_dialog(&ctx);
         ctx.end_pass().textures_delta.clear();
         assert_eq!(a.printout, Printout::Own(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// A red square (drawn for this test).
+    const PNG: &[u8] = include_bytes!("../tests/square.png");
+
+    fn click(h: &mut Harness<App>, label: &str) {
+        h.get_by_label(label).click();
+        h.run_steps(4);
+    }
+
+    /// Stored and linked from the menu; one from elsewhere shows once allowed; a plan saved elsewhere asks.
+    #[test]
+    fn pictures_are_added_allowed_and_included() {
+        let dir = std::env::temp_dir().join(format!("projectcraft-ui-pictures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("plan")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let (file, away) = (dir.join("plan/site.png"), dir.join("away.png"));
+        std::fs::write(&file, PNG).unwrap();
+        std::fs::write(&away, PNG).unwrap();
+        let mut s = projectcraft_engine::sample();
+        s.run("report.create", &json!({"name": "R"})).unwrap();
+        s.run("report.addObjects", &json!({"report": "R", "objects": [{"type": "Picture", "link": "../away.png"}]})).unwrap();
+        let mut app = App::new(s, Some(dir.join("plan/p.projectcraft")));
+        app.show_report(Shown::Own("R".into()));
+        let mut h = Harness::builder().with_size(egui::vec2(1300.0, 1000.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(4);
+        for (label, request) in [("From File…", FileRequest::Picture), ("Link to File…", FileRequest::LinkPicture)] {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Picture").click();
+            h.run_steps(4);
+            click(&mut h, label);
+            assert_eq!(h.state_mut().take_file_request(), Some(request));
+            h.state_mut().file_picked(request, Some(file.clone()));
+            h.run_steps(4);
+        }
+        let shown = |h: &Harness<App>| {
+            let p = &h.state().session.project;
+            p.report_pictures().map(|q| (q.picture.is_some(), q.link.clone())).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&h), [(false, Some("../away.png".into())), (true, None), (false, Some("site.png".into()))]);
+        assert!(h.state().status.starts_with("Linked"), "{}", h.state().status);
+        click(&mut h, "Show Them…");
+        h.get_by_label("../away.png");
+        click(&mut h, "Show Them");
+        assert!(h.query_by_label("Show Them…").is_none() && h.state().session.missing_links().is_empty());
+        // Cut and pasted, with its bytes.
+        let id = h.state().session.project.pictures[0].id.clone();
+        let p = &h.state().session.project;
+        let stored: BTreeSet<u32> =
+            p.reports[0].objects.iter().filter(|o| matches!(&o.kind, ObjectKind::Picture(q) if q.picture.is_some())).map(|o| o.id).collect();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        copy(&ctx, &h.state().session, &p.reports[0], &stored);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        let Some(egui::OutputCommand::CopyText(text)) = out.platform_output.commands.pop() else { panic!("copied") };
+        let list: Vec<u32> = stored.into_iter().collect();
+        assert!(h.state_mut().run("report.deleteObjects", json!({"report": "R", "objects": list})) && h.state().session.project.pictures.is_empty());
+        let (objects, pictures, folder) = pasted(&text).unwrap();
+        assert_eq!(folder, h.state().session.links_from());
+        h.state_mut().add_objects("R", objects, pictures);
+        assert_eq!(h.state().session.project.pictures[0].id, id);
+        h.state_mut().run("edit.undo", json!({}));
+        h.state_mut().run("edit.undo", json!({}));
+        // Saved elsewhere: asked first, and kept as links or stored.
+        h.state_mut().file_picked(FileRequest::SaveAs, Some(dir.join("copy.projectcraft")));
+        h.run_steps(4);
+        assert!(h.state().is_asking() && !dir.join("copy.projectcraft").exists());
+        click(&mut h, "Keep Links");
+        assert_eq!(shown(&h).iter().filter_map(|(_, l)| l.as_deref()).collect::<Vec<_>>(), ["away.png", "plan/site.png"]);
+        assert!(h.state().session.missing_links().is_empty() && !h.state().is_dirty());
+        h.state_mut().file_picked(FileRequest::SaveAs, Some(dir.join("whole.projectcraft")));
+        h.run_steps(4);
+        click(&mut h, "Include Them");
+        let whole = projectcraft_engine::Session::open(&dir.join("whole.projectcraft")).unwrap().project;
+        assert!(whole.report_pictures().all(|q| q.link.is_none()) && whole.pictures.len() == 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

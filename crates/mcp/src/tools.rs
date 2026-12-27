@@ -46,8 +46,8 @@ pub(crate) fn definitions() -> Value {
         },
         {
             "name": "save",
-            "description": "Saves the plan to its file, if the owner allowed it; with `copy`, to a new .projectcraft file in the folder the owner gave.",
-            "inputSchema": {"type": "object", "properties": {"copy": {"type": "string"}}, "additionalProperties": false},
+            "description": "Saves the plan to its file, if the owner allowed it; with `copy`, to a new .projectcraft file in the folder the owner gave, and with `includePictures` the pictures its reports link to are stored in the copy.",
+            "inputSchema": {"type": "object", "properties": {"copy": {"type": "string"}, "includePictures": {"type": "boolean"}}, "additionalProperties": false},
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
         },
     ])
@@ -83,15 +83,25 @@ impl Plan {
             "get_project" => Ok(self.project()),
             "get_tasks" => Ok(self.tasks(args)),
             "get_resources" => Ok(self.resources(args)),
-            "get_report" => self.report(args),
+            // Its linked pictures too are only from the folder the owner gave.
+            "get_report" => {
+                let before = self.session.hold_to(self.others());
+                let report = self.report(args);
+                self.session.hold_to(before);
+                report
+            }
             "save" => {
                 // One misread would write over the plan in place of a copy.
                 let none = serde_json::Map::new();
                 let args = if args.is_null() { &none } else { args.as_object().ok_or("save's `arguments` must be an object: nothing was saved")? };
-                if args.iter().any(|(k, v)| k != "copy" || !v.is_string()) {
-                    return Err("save takes only `copy`, the name of a new file: nothing was saved".into());
+                let known = |(k, v): (&String, &Value)| {
+                    (k == "copy" && v.is_string()) || (k == "includePictures" && v.is_boolean() && args.contains_key("copy"))
+                };
+                if !args.iter().all(known) {
+                    return Err("save takes only `copy`, the name of a new file, and with it `includePictures`: nothing was saved".into());
                 }
-                self.save(args.get("copy").and_then(Value::as_str)).map(|to| json!({"saved": to.display().to_string()}))
+                let include = args.get("includePictures").and_then(Value::as_bool).unwrap_or(false);
+                self.save(args.get("copy").and_then(Value::as_str), include).map(|to| json!({"saved": to.display().to_string()}))
             }
             _ => Err("there is no such tool".into()),
         }
@@ -118,8 +128,7 @@ impl Plan {
             self.may(Allow::Save, id)?;
         }
         // A task of an inserted plan is changed in a copy read from that plan's own file.
-        let others = self.policy.files.as_ref().map_or(Others::None, |f| Others::In(f.root().to_path_buf()));
-        let before = self.session.hold_to(others);
+        let before = self.session.hold_to(self.others());
         let ran = self.run_held(id, params, effect, names_file);
         self.session.hold_to(before);
         ran?;
@@ -169,6 +178,11 @@ impl Plan {
         } else {
             self.session.run(id, &params).map_err(|e| e.to_string())
         }
+    }
+
+    /// Which other files an assistant's call may read.
+    fn others(&self) -> Others {
+        self.policy.files.as_ref().map_or(Others::None, |f| Others::In(f.root().to_path_buf()))
     }
 
     fn report(&self, args: &Value) -> Result<Value, String> {

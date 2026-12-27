@@ -25,6 +25,9 @@ pub const MAX_REPORT_SPAN: i32 = 1_600_000;
 /// The least an object measures, in tenths of a point.
 pub const MIN_REPORT_SIZE: i32 = 10;
 const MAX_REPORT_NAME: usize = 60;
+/// Most bytes in the name of a linked picture's file.
+/// The longest link to a picture, in bytes.
+pub const MAX_PICTURE_LINK: usize = 1_000;
 const MAX_REPORT_TITLE: usize = 255;
 const MAX_REPORT_TESTS: usize = 50;
 const MAX_REPORT_KEYS: usize = 3;
@@ -327,6 +330,24 @@ impl Default for ReportShape {
     }
 }
 
+/// A picture: one stored in the plan, or one linked to, which is read from its own file each time.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReportPicture {
+    /// What a stored one is known by ([`Project::add_picture`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// The file a linked one is in: from the plan's folder, with `/`, or in full.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    /// Fills its box, whatever that does to its shape.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub stretch: bool,
+    /// Why a linked one couldn't be read: only in a plan about to be drawn.
+    #[serde(skip)]
+    pub missing: Option<String>,
+}
+
 /// What an object is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -335,10 +356,11 @@ pub enum ObjectKind {
     Table(ReportTable),
     Text(ReportText),
     Shape(ReportShape),
+    Picture(ReportPicture),
 }
 
 impl ObjectKind {
-    pub const NAMES: [&'static str; 4] = ["Chart", "Table", "Text", "Shape"];
+    pub const NAMES: [&'static str; 5] = ["Chart", "Table", "Text", "Shape", "Picture"];
 
     pub fn name(&self) -> &'static str {
         match self {
@@ -346,6 +368,7 @@ impl ObjectKind {
             ObjectKind::Table(_) => "Table",
             ObjectKind::Text(_) => "Text",
             ObjectKind::Shape(_) => "Shape",
+            ObjectKind::Picture(_) => "Picture",
         }
     }
 
@@ -416,6 +439,14 @@ impl ReportObject {
             ObjectKind::Shape(s) => {
                 if s.weight > 1_000 {
                     return bad("a line is at most 100 points wide".into());
+                }
+            }
+            ObjectKind::Picture(p) => {
+                if p.picture.is_some() == p.link.is_some() {
+                    return bad("a picture is one stored in the plan, or a link to a file".into());
+                }
+                if p.picture.as_ref().or(p.link.as_ref()).is_some_and(|t| t.is_empty() || t.len() > MAX_PICTURE_LINK || one_line(t) != *t) {
+                    return bad("a picture's file name is missing or too long".into());
                 }
             }
             ObjectKind::Chart(c) if c.data.by == ReportBy::Project => return bad("a chart is by tasks, resources or time".into()),
@@ -689,7 +720,8 @@ impl Project {
         if self.reports.len() > MAX_REPORTS || names.len() != self.reports.len() {
             return Err(ModelError::Invalid(format!("a plan keeps at most {MAX_REPORTS} reports, each with a name of its own")));
         }
-        self.reports.iter().try_for_each(CustomReport::check)
+        self.reports.iter().try_for_each(CustomReport::check)?;
+        self.check_pictures()
     }
 }
 

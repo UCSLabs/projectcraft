@@ -118,6 +118,10 @@ impl Session {
     /// Holds the files read for inserted plans, and for those inserted in them, to `others`; what it
     /// was before is given back.
     pub fn hold_to(&mut self, others: Others) -> Others {
+        // A report drawn for one shows links the other may not read.
+        if self.others != others && self.project.report_pictures().any(|q| q.link.is_some()) {
+            self.forget_reports();
+        }
         std::mem::replace(&mut self.others, others)
     }
 

@@ -520,7 +520,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Each chart and table with its own fields, filter, group, sort and outline level, by tasks, resources or time, custom fields included
 - [x] Six built-in reports can be copied and changed
 - [x] Reports printed, saved as PDFs, and made by the command line and by assistants
-- [ ] Pictures in reports
+- [x] Pictures in reports (PNG and JPEG): stored in the plan, or linked to and included in a copy when wanted
 
 ## M147 and M148 — More for reports
 
@@ -815,6 +815,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | M144: the Resource Sheet's columns are dragged by their edges, and double-clicked for the width that fits. Saved with the plan (`view.setResourceColumnWidth`). |
 | 2026-12-27 | M145: progress by day; earned value over time in the Earned Value report, and none of it for work done after the status date; progress records (`progress.record`, `progress.deleteRecord`, `project.update` with `record`); file format 7 |
 | 2026-12-27 | M146: reports of one's own: the report view and designer, `report.create`, `report.copy`, `report.set`, `report.delete`, `report.addObjects`, `report.setObject`, `report.arrange`, `report.deleteObjects`, and `file.export` with `report`; six built-in reports drawn from the same definitions |
+| 2026-12-27 | M146: pictures in reports: `report.addPicture`, stored or linked, `report.includeLinks`, pictures in PDFs, and `includePictures` for an assistant's copy |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1063,3 +1064,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-26 | minor | 0.1.0, the first release |
 | 2026-12-27 | minor | M145 progress over time; M146 to M148 planned |
 | 2026-12-27 | minor | M146 reports of one's own |
+| 2026-12-27 | minor | M146 pictures in reports |

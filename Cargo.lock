@@ -1543,6 +1543,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2684,6 +2686,7 @@ name = "projectcraft-interchange"
 version = "0.1.0"
 dependencies = [
  "cfb",
+ "image",
  "miniz_oxide 0.9.1",
  "projectcraft-model",
  "proptest",

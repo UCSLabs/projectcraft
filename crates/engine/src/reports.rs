@@ -17,12 +17,21 @@ pub const TEMPLATES: [&str; 4] = ["Blank", "Chart", "Table", "Comparison"];
 impl Session {
     /// [`Session::apply`] for a report: the plan keeps the schedule it has.
     pub(crate) fn report_command(&mut self, spec: &CommandSpec, params: &Value) -> Result<(), CmdError> {
+        match spec.id {
+            "report.addPicture" => self.add_picture_command(spec, params),
+            "report.includeLinks" => self.include_links_command(spec),
+            _ => self.report_step(spec, |p| (spec.run)(p, params)),
+        }
+    }
+
+    pub(crate) fn report_step(&mut self, spec: &CommandSpec, change: impl FnOnce(&mut Project) -> Result<(), CmdError>) -> Result<(), CmdError> {
         let before = self.project.clone();
-        let result = catch_unwind(AssertUnwindSafe(|| (spec.run)(&mut self.project, params)))
+        let result = catch_unwind(AssertUnwindSafe(|| change(&mut self.project)))
             .unwrap_or_else(|_| Err(CmdError::Params(format!("{} failed unexpectedly; nothing was changed", spec.id))));
         if result.is_err() {
             self.project = before;
         } else if self.project.reports != before.reports {
+            self.project.drop_unused_pictures();
             self.forget_reports();
             self.keep_step(spec.label, before);
             self.redo.clear();
@@ -31,7 +40,7 @@ impl Session {
     }
 }
 
-fn named(more: Value, required: &[&str]) -> Value {
+pub(crate) fn named(more: Value, required: &[&str]) -> Value {
     let mut all = json!({"report": {"type": "string", "description": "one of the plan's own reports, by its name in any case"}});
     if let (Some(all), Value::Object(more)) = (all.as_object_mut(), more) {
         all.extend(more);
@@ -157,11 +166,12 @@ pub(crate) fn delete(p: &mut Project, v: &Value) -> Result<(), CmdError> {
 }
 
 const PLACE: &str = "x, y, width and height are in tenths of a point from the top left inside the page's margins (72 points an inch), and the canvas runs on down over as many pages as it needs. title is written over a chart or table; alt describes any object for somebody who can't see it. ";
-const KINDS: &str = "type is Chart, Table, Text or Shape. A Chart has chart (Column, Stacked Column, Bar, Stacked Bar, Line, Area, Stacked Area, Pie or Doughnut), legend and labels (true or false), and what it shows; a Table has what it shows, and cards (true: each figure large under its name, for by Project). What they show: by (Tasks, Resources, Time for a chart, Project for a table), fields (a list of names, custom fields by their first ones such as Text1), filter (a list of lists of {field, compare, value}, where compare is a test as view.setFilter has them, such as is greater than: a row passes when it passes every test of any one list), sort and group (lists of up to three {field, descending}), level (tasks down to this outline level; absent: every task that isn't a summary), and over Time period (Days, Weeks, Months, Quarters or Years; absent: what fits), from and to (YYYY-MM-DD) and recorded (true: from the progress records, not by day). A Text has text, size in points, bold, italic, underline, align (Left, Centre or Right) and colour. A Shape has shape (Rectangle, Ellipse, Line or Arrow), fill, outline, weight (tenths of a point), and for a line up and back (it goes from the bottom, from the right). A colour is Theme 1 to Theme 6 or #RRGGBB.";
+const KINDS: &str = "type is Chart, Table, Text, Shape or Picture. A Chart has chart (Column, Stacked Column, Bar, Stacked Bar, Line, Area, Stacked Area, Pie or Doughnut), legend and labels (true or false), and what it shows; a Table has what it shows, and cards (true: each figure large under its name, for by Project). What they show: by (Tasks, Resources, Time for a chart, Project for a table), fields (a list of names, custom fields by their first ones such as Text1), filter (a list of lists of {field, compare, value}, where compare is a test as view.setFilter has them, such as is greater than: a row passes when it passes every test of any one list), sort and group (lists of up to three {field, descending}), level (tasks down to this outline level; absent: every task that isn't a summary), and over Time period (Days, Weeks, Months, Quarters or Years; absent: what fits), from and to (YYYY-MM-DD) and recorded (true: from the progress records, not by day). A Text has text, size in points, bold, italic, underline, align (Left, Centre or Right) and colour. A Shape has shape (Rectangle, Ellipse, Line or Arrow), fill, outline, weight (tenths of a point), and for a line up and back (it goes from the bottom, from the right). A Picture has picture (what one stored in the plan is known by) or link (where its file is), only when it is added: report.addPicture adds one from a file; and stretch (true: it fills its box whatever its shape). A colour is Theme 1 to Theme 6 or #RRGGBB.";
 
 pub(crate) fn add_schema() -> Value {
     named(
-        json!({"objects": {"type": "array", "items": {"type": "object"}, "maxItems": MAX_REPORT_OBJECTS, "description": format!("the objects to put in front of the others; each gets an id of its own. {PLACE}{KINDS}")}}),
+        json!({"objects": {"type": "array", "items": {"type": "object"}, "maxItems": MAX_REPORT_OBJECTS, "description": format!("the objects to put in front of the others; each gets an id of its own. {PLACE}{KINDS}")},
+            "pictures": {"type": "array", "items": {"type": "object"}, "maxItems": MAX_REPORT_OBJECTS, "description": "the stored pictures of objects copied from another plan, as its file has them: `id` and `bytes` in base64. To add one from a file, use report.addPicture"}}),
         &["objects"],
     )
 }
@@ -173,6 +183,7 @@ fn keys(kind: &str) -> &'static [&'static str] {
         "Table" => &["cards", "by", "fields", "filter", "sort", "group", "level"],
         "Text" => &["text", "size", "bold", "italic", "underline", "align", "colour"],
         "Shape" => &["shape", "fill", "outline", "weight", "up", "back"],
+        "Picture" => &["picture", "link", "stretch"],
         _ => &[],
     }
 }
@@ -210,11 +221,33 @@ fn changed(from: Value, given: &Map<String, Value>) -> Result<ReportObject, CmdE
 }
 
 pub(crate) fn add(p: &mut Project, v: &Value) -> Result<(), CmdError> {
+    // Those that came with the objects, by the names they had there.
+    let mut brought = std::collections::BTreeMap::new();
+    for given in v.get("pictures").and_then(Value::as_array).into_iter().flatten().take(MAX_REPORT_OBJECTS) {
+        let bad =
+            |e: serde_json::Error| CmdError::Params(format!("a picture can't be read: {}", e.to_string().chars().take(200).collect::<String>()));
+        let q = serde_json::from_value::<crate::model::Picture>(given.clone()).map_err(bad)?;
+        brought.insert(q.id, p.add_picture(&q.bytes)?);
+    }
+    let stored: Vec<String> = p.pictures.iter().map(|q| q.id.clone()).collect();
     let r = p.report_mut(str_param(v, "report")?)?;
     let list = v.get("objects").and_then(Value::as_array).filter(|l| !l.is_empty());
     for given in list.ok_or_else(|| CmdError::Params("`objects` lists at least one object".into()))? {
         let given = given.as_object().ok_or_else(|| CmdError::Params("each of `objects` is a JSON object".into()))?;
-        r.add(changed(json!({"id": 0, "x": 0, "y": 0, "width": 3_000, "height": 2_000}), given)?)?;
+        let mut new = changed(json!({"id": 0, "x": 0, "y": 0, "width": 3_000, "height": 2_000}), given)?;
+        if let ObjectKind::Picture(q) = &mut new.kind
+            && let Some(id) = q.picture.as_mut()
+            && let Some(here) = brought.get(id)
+        {
+            id.clone_from(here);
+        }
+        if matches!(&new.kind, ObjectKind::Picture(q) if q.picture.as_ref().is_some_and(|id| !stored.contains(id))) {
+            return Err(CmdError::Params("the picture isn't in this plan: add it from its file with report.addPicture".into()));
+        }
+        r.add(new)?;
+    }
+    if !brought.is_empty() {
+        p.drop_unused_pictures();
     }
     Ok(())
 }
@@ -233,6 +266,9 @@ pub(crate) fn change(p: &mut Project, v: &Value) -> Result<(), CmdError> {
     let r = p.report_mut(str_param(v, "report")?)?;
     let id = v.get("object").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
     let given = v.get("set").and_then(Value::as_object).ok_or_else(|| CmdError::Params("`set` (a JSON object) is required".into()))?;
+    if given.contains_key("picture") || given.contains_key("link") {
+        return Err(CmdError::Params("a picture isn't changed to another: add that one, and delete this".into()));
+    }
     let now = serde_json::to_value(r.object(id)?).map_err(|e| CmdError::Params(e.to_string()))?;
     Ok(r.replace(changed(now, given)?)?)
 }

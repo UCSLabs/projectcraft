@@ -10,6 +10,7 @@
 //! A plan can be kept as Microsoft Project XML (`.xml`) instead: the same JSON goes in a part of its own
 //! after the XML ([`interchange::with_own_part`]), so nothing is lost.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,7 +70,11 @@ pub(crate) fn holds_plan(path: &Path) -> bool {
 
 impl Session {
     fn json(&self) -> Result<Value, CmdError> {
-        let mut v = serde_json::to_value(&self.project).map_err(|e| CmdError::Io(e.to_string()))?;
+        Session::json_of(&self.project)
+    }
+
+    fn json_of(p: &Project) -> Result<Value, CmdError> {
+        let mut v = serde_json::to_value(p).map_err(|e| CmdError::Io(e.to_string()))?;
         if let Value::Object(m) = &mut v {
             m.insert("format_version".into(), FORMAT_VERSION.into());
         }
@@ -78,9 +83,9 @@ impl Session {
 
     /// The project as Microsoft Project XML that opens here with nothing lost, and what other
     /// programs won't see in it.
-    fn save_xml(&self) -> Result<(String, Report), CmdError> {
-        let file = interchange::export(Format::Mspdi, &self.project, self.schedule.as_ref().ok()).map_err(|e| CmdError::Io(e.to_string()))?;
-        let text = interchange::with_own_part(file.text(), &self.json()?.to_string())
+    fn save_xml(&self, p: &Project) -> Result<(String, Report), CmdError> {
+        let file = interchange::export(Format::Mspdi, p, self.schedule.as_ref().ok()).map_err(|e| CmdError::Io(e.to_string()))?;
+        let text = interchange::with_own_part(file.text(), &Session::json_of(p)?.to_string())
             .ok_or_else(|| CmdError::Io(format!("larger than {} MB as XML: save it as a .projectcraft file", MAX_IMPORT_BYTES / 1024 / 1024)))?;
         Ok((text, file.report))
     }
@@ -131,11 +136,11 @@ impl Session {
     }
 
     /// [`Session::save_json`] for a file: refused when it is more than opens again.
-    fn file_text(&self, most: u64) -> Result<String, CmdError> {
-        let text = self.save_json()?;
+    fn file_text(p: &Project, most: u64) -> Result<String, CmdError> {
+        let text = serde_json::to_string_pretty(&Session::json_of(p)?).map_err(|e| CmdError::Io(e.to_string()))?;
         if text.len() as u64 > most {
             return Err(CmdError::Io(format!(
-                "the plan would be larger than the {} MB that opens again, so it wasn't saved: the file there is as it was. Deleting old progress records or reports makes it smaller",
+                "the plan would be larger than the {} MB that opens again, so it wasn't saved: the file there is as it was. Deleting old progress records, reports or pictures makes it smaller",
                 most / 1024 / 1024
             )));
         }
@@ -146,20 +151,38 @@ impl Session {
     /// either. The previous save is kept as `<path>.bak`. A `.xml` is written as Microsoft Project
     /// XML, with a report of what other programs won't see in it and the [`file_mark`] of what was written.
     pub fn save_to(&self, path: &Path) -> Result<Option<(Report, u64)>, CmdError> {
+        let p = self.written_for(Cow::Borrowed(&self.project), path, usize::MAX);
+        crate::pictures::check_links(&p)?;
         let (text, report) = match is_xml(path) {
-            true => self.save_xml().map(|(text, report)| {
+            true => self.save_xml(&p).map(|(text, report)| {
                 let mark = mark(text.as_bytes());
                 (text, Some((report, mark)))
             })?,
-            false => (self.file_text(MAX_FILE_BYTES)?, None),
+            false => (Session::file_text(&p, MAX_FILE_BYTES)?, None),
         };
         replace_file(path, true, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))?;
         Ok(report)
     }
 
-    /// Saves a copy atomically, always as `.projectcraft` JSON and without a `.bak` (for the recovery copy).
+    /// Saves a copy atomically, always as `.projectcraft` JSON and without a `.bak`.
     pub fn save_copy_to(&self, path: &Path) -> Result<(), CmdError> {
-        let text = self.file_text(MAX_FILE_BYTES)?;
+        let p = self.written_for(Cow::Borrowed(&self.project), path, usize::MAX);
+        crate::pictures::check_links(&p)?;
+        Session::write_copy(&p, path)
+    }
+
+    /// The recovery copy: [`Session::save_copy_to`], but the plan matters more than its links, so any too
+    /// long to write from there stay as they are. A browser keeps too little for pictures: there they are left out.
+    pub fn save_recovery_to(&self, path: &Path) -> Result<(), CmdError> {
+        if cfg!(target_arch = "wasm32") && !self.project.pictures.is_empty() {
+            return Session::write_copy(&Project { pictures: Vec::new(), ..self.project.clone() }, path);
+        }
+        // The plan matters more than its links: any too long to write from there stay as they are. A browser keeps too little for pictures: there they are left out.
+        Session::write_copy(&self.written_for(Cow::Borrowed(&self.project), path, crate::model::MAX_PICTURE_LINK), path)
+    }
+
+    pub(crate) fn write_copy(p: &Project, path: &Path) -> Result<(), CmdError> {
+        let text = Session::file_text(p, MAX_FILE_BYTES)?;
         replace_file(path, false, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
     }
 }
@@ -1553,8 +1576,8 @@ mod rule_day_tests {
     fn a_plan_too_large_to_open_again_is_not_saved() {
         let s = crate::sample();
         let size = s.save_json().unwrap().len() as u64;
-        assert!(s.file_text(size).is_ok());
-        assert!(s.file_text(size - 1).unwrap_err().to_string().contains("wasn't saved"));
+        assert!(crate::Session::file_text(&s.project, size).is_ok());
+        assert!(crate::Session::file_text(&s.project, size - 1).unwrap_err().to_string().contains("wasn't saved"));
     }
 
     #[test]

@@ -193,7 +193,7 @@ impl App {
             return;
         };
         let result = target.parent().filter(|d| !d.as_os_str().is_empty()).map_or(Ok(()), projectcraft_engine::create_private_dir_all);
-        let result = result.map_err(|e| e.to_string()).and_then(|()| self.session.save_copy_to(&target).map_err(|e| e.to_string()));
+        let result = result.map_err(|e| e.to_string()).and_then(|()| self.session.save_recovery_to(&target).map_err(|e| e.to_string()));
         let Some(k) = &mut self.keeper else {
             return;
         };
@@ -221,6 +221,11 @@ impl App {
                 self.plans_opened += 1;
                 self.editing = None;
                 self.status = tl!("Restored unsaved changes").to_owned();
+                let p = &self.session.project;
+                let stored: std::collections::HashSet<&str> = p.pictures.iter().map(|q| q.id.as_str()).collect();
+                if p.report_pictures().filter_map(|q| q.picture.as_deref()).any(|id| !stored.contains(id)) {
+                    self.status = format!("{} · {}", self.status, tl!("The pictures on its reports weren't kept: add them again"));
+                }
                 if let Some(notice) = crate::calendar_notice(&self.session.project) {
                     self.status = format!("{} · {notice}", self.status);
                 }
