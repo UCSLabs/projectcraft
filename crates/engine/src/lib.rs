@@ -379,7 +379,17 @@ impl Session {
             };
             let records = now.progress_records.iter().all(|r| then.progress_records.contains(r) || same(r));
             let again = COMMANDS.iter().find(|c| c.label == *label && id == "edit.redo").filter(|c| c.effect == Effect::Destructive);
-            let baselines = || now.tasks.iter().all(|t| then.task(t.id).is_ok_and(|x| t.baselines.iter().all(|b| x.baselines.contains(b))));
+            let baselines = || {
+                now.tasks.iter().all(|t| then.task(t.id).is_ok_and(|x| t.baselines.iter().all(|b| x.baselines.contains(b))))
+                    && now.assignments.iter().all(|a| {
+                        let x = then.assignments.iter().find(|x| (x.task, x.resource) == (a.task, a.resource));
+                        a.baselines.iter().all(|b| x.is_some_and(|x| x.baselines.contains(b)))
+                    })
+                    && now.resources.iter().all(|r| {
+                        let x = then.resources.iter().find(|x| x.id == r.id);
+                        r.details.budget_baselines.iter().all(|(slot, b)| x.is_some_and(|x| x.details.budget_baselines.get(slot) == Some(b)))
+                    })
+            };
             let destroys = again.is_some_and(|c| c.id != "baseline.set" || !baselines());
             let loses = !records || then.currency.digits < now.currency.digits;
             return Some(if destroys || loses { Effect::Destructive } else { spec.effect });

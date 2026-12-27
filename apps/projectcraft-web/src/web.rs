@@ -157,6 +157,12 @@ fn is_recovery(path: &Path) -> bool {
     path.to_string_lossy().ends_with(RECOVERY_SUFFIX)
 }
 
+/// Whether `kept` is the recovery copy `copy` under its new name, and not a plan that is called so.
+fn is_set_aside(copy: &Path, kept: &Path) -> bool {
+    let kept = kept.to_string_lossy();
+    is_recovery(copy) && kept.strip_prefix(&*copy.to_string_lossy()).is_some_and(|rest| rest.starts_with(".kept-"))
+}
+
 impl Shell {
     fn new(sampled: bool, (recovery, kept): (String, Option<String>)) -> Shell {
         let session = if sampled { sample() } else { Session::new(Project::new("New project", today())) };
@@ -215,8 +221,9 @@ impl Shell {
     /// What the program wrote: the recovery copy goes to the browser's storage, the rest to the person.
     fn hand_out(&mut self) {
         let mut set_aside = false;
-        for change in memory::take_changes() {
-            let done = match &change {
+        let changes = memory::take_changes();
+        for (i, change) in changes.iter().enumerate() {
+            let done = match change {
                 Change::Written(path, bytes) if is_recovery(path) => {
                     let text = String::from_utf8_lossy(bytes);
                     storage()
@@ -226,7 +233,7 @@ impl Shell {
                 }
                 // A copy that couldn't be read stays where it is, to be offered by another page; this
                 // one's go to a place of their own from now on.
-                Change::Written(path, _) if path.to_string_lossy().contains(&format!("{RECOVERY_SUFFIX}.kept-")) => {
+                Change::Written(path, _) if matches!(changes.get(i + 1), Some(Change::Removed(copy)) if is_set_aside(copy, path)) => {
                     set_aside = true;
                     self.recovery = new_place();
                     let key = self.recovery.clone();

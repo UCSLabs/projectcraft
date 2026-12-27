@@ -176,3 +176,21 @@ fn update_project_is_one_undo_step_and_never_lowers_progress() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.project, before, "one step undoes it all; the second run added none");
 }
+
+/// A baseline of the whole project saves the budgets too: replacing only those is still replacing.
+#[test]
+fn redoing_a_baseline_minds_the_budgets_it_saved() {
+    let mut s = plan();
+    let effect = |s: &Session| format!("{:?}", s.effect("edit.redo", &json!({})).unwrap());
+    run(&mut s, "resource.add", json!({"name": "Fees", "type": "Cost"}));
+    let id = s.project.resources.last().unwrap().id.0;
+    run(&mut s, "resource.set", json!({"id": id, "budget": true, "budgetAmount": "500"}));
+    run(&mut s, "baseline.set", json!({"slot": 4}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Edit", "nothing was saved there");
+    run(&mut s, "edit.redo", json!({}));
+    run(&mut s, "resource.set", json!({"id": id, "budgetAmount": "700"}));
+    run(&mut s, "baseline.set", json!({"slot": 4}));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(effect(&s), "Destructive", "only the budget differs");
+}
