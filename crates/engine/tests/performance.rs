@@ -908,10 +908,17 @@ fn a_full_report_on_a_large_plan_is_gated() {
         .collect();
     s.run("report.create", &json!({"name": "Full"})).unwrap();
     s.run("report.addObjects", &json!({"report": "Full", "objects": objects})).unwrap();
-    let t = Instant::now();
-    assert_eq!(s.report_canvas("Full", model::DateFormat::Iso).unwrap().len(), 20);
-    let took = t.elapsed();
-    println!("perf: a report of 20 charts and tables, 2,000 tasks {took:.2?} (gate: under 100 ms)");
+    let mut times = Vec::new();
+    for theme in ["Harbour", "Slate", "Harbour", "Slate", "Harbour"] {
+        // A change, for it to be laid out again.
+        s.run("report.set", &json!({"report": "Full", "theme": theme})).unwrap();
+        let t = Instant::now();
+        assert_eq!(s.report_canvas("Full", model::DateFormat::Iso).unwrap().len(), 20);
+        times.push(t.elapsed());
+    }
+    times.sort();
+    let took = times[times.len() / 2];
+    println!("perf (median of 5): a report of 20 charts and tables, 2,000 tasks {took:.2?} (gate: under 100 ms)");
     if !cfg!(debug_assertions) {
         assert!(took < Duration::from_millis(100), "the report took {took:.2?}, over the 100 ms gate");
     }
