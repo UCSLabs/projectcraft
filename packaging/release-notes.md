@@ -23,12 +23,12 @@ ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD 
 
 ## Microsoft Project files
 
-- Opens `.mpp` and `.xml`. It then says what it converted or left out, and where its dates differ from the file's.
+- Opens `.mpp` and `.xml`. It then lists what it knows it converted or left out, and where its dates differ from the file's; some things may be missing without a line.
 - Exports `.xml`, and `.mpp`, which is experimental: before you save, it lists what it knows won't be in the file, and it may miss things. Look an exported plan over in Microsoft Project before you rely on it.
 
 ## Not there yet
 
-- Custom fields on assignments are read from `.mpp` files, but not written to them.
+- Custom fields on assignments are read from `.mpp` files, but not written to them, and their flag fields (Flag1 to Flag20) aren't read, with no line to say so.
 - One currency for a whole plan, and English only.
 - Some of Microsoft Project's lesser-used features. [ROADMAP.md](https://github.com/UCSLabs/projectcraft/blob/main/ROADMAP.md) has what is done and what is next.
 
