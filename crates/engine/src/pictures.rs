@@ -27,7 +27,8 @@ type Read = Result<Arc<[u8]>, String>;
 /// A linked file as it is on the disk, when it was last changed and how long it is; or why it isn't read.
 pub(crate) type Look = Result<(PathBuf, Option<SystemTime>, u64), String>;
 
-/// Links, each with where it leaves the plan's folder and the file it leads to in the end, when that was known.
+/// Links, each with where it leaves the plan's folder and the file it leads to in the end; none for one
+/// that led nowhere it may be read from, which is asked about again when it does.
 type Agreed = BTreeMap<String, (PathBuf, Option<PathBuf>)>;
 
 /// What is known of the linked files.
@@ -226,7 +227,7 @@ impl Session {
                     Err(Stop::Out(out)) => {
                         let (_, end) = self.links.agreed.get(link).filter(|(was, _)| *was == out).ok_or(ASK)?;
                         let found = follow(&path, None).map_err(|stop| if let Stop::Never(why) = stop { why } else { ASK })?;
-                        if end.as_ref().is_some_and(|end| *end != found) {
+                        if end.as_ref() != Some(&found) {
                             return Err(ASK.into());
                         }
                         found
@@ -246,6 +247,11 @@ impl Session {
             return read.clone();
         }
         let read = picture_file(&path);
+        // Led elsewhere while it was read. lean: one swapped and swapped back again isn't seen; opening each
+        // folder from the one before would, with a crate for it.
+        if self.look(link).as_ref() != Ok(&(path.clone(), when, long)) {
+            return Err("the file was changed while it was read".into());
+        }
         let mut all = self.links.read.borrow_mut();
         // What two askings may use, and one picture more, so that neither drops what the other needs.
         let kept = all.values().filter_map(|(_, _, r)| r.as_ref().ok()).fold(0usize, |n, b| n.saturating_add(b.len()));
@@ -358,11 +364,10 @@ impl Session {
         self.forget_reports();
     }
 
-    /// Which of the plan's links may be read as it stands: one that isn't there yet isn't agreed to.
-    fn readable(&self) -> BTreeSet<String> {
-        let links: BTreeSet<&String> = self.project.report_pictures().filter_map(|q| q.link.as_ref()).collect();
+    /// Which of these links may be read as it stands: one that isn't there yet isn't agreed to.
+    fn readable(&self, links: BTreeSet<String>) -> BTreeSet<String> {
         let may = |l: &str| self.look(l).map_or_else(|why| why == GONE && self.links.agreed.contains_key(l), |_| true);
-        links.into_iter().filter(|l| may(l)).cloned().collect()
+        links.into_iter().filter(|l| may(l)).collect()
     }
 
     /// The links of the plan and of every step undo keeps, always in the same order.
@@ -374,11 +379,11 @@ impl Session {
     /// The plan is saved in `folder` from now on: its links, in every step undo keeps too, are written
     /// from there. What it gives back is for [`Session::move_back`].
     pub fn move_to(&mut self, folder: Option<&Path>) -> Moved {
-        let links = self.every_link().map(|l| l.clone()).collect();
+        let links: Vec<String> = self.every_link().map(|l| l.clone()).collect();
         let before = Moved { folder: self.folder.clone(), links, agreed: self.links.agreed.clone() };
         if self.folder.as_deref() != folder {
             let (was, to) = (self.folder.as_deref().map(home), folder.map(home));
-            let may = self.readable();
+            let may = self.readable(before.links.iter().cloned().collect());
             let mut agreed = BTreeSet::new();
             for link in self.every_link() {
                 if let Some(text) = moved(link, was.as_deref(), to.as_deref(), may.contains(link)) {
@@ -408,7 +413,8 @@ impl Session {
         if was == to || !p.report_pictures().any(|q| q.link.is_some()) {
             return p;
         }
-        let (may, mut p) = (self.readable(), p.into_owned());
+        let may = self.readable(p.report_pictures().filter_map(|q| q.link.clone()).collect());
+        let mut p = p.into_owned();
         for link in p.report_pictures_mut().filter_map(|q| q.link.as_mut()) {
             if let Some(text) = moved(link, was.as_deref(), to.as_deref(), may.contains(link))
                 && text.len() <= most
@@ -637,6 +643,13 @@ pub(crate) mod tests {
         assert!(s.read_link("two.png").is_ok());
         lead("mid.png", "evil/plan/a.png");
         assert_eq!(s.read_link("two.png").unwrap_err(), ASK);
+        // Nor does agreeing to one that led to a server cover what it leads to later.
+        std::fs::remove_file(dir.join("mid.png")).unwrap();
+        std::os::unix::fs::symlink("\\\\server\\a.png", dir.join("mid.png")).unwrap();
+        s.allow_links(vec!["two.png".into()]);
+        assert_eq!(s.read_link("two.png").unwrap_err(), NETWORK);
+        lead("mid.png", "away.png");
+        assert_eq!(s.read_link("two.png").unwrap_err(), ASK);
         s.hold_to(Others::In(dir.join("plan")));
         assert_eq!(s.missing_links(), [(round, NOT_GIVEN.into()), ("in.png".into(), NOT_GIVEN.to_owned())]);
         std::fs::remove_dir_all(dir).unwrap();
@@ -728,6 +741,19 @@ pub(crate) mod tests {
         assert_eq!(s.missing_links().iter().filter(|(_, why)| why == NOT_GIVEN).count(), ask.len() + 1);
         s.hold_to(Others::None);
         assert_eq!(s.missing_links().len(), ask.len() + never.len() + 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A link undo brings back after the plan was saved elsewhere is still agreed to.
+    #[test]
+    fn a_link_in_undo_stays_agreed_to_when_the_plan_moves() {
+        let dir = folder("undone");
+        let mut s = session(&dir);
+        add(&mut s, &dir.join("away.png"), true).unwrap();
+        s.run("report.deleteObjects", &json!({"report": "R", "objects": [1]})).unwrap();
+        s.move_to(Some(&dir.join("plan/site")));
+        s.run("edit.undo", &json!({})).unwrap();
+        assert!(links(&s).len() == 1 && s.missing_links().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
