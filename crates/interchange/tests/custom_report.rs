@@ -427,6 +427,39 @@ fn what_reaches_out_of_its_box_is_paged_and_clipped() {
     }
 }
 
+/// A shadow that falls on the next page is there; a radar too small to draw says so in its box, and
+/// labels stay in theirs; a shape up and down a very tall box many times is drawn without what it hasn't room for.
+#[test]
+fn effects_and_charts_keep_to_the_room_they_have() {
+    let p = plan();
+    let tall = (canvas::paper(&p).1 * 10.0) as i32;
+    let mut r = CustomReport::new("Room");
+    let text = ReportText { text: "Late".into(), size: 30, ..ReportText::default() };
+    let shadow = Some(ReportShadow { blur: 0, right: 0, down: 50, ..ReportShadow::default() });
+    r.add(ReportObject { effects: ReportEffects { shadow, ..ReportEffects::default() }, ..object(tall - 400, 400, ObjectKind::Text(text)) }).unwrap();
+    let s = schedule(&p).unwrap();
+    let mut with = p.clone();
+    with.add_report(r).unwrap();
+    let pages =
+        projectcraft_interchange::report::pages(&with, Some(&s), projectcraft_interchange::Printout::Own(0), &[], &[], DateFormat::Iso, None).pages;
+    assert!(pages.len() == 2 && pages[1].marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text == "Late")));
+    for (chart, height) in [(ChartKind::Radar, 400), (ChartKind::Surface, 1_500)] {
+        let mut r = CustomReport::new("Small");
+        let fields = data(ReportBy::Tasks, &["Work", "Actual Work", "Remaining Work"]);
+        r.add(object(1_000, height, ObjectKind::Chart(ReportChart { chart, data: fields, legend: true, ..ReportChart::default() }))).unwrap();
+        let d = &draw(&p, &r)[0];
+        assert_eq!(d.reach(), (d.x, d.y, d.x + d.width, d.y + d.height), "{chart:?}");
+    }
+    let mut r = CustomReport::new("Up and down");
+    let points = (0..500).map(|n| if n % 2 == 0 { (0, 0) } else { (1_000, 1_000) }).collect();
+    let shape =
+        ReportShape { shape: ShapeKind::Freeform, points, closed: true, fill: Some(ReportColour::Theme(1)), outline: None, ..ReportShape::default() };
+    let effects = ReportEffects { soft: 1, ..ReportEffects::default() };
+    r.add(ReportObject { width: 10, effects, ..object(0, 1_600_000, ObjectKind::Shape(shape)) }).unwrap();
+    let d = &draw(&p, &r)[0];
+    assert!(d.warnings.iter().any(|w| w.contains("without its effects")), "{:?} {:?}", d.warnings, d.marks.len());
+}
+
 /// Decorated text and pictures read for effects are held to what a report may take.
 #[test]
 fn effects_and_decoration_run_out() {

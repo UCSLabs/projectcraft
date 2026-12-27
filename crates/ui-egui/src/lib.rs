@@ -1063,7 +1063,7 @@ impl App {
 
     /// Switches the view. An edit in progress is committed first, as a click elsewhere would.
     pub fn set_view(&mut self, view: View) {
-        self.reports.drawing = None;
+        self.stop_drawing();
         self.commit_editing();
         self.view = view;
     }

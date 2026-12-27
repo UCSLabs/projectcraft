@@ -7,7 +7,7 @@ use std::rc::Rc;
 use egui::{Key, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use projectcraft_engine::interchange::canvas::{self, Drawn};
 use projectcraft_engine::interchange::page::{Page, Rgb};
-use projectcraft_engine::interchange::{Printout, builtin, report_data};
+use projectcraft_engine::interchange::{Printout, Turned, builtin, report_data};
 use projectcraft_engine::model::{
     CALLOUT_TIP, ChartKind, Compare, CustomField, CustomReport, FieldTable, MAX_EFFECT, MAX_PICTURES_BYTES, MAX_SHAPE_POINTS, ObjectKind, Project,
     ReportAlign, ReportBy, ReportColour, ReportData, ReportEdge, ReportEffects, ReportGlow, ReportKey, ReportObject, ReportOrder, ReportPeriod,
@@ -87,7 +87,7 @@ impl App {
         self.reports.recent.truncate(8);
         self.reports.picked.clear();
         self.reports.draft = None;
-        self.reports.drawing = None;
+        self.stop_drawing();
         self.reports.shown = Some(shown);
     }
 
@@ -146,7 +146,7 @@ impl App {
             && self.session.project.report_at(name).is_err()
         {
             self.reports.shown = None;
-            self.reports.drawing = None;
+            self.stop_drawing();
         }
         match self.reports.shown.clone() {
             None => {
@@ -521,6 +521,13 @@ impl App {
         self.draw_freeform(ui, &report.name, paper, origin, scale);
     }
 
+    /// Gives up the freeform being drawn, and stops saying how it is.
+    pub(crate) fn stop_drawing(&mut self) {
+        if self.reports.drawing.take().is_some() {
+            self.status.clear();
+        }
+    }
+
     /// The freeform being drawn, over everything else on the canvas.
     fn draw_freeform(&mut self, ui: &mut egui::Ui, name: &str, paper: Rect, origin: egui::Pos2, scale: f32) {
         let Some(mut points) = self.reports.drawing.take() else { return };
@@ -537,7 +544,9 @@ impl App {
                 points.push(here);
             }
         }
-        let keys = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        // Those of a dialog over it, or a field typed in, are theirs.
+        let theirs = self.modal() || ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx());
+        let keys = |key| !theirs && ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
         if keys(Key::Escape) {
             self.status.clear();
             return;
@@ -609,9 +618,15 @@ impl App {
         }
         // lean: a freeform of more points than these is drawn again rather than changed.
         let ObjectKind::Shape(s) = &o.kind else { return done };
+        let turned = Turned::of(o);
         for (i, p) in tips(s).iter().enumerate().take(60) {
             let part = Vec2::new(if s.back { 1_000 - p.0 } else { p.0 } as f32, if s.up { 1_000 - p.1 } else { p.1 } as f32) / 1_000.0;
             let mut at = rect.min + part * rect.size();
+            // Where it is seen, when the shape is turned.
+            if let Some(t) = &turned {
+                let seen = t.put((o.x as f32 / 10.0 + part.x * given.x, o.y as f32 / 10.0 + part.y * given.y));
+                at = rect.min + (Vec2::from(seen) - Vec2::new(o.x as f32, o.y as f32) / 10.0) * scale;
+            }
             if let Some((Drag::Point(n), by)) = self.reports.drag
                 && n == i
             {
@@ -628,10 +643,11 @@ impl App {
                 for (key, by) in
                     [(Key::ArrowLeft, (-1.0, 0.0)), (Key::ArrowRight, (1.0, 0.0)), (Key::ArrowUp, (0.0, -1.0)), (Key::ArrowDown, (0.0, 1.0))]
                 {
-                    if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
-                        done = Some((Drag::Point(i), Vec2::from(by)));
-                    } else if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key)) {
+                    // With Shift first: without, it takes that too.
+                    if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key)) {
                         done = Some((Drag::Point(i), Vec2::from(by) * 10.0));
+                    } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                        done = Some((Drag::Point(i), Vec2::from(by)));
                     }
                 }
             }
@@ -667,7 +683,20 @@ impl App {
                 let ObjectKind::Shape(s) = &o.kind else { return };
                 let mut points = tips(s);
                 let Some(p) = points.get_mut(i) else { return };
-                let part = |by: f32, size: i32, turned: bool| (by * 10_000.0 / size.max(1) as f32 * if turned { -1.0 } else { 1.0 }).round() as i32;
+                // As far as it is to go on the shape before it is turned.
+                let by = Turned::of(o).map_or(Some(by), |t| {
+                    let along = |v: i32, back: bool, size: i32| (if back { 1_000 - v } else { v }) as f32 / 10_000.0 * size as f32;
+                    let from = (o.x as f32 / 10.0 + along(p.0, s.back, o.width), o.y as f32 / 10.0 + along(p.1, s.up, o.height));
+                    let seen = t.put(from);
+                    t.back((seen.0 + by.x, seen.1 + by.y)).map(|to| Vec2::new(to.0 - from.0, to.1 - from.1))
+                });
+                // Edge on, there is no telling where.
+                let Some(by) = by else { return };
+                let part = |by: f32, size: i32, back: bool| {
+                    let far = by * 10_000.0 / size.max(1) as f32 * if back { -1.0 } else { 1.0 };
+                    // A point is less than a thousandth of a very large one, and still a step.
+                    if by.abs() > 0.9 && far.abs() < 1.0 { far.signum() as i32 } else { far.round() as i32 }
+                };
                 let held = |v: i32| v.clamp(*SHAPE_REACH.start(), *SHAPE_REACH.end());
                 *p = (held(p.0.saturating_add(part(by.x, o.width, s.back))), held(p.1.saturating_add(part(by.y, o.height, s.up))));
                 self.run("report.setObject", json!({"report": report.name, "object": o.id, "set": {"points": points}}));
@@ -1611,7 +1640,35 @@ mod tests {
         h.run_steps(3);
         let ObjectKind::Shape(c) = &on(&h)[1].kind else { panic!("a shape") };
         assert_eq!((c.points[0].0, on(&h)[1].x), (was + 10, 3_000), "the point, not the object");
+        let tip = |h: &Harness<App>| if let ObjectKind::Shape(c) = &on(h)[1].kind { c.points[0] } else { panic!("a shape") };
+        let press = |h: &mut Harness<App>, with: Modifiers| {
+            h.get_by_label("Point 1").focus();
+            h.run_steps(2);
+            h.key_press_modifiers(with, Key::ArrowRight);
+            h.run_steps(3);
+        };
+        press(&mut h, Modifiers::SHIFT);
+        assert_eq!(tip(&h).0, was + 110, "ten with Shift");
+        // Turned a quarter round, it still goes the way it is told: that is down or up on the shape. And its
+        // handle is where the point is seen.
+        let (before, there) = (tip(&h), h.get_by_label("Point 1").rect().center());
+        h.state_mut().run("report.setObject", json!({"report": "R", "object": 2, "set": {"effects": {"turn": [0, 0, 90]}}}));
+        press(&mut h, Modifiers::NONE);
+        let after = tip(&h);
+        assert!((after.0 - before.0).abs() <= 1 && ((after.1 - before.1).abs() - 20).abs() <= 1, "{before:?} {after:?}");
+        assert!(h.get_by_label("Point 1").rect().center().distance(there) > 20.0);
+        // Esc in a dialog over a drawing is the dialog's; giving the drawing up stops the words about it.
+        h.state_mut().reports.drawing = Some(vec![egui::pos2(1.0, 1.0), egui::pos2(9.0, 9.0)]);
+        h.state_mut().status = "Click for each corner".into();
+        h.state_mut().reports.form = Some(Form::Delete("R".into()));
+        h.run_steps(2);
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+        assert!(h.state().reports.drawing.is_some() && h.state().reports.form.is_none());
+        h.state_mut().set_view(View::GanttChart);
+        assert!(h.state().reports.drawing.is_none() && h.state().status.is_empty());
     }
+
     #[test]
     fn every_style_is_one_the_plan_takes() {
         for kind in [ObjectKind::Text(Default::default()), ObjectKind::Shape(Default::default())] {

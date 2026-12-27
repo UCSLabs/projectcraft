@@ -93,9 +93,8 @@ fn drawn(marks: &[Mark], o: &ReportObject, theme: ReportTheme, room: &mut Room, 
     } else if e.bevel > 0 {
         bevel(&mut own, f32::from(e.bevel), room)?;
     }
-    if e.turn != [0; 3] {
-        let at = |n: i32| n as f32 / 10.0;
-        turn(&mut own, (at(o.x) + at(o.width) / 2.0, at(o.y) + at(o.height) / 2.0), e.turn, room)?;
+    if let Some(t) = Turned::of(o) {
+        turn(&mut own, &t, room)?;
     }
     if e.shadow.is_none() && e.glow.is_none() && e.soft == 0 && e.reflection == 0 {
         return Some(own);
@@ -244,7 +243,7 @@ fn bevel(marks: &mut Vec<Mark>, deep: f32, room: &mut Room) -> Option<()> {
 }
 
 /// Turned about its middle: across an upright line, across a level one and round, seen from in front.
-struct Turned {
+pub struct Turned {
     middle: Point,
     /// Where a step across goes, and a step down.
     across: [f32; 3],
@@ -254,6 +253,22 @@ struct Turned {
 }
 
 impl Turned {
+    /// How an object is turned, seen from as far off as its box and its points need. None when it isn't.
+    pub fn of(o: &ReportObject) -> Option<Turned> {
+        if o.effects.turn == [0; 3] {
+            return None;
+        }
+        let at = |n: i32| n as f32 / 10.0;
+        let (wide, tall) = (at(o.width), at(o.height));
+        let points: &[(i32, i32)] = if let ObjectKind::Shape(s) = &o.kind { &s.points } else { &[] };
+        let over = |of: fn(&(i32, i32)) -> i32, long: f32| {
+            let (low, high) = points.iter().map(of).fold((0, 1_000), |(l, h), n| (l.min(n), h.max(n)));
+            high.saturating_sub(low) as f32 / 1_000.0 * long
+        };
+        let size = over(|p| p.0, wide).hypot(over(|p| p.1, tall));
+        Some(Turned::new((at(o.x) + wide / 2.0, at(o.y) + tall / 2.0), o.effects.turn, size))
+    }
+
     fn new(middle: Point, [x, y, z]: [i16; 3], size: f32) -> Turned {
         let part = |n: i16| f32::from(n).to_radians().sin_cos();
         let ((sx, cx), (sy, cy), (sz, cz)) = (part(x), part(y), part(z));
@@ -266,7 +281,8 @@ impl Turned {
         Turned { middle, across: put(1.0, 0.0), down: put(0.0, 1.0), eye: size.max(1.0) * 2.5 }
     }
 
-    fn put(&self, p: Point) -> Point {
+    /// Where what is at `p` is seen.
+    pub fn put(&self, p: Point) -> Point {
         let (x, y) = (p.0 - self.middle.0, p.1 - self.middle.1);
         let [a, b, deep] = [0, 1, 2].map(|i| x * self.across.get(i).copied().unwrap_or(0.0) + y * self.down.get(i).copied().unwrap_or(0.0));
         let k = self.eye / (self.eye + deep).max(self.eye * 0.2);
@@ -274,7 +290,7 @@ impl Turned {
     }
 
     /// What was at `p` before; none when it is seen edge on.
-    fn back(&self, p: Point) -> Option<Point> {
+    pub fn back(&self, p: Point) -> Option<Point> {
         let (x, y, e) = (p.0 - self.middle.0, p.1 - self.middle.1, self.eye);
         let ([a0, a1, a2], [b0, b1, b2]) = (self.across, self.down);
         let (m00, m01, m10, m11) = (e * a0 - x * a2, e * b0 - x * b2, e * a1 - y * a2, e * b1 - y * b2);
@@ -286,9 +302,7 @@ impl Turned {
     }
 }
 
-fn turn(marks: &mut [Mark], middle: Point, by: [i16; 3], room: &mut Room) -> Option<()> {
-    let area = bounds(marks)?;
-    let t = Turned::new(middle, by, (area.2 - area.0).hypot(area.3 - area.1));
+fn turn(marks: &mut [Mark], t: &Turned, room: &mut Room) -> Option<()> {
     for m in marks {
         match m {
             Mark::Fill { points, .. } | Mark::Line { points, .. } => points.iter_mut().for_each(|p| *p = t.put(*p)),
@@ -392,17 +406,22 @@ impl Layer {
         for m in marks {
             match m {
                 Mark::Solid(n) => solid = f32::from(*n) / 100.0,
-                Mark::Fill { points, colour } => l.fill(std::slice::from_ref(points), solid, |_| *colour),
+                Mark::Fill { points, colour } => l.fill(std::slice::from_ref(points), solid, |_| *colour, room)?,
                 Mark::Blend { points, ends: [a, b], colours } => {
                     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
                     let long = (dx * dx + dy * dy).max(0.001);
-                    l.fill(std::slice::from_ref(points), solid, |p| {
-                        let part = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / long).clamp(0.0, 1.0);
-                        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * part).round() as u8;
-                        Rgb(mix(colours.0.0, colours.1.0), mix(colours.0.1, colours.1.1), mix(colours.0.2, colours.1.2))
-                    });
+                    l.fill(
+                        std::slice::from_ref(points),
+                        solid,
+                        |p| {
+                            let part = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / long).clamp(0.0, 1.0);
+                            let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * part).round() as u8;
+                            Rgb(mix(colours.0.0, colours.1.0), mix(colours.0.1, colours.1.1), mix(colours.0.2, colours.1.2))
+                        },
+                        room,
+                    )?;
                 }
-                Mark::Line { points, width, colour, .. } => l.fill(&stroke(points, *width), solid, |_| *colour),
+                Mark::Line { points, width, colour, .. } => l.fill(&stroke(points, *width), solid, |_| *colour, room)?,
                 Mark::Picture { x, y, width, height, shot } => {
                     let Some(from) = room.pixels(shot)? else { continue };
                     let (x, y, w, h) = (*x, *y, width.max(0.01), height.max(0.01));
@@ -414,12 +433,17 @@ impl Layer {
         Some(l)
     }
 
-    /// Fills wherever any of the outlines goes round, its edges smooth.
-    fn fill(&mut self, shapes: &[Vec<Point>], solid: f32, colour: impl Fn(Point) -> Rgb) {
+    /// Fills wherever any of the outlines goes round, its edges smooth. None when they cross more rows
+    /// than there is room for.
+    fn fill(&mut self, shapes: &[Vec<Point>], solid: f32, colour: impl Fn(Point) -> Rgb, room: &mut Room) -> Option<()> {
         const ROWS: usize = 4;
         let lines = self.tall.saturating_mul(ROWS);
-        let mut crossed: Vec<Vec<(f32, i32)>> = vec![Vec::new(); lines];
         let down = self.fine * ROWS as f32;
+        // Counted before any is kept: a line that goes up and down a tall shape many times has thousands of millions.
+        let edges = shapes.iter().flat_map(|points| points.iter().zip(points.iter().cycle().skip(1)));
+        let crossings: f32 = edges.map(|(a, b)| ((a.1 - b.1).abs() * down).min(lines as f32)).sum();
+        spend(room, crossings.ceil() as u32)?;
+        let mut crossed: Vec<Vec<(f32, i32)>> = vec![Vec::new(); lines];
         for points in shapes {
             let to = |p: &Point| ((p.0 - self.left) * self.fine, (p.1 - self.top) * down);
             for (a, b) in points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| (to(a), to(b))) {
@@ -457,6 +481,7 @@ impl Layer {
                 over(dot, [f32::from(r) * a, f32::from(g) * a, f32::from(b) * a, a]);
             }
         }
+        Some(())
     }
 
     /// How solid each dot is, blurred as far as `far` points, on a layer that much larger.
@@ -486,7 +511,8 @@ impl Layer {
 
     /// The same, fading over `far` points in from its edges.
     fn soft(&self, far: f32) -> Layer {
-        let mut solid: Vec<f32> = self.dots.iter().map(|d| d[3]).collect();
+        // Where there is anything: what is see-through inside stays as it is.
+        let mut solid: Vec<f32> = self.dots.iter().map(|d| if d[3] > 0.004 { 1.0 } else { 0.0 }).collect();
         // Nothing is outside: a dot at the side of it is at an edge.
         blur(&mut solid, self.wide, (far * self.fine / 3.0).round() as usize);
         let dots = self.dots.iter().zip(solid).map(|(d, s)| d.map(|v| v * (s * 2.0 - 1.0).clamp(0.0, 1.0))).collect();
@@ -629,6 +655,15 @@ mod tests {
         assert!(along[0] < 0.12 && along[1] < 0.35 && along[4] > 0.95 && along.is_sorted(), "faded inside its edges: {along:?}");
         let under = l.reflection(0.5);
         assert!((under.top - 60.5).abs() < 1.1 && at(&under, (20.0, 62.0))[3] > 0.8 && at(&under, (20.0, 84.0))[3] < 0.1);
+    }
+
+    #[test]
+    fn soft_edges_leave_the_inside_as_see_through_as_it_was() {
+        let mut room = Room::new();
+        let square = Mark::Fill { points: vec![(0.0, 0.0), (60.0, 0.0), (60.0, 60.0), (0.0, 60.0)], colour: Rgb(200, 0, 0) };
+        let soft = Layer::of(&[Mark::Solid(40), square], &mut room).unwrap().soft(3.0);
+        let at = |x: usize, y: usize| soft.dots[y * soft.wide + x][3];
+        assert!((at(soft.wide / 2, soft.tall / 2) - 0.4).abs() < 0.01 && at(1, soft.tall / 2) < 0.2);
     }
 
     #[test]

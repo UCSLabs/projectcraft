@@ -41,7 +41,7 @@ fn path(out: &mut String, points: &[(f32, f32)], height: f32) {
 fn content(page: &Page, pictures: &BTreeMap<&str, Option<usize>>, replaced: &mut usize) -> (String, String) {
     let mut out = String::new();
     // Whether a clip is in force: the one before is put back first.
-    let (mut clipped, mut solid) = (false, 100u8);
+    let (mut clipped, mut solid, mut before) = (false, 100u8, 100u8);
     // The blends of colour it names.
     let (mut shades, mut count) = (String::new(), 0usize);
     for mark in &page.marks {
@@ -49,12 +49,13 @@ fn content(page: &Page, pictures: &BTreeMap<&str, Option<usize>>, replaced: &mut
             Mark::Clip(area) => {
                 if std::mem::replace(&mut clipped, area.is_some()) {
                     out.push_str("Q\n");
-                    // That put back what it was before the clip.
-                    if solid < 100 {
+                    // That put back how solid it was before the clip.
+                    if solid != before {
                         let _ = writeln!(out, "/G{solid} gs");
                     }
                 }
                 if let Some((x0, y0, x1, y1)) = area {
+                    before = solid;
                     let _ = writeln!(out, "q {} {} {} {} re W n", n(*x0), n(page.height - y1), n(x1 - x0), n(y1 - y0));
                 }
             }
@@ -277,15 +278,22 @@ mod tests {
         ]);
         let bytes = write(&pages, "t").bytes;
         let text = String::from_utf8_lossy(&bytes);
-        for want in
-            ["/G40 << /ca 0.4 /CA 0.4 >>", "/G40 gs", "/Coords [50 642 150 642]", "/C0 [1 0 0] /C1 [0 0 1]", "W n /S1 sh Q", "Q\n/G40 gs\n/G100 gs"]
-        {
+        for want in ["/G40 << /ca 0.4 /CA 0.4 >>", "/G40 gs", "/Coords [50 642 150 642]", "/C0 [1 0 0] /C1 [0 0 1]", "W n /S1 sh Q", "Q\n/G100 gs"] {
             assert!(text.contains(want), "{want}");
         }
         assert_eq!(text.matches("/ExtGState").count(), 1, "only where it is used");
         if let Ok(path) = std::env::var("PROJECTCRAFT_PDF_OUT") {
             std::fs::write(path, &bytes).unwrap();
         }
+    }
+
+    /// The end of a clip puts back how solid things were at its start; what was said in it still holds.
+    #[test]
+    fn a_clip_doesnt_undo_how_solid_things_are() {
+        let mut p = Page::new(100.0, 100.0);
+        p.marks = vec![Mark::Solid(40), Mark::Clip(Some((0.0, 0.0, 50.0, 50.0))), Mark::Solid(100), Mark::Clip(None)];
+        let text = String::from_utf8_lossy(&write(&[p], "t").bytes).into_owned();
+        assert!(text.contains("/G100 gs\nQ\n/G100 gs"), "{text}");
     }
 
     #[test]

@@ -958,7 +958,23 @@ impl CustomReport {
         if ids.len() != self.objects.len() || ids.contains(&0) || ids.last().is_some_and(|id| *id >= self.next_id) {
             return Err(ModelError::Invalid(format!("the report {} has objects without numbers of their own", self.name)));
         }
-        self.objects.iter().try_for_each(|o| o.check().map_err(|e| ModelError::Invalid(format!("the report {}: {e}", self.name))))
+        let each = |o: &ReportObject| o.check().and_then(|()| self.joins(o));
+        self.objects.iter().try_for_each(|o| each(o).map_err(|e| ModelError::Invalid(format!("the report {}: {e}", self.name))))
+    }
+
+    /// Refuses a line joined to what isn't there, is a line itself, or is one thing at both ends.
+    pub fn joins(&self, o: &ReportObject) -> Result<(), ModelError> {
+        let ObjectKind::Shape(s) = &o.kind else { return Ok(()) };
+        let line = |o: &ReportObject| matches!(&o.kind, ObjectKind::Shape(s) if s.shape.is_line());
+        for to in [s.join_from, s.join_to].into_iter().flatten() {
+            if !s.shape.is_line() || line(self.object(to)?) {
+                return Err(ModelError::Invalid("joinFrom and joinTo are a Line's or an Arrow's, and name objects that aren't lines".into()));
+            }
+        }
+        if s.join_from.is_some() && s.join_from == s.join_to {
+            return Err(ModelError::Invalid("joinFrom and joinTo are two objects".into()));
+        }
+        Ok(())
     }
 }
 
@@ -1077,6 +1093,32 @@ mod tests {
 
     fn ids(r: &CustomReport) -> Vec<u32> {
         r.objects.iter().map(|o| o.id).collect()
+    }
+
+    /// A file's lines join what is there, as a command's do.
+    #[test]
+    fn a_line_joined_to_nothing_is_refused_on_load() {
+        let object = |kind| ReportObject {
+            id: 0,
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            title: String::new(),
+            alt: String::new(),
+            clear: 0,
+            effects: ReportEffects::default(),
+            kind,
+        };
+        let mut r = CustomReport::new("R");
+        r.add(object(ObjectKind::Shape(ReportShape::default()))).unwrap();
+        let line = |to| object(ObjectKind::Shape(ReportShape { shape: ShapeKind::Arrow, join_from: Some(to), ..ReportShape::default() }));
+        r.add(line(1)).unwrap();
+        r.check().unwrap();
+        for to in [2, 999] {
+            r.objects[1] = ReportObject { id: 2, ..line(to) };
+            assert!(r.check().is_err(), "{to}");
+        }
     }
 
     #[test]

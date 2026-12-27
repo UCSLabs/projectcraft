@@ -215,8 +215,12 @@ impl Drawn {
                     add(*x, *y);
                     add(x + width, y + height);
                 }
-                // Laid out in its box.
-                Mark::Text { .. } | Mark::Clip(_) | Mark::Solid(_) => {}
+                // Laid out in its box, but for its shadow and glow.
+                Mark::Text { x, y, size, bold, text, .. } => {
+                    add(*x, y - size);
+                    add(x + crate::page::text_width(text, *size, *bold), y + size * 0.25);
+                }
+                Mark::Clip(_) | Mark::Solid(_) => {}
             }
         }
         all

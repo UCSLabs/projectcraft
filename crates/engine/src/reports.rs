@@ -259,24 +259,9 @@ pub(crate) fn add(p: &mut Project, v: &Value) -> Result<(), CmdError> {
         }
         added.push(r.add(new)?);
     }
-    added.into_iter().try_for_each(|id| joins(r, id))?;
+    added.into_iter().try_for_each(|id| r.joins(r.object(id)?))?;
     if !brought.is_empty() {
         p.drop_unused_pictures();
-    }
-    Ok(())
-}
-
-/// Refuses a line joined to what isn't there, is a line itself, or is one thing at both ends.
-fn joins(r: &CustomReport, id: u32) -> Result<(), CmdError> {
-    let ObjectKind::Shape(s) = &r.object(id)?.kind else { return Ok(()) };
-    let line = |id: u32| r.object(id).map(|o| matches!(&o.kind, ObjectKind::Shape(s) if s.shape.is_line()));
-    for to in [s.join_from, s.join_to].into_iter().flatten() {
-        if !s.shape.is_line() || line(to)? {
-            return Err(CmdError::Params("joinFrom and joinTo are a Line's or an Arrow's, and name objects that aren't lines".into()));
-        }
-    }
-    if s.join_from.is_some() && s.join_from == s.join_to {
-        return Err(CmdError::Params("joinFrom and joinTo are two objects".into()));
     }
     Ok(())
 }
@@ -300,7 +285,7 @@ pub(crate) fn change(p: &mut Project, v: &Value) -> Result<(), CmdError> {
     }
     let now = serde_json::to_value(r.object(id)?).map_err(|e| CmdError::Params(e.to_string()))?;
     r.replace(changed(now, given)?)?;
-    joins(r, id)
+    Ok(r.joins(r.object(id)?)?)
 }
 
 fn ids_schema() -> Value {

@@ -421,7 +421,11 @@ fn radar(page: &mut Page, (x0, y0, x1, y1): (f32, f32, f32, f32), plot: &Plot, l
     let axis = Axis::over(measure, shown.iter().flat_map(|(_, s)| s.points.iter().flatten().copied()), measure.whole(look.p));
     let y1 = if look.legend { y1 - key(page, (x0, x1, y1), &shown, look) } else { y1 };
     let (cx, cy) = (f32::midpoint(x0, x1), f32::midpoint(y0, y1));
-    let r = ((x1 - x0) / 2.0 - 40.0).min((y1 - y0) / 2.0 - 12.0).max(8.0);
+    let r = ((x1 - x0) / 2.0 - 40.0).min((y1 - y0) / 2.0 - 12.0);
+    if r < 8.0 {
+        page.text((x0 + 3.0, cy + 3.0), x1 - x0 - 6.0, 9.0, false, DIM, "Make the chart larger to show it");
+        return left_out;
+    }
     let on = |i: usize, far: f32| {
         let angle = i as f32 / ways as f32 * std::f32::consts::TAU;
         (cx + r * far * angle.sin(), cy - r * far * angle.cos())
@@ -547,7 +551,8 @@ fn surface(page: &mut Page, (x0, y0, x1, y1): (f32, f32, f32, f32), plot: &Plot,
     let widest = plot.labels.iter().map(|t| text_width(t, SIZE, false)).fold(0.0, f32::max).min(90.0) + 4.0;
     for (i, t) in plot.labels.iter().enumerate().step_by(((widest / each).ceil() as usize).max(1)) {
         let text = text_width(t, SIZE, false).min(widest);
-        page.text((place(i as f32, 0.0, 0.0).0 - text / 2.0, foot + 9.0), widest, SIZE, false, DIM, t);
+        let x = (place(i as f32, 0.0, 0.0).0 - text / 2.0).min(x1 - text).max(x0);
+        page.text((x, foot + 9.0), widest, SIZE, false, DIM, t);
     }
     if look.legend {
         for (k, (_, s)) in shown.iter().enumerate() {

@@ -331,9 +331,20 @@ pub(crate) fn draw_marks(painter: &egui::Painter, marks: &[Mark], origin: egui::
                     let q = (q - origin) / scale;
                     theme::between(colours.0, colours.1, (((q.x - a.0) * dx + (q.y - a.1) * dy) / long).clamp(0.0, 1.0))
                 };
+                let far = |q: &egui::Pos2| {
+                    let q = (*q - origin) / scale;
+                    ((q.x - a.0) * dx + (q.y - a.1) * dy) / long
+                };
                 let points: Vec<_> = points.iter().map(|q| at(*q)).collect();
                 if egui::Rect::from_points(&points).intersects(p.clip_rect()) {
-                    filled(&p, &points, colour);
+                    // What is past either end is of one colour: on its own, as a corner's colour runs to the next.
+                    let past = [on_side(&points, |q| -far(q)), on_side(&points, |q| far(q) - 1.0)];
+                    if past.iter().all(Vec::is_empty) {
+                        filled(&p, &points, colour);
+                    } else {
+                        let between = on_side(&on_side(&points, far), |q| 1.0 - far(q));
+                        past.iter().chain([&between]).filter(|part| part.len() > 2).for_each(|part| filled(&p, part, colour));
+                    }
                 }
             }
             Mark::Fill { points, colour } => fill(&p, points.iter().map(|q| at(*q)).collect(), theme::page_colour(*colour)),
@@ -433,6 +444,24 @@ fn fill(p: &egui::Painter, points: Vec<egui::Pos2>, colour: theme::Colour) {
     filled(p, &points, |_| colour);
     let edge: Vec<_> = points.iter().chain(points.first()).copied().collect();
     p.add(egui::Shape::line(edge, Stroke::new(0.6, colour)));
+}
+
+/// The part of an outline where `side` is more than nothing; none when it is nowhere by more than a hair.
+fn on_side(points: &[egui::Pos2], side: impl Fn(&egui::Pos2) -> f32) -> Vec<egui::Pos2> {
+    if points.iter().all(|p| side(p) <= 0.001) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let (from, to) = (side(a), side(b));
+        if from >= 0.0 {
+            out.push(*a);
+        }
+        if (from >= 0.0) != (to >= 0.0) {
+            out.push(*a + (*b - *a) * (from / (from - to)));
+        }
+    }
+    out
 }
 
 /// Whether an outline turns once in all: a star drawn in one line turns one way too, but twice round.
@@ -557,6 +586,17 @@ mod tests {
         assert!(second[0] == first[0] && second[1].flatten().is_some());
         assert_ne!(frame(&[(shot("a", png), 900.0)])[0], first[0], "larger");
         assert_eq!(frame(&[(shot("a", b"not one"), 10.0)])[0], Some(None), "another of the same name, and damaged");
+    }
+
+    /// Cut where a blend of colours ends, the parts are the whole.
+    #[test]
+    fn an_outline_is_cut_at_a_blends_ends() {
+        let shape = [(0.0, 0.0), (10.0, 0.0), (10.0, 30.0), (5.0, 40.0), (0.0, 30.0)].map(|(x, y)| egui::pos2(x, y));
+        let far = |p: &egui::Pos2| p.y / 30.0;
+        let area = |p: &[egui::Pos2]| p.iter().zip(p.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f32>().abs() / 2.0;
+        let (before, after) = (on_side(&shape, |q| -far(q)), on_side(&shape, |q| far(q) - 1.0));
+        let between = on_side(&on_side(&shape, far), |q| 1.0 - far(q));
+        assert!(before.is_empty() && (area(&between) - 300.0).abs() < 0.1 && (area(&after) - 50.0).abs() < 0.1);
     }
 
     /// The triangles cover the shape and no more: their areas add up to its own.
