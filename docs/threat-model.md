@@ -87,7 +87,8 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   nothing outside the folder is looked at, not even to see whether a path there is itself a link. Links are
   followed a step at a time after that too, and one that leads to a server is never taken. What is agreed to is that
   file: a link since led to another is asked about again. Somebody who can already write in the folders a link
-  passes through could still swap one for the moment it is read; only a picture could be shown that way. That is never kept in the plan, and is asked again each time it
+  passes through could still swap one for the moment it is read; only a picture could be shown that way, and like any
+  linked picture it would go into a plan or an export made with its pictures included. The agreement is never kept in the plan, and is asked again each time it
   is opened. An assistant's commands read only pictures in its `--files` folder, whatever the owner
   agreed to. A mapped network drive looks like any other: a picture on one is asked about when it is
   outside the plan's folder, and read when the plan is on that drive with it.

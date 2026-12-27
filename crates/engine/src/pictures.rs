@@ -228,7 +228,8 @@ impl Session {
                         let (_, end) = self.links.agreed.get(link).filter(|(was, _)| *was == out).ok_or(ASK)?;
                         let found = follow(&path, None).map_err(|stop| if let Stop::Never(why) = stop { why } else { ASK })?;
                         if end.as_ref() != Some(&found) {
-                            return Err(ASK.into());
+                            // Agreed to while nothing was there: asked about again once something is.
+                            return Err(if end.is_none() && !found.is_file() { GONE } else { ASK }.into());
                         }
                         found
                     }
@@ -355,7 +356,7 @@ impl Session {
             },
             Where::Never(_) => return,
         };
-        self.links.agreed.insert(link, (out, follow(&path, None).ok()));
+        self.links.agreed.insert(link, (out, follow(&path, None).ok().filter(|p| p.is_file())));
     }
 
     /// The owner agrees to these being read, until the plan is closed.
@@ -643,6 +644,12 @@ pub(crate) mod tests {
         assert!(s.read_link("two.png").is_ok());
         lead("mid.png", "evil/plan/a.png");
         assert_eq!(s.read_link("two.png").unwrap_err(), ASK);
+        // Nothing there when it was agreed to: said, not asked about, until something is.
+        let later = dir.join("later.png").display().to_string();
+        s.allow_links(vec![later.clone()]);
+        assert_eq!(s.read_link(&later).unwrap_err(), GONE);
+        std::fs::write(&later, PNG).unwrap();
+        assert_eq!(s.read_link(&later).unwrap_err(), ASK);
         // Nor does agreeing to one that led to a server cover what it leads to later.
         std::fs::remove_file(dir.join("mid.png")).unwrap();
         std::os::unix::fs::symlink("\\\\server\\a.png", dir.join("mid.png")).unwrap();
