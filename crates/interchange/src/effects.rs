@@ -425,7 +425,12 @@ impl Layer {
                 }
                 Mark::Line { points, width, colour, .. } => l.fill(&stroke(points, *width), solid, |_| *colour, room)?,
                 Mark::Picture { x, y, width, height, shot } => {
-                    let Some(from) = room.pixels(shot)? else { continue };
+                    let Some(from) = room.pixels(shot)? else {
+                        // The grey box a page has for one that can't be read.
+                        let round = vec![(*x, *y), (x + width, *y), (x + width, y + height), (*x, y + height)];
+                        l.fill(&[round], solid, |_| Rgb(230, 230, 230), room)?;
+                        continue;
+                    };
                     let (x, y, w, h) = (*x, *y, width.max(0.01), height.max(0.01));
                     l.each(|p, dot| over(dot, sample(&from, (p.0 - x) / w, (p.1 - y) / h).map(|v| v * solid)));
                 }
@@ -439,15 +444,23 @@ impl Layer {
     /// than there is room for.
     fn fill(&mut self, shapes: &[Vec<Point>], solid: f32, colour: impl Fn(Point) -> Rgb, room: &mut Room) -> Option<()> {
         const ROWS: usize = 4;
-        let lines = self.tall.saturating_mul(ROWS);
         let down = self.fine * ROWS as f32;
+        // Only the dots it may touch are gone through: a bevel is hundreds of small ones.
+        let Some((left, top, right, foot)) = ends(shapes.iter().flatten().copied()) else { return Some(()) };
+        let dot = |v: f32, from: f32, most: usize| (((v - from) * self.fine).max(0.0) as usize).min(most);
+        let (x0, x1) = (dot(left, self.left, self.wide), dot(right, self.left, self.wide).saturating_add(1).min(self.wide));
+        let (y0, y1) = (dot(top, self.top, self.tall), dot(foot, self.top, self.tall).saturating_add(1).min(self.tall));
+        let lines = y1.saturating_sub(y0).saturating_mul(ROWS);
+        let area = x1.saturating_sub(x0).saturating_mul(y1.saturating_sub(y0));
+        // Going through a dot costs a part of what keeping one does.
+        spend(room, u32::try_from(area / 8).ok()?)?;
         // Counted before any is kept: a line that goes up and down a tall shape many times has thousands of millions.
         let edges = shapes.iter().flat_map(|points| points.iter().zip(points.iter().cycle().skip(1)));
         let crossings: f32 = edges.map(|(a, b)| ((a.1 - b.1).abs() * down).min(lines as f32)).sum();
         spend(room, crossings.ceil() as u32)?;
         let mut crossed: Vec<Vec<(f32, i32)>> = vec![Vec::new(); lines];
         for points in shapes {
-            let to = |p: &Point| ((p.0 - self.left) * self.fine, (p.1 - self.top) * down);
+            let to = |p: &Point| ((p.0 - self.left) * self.fine, (p.1 - self.top) * down - (y0 * ROWS) as f32);
             for (a, b) in points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| (to(a), to(b))) {
                 let (from, till, way) = if a.1 < b.1 { (a, b, 1) } else { (b, a, -1) };
                 // The rows whose middles are between its ends.
@@ -459,8 +472,8 @@ impl Layer {
             }
         }
         let mut cover = vec![0.0f32; self.wide];
-        for (y, rows) in crossed.chunks_mut(ROWS).enumerate() {
-            cover.fill(0.0);
+        for (y, rows) in (y0..).zip(crossed.chunks_mut(ROWS)) {
+            cover.iter_mut().take(x1).skip(x0).for_each(|c| *c = 0.0);
             for row in rows {
                 row.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let mut round = 0;
@@ -477,7 +490,7 @@ impl Layer {
             }
             let start = y.saturating_mul(self.wide);
             let line = self.dots.iter_mut().skip(start).take(self.wide);
-            for (x, (dot, c)) in line.zip(&cover).enumerate().filter(|(_, (_, c))| **c > 0.0) {
+            for (x, (dot, c)) in line.zip(&cover).enumerate().take(x1).skip(x0).filter(|(_, (_, c))| **c > 0.0) {
                 let Rgb(r, g, b) = colour((self.left + (x as f32 + 0.5) / self.fine, self.top + (y as f32 + 0.5) / self.fine));
                 let a = c.min(1.0) * solid;
                 over(dot, [f32::from(r) * a, f32::from(g) * a, f32::from(b) * a, a]);
@@ -659,6 +672,16 @@ mod tests {
         assert!(along[0] < 0.12 && along[1] < 0.35 && along[4] > 0.95 && along.is_sorted(), "faded inside its edges: {along:?}");
         let under = l.reflection(0.5, &mut Room::new()).unwrap();
         assert!((under.top - 60.5).abs() < 1.1 && at(&under, (20.0, 62.0))[3] > 0.8 && at(&under, (20.0, 84.0))[3] < 0.1);
+    }
+
+    /// A bevel's many small fills take little of the budget; as many that each cross it all run out.
+    #[test]
+    fn a_fill_pays_for_where_it_is() {
+        let fill = |x: f32, size: f32| Mark::Fill { points: vec![(x, 0.0), (x + size, 0.0), (x + size, size), (x, size)], colour: RED };
+        let made = |marks: Vec<Mark>| Layer::of(&marks, &mut Room::new());
+        let l = made((0..500).map(|n| fill(n as f32, 2.0)).collect()).unwrap();
+        assert!(at(&l, (400.5, 1.0))[3] > 0.99 && at(&l, (400.5, 1.9))[3] > 0.99);
+        assert!(made((0..500).map(|_| fill(0.0, 500.0)).collect()).is_none());
     }
 
     /// Nine that each fill a layer, and are made two more of: they run out, and those after cost next to nothing.

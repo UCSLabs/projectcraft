@@ -460,6 +460,26 @@ fn effects_and_charts_keep_to_the_room_they_have() {
     assert!(d.warnings.iter().any(|w| w.contains("without its effects")), "{:?} {:?}", d.warnings, d.marks.len());
 }
 
+/// A task with no baseline is a gap in a radar and a hole in a surface, not a nought.
+#[test]
+fn a_missing_figure_is_not_a_nought() {
+    let mut p = plan();
+    p.set_baseline(&schedule(&p).unwrap(), 0, None, None).unwrap();
+    let fills = |p: &Project, chart| {
+        let mut r = CustomReport::new("Gaps");
+        let fields = data(ReportBy::Tasks, &["Work", "Baseline Work"]);
+        r.add(object(0, 3_000, ObjectKind::Chart(ReportChart { chart, data: fields, legend: false, ..ReportChart::default() }))).unwrap();
+        let marks = draw(p, &r).remove(0).marks;
+        let round = |m: &&Mark| matches!(m, Mark::Line { points, width, .. } if *width == 1.4 && points.first() == points.iter().nth_back(1));
+        (marks.iter().filter(|m| matches!(m, Mark::Fill { .. })).count(), marks.iter().filter(round).count())
+    };
+    let whole = [ChartKind::Radar, ChartKind::Surface].map(|c| fills(&p, c));
+    p.add_task("Paint", 480).unwrap();
+    let gap = [ChartKind::Radar, ChartKind::Surface].map(|c| fills(&p, c));
+    assert_eq!((whole[0].1, gap[0].1), (2, 1), "the baseline's line isn't joined up");
+    assert_eq!(gap[1].0, whole[1].0, "no cell to the new task");
+}
+
 /// Decorated text and pictures read for effects are held to what a report may take.
 #[test]
 fn effects_and_decoration_run_out() {

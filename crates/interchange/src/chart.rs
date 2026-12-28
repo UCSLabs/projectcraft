@@ -473,14 +473,24 @@ fn radar(page: &mut Page, (x0, y0, x1, y1): (f32, f32, f32, f32), plot: &Plot, l
     }
     for (which, s) in &shown {
         let ink = colour(look.theme, *which);
-        // One with no figure is at nothing.
-        let mut points: Vec<(f32, f32)> = (0..ways).map(|i| on(i, s.points.get(i).copied().flatten().map_or(axis.at(0), |n| axis.at(n)))).collect();
-        if look.kind == ChartKind::FilledRadar {
-            page.marks.extend([Mark::Solid(45), Mark::Fill { points: points.clone(), colour: ink }, Mark::Solid(100)]);
+        let mut points: Vec<Option<(f32, f32)>> = (0..ways).map(|i| s.points.get(i).copied().flatten().map(|n| on(i, axis.at(n)))).collect();
+        // Where one has no figure the line stops, and it starts again after it.
+        let gap = points.iter().position(Option::is_none);
+        points.rotate_left(gap.unwrap_or(0));
+        for mut run in runs(&points) {
+            if let [(x, y)] = run.as_slice() {
+                page.rect(x - 2.0, y - 2.0, x + 2.0, y + 2.0, ink);
+                continue;
+            }
+            if look.kind == ChartKind::FilledRadar {
+                let points = run.iter().copied().chain(gap.map(|_| (cx, cy))).collect();
+                page.marks.extend([Mark::Solid(45), Mark::Fill { points, colour: ink }, Mark::Solid(100)]);
+            }
+            if gap.is_none() {
+                run.extend_from_within(..2);
+            }
+            page.line(run, 1.4, ink);
         }
-        let again: Vec<_> = points.iter().take(2).copied().collect();
-        points.extend(again);
-        page.line(points, 1.4, ink);
         if look.labels {
             for (i, n) in s.points.iter().enumerate().filter_map(|(i, n)| Some((i, (*n)?))).take(24) {
                 let (t, (x, y)) = (s.measure.text(n, look.p, look.dates), on(i, axis.at(n)));
@@ -490,7 +500,7 @@ fn radar(page: &mut Page, (x0, y0, x1, y1): (f32, f32, f32, f32), plot: &Plot, l
     }
     for n in axis.marks().skip(1) {
         let t = axis.measure.text(n, look.p, look.dates);
-        page.text((cx + 2.0, cy - r * axis.at(n) + 7.0), 60.0, SIZE - 1.0, false, DIM, &t);
+        page.text((cx + 2.0, cy - r * axis.at(n) + 7.0), (x1 - cx - 2.0).clamp(1.0, 60.0), SIZE - 1.0, false, DIM, &t);
     }
     left_out
 }
@@ -535,14 +545,16 @@ fn surface(page: &mut Page, (x0, y0, x1, y1): (f32, f32, f32, f32), plot: &Plot,
         let text = format!("only one in {step} along it is drawn: filter or group them");
         left_out = Some(left_out.map_or_else(|| text.clone(), |l| format!("{l}; {text}")));
     }
-    let high = |i: usize, k: usize| shown.get(k).and_then(|(_, s)| s.points.get(i).copied().flatten()).map_or(axis.at(0), |n| axis.at(n));
+    let high = |i: usize, k: usize| shown.get(k).and_then(|(_, s)| s.points.get(i).copied().flatten()).map(|n| axis.at(n));
     let along: Vec<usize> = (0..across).step_by(step).chain((!(across - 1).is_multiple_of(step)).then_some(across - 1)).collect();
     for k in (0..back - 1).rev() {
         for (i, j) in along.iter().zip(along.iter().skip(1)) {
             let corners = [(*i, k), (*j, k), (*j, k + 1), (*i, k + 1)];
-            let mean = corners.iter().map(|(i, k)| high(*i, *k)).sum::<f32>() / 4.0;
+            // A hole where any of them has no figure.
+            let Some(highs) = corners.iter().map(|(i, k)| high(*i, *k)).collect::<Option<Vec<f32>>>() else { continue };
+            let mean = highs.iter().sum::<f32>() / 4.0;
             let band = ((mean * axis.steps as f32) as usize).min(axis.steps.max(1) as usize - 1);
-            let points: Vec<(f32, f32)> = corners.iter().map(|(i, k)| place(*i as f32, *k as f32, high(*i, *k))).collect();
+            let points: Vec<(f32, f32)> = corners.iter().zip(&highs).map(|((i, k), high)| place(*i as f32, *k as f32, *high)).collect();
             page.marks.push(Mark::Fill { points: points.clone(), colour: colour(look.theme, band) });
             page.line(points.iter().chain(points.first()).copied().collect(), 0.3, WHITE);
         }

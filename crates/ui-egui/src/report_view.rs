@@ -641,15 +641,19 @@ impl App {
                 self.reports.point = true;
                 let keep = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
                 ui.memory_mut(|m| m.set_focus_lock_filter(r.id, keep));
+                let mut moved = Vec2::ZERO;
                 for (key, by) in
                     [(Key::ArrowLeft, (-1.0, 0.0)), (Key::ArrowRight, (1.0, 0.0)), (Key::ArrowUp, (0.0, -1.0)), (Key::ArrowDown, (0.0, 1.0))]
                 {
                     // With Shift first: without, it takes that too.
                     if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, key)) {
-                        done = Some((Drag::Point(i), Vec2::from(by) * 10.0));
+                        moved += Vec2::from(by) * 10.0;
                     } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
-                        done = Some((Drag::Point(i), Vec2::from(by)));
+                        moved += Vec2::from(by);
                     }
+                }
+                if moved != Vec2::ZERO {
+                    done = Some((Drag::Point(i), moved));
                 }
             }
             ui.painter().circle(at, if r.has_focus() { 6.0 } else { 4.5 }, t.accent, Stroke::new(1.0, theme::page_colour(Rgb(255, 255, 255))));
@@ -683,23 +687,41 @@ impl App {
                 let Some(o) = picked.first().and_then(|id| report.object(*id).ok()) else { return };
                 let ObjectKind::Shape(s) = &o.kind else { return };
                 let mut points = tips(s);
-                let Some(p) = points.get_mut(i) else { return };
-                // As far as it is to go on the shape before it is turned.
-                let by = Turned::of(o).filter(|_| !plain).map_or(Some(by), |t| {
+                let Some(p) = points.get(i).copied() else { return };
+                let held = |v: i32| v.clamp(*SHAPE_REACH.start(), *SHAPE_REACH.end());
+                let moved = |by: Vec2| {
+                    let part = |by: f32, size: i32, back: bool| by * 10_000.0 / size.max(1) as f32 * if back { -1.0 } else { 1.0 };
+                    let (x, y) = (part(by.x, o.width, s.back), part(by.y, o.height, s.up));
+                    let mut step = (x.round() as i32, y.round() as i32);
+                    // A point is less than a thousandth of a very large one, and still a step.
+                    if step == (0, 0) && by.length() > 0.9 {
+                        step = if by.x.abs() >= by.y.abs() { (x.signum() as i32, 0) } else { (0, y.signum() as i32) };
+                    }
+                    (held(p.0.saturating_add(step.0)), held(p.1.saturating_add(step.1)))
+                };
+                let mut to = moved(by);
+                if let Some(t) = Turned::of(o).filter(|_| !plain) {
                     let along = |v: i32, back: bool, size: i32| (if back { 1_000 - v } else { v }) as f32 / 10_000.0 * size as f32;
                     let from = (o.x as f32 / 10.0 + along(p.0, s.back, o.width), o.y as f32 / 10.0 + along(p.1, s.up, o.height));
                     let seen = t.put(from);
-                    t.back((seen.0 + by.x, seen.1 + by.y)).map(|to| Vec2::new(to.0 - from.0, to.1 - from.1))
-                });
-                // Edge on, there is no telling where.
-                let Some(by) = by else { return };
-                let part = |by: f32, size: i32, back: bool| {
-                    let far = by * 10_000.0 / size.max(1) as f32 * if back { -1.0 } else { 1.0 };
-                    // A point is less than a thousandth of a very large one, and still a step.
-                    if by.abs() > 0.9 && far.abs() < 1.0 { far.signum() as i32 } else { far.round() as i32 }
-                };
-                let held = |v: i32| v.clamp(*SHAPE_REACH.start(), *SHAPE_REACH.end());
-                *p = (held(p.0.saturating_add(part(by.x, o.width, s.back))), held(p.1.saturating_add(part(by.y, o.height, s.up))));
+                    let mut t = t;
+                    // A shape is seen from as far off as its points reach, so where it goes changes how it is seen: soon settled.
+                    for _ in 0..12 {
+                        // Edge on, there is no telling where.
+                        let Some(on) = t.back((seen.0 + by.x, seen.1 + by.y)) else { return };
+                        to = moved(Vec2::new(on.0 - from.0, on.1 - from.1));
+                        let mut then = o.clone();
+                        if let (ObjectKind::Shape(s), Some(p)) = (&mut then.kind, points.get_mut(i)) {
+                            *p = to;
+                            s.points.clone_from(&points);
+                        }
+                        let Some(next) = Turned::of(&then) else { return };
+                        t = next;
+                    }
+                }
+                if let Some(p) = points.get_mut(i) {
+                    *p = to;
+                }
                 self.run("report.setObject", json!({"report": report.name, "object": o.id, "set": {"points": points}}));
             }
             Drag::Move => {}
@@ -1658,6 +1680,29 @@ mod tests {
         let after = tip(&h);
         assert!((after.0 - before.0).abs() <= 1 && ((after.1 - before.1).abs() - 20).abs() <= 1, "{before:?} {after:?}");
         assert!(h.get_by_label("Point 1").rect().center().distance(there) > 20.0);
+        // Two ways at once is both.
+        let before = tip(&h);
+        h.state_mut().run("report.setObject", json!({"report": "R", "object": 2, "set": {"effects": {"turn": [0, 0, 0]}}}));
+        h.get_by_label("Point 1").focus();
+        h.run_steps(2);
+        h.key_down(Key::ArrowRight);
+        h.key_down(Key::ArrowDown);
+        h.run_steps(3);
+        h.key_up(Key::ArrowRight);
+        h.key_up(Key::ArrowDown);
+        h.run_steps(2);
+        assert!(tip(&h).0 > before.0 && tip(&h).1 > before.1, "{before:?} {:?}", tip(&h));
+        // Tipped back, a point let go stays where it was let go though the shape is then seen from further off.
+        let tipped = json!({"y": 1_000, "width": 1_000, "height": 1_000, "points": [[200, 1_400]], "effects": {"turn": [60, 0, 0]}});
+        h.state_mut().run("report.setObject", json!({"report": "R", "object": 2, "set": tipped}));
+        h.run_steps(3);
+        let there = h.get_by_label("Point 1").rect().center();
+        let project = &h.state().session.project;
+        let report = project.reports[project.report_at("R").unwrap()].clone();
+        h.state_mut().dropped(&report, Drag::Point(0), Vec2::new(0.0, 20.0), false);
+        h.run_steps(3);
+        let gone = (h.get_by_label("Point 1").rect().center() - there) / scale;
+        assert!(gone.x.abs() < 0.3 && (gone.y - 20.0).abs() < 0.3, "{gone:?}");
         // Too large for its effects it is drawn as it is, and its points go as they are seen.
         let large = json!({"x": 0, "width": 100_000, "height": 100_000, "effects": {"soft": 1, "turn": [0, 0, 90]}});
         h.state_mut().run("report.setObject", json!({"report": "R", "object": 2, "set": large}));
