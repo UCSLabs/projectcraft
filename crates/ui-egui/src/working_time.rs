@@ -703,7 +703,7 @@ impl App {
                     let look = |d: Date| day(project, (base, base_name), resource, d).look;
                     month_view(ui, &mut form, (project.start, project.options.periods), look, &t);
                     ui.add_space(6.0);
-                    match form.picked.filter(|_| !form.days.is_empty()) {
+                    match form.days.first().copied() {
                         Some(_) if form.days.len() > 1 => {
                             ui.label(tl!("{count} days picked: an exception is for all of them.").replace("{count}", &form.days.len().to_string()));
                         }
@@ -799,6 +799,9 @@ impl App {
             Some(Answer::Cancel) => form.leaving = None,
             Some(Answer::No) | None => {}
         }
+        // Hours typed, or weekdays ticked, wait for their own command.
+        let hours = asked.commands.iter().any(|(id, _)| *id == "calendar.setWorkingTimes");
+        let typed = form.rows != rows_of(set_times(form.day));
         let mut ran = true;
         let changed = !asked.commands.is_empty();
         let before: Vec<CalendarId> = self.session.project.calendar_names().map(|(id, _)| id).collect();
@@ -826,11 +829,15 @@ impl App {
             self.status = why.to_owned();
         } else if changed && ran {
             // Show the calendar as it now is; a new one, that one.
-            form.loaded = None;
+            if hours || !typed {
+                form.loaded = None;
+            }
             if let Some((id, _)) = self.session.project.calendar_names().find(|(id, _)| !before.contains(id)) {
                 form.shown = Some(CalendarOf::Base(id));
             }
-            form.also = [false; 7];
+            if hours {
+                form.also = [false; 7];
+            }
             if asked.clear {
                 form.clear();
             }
@@ -1412,6 +1419,32 @@ mod tests {
         let hours: Vec<usize> = (0..5).map(|i| h.state().session.project.calendar.weekday_times(i).len()).collect();
         assert_eq!(hours, [1, 1, 2, 2, 1]);
         assert_eq!(h.state().working_time.as_ref().unwrap().also, [false; 7]);
+    }
+
+    #[test]
+    fn hours_waiting_outlast_another_change() {
+        let mut h = window();
+        let form = h.state_mut().working_time.as_mut().unwrap();
+        form.rows = vec![("7:00".into(), "11:00".into())];
+        form.also[5] = true;
+        h.run_steps(2);
+        // Thursday off, among Working days: the first is over the month.
+        h.query_all_by_label("Thu").nth(1).unwrap().click();
+        h.run_steps(4);
+        assert!(h.state().session.project.calendar.weekday_times(3).is_empty());
+        click(&mut h, "Close");
+        click(&mut h, "Yes");
+        let hours: Vec<usize> = (0..6).map(|i| h.state().session.project.calendar.weekday_times(i).len()).collect();
+        assert_eq!(hours, [1, 2, 2, 0, 2, 1]);
+    }
+
+    #[test]
+    fn the_one_day_left_picked_is_the_one_described() {
+        let mut h = window();
+        day(&mut h, 4, Modifiers::NONE);
+        day(&mut h, 8, Modifiers::COMMAND);
+        day(&mut h, 8, Modifiers::COMMAND);
+        assert!(h.query_by_label_contains("Working times for 2026-11-04").is_some());
     }
 
     #[test]

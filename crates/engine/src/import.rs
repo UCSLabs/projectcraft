@@ -114,6 +114,16 @@ impl Session {
         let replace = params.get("replace").and_then(Value::as_bool).unwrap_or(false);
         self.apply("project.importField", |p| {
             let field = params.get("field").and_then(Value::as_str).map_or(Ok(theirs), |f| p.field_named(table, f))?;
+            // A listed date from outside the limits comes only if it is listed here already.
+            let listed = |p: &crate::model::Project, f| p.fields(table).get(&f).map(|s| s.lookup.values.clone()).unwrap_or_default();
+            let held = listed(p, field);
+            for new in listed(&other, theirs) {
+                if let crate::model::FieldValue::Date(d) = new.value
+                    && !held.iter().any(|h| h.value == new.value)
+                {
+                    crate::in_limits(d)?;
+                }
+            }
             Ok(p.import_field(table, field, (&other, theirs), replace)?)
         })
     }
@@ -364,6 +374,33 @@ mod tests {
         assert!(e.contains("reads Duration"), "{e}");
         assert_eq!(s.project, before);
         s.run("project.setFieldName", &json!({"field": "Number1", "name": ""})).unwrap();
+        s.run("project.importField", &ask).unwrap();
+        // Nor may the name it brings be one a formula here reads.
+        there.run("project.setFieldName", &json!({"field": "Number1", "name": "Duration"})).unwrap();
+        let path = tmp("renames.projectcraft", &there.save_json().unwrap());
+        let ask = json!({"path": path.display().to_string(), "from": "Number1"});
+        let before = s.project.clone();
+        let e = s.run("project.importField", &ask).unwrap_err().to_string();
+        assert!(e.contains("Number2 here reads Duration"), "{e}");
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn an_imported_list_brings_no_date_outside_the_limits() {
+        use crate::model::{CustomField, FieldTable, FieldValue, Lookup, LookupValue};
+        let field = CustomField::from_name("Date1").unwrap();
+        let value = FieldValue::Date("1983-12-31".parse().unwrap());
+        let list = Lookup { values: vec![LookupValue { value, description: String::new(), level: 1 }], ..Default::default() };
+        let mut there = crate::sample();
+        there.project.set_lookup(FieldTable::Task, field, list.clone()).unwrap();
+        let path = tmp("old-dates.projectcraft", &there.save_json().unwrap());
+        let ask = json!({"path": path.display().to_string(), "from": "Date1", "replace": true});
+        let mut s = crate::sample();
+        let before = s.project.clone();
+        let e = s.run("project.importField", &ask).unwrap_err().to_string();
+        assert!(e.contains("dates run from"), "{e}");
+        assert_eq!(s.project, before);
+        s.project.set_lookup(FieldTable::Task, field, list).unwrap();
         s.run("project.importField", &ask).unwrap();
     }
 

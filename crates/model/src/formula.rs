@@ -1401,7 +1401,19 @@ impl Project {
             }
         }
         self.setup(table, field, |now| *now = crate::FieldSetup::default());
+        // What the formulas here read, which the name it brings could change.
+        let mut read = Vec::new();
+        for (f, setup) in self.fields(table) {
+            for (_, token) in tokens(&setup.formula).unwrap_or_default() {
+                if let Token::Field(name) = token {
+                    read.push((*f, self.formula_ref(table, &name), name));
+                }
+            }
+        }
         self.set_field_name(table, field, &s.name)?;
+        if let Some((f, _, name)) = read.iter().find(|(_, was, name)| self.formula_ref(table, name) != *was) {
+            return no(format!("{} here reads {name}, which is the name it brings: rename it there first", self.field_name(table, *f)));
+        }
         for (_, token) in tokens(&s.formula)? {
             if let Token::Field(name) = token
                 && other.formula_ref(table, &name) != self.formula_ref(table, &name)
