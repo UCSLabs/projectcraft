@@ -341,6 +341,30 @@ mod tests {
         let values = |id: u32| s.project.task(model::TaskId(id)).unwrap().details.custom.get(&f("Text1")).map(|v| s.project.field_text(v));
         assert_eq!((values(2), values(3).as_deref()), (None, Some("South")), "no values come, and those here stay");
         assert_eq!(std::fs::read(&path).unwrap(), held);
+        // Done again it replaces again; one that replaced nothing doesn't.
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.effect("edit.redo", &json!({})), Some(crate::Effect::Destructive));
+        let mut fresh = crate::sample();
+        fresh.run("project.importField", &ask(json!({"from": "Rate"}))).unwrap();
+        fresh.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(fresh.effect("edit.redo", &json!({})), Some(crate::Effect::Edit));
+    }
+
+    /// A name its formula reads may be a field's own name here.
+    #[test]
+    fn an_imported_formula_reads_what_it_read_there() {
+        let mut there = crate::sample();
+        there.run("project.setFieldFormula", &json!({"field": "Number2", "formula": "[Duration]"})).unwrap();
+        let path = tmp("reads.projectcraft", &there.save_json().unwrap());
+        let ask = json!({"path": path.display().to_string(), "from": "Number2"});
+        let mut s = crate::sample();
+        s.run("project.setFieldName", &json!({"field": "Number1", "name": "Duration"})).unwrap();
+        let before = s.project.clone();
+        let e = s.run("project.importField", &ask).unwrap_err().to_string();
+        assert!(e.contains("reads Duration"), "{e}");
+        assert_eq!(s.project, before);
+        s.run("project.setFieldName", &json!({"field": "Number1", "name": ""})).unwrap();
+        s.run("project.importField", &ask).unwrap();
     }
 
     #[test]

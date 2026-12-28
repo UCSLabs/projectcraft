@@ -588,7 +588,8 @@ impl WorkingTimeForm {
         on: &dyn Fn(Value) -> Value,
     ) -> Vec<Result<(&'static str, Value), &'static str>> {
         let mut out = Vec::new();
-        if self.rows.iter().ne(rows_of(set).iter()) {
+        let also = self.also.iter().enumerate().any(|(i, on)| *on && i != self.day);
+        if also || self.rows.iter().ne(rows_of(set).iter()) {
             out.push(self.week_params().map(|p| ("calendar.setWorkingTimes", on(p))));
         }
         if self.exception.waits(rules) {
@@ -601,6 +602,16 @@ impl WorkingTimeForm {
             out.extend(self.name_command(base).map(Ok));
         }
         out
+    }
+
+    /// Drops what command `id` has saved.
+    fn saved(&mut self, id: &str) {
+        match id {
+            "calendar.setWorkingTimes" => (self.loaded, self.also) = (None, [false; 7]),
+            "calendar.addException" => self.exception = ExceptionForm::default(),
+            "calendar.setWorkWeeks" => self.work_week = WorkWeekForm::default(),
+            _ => self.naming = None,
+        }
     }
 
     /// Drops what is typed.
@@ -793,6 +804,10 @@ impl App {
         let before: Vec<CalendarId> = self.session.project.calendar_names().map(|(id, _)| id).collect();
         for (id, params) in asked.commands {
             ran = ran && self.run(id, params);
+            // Saved, so not again if a later one can't be.
+            if ran && answer == Some(Answer::Yes) {
+                form.saved(id);
+            }
         }
         if matches!(answer, Some(Answer::Yes | Answer::No))
             && let Some(to) = form.leaving.take()
@@ -1397,6 +1412,27 @@ mod tests {
         let hours: Vec<usize> = (0..5).map(|i| h.state().session.project.calendar.weekday_times(i).len()).collect();
         assert_eq!(hours, [1, 1, 2, 2, 1]);
         assert_eq!(h.state().working_time.as_ref().unwrap().also, [false; 7]);
+    }
+
+    #[test]
+    fn what_was_saved_isnt_saved_again_when_the_rest_is_put_right() {
+        let mut h = window();
+        let form = h.state_mut().working_time.as_mut().unwrap();
+        // Another weekday ticked is something typed.
+        form.also[5] = true;
+        (form.exception.name, form.exception.date) = ("Fair".into(), "2026-11-04".into());
+        (form.work_week.name, form.work_week.start, form.work_week.finish) = ("Rush".into(), "soon".into(), "2026-11-06".into());
+        h.run_steps(2);
+        click(&mut h, "Close");
+        click(&mut h, "Yes");
+        assert!(h.state().working_time.is_some() && !h.state().status.is_empty());
+        h.state_mut().working_time.as_mut().unwrap().work_week.start = "2026-11-02".into();
+        h.run_steps(2);
+        click(&mut h, "Close");
+        click(&mut h, "Yes");
+        assert!(h.state().working_time.is_none(), "{}", h.state().status);
+        let c = &h.state().session.project.calendar;
+        assert_eq!((c.rules().exceptions().len(), c.rules().work_weeks().len(), c.weekday_times(5).len()), (1, 1, 2));
     }
 
     #[test]

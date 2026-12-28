@@ -225,6 +225,13 @@ impl App {
         }
     }
 
+    /// The plan changed, so the time free Assign Resources worked out may have.
+    pub(crate) fn forget_time_free(&mut self) {
+        if let Some(form) = &mut self.assign {
+            form.free = None;
+        }
+    }
+
     pub(crate) fn assign_resources(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.assign.take() else { return };
         let p = self.session.project.clone();
@@ -258,7 +265,7 @@ impl App {
         }
         let need = (form.hours * 60.0).round() as i64;
         let listed = |id: ResourceId| {
-            let over = usage.is_some_and(|u| u.is_overallocated(id));
+            let over = form.show == Show::Overallocated && usage.is_some_and(|u| u.is_overallocated(id));
             let free = need <= 0 || form.free.as_ref().and_then(|f| f.get(&id)).is_some_and(|f| *f >= need);
             free && p.resource(id).is_ok_and(|r| form.show.takes(r, over))
         };
@@ -622,6 +629,16 @@ mod tests {
         // Two days: Tom works half time, and boxes have no hours.
         assert_eq!(shows(&mut h, Show::All, 16.0), [true, false, false, true]);
         assert_eq!(shows(&mut h, Show::All, 16.5), [true, false, false, false]);
+        assert_eq!(shows(&mut h, Show::Group("Night".into()), 0.0), [true, false, false, true]);
+        // Work given and undone while it is open counts at once.
+        assert_eq!(shows(&mut h, Show::All, 16.0), [true, false, false, true]);
+        let task = h.state().session.project.tasks.iter().map(|t| t.id).find(|t| *t != TaskId(1)).unwrap();
+        let day = h.state().session.schedule.as_ref().unwrap().tasks[&TaskId(1)].start;
+        h.state_mut().run("task.setConstraint", json!({"id": task.0, "type": "MSO", "date": day.to_string()}));
+        assert!(h.state_mut().run("assignment.add", json!({"task": task.0, "resource": 6})), "{}", h.state().status);
+        assert_eq!(shows(&mut h, Show::All, 16.0), [true, false, false, false]);
+        assert!(h.state_mut().run("edit.undo", json!({})));
+        assert_eq!(shows(&mut h, Show::All, 16.0), [true, false, false, true]);
         assert_eq!(shows(&mut h, Show::Group("Night".into()), 0.0), [true, false, false, true]);
         h.get_all_by_label("Graph").last().unwrap().click();
         h.run_steps(3);

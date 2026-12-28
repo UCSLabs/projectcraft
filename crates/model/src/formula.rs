@@ -1402,6 +1402,13 @@ impl Project {
         }
         self.setup(table, field, |now| *now = crate::FieldSetup::default());
         self.set_field_name(table, field, &s.name)?;
+        for (_, token) in tokens(&s.formula)? {
+            if let Token::Field(name) = token
+                && other.formula_ref(table, &name) != self.formula_ref(table, &name)
+            {
+                return no(format!("its formula reads {name}, which is another field's name here: rename that first"));
+            }
+        }
         if s.formula.is_empty() {
             self.put_lookup(table, field, s.lookup)?;
         } else {

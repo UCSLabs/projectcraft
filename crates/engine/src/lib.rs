@@ -454,6 +454,12 @@ impl Session {
             // One of the plan's reports goes again for the one brought in.
             let brought = id == "edit.redo" && COMMANDS.iter().any(|c| c.label == *label && brings(c.id));
             let replaces = brought && now.reports.iter().any(|r| !then.reports.contains(r));
+            // A field set up another way goes for the one imported.
+            let field = |t: FieldTable| {
+                now.fields(t).keys().chain(then.fields(t).keys()).any(|f| now.fields(t).get(f) != then.fields(t).get(f) && now.field_in_use(t, *f))
+            };
+            let imported = id == "edit.redo" && COMMANDS.iter().any(|c| c.label == *label && c.id == "project.importField");
+            let replaces = replaces || (imported && [FieldTable::Task, FieldTable::Resource].into_iter().any(field));
             let loses = replaces || !records || then.currency.digits < now.currency.digits;
             return Some(if destroys || loses { Effect::Destructive } else { spec.effect });
         }
@@ -908,6 +914,20 @@ fn in_limits(date: Date) -> Result<Date, CmdError> {
     if (first..=last).contains(&date) { Ok(date) } else { Err(CmdError::Params(format!("{date}: dates run from {first} to {last}"))) }
 }
 
+/// A date in a list sent whole: one the plan `held` already may be outside the limits.
+fn kept_date_param(v: &Value, k: &str, mut held: impl Iterator<Item = Option<Date>>) -> Result<Option<Date>, CmdError> {
+    if v.get(k).is_none() {
+        return Ok(None);
+    }
+    let date = any_date_param(v, k)?;
+    if held.any(|d| d == Some(date)) { Ok(Some(date)) } else { in_limits(date).map(Some) }
+}
+
+/// The day something is typed on; one it is only cleared from may be outside the limits.
+fn typed_day_param(v: &Value, clears: bool) -> Result<Date, CmdError> {
+    if clears { any_date_param(v, "date") } else { date_param(v, "date") }
+}
+
 fn date() -> Value {
     json!({"type": "string", "format": "date", "description": "YYYY-MM-DD"})
 }
@@ -1065,10 +1085,15 @@ fn field_value() -> Value {
     json!({"type": ["string", "number", "boolean"], "description": "of the field's type: a line of text, a number, true or false, an amount of money, a duration (3d) or a date (YYYY-MM-DD); absent or empty clears it"})
 }
 
+/// The value given for `field`, read as if typed, whatever its date.
+fn any_field_param(p: &Project, field: model::CustomField, v: &Value) -> Result<Option<model::FieldValue>, CmdError> {
+    let text = v.get("value").map_or_else(String::new, |x| x.as_str().map_or_else(|| x.to_string(), str::to_owned));
+    Ok(p.parse_field(field, &text)?)
+}
+
 /// The value given for `field`, read as if typed.
 fn field_param(p: &Project, field: model::CustomField, v: &Value) -> Result<Option<model::FieldValue>, CmdError> {
-    let text = v.get("value").map_or_else(String::new, |x| x.as_str().map_or_else(|| x.to_string(), str::to_owned));
-    let value = p.parse_field(field, &text)?;
+    let value = any_field_param(p, field, v)?;
     if let Some(model::FieldValue::Date(d)) = value {
         in_limits(d)?;
     }
@@ -1123,13 +1148,19 @@ fn mask_param(v: &Value) -> Result<Vec<model::MaskLevel>, CmdError> {
 }
 
 /// A field's list as `project.setFieldList` has it.
-fn lookup_param(p: &Project, field: model::CustomField, v: &Value) -> Result<model::Lookup, CmdError> {
+fn lookup_param(p: &Project, table: FieldTable, field: model::CustomField, v: &Value) -> Result<model::Lookup, CmdError> {
     let list = |k: &str| v.get(k).and_then(Value::as_array).into_iter().flatten();
     let on = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
     let number = |x: &Value, k: &str, none: u8| x.get(k).map_or(none, |n| n.as_u64().and_then(|n| u8::try_from(n).ok()).unwrap_or(u8::MAX));
     let mut lookup = model::Lookup { only_listed: on("onlyListed"), leaf_only: on("leafOnly"), ..Default::default() };
     for x in list("values").take(model::MAX_LOOKUP.saturating_add(1)) {
-        let value = field_param(p, field, x)?.ok_or_else(|| CmdError::Params("a listed value is empty".into()))?;
+        // One listed already may have a date from before the limits.
+        let listed = |value: &model::FieldValue| p.fields(table).get(&field).is_some_and(|s| s.lookup.values.iter().any(|l| l.value == *value));
+        let value = match any_field_param(p, field, x)? {
+            Some(value) if listed(&value) => Some(value),
+            _ => field_param(p, field, x)?,
+        };
+        let value = value.ok_or_else(|| CmdError::Params("a listed value is empty".into()))?;
         let description = x.get("description").and_then(Value::as_str).unwrap_or("").trim().to_owned();
         lookup.values.push(model::LookupValue { value, description, level: number(x, "level", 1) });
     }
@@ -2516,7 +2547,7 @@ const COMMANDS: &[CommandSpec] = &[
             let table =
                 v.get("table").map(|_| str_param(v, "table")).transpose()?.map(FieldTable::from_name).transpose()?.unwrap_or(FieldTable::Task);
             let field = p.field_named(table, str_param(v, "field")?)?;
-            Ok(p.set_lookup(table, field, lookup_param(p, field, v)?)?)
+            Ok(p.set_lookup(table, field, lookup_param(p, table, field, v)?)?)
         },
     },
     CommandSpec {
@@ -2935,19 +2966,19 @@ const COMMANDS: &[CommandSpec] = &[
                 (CalendarOf::Resource(_), true, false) => None,
                 (_, false, _) => Some(times_param(v)?),
             };
-            for day in days {
-                let i = WEEKDAYS
-                    .iter()
-                    .position(|w| *w == day)
-                    .ok_or_else(|| CmdError::Params(format!("a weekday must be one of {}", WEEKDAYS.join(", "))))?;
-                match (on, &times) {
-                    (CalendarOf::Resource(r), times) => p.set_resource_weekday_times(r, i, times.clone())?,
-                    (CalendarOf::Base(c), Some(times)) => p.base_calendar_mut(c)?.set_weekday_times(i, times.clone())?,
-                    (CalendarOf::Base(_), None) => {}
+            let index = |day: &str| WEEKDAYS.iter().position(|w| *w == day);
+            let days = days
+                .into_iter()
+                .map(|d| index(d).ok_or_else(|| CmdError::Params(format!("a weekday must be one of {}", WEEKDAYS.join(", ")))))
+                .collect::<Result<Vec<_>, _>>()?;
+            match on {
+                CalendarOf::Resource(r) => p.set_resource_weekdays_times(r, &days, times)?,
+                CalendarOf::Base(c) => {
+                    for i in days {
+                        p.base_calendar_mut(c)?.set_weekday_times(i, times.clone().unwrap_or_default())?;
+                    }
+                    p.check_resource_weeks()?;
                 }
-            }
-            if let CalendarOf::Base(_) = on {
-                p.check_resource_weeks()?;
             }
             Ok(())
         },
@@ -3177,11 +3208,13 @@ const COMMANDS: &[CommandSpec] = &[
         },
         run: |p, v| {
             let mut periods = Vec::new();
+            let id = resource_param(v)?;
+            let held = &p.resource(id)?.availability;
             for a in v.get("periods").and_then(Value::as_array).into_iter().flatten().take(model::MAX_AVAILABILITY.saturating_add(1)) {
-                let day = |k: &str| if a.get(k).is_some() { date_param(a, k).map(Some) } else { Ok(None) };
+                let day = |k: &str| kept_date_param(a, k, held.iter().flat_map(|h| [h.from, h.to]));
                 periods.push(model::Available { from: day("from")?, to: day("to")?, units: percent_param(a, "units")? });
             }
-            Ok(p.set_availability(resource_param(v)?, &periods)?)
+            Ok(p.set_availability(id, &periods)?)
         },
     },
     CommandSpec {
@@ -3210,17 +3243,19 @@ const COMMANDS: &[CommandSpec] = &[
         run: |p, v| {
             let table = model::rate_table_from_name(str_param(v, "table")?)?;
             let mut rows = Vec::new();
+            let id = resource_param(v)?;
+            let held = &p.resource(id)?.rates;
             for r in v.get("rates").and_then(Value::as_array).into_iter().flatten().take(model::MAX_TABLE_RATES.saturating_add(1)) {
                 let amount = |k: &str| r.get(k).and_then(Value::as_i64).unwrap_or(0);
                 rows.push(model::RateRow {
                     table,
-                    from: if r.get("from").is_some() { Some(date_param(r, "from")?) } else { None },
+                    from: kept_date_param(r, "from", held.iter().filter(|h| h.table == table).map(|h| h.from))?,
                     standard_rate: amount("standardRate"),
                     overtime_rate: amount("overtimeRate"),
                     cost_per_use: amount("costPerUse"),
                 });
             }
-            Ok(p.set_rate_table(resource_param(v)?, table, &rows)?)
+            Ok(p.set_rate_table(id, table, &rows)?)
         },
     },
     CommandSpec {
@@ -3466,7 +3501,8 @@ const COMMANDS: &[CommandSpec] = &[
         run: |p, v| {
             let s = model::schedule(p)?;
             let (task, resource) = day_of(v)?;
-            Ok(p.set_day_actual_work(&s, task, resource, date_param(v, "date")?, work_param(p, v)?)?)
+            let work = work_param(p, v)?;
+            Ok(p.set_day_actual_work(&s, task, resource, typed_day_param(v, work == 0)?, work)?)
         },
     },
     CommandSpec {
@@ -3488,7 +3524,8 @@ const COMMANDS: &[CommandSpec] = &[
             let s = model::schedule(p)?;
             let resource =
                 opt_resource_param(v, "resource")?.ok_or_else(|| CmdError::Params("`resource` (a resource's Unique ID) is required".into()))?;
-            let (day, amount) = (date_param(v, "date")?, str_param(v, "amount")?);
+            let amount = str_param(v, "amount")?;
+            let day = typed_day_param(v, amount.trim().is_empty())?;
             if v.get("baseline").is_some() {
                 let slot = u8::try_from(int_param(v, "baseline")?).unwrap_or(u8::MAX);
                 return Ok(p.set_day_baseline_budget(resource, slot, day, amount)?);
@@ -3512,7 +3549,8 @@ const COMMANDS: &[CommandSpec] = &[
         },
         run: |p, v| {
             let s = model::schedule(p)?;
-            Ok(p.set_task_day_actual_cost(&s, id_param(v)?, date_param(v, "date")?, int_param(v, "cost")?)?)
+            let cost = int_param(v, "cost")?;
+            Ok(p.set_task_day_actual_cost(&s, id_param(v)?, typed_day_param(v, cost == 0)?, cost)?)
         },
     },
     CommandSpec {
@@ -3533,7 +3571,8 @@ const COMMANDS: &[CommandSpec] = &[
         run: |p, v| {
             let s = model::schedule(p)?;
             let (task, resource) = day_of(v)?;
-            Ok(p.set_day_actual_cost(&s, task, resource, date_param(v, "date")?, int_param(v, "cost")?)?)
+            let cost = int_param(v, "cost")?;
+            Ok(p.set_day_actual_cost(&s, task, resource, typed_day_param(v, cost == 0)?, cost)?)
         },
     },
     CommandSpec {
@@ -4691,6 +4730,53 @@ mod tests {
         let mut old = Session::load_json(&s.save_json().unwrap()).unwrap();
         old.run("calendar.removeException", &json!({"date": "1970-01-01"})).unwrap();
         assert_eq!(old.project, before);
+        // In a list sent whole, those it held may stay; no new one may come.
+        let day = |t: &str| Some(t.parse::<model::Date>().unwrap());
+        let (one, two) = (("1970-01-01", "1970-01-31"), ("1971-01-01", "1971-01-31"));
+        let period = |(from, to): (&str, &str)| model::Available { from: day(from), to: day(to), units: 10_000 };
+        old.project.set_availability(ResourceId(1), &[period(one), period(two)]).unwrap();
+        let rate = |from: Option<&str>| model::RateRow { from: from.and_then(day), standard_rate: 100, ..Default::default() };
+        old.project.set_rate_table(ResourceId(1), 0, &[rate(None), rate(Some("1970-01-01")), rate(Some("1971-01-01"))]).unwrap();
+        let field = model::CustomField::from_name("Date1").unwrap();
+        let listed = |t: &str| model::LookupValue { value: model::FieldValue::Date(day(t).unwrap()), description: String::new(), level: 1 };
+        let lookup = model::Lookup { values: vec![listed("1970-01-01"), listed("1971-01-01")], ..Default::default() };
+        old.project.set_lookup(FieldTable::Task, field, lookup).unwrap();
+        for (d, fits) in [("1970-01-01", true), ("1972-01-01", false)] {
+            let periods = json!([{"from": d, "to": "1970-01-31", "units": 100}]);
+            let rates = json!([{"standardRate": 100}, {"from": d, "standardRate": 100}]);
+            for (id, params) in [
+                ("resource.setAvailability", json!({"id": 1, "periods": periods})),
+                ("resource.setRates", json!({"id": 1, "table": "A", "rates": rates})),
+                ("project.setFieldList", json!({"field": "Date1", "values": [{"value": d}]})),
+            ] {
+                let ran = old.run(id, &params);
+                assert_eq!(ran.is_ok(), fits, "{id} {params}: {ran:?}");
+            }
+        }
+        // A day's amount typed then is cleared, and none is typed.
+        old.run("resource.add", &json!({"name": "Fees", "type": "Cost"})).unwrap();
+        let fees = old.project.resources.last().unwrap().id;
+        old.run("resource.set", &json!({"id": fees.0, "budget": true})).unwrap();
+        let s = model::schedule(&old.project).unwrap();
+        old.project.set_day_budget(&s, fees, day("1970-01-05").unwrap(), "£5").unwrap();
+        let mut budget = |amount: &str| old.run("resource.setDayBudget", &json!({"resource": fees.0, "date": "1970-01-05", "amount": amount}));
+        assert!(budget("£6").is_err());
+        budget("").unwrap();
+        assert!(old.project.resource(fees).unwrap().details.budget_days.is_empty());
+    }
+
+    /// The week is judged once every weekday is reset, whatever their order.
+    #[test]
+    fn weekdays_reset_together_may_pass_through_an_empty_week() {
+        let mut s = sample();
+        s.run("calendar.setWorkingTimes", &json!({"resource": 1, "weekday": "Sat", "times": ["8:00-12:00"]})).unwrap();
+        s.run("calendar.setWorkingTimes", &json!({"resource": 1, "weekday": "Mon", "also": ["Tue", "Wed", "Thu", "Fri"], "times": []})).unwrap();
+        let before = s.project.clone();
+        s.run("calendar.setWorkingTimes", &json!({"resource": 1, "weekday": "Sat", "fromProject": true})).unwrap_err();
+        assert_eq!(s.project, before);
+        s.run("calendar.setWorkingTimes", &json!({"resource": 1, "weekday": "Sat", "also": ["Mon"], "fromProject": true})).unwrap();
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, before);
     }
 
     #[test]

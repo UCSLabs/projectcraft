@@ -732,6 +732,7 @@ impl App {
     /// Says that the plan was changed from outside the window.
     pub fn assistant_changed_it(&mut self) {
         self.status = tl!("An assistant changed the plan").to_owned();
+        self.forget_time_free();
     }
 
     /// Runs a command; an error goes to the status bar. True when it ran.
@@ -741,6 +742,7 @@ impl App {
             Ok(()) => String::new(),
             Err(e) => e.to_string(),
         };
+        self.forget_time_free();
         self.status.is_empty()
     }
 
