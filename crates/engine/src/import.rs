@@ -400,6 +400,11 @@ mod tests {
         s.run("project.setFieldName", &json!({"field": "Number3", "name": "Rate"})).unwrap();
         let ask = json!({"path": path.display().to_string(), "from": "Number2"});
         assert!(s.run("project.importField", &ask).unwrap_err().to_string().contains("isn't set up the same here"));
+        // One no field there has is refused, whatever has that name here.
+        let path = tmp("by-no-name.projectcraft", &file.replace("[Number1]", "[Nobody]"));
+        s.run("project.setFieldName", &json!({"field": "Number4", "name": "Nobody"})).unwrap();
+        let ask = json!({"path": path.display().to_string(), "from": "Number2"});
+        assert!(s.run("project.importField", &ask).unwrap_err().to_string().contains("a field there isn't: [Nobody]"));
     }
 
     #[test]

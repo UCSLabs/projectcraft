@@ -1350,9 +1350,9 @@ impl Project {
         let mut kept = String::new();
         let mut from = 0;
         for (at, token) in tokens(text)? {
-            if let Token::Field(name) = token
-                && let Some(Ref::Custom(f)) = read(self, table, &name)
-            {
+            let Token::Field(name) = token else { continue };
+            let there = read(self, table, &name).ok_or_else(|| bad(format!("reads a field there isn't: [{}]", short(&name))))?;
+            if let Ref::Custom(f) = there {
                 kept += text.get(from..at).unwrap_or("");
                 kept += &format!("[{f}]");
                 from = at.saturating_add(name.len()).saturating_add(2);
