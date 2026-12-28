@@ -25,20 +25,19 @@ const FINE: f32 = 2.0;
 
 type Point = (f32, f32);
 
-/// An object's marks with its effects; those there is no room for are left out, and said.
-pub(crate) fn apply(marks: Vec<Mark>, o: &ReportObject, theme: ReportTheme, room: &mut Room, warnings: &mut Vec<String>) -> Vec<Mark> {
+/// An object's marks with its effects, and whether they are there: those there is no room for are left out, and said.
+pub(crate) fn apply(marks: Vec<Mark>, o: &ReportObject, theme: ReportTheme, room: &mut Room, warnings: &mut Vec<String>) -> (Vec<Mark>, bool) {
     let e = &o.effects;
     if *e == ReportEffects::default() || marks.is_empty() {
-        return marks;
+        return (marks, true);
     }
-    let left = room.dots;
     let made = if matches!(o.kind, ObjectKind::Text(_)) { around_text(&marks, e, theme, room) } else { drawn(&marks, o, theme, room, warnings) };
     match made {
-        Some(new) => new,
+        Some(new) => (new, true),
+        // What was worked out for it stays spent, or as much would be again for each that is left.
         None => {
-            room.dots = left;
             warnings.push("drawn without its effects: they are too large, or the report has too many".to_owned());
-            marks
+            (marks, false)
         }
     }
 }
@@ -111,14 +110,14 @@ fn drawn(marks: &[Mark], o: &ReportObject, theme: ReportTheme, room: &mut Room, 
         put(&l.moved(f32::from(s.right), f32::from(s.down)), "shadow", 100u8.saturating_sub(s.clear))?;
     }
     if e.reflection > 0 {
-        put(&layer.reflection(f32::from(e.reflection) / 100.0), "reflection", 60)?;
+        put(&layer.reflection(f32::from(e.reflection) / 100.0, room)?, "reflection", 60)?;
     }
     if let Some(g) = &e.glow {
         // Solid at its edge, then gone by its size.
         put(&layer.halo(f32::from(g.size), 2.2, rgb(g.colour.rgb(theme)), room)?, "glow", 80)?;
     }
     if e.soft > 0 {
-        put(&layer.soft(f32::from(e.soft)), "soft", 100)?;
+        put(&layer.soft(f32::from(e.soft), room)?, "soft", 100)?;
     } else {
         out.append(&mut own);
     }
@@ -174,8 +173,11 @@ fn letters(marks: &[Mark]) -> Vec<&Mark> {
             Mark::Clip(area) => clipped = area.is_some(),
             _ if clipped => {}
             Mark::Text { y, size, text, .. } => {
-                if out.last().is_some_and(|l| matches!(l, Mark::Text { y: y0, text: t0, .. } if t0 == text && (y0 - y).abs() < size * 0.2)) {
-                    out.pop();
+                // The one before, and the line under it, which is put before it: as many as were put before this one.
+                let same = |l: &&Mark| matches!(l, Mark::Text { y: y0, text: t0, .. } if t0 == text && (y0 - y).abs() < size * 0.2);
+                if let Some(at) = out.iter().rposition(|l| matches!(l, Mark::Text { .. })).filter(|at| out.get(*at).is_some_and(same)) {
+                    let under = out.len().saturating_sub(at.saturating_add(1));
+                    out.drain(at.saturating_sub(under)..=at);
                 }
                 out.push(m);
             }
@@ -510,28 +512,30 @@ impl Layer {
     }
 
     /// The same, fading over `far` points in from its edges.
-    fn soft(&self, far: f32) -> Layer {
+    fn soft(&self, far: f32, room: &mut Room) -> Option<Layer> {
+        spend(room, u32::try_from(self.dots.len()).ok()?)?;
         // Where there is anything: what is see-through inside stays as it is.
         let mut solid: Vec<f32> = self.dots.iter().map(|d| if d[3] > 0.004 { 1.0 } else { 0.0 }).collect();
         // Nothing is outside: a dot at the side of it is at an edge.
         blur(&mut solid, self.wide, (far * self.fine / 3.0).round() as usize);
         let dots = self.dots.iter().zip(solid).map(|(d, s)| d.map(|v| v * (s * 2.0 - 1.0).clamp(0.0, 1.0))).collect();
-        Layer { dots, ..*self }
+        Some(Layer { dots, ..*self })
     }
 
     /// Upside down under it, fading out by `part` of the way up.
-    fn reflection(&self, part: f32) -> Layer {
+    fn reflection(&self, part: f32, room: &mut Room) -> Option<Layer> {
         let filled = |row: &[[f32; 4]]| row.iter().any(|d| d[3] > 0.02);
         let rows: Vec<&[[f32; 4]]> = self.dots.chunks(self.wide.max(1)).collect();
         let foot = rows.iter().rposition(|r| filled(r)).map_or(0, |n| n.saturating_add(1));
         let keep = ((foot as f32 * part).ceil() as usize).clamp(1, foot.max(1));
+        spend(room, u32::try_from(keep.saturating_mul(self.wide)).ok()?)?;
         let mut dots = Vec::with_capacity(keep.saturating_mul(self.wide));
         for (n, row) in rows.iter().take(foot).rev().take(keep).enumerate() {
             let left = 1.0 - n as f32 / keep as f32;
             dots.extend(row.iter().map(|d| d.map(|v| v * left)));
         }
         let tall = dots.len() / self.wide.max(1);
-        Layer { top: self.top + foot as f32 / self.fine + 0.5, tall, dots, ..*self }
+        Some(Layer { top: self.top + foot as f32 / self.fine + 0.5, tall, dots, ..*self })
     }
 
     fn moved(self, right: f32, down: f32) -> Layer {
@@ -649,19 +653,31 @@ mod tests {
         let shade = l.halo(10.0, 1.0, INK, &mut room).unwrap();
         let along: Vec<f32> = [35.0, 14.0, 10.0, 6.0, 1.0].map(|x| at(&shade, (x, 35.0))[3]).into();
         assert!(along[0] > 0.99 && (along[2] - 0.5).abs() < 0.08 && along[4] < 0.02 && along.is_sorted_by(|a, b| a >= b), "{along:?}");
-        let soft = l.soft(10.0);
+        let soft = l.soft(10.0, &mut Room::new()).unwrap();
         let along: Vec<f32> = [10.2, 11.0, 15.0, 21.0, 35.0].map(|x| at(&soft, (x, 30.0))[3]).into();
         // Some 5% a dot at the edge itself, so a quarter a point in.
         assert!(along[0] < 0.12 && along[1] < 0.35 && along[4] > 0.95 && along.is_sorted(), "faded inside its edges: {along:?}");
-        let under = l.reflection(0.5);
+        let under = l.reflection(0.5, &mut Room::new()).unwrap();
         assert!((under.top - 60.5).abs() < 1.1 && at(&under, (20.0, 62.0))[3] > 0.8 && at(&under, (20.0, 84.0))[3] < 0.1);
+    }
+
+    /// Nine that each fill a layer, and are made two more of: they run out, and those after cost next to nothing.
+    #[test]
+    fn every_layer_is_paid_for_and_none_is_given_back() {
+        let square = Mark::Fill { points: vec![(0.0, 0.0), (400.0, 0.0), (400.0, 400.0), (0.0, 400.0)], colour: RED };
+        let effects = ReportEffects { soft: 1, reflection: 100, ..Default::default() };
+        let kind = ObjectKind::Shape(crate::model::ReportShape::default());
+        let o = ReportObject { id: 1, x: 0, y: 0, width: 4_000, height: 4_000, title: String::new(), alt: String::new(), clear: 0, effects, kind };
+        let mut room = Room::new();
+        let made = (0..9).filter(|_| apply(vec![square.clone()], &o, ReportTheme::default(), &mut room, &mut Vec::new()).1).count();
+        assert!((1..=3).contains(&made) && room.dots < 700_000, "{made} {}", room.dots);
     }
 
     #[test]
     fn soft_edges_leave_the_inside_as_see_through_as_it_was() {
         let mut room = Room::new();
         let square = Mark::Fill { points: vec![(0.0, 0.0), (60.0, 0.0), (60.0, 60.0), (0.0, 60.0)], colour: Rgb(200, 0, 0) };
-        let soft = Layer::of(&[Mark::Solid(40), square], &mut room).unwrap().soft(3.0);
+        let soft = Layer::of(&[Mark::Solid(40), square], &mut room).unwrap().soft(3.0, &mut room).unwrap();
         let at = |x: usize, y: usize| soft.dots[y * soft.wide + x][3];
         assert!((at(soft.wide / 2, soft.tall / 2) - 0.4).abs() < 0.01 && at(1, soft.tall / 2) < 0.2);
     }
@@ -704,6 +720,10 @@ mod tests {
         let e = ReportEffects { shadow: Some(crate::model::ReportShadow { blur: 0, ..Default::default() }), ..Default::default() };
         let all = around_text(&marks, &e, ReportTheme::default(), &mut Room::new()).unwrap();
         assert_eq!(all.len(), 2 * 2 + 1 + marks.len());
+        // With a line under each, in the outline's copies too: one of either for each line of text.
+        let under = |y: f32| Mark::Line { points: vec![(0.0, y + 2.0), (40.0, y + 2.0)], width: 1.0, dashed: false, colour: RED };
+        let marks: Vec<Mark> = [19.0, 21.0, 20.0, 45.0].into_iter().flat_map(|y| [under(y), text(0.0, y, "Same")]).collect();
+        assert_eq!(letters(&marks), [&marks[4], &marks[5], &marks[6], &marks[7]]);
     }
     #[test]
     fn a_picture_is_read_once_and_only_so_many_are() {

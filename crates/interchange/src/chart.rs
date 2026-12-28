@@ -484,7 +484,7 @@ fn radar(page: &mut Page, (x0, y0, x1, y1): (f32, f32, f32, f32), plot: &Plot, l
         if look.labels {
             for (i, n) in s.points.iter().enumerate().filter_map(|(i, n)| Some((i, (*n)?))).take(24) {
                 let (t, (x, y)) = (s.measure.text(n, look.p, look.dates), on(i, axis.at(n)));
-                page.text((x + 2.0, y - 2.0), 60.0, SIZE, false, INK, &t);
+                page.text((x + 2.0, y - 2.0), (x1 - x - 2.0).clamp(1.0, 60.0), SIZE, false, INK, &t);
             }
         }
     }

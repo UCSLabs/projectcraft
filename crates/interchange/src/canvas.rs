@@ -43,6 +43,8 @@ pub struct Drawn {
     pub warnings: Vec<String>,
     /// Whether the end of a page or the side of the paper cuts it.
     pub cut: bool,
+    /// Drawn without the effects it has: there was no room for them.
+    pub plain: bool,
 }
 
 /// What a page has room for inside its margins, header and footer.
@@ -76,6 +78,7 @@ pub fn draw(report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat)
             marks: Vec::new(),
             warnings: Vec::new(),
             cut: false,
+            plain: false,
         };
         // Marks are gathered on a page of no size; only their places count.
         let mut page = Page::new(0.0, 0.0);
@@ -165,7 +168,8 @@ fn finish(d: &mut Drawn, marks: Vec<Mark>, o: &ReportObject, report: &CustomRepo
         height: (d.height * 10.0) as i32,
         ..o.clone()
     };
-    d.marks = crate::effects::apply(marks, &there, report.theme, dots, &mut d.warnings);
+    let (marks, with) = crate::effects::apply(marks, &there, report.theme, dots, &mut d.warnings);
+    (d.marks, d.plain) = (marks, !with);
     if o.clear > 0 {
         let left = 100u8.saturating_sub(o.clear);
         for m in &mut d.marks {

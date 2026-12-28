@@ -516,7 +516,8 @@ impl App {
             done = self.handles(ui, d, o, origin, scale).or(done);
         }
         if let Some((what, by)) = done {
-            self.dropped(report, what, by);
+            let plain = drawn.iter().any(|d| d.plain && self.reports.picked.contains(&d.id));
+            self.dropped(report, what, by, plain);
         }
         self.draw_freeform(ui, &report.name, paper, origin, scale);
     }
@@ -618,7 +619,7 @@ impl App {
         }
         // lean: a freeform of more points than these is drawn again rather than changed.
         let ObjectKind::Shape(s) = &o.kind else { return done };
-        let turned = Turned::of(o);
+        let turned = Turned::of(o).filter(|_| !d.plain);
         for (i, p) in tips(s).iter().enumerate().take(60) {
             let part = Vec2::new(if s.back { 1_000 - p.0 } else { p.0 } as f32, if s.up { 1_000 - p.1 } else { p.1 } as f32) / 1_000.0;
             let mut at = rect.min + part * rect.size();
@@ -663,7 +664,7 @@ impl App {
         done
     }
 
-    fn dropped(&mut self, report: &CustomReport, what: Drag, by: Vec2) {
+    fn dropped(&mut self, report: &CustomReport, what: Drag, by: Vec2, plain: bool) {
         let tenths = |v: f32| (v * 10.0).round() as i32;
         let picked: Vec<u32> = self.reports.picked.iter().copied().collect();
         match what {
@@ -684,7 +685,7 @@ impl App {
                 let mut points = tips(s);
                 let Some(p) = points.get_mut(i) else { return };
                 // As far as it is to go on the shape before it is turned.
-                let by = Turned::of(o).map_or(Some(by), |t| {
+                let by = Turned::of(o).filter(|_| !plain).map_or(Some(by), |t| {
                     let along = |v: i32, back: bool, size: i32| (if back { 1_000 - v } else { v }) as f32 / 10_000.0 * size as f32;
                     let from = (o.x as f32 / 10.0 + along(p.0, s.back, o.width), o.y as f32 / 10.0 + along(p.1, s.up, o.height));
                     let seen = t.put(from);
@@ -1657,6 +1658,12 @@ mod tests {
         let after = tip(&h);
         assert!((after.0 - before.0).abs() <= 1 && ((after.1 - before.1).abs() - 20).abs() <= 1, "{before:?} {after:?}");
         assert!(h.get_by_label("Point 1").rect().center().distance(there) > 20.0);
+        // Too large for its effects it is drawn as it is, and its points go as they are seen.
+        let large = json!({"x": 0, "width": 100_000, "height": 100_000, "effects": {"soft": 1, "turn": [0, 0, 90]}});
+        h.state_mut().run("report.setObject", json!({"report": "R", "object": 2, "set": large}));
+        let before = tip(&h);
+        press(&mut h, Modifiers::NONE);
+        assert_eq!(tip(&h), (before.0 + 1, before.1));
         // Esc in a dialog over a drawing is the dialog's; giving the drawing up stops the words about it.
         h.state_mut().reports.drawing = Some(vec![egui::pos2(1.0, 1.0), egui::pos2(9.0, 9.0)]);
         h.state_mut().status = "Click for each corner".into();
