@@ -430,6 +430,31 @@ fn deeper(depth: usize) -> Result<usize, ModelError> {
     if depth >= MAX_DEPTH { Err(bad("has too many parts inside each other")) } else { Ok(depth.saturating_add(1)) }
 }
 
+/// The field of the task, the resource or the project called `name`.
+fn built_in(table: FieldTable, name: &str) -> Option<Ref> {
+    let name = one_line(name);
+    if table == FieldTable::Resource {
+        let own = RES.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(_, r)| Ref::Resource(*r));
+        let shared = || OWN.iter().find(|(n, o)| o.of_project() && n.eq_ignore_ascii_case(&name)).map(|(_, o)| Ref::Own(*o));
+        return own.or_else(shared);
+    }
+    if let Some((_, o)) = OWN.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+        return Some(Ref::Own(*o));
+    }
+    let part = |t: &str| PARTS.iter().find(|(n, _)| n.eq_ignore_ascii_case(t.trim())).map(|(_, p)| *p);
+    let lower = name.to_lowercase();
+    if let Some(p) = lower.strip_suffix(" variance").and_then(part) {
+        return Some(Ref::Variance(p));
+    }
+    if let Some((slot, p)) = lower.strip_prefix("baseline").and_then(|rest| rest.split_once(' '))
+        && let Some(p) = part(p)
+    {
+        let slot = if slot.is_empty() { 0 } else { slot.parse().ok().filter(|s| (1..crate::BASELINE_SLOTS).contains(s))? };
+        return Some(Ref::Baseline(slot, p));
+    }
+    RowField::from_name(&name).map(Ref::Row)
+}
+
 impl Parser<'_> {
     fn next(&mut self) -> Option<Token> {
         self.tokens.next().map(|t| t.1)
@@ -458,7 +483,7 @@ impl Parser<'_> {
         Ok(match self.next() {
             Some(Token::Value(v)) => (Expr::Value(v), 0),
             Some(Token::Field(name)) => {
-                (Expr::Field(self.p.formula_ref(self.table, &name).ok_or_else(|| bad(format!("reads a field there isn't: [{}]", short(&name))))?), 0)
+                (Expr::Field(self.p.kept_ref(self.table, &name).ok_or_else(|| bad(format!("reads a field there isn't: [{}]", short(&name))))?), 0)
             }
             Some(Token::Op(Op::Sub)) => {
                 let (e, d) = self.expr(POWER)?;
@@ -1266,31 +1291,16 @@ impl Project {
         Moment { date, minute }
     }
 
-    fn formula_ref(&self, table: FieldTable, name: &str) -> Option<Ref> {
-        let name = one_line(name);
-        if let Ok(f) = self.field_named(table, &name) {
-            return Some(Ref::Custom(f));
-        }
-        if table == FieldTable::Resource {
-            let own = RES.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(_, r)| Ref::Resource(*r));
-            let shared = || OWN.iter().find(|(n, o)| o.of_project() && n.eq_ignore_ascii_case(&name)).map(|(_, o)| Ref::Own(*o));
-            return own.or_else(shared);
-        }
-        if let Some((_, o)) = OWN.iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
-            return Some(Ref::Own(*o));
-        }
-        let part = |t: &str| PARTS.iter().find(|(n, _)| n.eq_ignore_ascii_case(t.trim())).map(|(_, p)| *p);
-        let lower = name.to_lowercase();
-        if let Some(p) = lower.strip_suffix(" variance").and_then(part) {
-            return Some(Ref::Variance(p));
-        }
-        if let Some((slot, p)) = lower.strip_prefix("baseline").and_then(|rest| rest.split_once(' '))
-            && let Some(p) = part(p)
-        {
-            let slot = if slot.is_empty() { 0 } else { slot.parse().ok().filter(|s| (1..crate::BASELINE_SLOTS).contains(s))? };
-            return Some(Ref::Baseline(slot, p));
-        }
-        RowField::from_name(&name).map(Ref::Row)
+    /// What a name typed in a formula reads: a custom field by its own name, first.
+    fn typed_ref(&self, table: FieldTable, name: &str) -> Option<Ref> {
+        self.field_named(table, &one_line(name)).ok().map(Ref::Custom).or_else(|| built_in(table, name))
+    }
+
+    /// What a name in a formula as kept reads. Custom fields are kept by their original names, so
+    /// any other is the task's, whatever a custom field is called since.
+    fn kept_ref(&self, table: FieldTable, name: &str) -> Option<Ref> {
+        let original = CustomField::from_name(&one_line(name)).map(Ref::Custom);
+        original.or_else(|| built_in(table, name)).or_else(|| self.typed_ref(table, name))
     }
 
     fn parse_formula(&self, table: FieldTable, text: &str) -> Result<Expr, ModelError> {
@@ -1320,6 +1330,24 @@ impl Project {
 
     /// [`Project::set_formula`], of a task's or a resource's field.
     pub fn set_formula_in(&mut self, table: FieldTable, field: CustomField, formula: &str, summaries: bool) -> Result<(), ModelError> {
+        // One not changed reads what it did.
+        let same = self.formula_in(table, field) == Some(formula.trim());
+        self.put_formula(table, field, formula, summaries, if same { Project::kept_ref } else { Project::typed_ref })
+    }
+
+    /// The same, with a formula from a plan or a file: its names are as they are kept.
+    pub fn set_kept_formula(&mut self, table: FieldTable, field: CustomField, formula: &str, summaries: bool) -> Result<(), ModelError> {
+        self.put_formula(table, field, formula, summaries, Project::kept_ref)
+    }
+
+    fn put_formula(
+        &mut self,
+        table: FieldTable,
+        field: CustomField,
+        formula: &str,
+        summaries: bool,
+        read: fn(&Project, FieldTable, &str) -> Option<Ref>,
+    ) -> Result<(), ModelError> {
         let summaries = summaries && table == FieldTable::Task;
         let text = one_line(formula);
         let text = text.strip_prefix('=').unwrap_or(&text).trim();
@@ -1335,7 +1363,7 @@ impl Project {
         let mut from = 0;
         for (at, token) in tokens(text)? {
             if let Token::Field(name) = token
-                && let Some(Ref::Custom(f)) = self.formula_ref(table, &name)
+                && let Some(Ref::Custom(f)) = read(self, table, &name)
             {
                 kept += text.get(from..at).unwrap_or("");
                 kept += &format!("[{f}]");
@@ -1401,30 +1429,11 @@ impl Project {
             }
         }
         self.setup(table, field, |now| *now = crate::FieldSetup::default());
-        // What the formulas here read, which the name it brings could change.
-        let mut read = Vec::new();
-        for (f, setup) in self.fields(table) {
-            for (_, token) in tokens(&setup.formula).unwrap_or_default() {
-                if let Token::Field(name) = token {
-                    read.push((*f, self.formula_ref(table, &name), name));
-                }
-            }
-        }
         self.set_field_name(table, field, &s.name)?;
-        if let Some((f, _, name)) = read.iter().find(|(_, was, name)| self.formula_ref(table, name) != *was) {
-            return no(format!("{} here reads {name}, which is the name it brings: rename it there first", self.field_name(table, *f)));
-        }
-        for (_, token) in tokens(&s.formula)? {
-            if let Token::Field(name) = token
-                && other.formula_ref(table, &name) != self.formula_ref(table, &name)
-            {
-                return no(format!("its formula reads {name}, which is another field's name here: rename that first"));
-            }
-        }
         if s.formula.is_empty() {
             self.put_lookup(table, field, s.lookup)?;
         } else {
-            self.set_formula_in(table, field, &s.formula, s.formula_on_summaries)?;
+            self.set_kept_formula(table, field, &s.formula, s.formula_on_summaries)?;
         }
         self.set_indicators_in(table, field, s.indicators)?;
         if table == FieldTable::Task {
@@ -1743,6 +1752,15 @@ mod tests {
         p.set_formula(f("Number1"), "[score] * 2", false).unwrap();
         assert_eq!(p.formula(f("Number1")), Some("[Number9] * 2"));
         p.set_formula(f("Number9"), "=[ID] + 1", false).unwrap();
+        // A field called as a built-in one since changes nothing kept, nor what is set again unchanged.
+        p.set_field_name(FieldTable::Task, f("Number8"), "ID").unwrap();
+        p.set_formula(f("Number9"), "[ID] + 1", false).unwrap();
+        assert_eq!(p.kept_ref(FieldTable::Task, "id"), built_in(FieldTable::Task, "ID"));
+        assert_eq!(p.formula(f("Number9")), Some("[ID] + 1"));
+        p.set_formula(f("Number7"), "[ID] + 1", false).unwrap();
+        assert_eq!(p.formula(f("Number7")), Some("[Number8] + 1"), "typed, it is the custom field");
+        p.set_formula(f("Number7"), "", false).unwrap();
+        p.set_field_name(FieldTable::Task, f("Number8"), "").unwrap();
         assert!(p.set_formula(f("Number9"), "[Number1]", false).is_err());
         let all = p.shown_fields(None);
         assert_eq!(all.rows[&2][&f("Number1")], FieldValue::Number(80_000));

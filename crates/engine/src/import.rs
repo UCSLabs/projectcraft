@@ -369,20 +369,23 @@ mod tests {
         let ask = json!({"path": path.display().to_string(), "from": "Number2"});
         let mut s = crate::sample();
         s.run("project.setFieldName", &json!({"field": "Number1", "name": "Duration"})).unwrap();
-        let before = s.project.clone();
-        let e = s.run("project.importField", &ask).unwrap_err().to_string();
-        assert!(e.contains("reads Duration"), "{e}");
-        assert_eq!(s.project, before);
-        s.run("project.setFieldName", &json!({"field": "Number1", "name": ""})).unwrap();
+        s.run("task.setField", &json!({"ids": [2], "field": "Number1", "value": 7})).unwrap();
         s.run("project.importField", &ask).unwrap();
-        // Nor may the name it brings be one a formula here reads.
-        there.run("project.setFieldName", &json!({"field": "Number1", "name": "Duration"})).unwrap();
-        let path = tmp("renames.projectcraft", &there.save_json().unwrap());
-        let ask = json!({"path": path.display().to_string(), "from": "Number1"});
-        let before = s.project.clone();
-        let e = s.run("project.importField", &ask).unwrap_err().to_string();
-        assert!(e.contains("Number2 here reads Duration"), "{e}");
-        assert_eq!(s.project, before);
+        let shown = |s: &Session| {
+            let csv = s.export(Format::Csv).unwrap();
+            csv.lines().nth(2).unwrap().trim_end().rsplit(',').next().unwrap().to_owned()
+        };
+        s.run("view.setColumns", &json!({"columns": ["Number2"]})).unwrap();
+        let minutes = shown(&s);
+        assert_ne!(minutes, "7");
+        // Nor does a name given or taken away later change it, nor a trip through a file.
+        s.run("project.setFieldName", &json!({"field": "Number1", "name": ""})).unwrap();
+        assert_eq!(shown(&s), minutes);
+        s.run("project.setFieldName", &json!({"field": "Number1", "name": "Duration"})).unwrap();
+        assert_eq!(shown(&s), minutes);
+        let back = Session::import(Format::Mspdi, s.export(Format::Mspdi).unwrap().as_bytes()).unwrap();
+        let field = crate::model::CustomField::from_name("Number2").unwrap();
+        assert_eq!(back.project.formula(field), Some("[Duration]"));
     }
 
     #[test]

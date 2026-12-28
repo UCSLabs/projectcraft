@@ -113,14 +113,16 @@ fn base(table: FieldTable) -> i64 {
 /// The `FieldID` of the field a formula calls `name`; none for one with no number, such as Days Per Month.
 fn number(p: &Project, table: FieldTable, name: &str) -> Option<i64> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    // As a formula looks them up: a custom field by the name it was given, first.
-    if let Ok(f) = p.field_named(table, &name) {
-        return Some(field_id(table, f));
-    }
-    if let Some((_, n)) = own(table).iter().find(|(own, _)| own.eq_ignore_ascii_case(&name)) {
+    // As a kept formula looks them up: a custom field by the name it was given, last.
+    let original = crate::model::CustomField::from_name(&name).map(|f| field_id(table, f));
+    original.or_else(|| built_in(table, &name)).or_else(|| p.field_named(table, &name).ok().map(|f| field_id(table, f)))
+}
+
+fn built_in(table: FieldTable, name: &str) -> Option<i64> {
+    if let Some((_, n)) = own(table).iter().find(|(own, _)| own.eq_ignore_ascii_case(name)) {
         return Some(base(table) + i64::from(*n));
     }
-    if let Some((_, n)) = PROJECT.iter().find(|(own, _)| own.eq_ignore_ascii_case(&name)) {
+    if let Some((_, n)) = PROJECT.iter().find(|(own, _)| own.eq_ignore_ascii_case(name)) {
         return Some(PROJECT_BASE + i64::from(*n));
     }
     let (slot, figure) = name.split_once(' ').filter(|_| table == FieldTable::Task)?;

@@ -161,6 +161,10 @@ impl ExceptionForm {
         self.date = dates::show(from);
         self.finish = if to == from { String::new() } else { dates::show(to) };
         (self.more, self.from_month) = (runs.collect(), true);
+        if !self.more.is_empty() {
+            // Several runs of days don't repeat.
+            (self.repeat, self.every, self.occurrences) = (Repeat::Daily, 1, String::new());
+        }
     }
 
     /// Whether anything is typed that the calendar doesn't have: days picked alone are not.
@@ -1158,16 +1162,18 @@ fn exceptions_tab(
             text(ui, "Hours", &mut form.times, "8:00-12:00, 13:00-17:00", 190.0);
         }
     });
-    ui.horizontal(|ui| {
-        ui.label(tl!("Repeats"));
-        for (r, name) in REPEATS {
-            ui.radio_value(&mut form.repeat, r, tl!(name));
-        }
-    });
-    ui.horizontal(|ui| recurrence_row(ui, form));
-    ui.horizontal(|ui| {
-        text(ui, "End after", &mut form.occurrences, "", 40.0);
-        ui.label(tl!("occurrences (blank: by the finish date)"));
+    ui.add_enabled_ui(form.more.is_empty(), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(tl!("Repeats"));
+            for (r, name) in REPEATS {
+                ui.radio_value(&mut form.repeat, r, tl!(name));
+            }
+        });
+        ui.horizontal(|ui| recurrence_row(ui, form));
+        ui.horizontal(|ui| {
+            text(ui, "End after", &mut form.occurrences, "", 40.0);
+            ui.label(tl!("occurrences (blank: by the finish date)"));
+        });
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -1399,6 +1405,13 @@ mod tests {
         day(&mut h, 12, Modifiers::COMMAND);
         day(&mut h, 12, Modifiers::COMMAND);
         assert!(h.query_by_label_contains("4 days picked").is_some());
+        // A repeat set before goes, as days apart have none.
+        day(&mut h, 4, Modifiers::NONE);
+        let form = h.state_mut().working_time.as_mut().unwrap();
+        (form.exception.every, form.exception.occurrences) = (2, "3".into());
+        h.run_steps(2);
+        day(&mut h, 6, Modifiers::SHIFT);
+        day(&mut h, 10, Modifiers::COMMAND);
         type_in(&mut h, "Name", "Fair");
         click(&mut h, "Add Exception");
         let rules = h.state().session.project.calendar.rules().clone();
