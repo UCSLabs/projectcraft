@@ -430,6 +430,11 @@ fn deeper(depth: usize) -> Result<usize, ModelError> {
     if depth >= MAX_DEPTH { Err(bad("has too many parts inside each other")) } else { Ok(depth.saturating_add(1)) }
 }
 
+/// A formula without the `=` it may be typed with.
+fn bare(text: &str) -> &str {
+    text.strip_prefix('=').unwrap_or(text).trim()
+}
+
 /// The field of the task, the resource or the project called `name`.
 fn built_in(table: FieldTable, name: &str) -> Option<Ref> {
     let name = one_line(name);
@@ -1331,7 +1336,7 @@ impl Project {
     /// [`Project::set_formula`], of a task's or a resource's field.
     pub fn set_formula_in(&mut self, table: FieldTable, field: CustomField, formula: &str, summaries: bool) -> Result<(), ModelError> {
         // One not changed reads what it did.
-        let same = self.formula_in(table, field) == Some(formula.trim());
+        let same = self.formula_in(table, field) == Some(bare(&one_line(formula)));
         self.put_formula(table, field, formula, summaries, if same { Project::kept_ref } else { Project::typed_ref })
     }
 
@@ -1340,25 +1345,8 @@ impl Project {
         self.put_formula(table, field, formula, summaries, Project::kept_ref)
     }
 
-    fn put_formula(
-        &mut self,
-        table: FieldTable,
-        field: CustomField,
-        formula: &str,
-        summaries: bool,
-        read: fn(&Project, FieldTable, &str) -> Option<Ref>,
-    ) -> Result<(), ModelError> {
-        let summaries = summaries && table == FieldTable::Task;
-        let text = one_line(formula);
-        let text = text.strip_prefix('=').unwrap_or(&text).trim();
-        if text.is_empty() {
-            self.setup(table, field, |s| (s.formula, s.formula_on_summaries) = (String::new(), false));
-            return Ok(());
-        }
-        if field.kind() == FieldKind::OutlineCode {
-            return Err(ModelError::Invalid("an outline code can't have a formula".into()));
-        }
-        // By their original names, so a field can be renamed.
+    /// A formula with its custom fields by their original names, so a field can be renamed.
+    fn by_original_names(&self, table: FieldTable, text: &str, read: fn(&Project, FieldTable, &str) -> Option<Ref>) -> Result<String, ModelError> {
         let mut kept = String::new();
         let mut from = 0;
         for (at, token) in tokens(text)? {
@@ -1371,6 +1359,28 @@ impl Project {
             }
         }
         kept += text.get(from..).unwrap_or("");
+        Ok(kept)
+    }
+
+    fn put_formula(
+        &mut self,
+        table: FieldTable,
+        field: CustomField,
+        formula: &str,
+        summaries: bool,
+        read: fn(&Project, FieldTable, &str) -> Option<Ref>,
+    ) -> Result<(), ModelError> {
+        let summaries = summaries && table == FieldTable::Task;
+        let text = one_line(formula);
+        let text = bare(&text);
+        if text.is_empty() {
+            self.setup(table, field, |s| (s.formula, s.formula_on_summaries) = (String::new(), false));
+            return Ok(());
+        }
+        if field.kind() == FieldKind::OutlineCode {
+            return Err(ModelError::Invalid("an outline code can't have a formula".into()));
+        }
+        let kept = self.by_original_names(table, text, read)?;
         self.parse_formula(table, &kept)?;
         let mut then = self.clone_fields();
         then.setup(table, field, |s| s.formula.clone_from(&kept));
@@ -1409,7 +1419,7 @@ impl Project {
         if field.kind() != theirs.kind() {
             return no(format!("{theirs} can't be {field}: they hold different kinds of value"));
         }
-        let Some(s) = other.fields(table).get(&theirs).cloned() else {
+        let Some(mut s) = other.fields(table).get(&theirs).cloned() else {
             return no(format!("{theirs} isn't set up in that plan"));
         };
         if !replace && self.field_in_use(table, field) {
@@ -1419,7 +1429,8 @@ impl Project {
         if field.kind() == crate::FieldKind::Cost && !same_money && !s.lookup.is_empty() {
             return no(format!("its list is in {} and this plan is in {}", other.currency.code, self.currency.code));
         }
-        // By original names, as formulas are kept.
+        // What it reads there, by original names: another field here may have the name one has there.
+        s.formula = other.by_original_names(table, &s.formula, Project::kept_ref)?;
         for (_, token) in tokens(&s.formula)? {
             if let Token::Field(name) = token
                 && let Some(read) = CustomField::from_name(&name)
@@ -1754,7 +1765,7 @@ mod tests {
         p.set_formula(f("Number9"), "=[ID] + 1", false).unwrap();
         // A field called as a built-in one since changes nothing kept, nor what is set again unchanged.
         p.set_field_name(FieldTable::Task, f("Number8"), "ID").unwrap();
-        p.set_formula(f("Number9"), "[ID] + 1", false).unwrap();
+        p.set_formula(f("Number9"), "= [ID] + 1", false).unwrap();
         assert_eq!(p.kept_ref(FieldTable::Task, "id"), built_in(FieldTable::Task, "ID"));
         assert_eq!(p.formula(f("Number9")), Some("[ID] + 1"));
         p.set_formula(f("Number7"), "[ID] + 1", false).unwrap();

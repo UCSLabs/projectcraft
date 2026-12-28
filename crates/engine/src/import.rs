@@ -376,8 +376,8 @@ mod tests {
             csv.lines().nth(2).unwrap().trim_end().rsplit(',').next().unwrap().to_owned()
         };
         s.run("view.setColumns", &json!({"columns": ["Number2"]})).unwrap();
-        let minutes = shown(&s);
-        assert_ne!(minutes, "7");
+        let minutes = "1440";
+        assert_eq!(shown(&s), minutes, "three days");
         // Nor does a name given or taken away later change it, nor a trip through a file.
         s.run("project.setFieldName", &json!({"field": "Number1", "name": ""})).unwrap();
         assert_eq!(shown(&s), minutes);
@@ -386,6 +386,20 @@ mod tests {
         let back = Session::import(Format::Mspdi, s.export(Format::Mspdi).unwrap().as_bytes()).unwrap();
         let field = crate::model::CustomField::from_name("Number2").unwrap();
         assert_eq!(back.project.formula(field), Some("[Duration]"));
+        let mut back = back;
+        back.run("view.setColumns", &json!({"columns": ["Number2"]})).unwrap();
+        assert_eq!(shown(&back), minutes);
+        // One a file has by the name a field was given is that field of its own plan's.
+        let mut there = crate::sample();
+        there.run("project.setFieldName", &json!({"field": "Number1", "name": "Rate"})).unwrap();
+        there.run("project.setFieldFormula", &json!({"field": "Number2", "formula": "[Rate]"})).unwrap();
+        let file = there.save_json().unwrap();
+        assert!(file.contains("[Number1]"));
+        let path = tmp("by-name.projectcraft", &file.replace("[Number1]", "[Rate]"));
+        let mut s = crate::sample();
+        s.run("project.setFieldName", &json!({"field": "Number3", "name": "Rate"})).unwrap();
+        let ask = json!({"path": path.display().to_string(), "from": "Number2"});
+        assert!(s.run("project.importField", &ask).unwrap_err().to_string().contains("isn't set up the same here"));
     }
 
     #[test]

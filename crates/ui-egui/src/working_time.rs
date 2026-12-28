@@ -162,8 +162,10 @@ impl ExceptionForm {
         self.finish = if to == from { String::new() } else { dates::show(to) };
         (self.more, self.from_month) = (runs.collect(), true);
         if !self.more.is_empty() {
-            // Several runs of days don't repeat.
-            (self.repeat, self.every, self.occurrences) = (Repeat::Daily, 1, String::new());
+            // Several runs of days don't repeat: nothing of how is left to save.
+            let now = std::mem::take(self);
+            let ExceptionForm { name, date, finish, working, times, from_month, more, .. } = now;
+            *self = ExceptionForm { name, date, finish, working, times, from_month, more, ..Default::default() };
         }
     }
 
@@ -1402,13 +1404,16 @@ mod tests {
         day(&mut h, 4, Modifiers::NONE);
         day(&mut h, 6, Modifiers::SHIFT);
         day(&mut h, 10, Modifiers::COMMAND);
+        let rules = h.state().session.project.calendar.rules().clone();
+        assert!(!h.state().working_time.as_ref().unwrap().exception.waits(&rules), "days picked alone are nothing typed");
         day(&mut h, 12, Modifiers::COMMAND);
         day(&mut h, 12, Modifiers::COMMAND);
         assert!(h.query_by_label_contains("4 days picked").is_some());
         // A repeat set before goes, as days apart have none.
         day(&mut h, 4, Modifiers::NONE);
         let form = h.state_mut().working_time.as_mut().unwrap();
-        (form.exception.every, form.exception.occurrences) = (2, "3".into());
+        (form.exception.repeat, form.exception.every, form.exception.occurrences) = (super::Repeat::Weekly, 2, "3".into());
+        form.exception.days[1] = true;
         h.run_steps(2);
         day(&mut h, 6, Modifiers::SHIFT);
         day(&mut h, 10, Modifiers::COMMAND);

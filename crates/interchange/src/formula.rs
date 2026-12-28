@@ -2,7 +2,7 @@
 //! `FieldID` for each `[name]`. The numbers are those of its published list of fields (PjField).
 
 use crate::custom::{field_id, field_of};
-use crate::model::{BASELINE_SLOTS, FieldTable, Project};
+use crate::model::{BASELINE_SLOTS, FieldTable, Project, formula_fields};
 
 const MARK: &str = "MSPJ";
 
@@ -115,7 +115,9 @@ fn number(p: &Project, table: FieldTable, name: &str) -> Option<i64> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     // As a kept formula looks them up: a custom field by the name it was given, last.
     let original = crate::model::CustomField::from_name(&name).map(|f| field_id(table, f));
-    original.or_else(|| built_in(table, &name)).or_else(|| p.field_named(table, &name).ok().map(|f| field_id(table, f)))
+    // One of the task's own that has no number isn't a custom field of the same name.
+    let named = || p.field_named(table, &name).ok().filter(|_| !formula_fields(table).iter().any(|f| f.eq_ignore_ascii_case(&name)));
+    original.or_else(|| built_in(table, &name)).or_else(|| named().map(|f| field_id(table, f)))
 }
 
 fn built_in(table: FieldTable, name: &str) -> Option<i64> {
@@ -205,7 +207,7 @@ pub(crate) fn from_file(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{CustomField, formula_fields};
+    use crate::model::CustomField;
 
     #[test]
     fn fields_go_by_number_and_come_back_by_name() {
@@ -218,6 +220,12 @@ mod tests {
             from_file(file),
             text.replace("[duration]", "[Duration]").replace("[Crew]", "[Number3]").replace("[status date]", "[Status Date]")
         );
+        // A custom field called as one of the task's own isn't it, with a number or without.
+        let mut named = p.clone();
+        for (field, name) in [("Number4", "Duration"), ("Number5", "Days Per Month")] {
+            named.set_field_name(FieldTable::Task, CustomField::from_name(field).unwrap(), name).unwrap();
+        }
+        assert_eq!(to_file(&named, FieldTable::Task, text), file);
         assert_eq!(to_file(&p, FieldTable::Resource, "[Max Units]"), "[MSPJ205520900]");
         // The plain start, a field of no number known, and what isn't whole.
         assert_eq!(
