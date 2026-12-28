@@ -71,6 +71,12 @@ fn share(n: i64, part: i64, whole: i64) -> i64 {
 }
 
 impl EarnedValue {
+    /// This and `o` together, spent as well.
+    pub(crate) fn with(mut self, o: &EarnedValue) -> EarnedValue {
+        self.add(o);
+        EarnedValue { actual: self.actual.saturating_add(o.actual), ..self }
+    }
+
     fn add(&mut self, o: &EarnedValue) {
         self.planned = self.planned.saturating_add(o.planned);
         self.earned = self.earned.saturating_add(o.earned);

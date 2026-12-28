@@ -159,6 +159,12 @@ impl<'a> SheetText<'a> {
         self.fields().rows.get(&row).unwrap_or(own).get(&f)
     }
 
+    /// All of a row's custom fields as shown.
+    pub(crate) fn shown_values(&self, row: usize) -> Option<crate::FieldValues> {
+        let own = &self.project.tasks.get(row)?.details.custom;
+        Some(self.fields().rows.get(&row).unwrap_or(own).clone())
+    }
+
     /// Rows in the sheet.
     pub fn len(&self) -> usize {
         self.project.tasks.len()

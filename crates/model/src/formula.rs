@@ -1498,7 +1498,12 @@ impl Project {
     /// Each row's custom fields as shown: what formulas and roll-ups work out, and their marks.
     /// Empty when no field has any, as then every row shows its own.
     pub fn shown_fields(&self, schedule: Option<&crate::Schedule>) -> ShownFields {
-        self.mark_fields(schedule, self.worked_fields(schedule))
+        self.mark_fields(schedule, self.worked_fields(schedule, None))
+    }
+
+    /// The same with only the summaries' worked out, over `values`, each task's as shown.
+    pub(crate) fn shown_fields_above(&self, schedule: &crate::Schedule, values: Vec<FieldValues>) -> ShownFields {
+        self.mark_fields(Some(schedule), self.worked_fields(Some(schedule), Some(values)))
     }
 
     /// The same for each resource, by its row in the Resource Sheet.
@@ -1536,7 +1541,8 @@ impl Project {
         out
     }
 
-    fn worked_fields(&self, schedule: Option<&crate::Schedule>) -> ShownFields {
+    /// With `known`, each task's fields as shown, only the summaries' are worked out.
+    fn worked_fields(&self, schedule: Option<&crate::Schedule>, known: Option<Vec<FieldValues>>) -> ShownFields {
         let mut out = ShownFields::default();
         let formulas = self.task_fields.values().any(|s| !s.formula.is_empty());
         let rolled = |formula: bool| self.task_fields.iter().filter(move |(_, s)| s.rollup.is_some() && s.formula.is_empty() != formula);
@@ -1545,7 +1551,8 @@ impl Project {
         }
         let children = crate::Outline::of(self).children();
         let summary = |row: usize| children.get(row).is_some_and(|c| !c.is_empty());
-        let mut values: Vec<FieldValues> = self.tasks.iter().map(|t| t.details.custom.clone()).collect();
+        let settled = known.is_some();
+        let mut values = known.unwrap_or_else(|| self.tasks.iter().map(|t| t.details.custom.clone()).collect());
         for (f, _) in rolled(false) {
             self.roll_up(*f, &children, &mut values);
         }
@@ -1555,7 +1562,7 @@ impl Project {
             let (order, looped) = self.formula_order(FieldTable::Task);
             for r in &order {
                 for row in 0..self.tasks.len() {
-                    if summary(row) && !r.summaries {
+                    if if summary(row) { !r.summaries } else { settled } {
                         continue;
                     }
                     let worked = r.expr.as_ref().and_then(|e| Row { sheet: &sheet, values: &values, row, totals: None, steps: &steps }.work(e));

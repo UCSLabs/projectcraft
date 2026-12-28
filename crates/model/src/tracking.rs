@@ -76,7 +76,7 @@ pub struct Variance {
 /// How far a task has got: done of all (a share, exact), whether it has started and whether it
 /// is complete.
 #[derive(Clone, Copy)]
-struct Share {
+pub(crate) struct Share {
     done: i128,
     all: i128,
     started: bool,
@@ -84,8 +84,18 @@ struct Share {
 }
 
 impl Share {
+    /// Of no tasks at all.
+    pub(crate) const NONE: Share = Share { done: 0, all: 0, started: false, complete: true };
+
+    /// A task's own.
+    pub(crate) fn of_task(t: &crate::Task) -> Share {
+        let all = t.duration.max(0);
+        let done = if t.is_complete() { all } else { t.actual_duration.clamp(0, all) };
+        Share { done: i128::from(done), all: i128::from(all), started: t.actual_start.is_some(), complete: t.is_complete() }
+    }
+
     /// This and `l` together.
-    fn with(self, l: Share) -> Share {
+    pub(crate) fn with(self, l: Share) -> Share {
         Share {
             done: self.done.saturating_add(l.done),
             all: self.all.saturating_add(l.all),
@@ -267,22 +277,11 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
     // Each row's duration: a summary's rolled up in this schedule.
     let duration = |row: usize, id: TaskId, own: i64| if summary(row) { s.rolled_up.get(&id).copied().unwrap_or(own) } else { own };
     // Each row's share done: a task's own; a summary's from every non-summary task below it.
-    let mut shares: Vec<Share> = p
-        .tasks
-        .iter()
-        .map(|t| {
-            let all = t.duration.max(0);
-            let done = if t.is_complete() { all } else { t.actual_duration.clamp(0, all) };
-            Share { done: i128::from(done), all: i128::from(all), started: t.actual_start.is_some(), complete: t.is_complete() }
-        })
-        .collect();
+    let mut shares: Vec<Share> = p.tasks.iter().map(Share::of_task).collect();
     for row in (0..n).rev().filter(|&r| summary(r)) {
         let end = outline.subtree_end(row).min(n);
         let leaves = ((row + 1)..end).filter(|&r| !summary(r) && here(r) && (!off(r) || off(row))).filter_map(|r| shares.get(r).copied());
-        let mut sum = Share { done: 0, all: 0, started: false, complete: true };
-        for l in leaves {
-            sum = sum.with(l);
-        }
+        let sum = leaves.fold(Share::NONE, Share::with);
         if let Some(x) = shares.get_mut(row) {
             *x = sum;
         }
@@ -349,13 +348,6 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             *x = sum;
         }
     }
-    // Working minutes from the baseline moment to the current one (negative when earlier), counted
-    // over the gap alone: counting both from the project start walks the calendar's exceptions
-    // over the whole plan, for every task.
-    let slip = |base: crate::Moment, now: crate::Moment| {
-        // Most tasks are where they were.
-        if base == now { 0 } else { count_to(&p.calendar, base.date, now).saturating_sub(count_to(&p.calendar, base.date, base)) }
-    };
     for (row, t) in p.tasks.iter().enumerate() {
         let dur = duration(row, t.id, t.duration);
         let (Some(d), Some(sh), Some(am)) = (s.tasks.get_mut(&t.id), shares.get(row), rolled.get(row)) else { continue };
@@ -367,8 +359,8 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
             d.remaining_duration = dur.saturating_sub(d.actual_duration).max(0);
         }
         d.variance = t.baselines.iter().find(|b| b.slot == 0).map(|b| Variance {
-            start: slip(b.start, d.start_at),
-            finish: slip(b.finish, d.finish_at),
+            start: slip(&p.calendar, b.start, d.start_at),
+            finish: slip(&p.calendar, b.finish, d.finish_at),
             duration: dur.saturating_sub(b.duration),
             work: am.work.saturating_sub(b.work),
             cost: am.cost.saturating_sub(b.cost),
@@ -376,35 +368,51 @@ pub(crate) fn track(p: &Project, outline: &Outline, s: &mut Schedule) {
     }
     let all: Vec<usize> = (0..n).filter(|&r| !off(r)).collect();
     let leaves = all.iter().filter(|&&r| !summary(r) && here(r)).filter_map(|&r| shares.get(r).copied());
-    let share = leaves.fold(Share { done: 0, all: 0, started: false, complete: true }, Share::with);
-    let found: Vec<&crate::TaskDates> = all.iter().filter_map(|&r| s.tasks.get(&p.tasks.get(r)?.id)).collect();
-    let dates = || found.iter().copied();
-    s.project = dates().min_by_key(|d| d.start_at).copied().zip(dates().max_by_key(|d| d.finish_at).copied()).map(|(first, last)| {
-        let dur = slip(first.start_at, last.finish_at).max(0);
-        let done = share.of(dur).clamp(0, dur);
-        crate::TaskDates {
-            finish: last.finish,
-            finish_at: last.finish_at,
-            late_start: first.start,
-            late_finish: last.finish,
-            slack: 0,
-            free_slack: 0,
-            critical: false,
-            constraint_conflict: false,
-            deadline_missed: false,
-            driver: crate::Driver::ProjectStart,
-            percent_complete: share.percent(),
-            actual_start: dates().filter_map(|d| d.actual_start).min(),
-            actual_finish: dates().filter_map(|d| d.actual_finish).max().filter(|_| share.complete),
-            actual_duration: done,
-            remaining_duration: dur - done,
-            complete_through: None,
-            amounts: totals,
-            variance: None,
-            milestone: false,
-            ..first
-        }
-    });
+    let share = leaves.fold(Share::NONE, Share::with);
+    let dates = all.iter().filter_map(|&r| s.tasks.get(&p.tasks.get(r)?.id));
+    s.project = whole(p, dates, share, totals);
     s.assignment_amounts = by_assignment.into();
     s.totals = totals;
+}
+
+/// Working minutes from `base` to `now`, negative when earlier, counted over the gap alone: counting
+/// both from the project start walks the calendar's exceptions over the whole plan, for every task.
+pub(crate) fn slip(calendar: &crate::Calendar, base: crate::Moment, now: crate::Moment) -> i64 {
+    // Most tasks are where they were.
+    if base == now { 0 } else { count_to(calendar, base.date, now).saturating_sub(count_to(calendar, base.date, base)) }
+}
+
+/// Tasks scheduled as `dates` as one, `share` done, with `amounts` in all; none without tasks.
+pub(crate) fn whole<'a>(
+    p: &Project,
+    dates: impl Iterator<Item = &'a crate::TaskDates> + Clone,
+    share: Share,
+    amounts: Amounts,
+) -> Option<crate::TaskDates> {
+    let first = dates.clone().min_by_key(|d| d.start_at)?;
+    let last = dates.clone().max_by_key(|d| d.finish_at)?;
+    let dur = slip(&p.calendar, first.start_at, last.finish_at).max(0);
+    let done = share.of(dur).clamp(0, dur);
+    Some(crate::TaskDates {
+        finish: last.finish,
+        finish_at: last.finish_at,
+        late_start: first.start,
+        late_finish: last.finish,
+        slack: 0,
+        free_slack: 0,
+        critical: false,
+        constraint_conflict: false,
+        deadline_missed: false,
+        driver: crate::Driver::ProjectStart,
+        percent_complete: share.percent(),
+        actual_start: dates.clone().filter_map(|d| d.actual_start).min(),
+        actual_finish: dates.filter_map(|d| d.actual_finish).max().filter(|_| share.complete),
+        actual_duration: done,
+        remaining_duration: dur - done,
+        complete_through: None,
+        amounts,
+        variance: None,
+        milestone: false,
+        ..*first
+    })
 }

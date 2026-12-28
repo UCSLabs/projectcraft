@@ -33,6 +33,7 @@ mod figures;
 mod find;
 mod formula;
 mod gantt;
+mod group_totals;
 mod history;
 mod indicator;
 mod page_setup;
@@ -65,6 +66,7 @@ mod linking;
 mod lookup;
 pub use done::{DoneDays, progress_by_day};
 pub use earned::{EarnedBy, EarnedColumn, EarnedValue, EarnedValues};
+pub use group_totals::GroupTotals;
 pub use history::{MAX_RECORD_ROWS, MAX_RECORDS, ProgressRecord, Recorded, RecordedTask};
 pub use report::{
     CALLOUT_TIP, ChartKind, CustomReport, MAX_EFFECT, MAX_PICTURE_LINK, MAX_REPORT_FIELDS, MAX_REPORT_OBJECTS, MAX_REPORT_SPAN, MAX_REPORT_TEXT,
