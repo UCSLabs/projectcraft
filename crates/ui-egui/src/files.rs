@@ -59,6 +59,8 @@ pub enum FileRequest {
     OpenReport,
     SaveReport,
     ReportsOf,
+    /// Custom Fields › Import Field: a plan to copy a field's setup from, only read.
+    FieldsOf,
     /// File › Export: a copy in another program's format, never the project's own file.
     Export(Format),
 }
@@ -186,6 +188,7 @@ impl App {
             (FileRequest::OpenReport, Some(p)) => self.open_report_from(&p),
             (FileRequest::SaveReport, Some(p)) => self.save_report_to(p),
             (FileRequest::ReportsOf, Some(p)) => self.reports_of(&p),
+            (FileRequest::FieldsOf, Some(p)) => self.fields_of(p),
             (FileRequest::Export(format), Some(p)) => self.export_to(format, p),
             (_, None) => self.after_save = None,
         }
@@ -1104,7 +1107,7 @@ mod tests {
             // Don't Save, then the file: no second question.
             a.proceed(then(None));
             a.file_picked(request, Some(file.clone()));
-            assert_eq!((first(&a).as_deref(), a.prompt.is_none()), (Some("Other"), true));
+            assert_eq!((first(&a).as_deref(), a.prompt.is_none()), (Some("Other"), true), "{}", a.status);
             // Typed in while the picker is open.
             let mut a = app();
             a.request(then(None));

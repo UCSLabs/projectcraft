@@ -348,11 +348,18 @@ impl Project {
     /// Sets a work resource's working times on weekday `i` (0 is Monday): `Some` of its own (none
     /// is a day off), `None` to follow the project calendar again.
     pub fn set_resource_weekday_times(&mut self, id: ResourceId, i: usize, times: Option<Vec<WorkingTime>>) -> Result<(), ModelError> {
+        self.set_resource_weekdays_times(id, &[i], times)
+    }
+
+    /// The same on several weekdays, the week being judged once all are set.
+    pub fn set_resource_weekdays_times(&mut self, id: ResourceId, days: &[usize], times: Option<Vec<WorkingTime>>) -> Result<(), ModelError> {
         if let Some(t) = &times {
             check_working_times(t)?;
         }
         self.edit_calendar(id, |c| {
-            *c.week.get_mut(i).ok_or_else(|| ModelError::Invalid(format!("no weekday {i}")))? = times;
+            for i in days {
+                *c.week.get_mut(*i).ok_or_else(|| ModelError::Invalid(format!("no weekday {i}")))? = times.clone();
+            }
             Ok(())
         })
     }

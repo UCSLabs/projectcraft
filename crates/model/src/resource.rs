@@ -203,6 +203,8 @@ pub enum ResourceField {
     CostPerUse(i64),
     AccrueAt(AccrueAt),
     Email(String),
+    /// The account it signs in with at work.
+    Logon(String),
     Code(String),
     /// Booked as Proposed, not Committed.
     Proposed(bool),
@@ -231,6 +233,7 @@ impl ResourceField {
             ResourceField::CostPerUse(_) => "Cost/Use",
             ResourceField::AccrueAt(_) => "Accrue At",
             ResourceField::Email(_) => "Email",
+            ResourceField::Logon(_) => "Logon Account",
             ResourceField::Code(_) => "Code",
             ResourceField::Proposed(_) => "Booking Type",
             ResourceField::Generic(_) => "Generic",
@@ -273,7 +276,7 @@ impl Resource {
     pub fn takes(kind: ResourceType, field: &ResourceField) -> bool {
         use ResourceType::{Material, Work};
         match field {
-            ResourceField::MaxUnits(_) | ResourceField::OvertimeRate(_) => kind == Work,
+            ResourceField::MaxUnits(_) | ResourceField::OvertimeRate(_) | ResourceField::Logon(_) => kind == Work,
             ResourceField::MaterialLabel(_) => kind == Material,
             ResourceField::StandardRate(_) | ResourceField::CostPerUse(_) => kind != ResourceType::Cost,
             ResourceField::Email(_) => kind != Material,
@@ -663,6 +666,7 @@ impl Project {
                 ResourceField::CostPerUse(n) => r.cost_per_use = check_money(*n)?,
                 ResourceField::AccrueAt(a) => r.accrue_at = *a,
                 ResourceField::Email(s) => r.details.email = clean(s),
+                ResourceField::Logon(s) => r.details.logon = clean(s),
                 ResourceField::Code(s) => r.details.code = clean(s),
                 ResourceField::Proposed(b) => r.details.proposed = *b,
                 ResourceField::Generic(b) => r.details.generic = *b,

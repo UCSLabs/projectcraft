@@ -212,6 +212,31 @@ pub(crate) struct FieldNames {
     /// The field whose formula is.
     formula: Option<FormulaForm>,
     marks: Option<MarkForm>,
+    /// The field being imported from another plan.
+    pub(crate) import: Option<crate::field_import::ImportForm>,
+}
+
+impl FieldNames {
+    /// Whose fields and which kind show.
+    pub(crate) fn shows(&self) -> (FieldTable, FieldKind) {
+        (self.table, self.kind)
+    }
+
+    /// Shows a field as it now is, whatever was typed for it; the others stay as typed.
+    pub(crate) fn read_again(&mut self, p: &Project, table: FieldTable, f: CustomField) {
+        (self.table, self.kind) = (table, f.kind());
+        if let Some((_, _, name)) = self.names.iter_mut().find(|(t, x, _)| (*t, *x) == (table, f)) {
+            own_name(p, table, f).clone_into(name);
+        }
+        if table == FieldTable::Task {
+            self.rollups.insert(f, p.rollup(f));
+            if rolled_down(p).contains(&f) {
+                self.down.insert(f);
+            } else {
+                self.down.remove(&f);
+            }
+        }
+    }
 }
 
 /// What summary tasks show in a field, to pick.
@@ -262,6 +287,7 @@ impl App {
             list: None,
             formula: None,
             marks: None,
+            import: None,
         });
         self.status.clear();
     }
@@ -289,7 +315,13 @@ impl App {
             self.field_names = Some(form);
             return;
         }
+        if let Some(i) = form.import.take() {
+            self.import_field_dialog(ctx, &mut form, i);
+            self.field_names = Some(form);
+            return;
+        }
         let (mut edit, mut formula, mut marks) = (None, None, None);
+        let mut import = false;
         let (mut ok, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("custom_fields")).show(ctx, |ui| {
             ui.set_width(740.0);
@@ -376,6 +408,8 @@ impl App {
             ui.horizontal(|ui| {
                 ok = ui.button(tl!("OK")).clicked();
                 cancel = ui.button(tl!("Cancel")).clicked();
+                ui.add_space(16.0);
+                import = ui.button(tl!("Import Field…")).on_hover_text(tl!("Set a field up as it is in another plan")).clicked();
             });
             if !self.status.is_empty() {
                 ui.label(RichText::new(self.status.as_str()).color(t.warning));
@@ -383,6 +417,10 @@ impl App {
         });
         if cancel || modal.should_close() {
             return;
+        }
+        if import {
+            self.status.clear();
+            self.file_request = Some(crate::files::FileRequest::FieldsOf);
         }
         if ok {
             self.status.clear();

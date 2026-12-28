@@ -170,13 +170,16 @@ fn hostile_deadlines_never_panic() {
     assert!(s.run("task.setDeadline", &json!({"id": 99, "date": "2026-01-07"})).is_err());
     assert!(s.run("task.setDeadline", &json!({"id": 2, "date": 7})).is_err());
     assert_eq!(s.project, before);
+    // Dates no command takes now, in a plan from before they were refused.
     for edge in ["0001-01-01", "2025-12-31", "9999-12-31"] {
-        deadline(&mut s, 2, edge);
-        deadline(&mut s, 1, edge);
+        for id in [1, 2] {
+            s.project.task_mut(TaskId(id)).unwrap().deadline = Some(date(edge));
+        }
+        s = Session::load_json(&s.save_json().unwrap()).unwrap();
         assert!(s.schedule.is_ok(), "{edge}");
     }
     // Long before the project start: missed, with dates unmoved.
-    deadline(&mut s, 2, "0001-01-01");
+    deadline(&mut s, 2, "1984-01-01");
     unmoved(&s);
     assert!(dates(&s, 2).deadline_missed);
     assert!(dates(&s, 2).slack < 0);

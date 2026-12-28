@@ -11,6 +11,9 @@ use crate::{Details, Hyperlink, ModelError, is_false};
 pub struct ResourceDetails {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub email: String,
+    /// The account a work resource signs in with at work: text, never used to sign in.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub logon: String,
     /// Any code the owner uses: a cost centre, a payroll number.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub code: String,
@@ -87,7 +90,7 @@ impl ResourceDetails {
         let mut d = Details { notes: std::mem::take(&mut self.notes), hyperlink: std::mem::take(&mut self.hyperlink), ..Details::default() };
         let mut cut = d.fit();
         (self.notes, self.hyperlink) = (d.notes, d.hyperlink);
-        for t in [&mut self.email, &mut self.code] {
+        for t in [&mut self.email, &mut self.logon, &mut self.code] {
             cut |= t.trim().chars().count() > crate::MAX_RESOURCE_TEXT;
             *t = clean(t);
         }

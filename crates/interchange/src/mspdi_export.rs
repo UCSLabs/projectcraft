@@ -1041,7 +1041,7 @@ fn resources(w: &mut Writer, p: &Project, schedule: Option<&Schedule>) {
             w.field("Code", text(&d.code));
         }
         w.field("Group", text(&r.group));
-        links(w, &[("EmailAddress", &d.email)], &d.hyperlink);
+        links(w, &[("EmailAddress", &d.email), ("NTAccount", &d.logon)], &d.hyperlink);
         w.field("MaxUnits", decimal(i64::from(p.max_units(r)), 4, false));
         if d.no_leveling {
             w.flag("CanLevel", false);

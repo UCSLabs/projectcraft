@@ -43,6 +43,7 @@ mod details;
 mod direct;
 mod edit;
 mod external;
+mod field_import;
 mod field_list;
 mod files;
 mod find;
@@ -731,6 +732,7 @@ impl App {
     /// Says that the plan was changed from outside the window.
     pub fn assistant_changed_it(&mut self) {
         self.status = tl!("An assistant changed the plan").to_owned();
+        self.forget_time_free();
     }
 
     /// Runs a command; an error goes to the status bar. True when it ran.
@@ -740,6 +742,7 @@ impl App {
             Ok(()) => String::new(),
             Err(e) => e.to_string(),
         };
+        self.forget_time_free();
         self.status.is_empty()
     }
 
@@ -4485,7 +4488,7 @@ mod tests {
         assert_eq!(h.state().session.project.resource_names(TaskId(4)), "Packing boxes[12 boxes]");
         h.get_by_label("Close").click();
         h.run_steps(2);
-        assert!(h.state().assign.is_none());
+        assert!(h.state().assign.is_none(), "{}", h.state().status);
         for _ in 0..4 {
             key(&mut h, Modifiers::COMMAND, Key::Z);
         }

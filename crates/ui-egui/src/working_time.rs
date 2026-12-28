@@ -3,6 +3,8 @@
 //! Every change is one `calendar.*` command, so each is one undo step and a refused one changes
 //! nothing.
 
+use std::collections::BTreeSet;
+
 use egui::{Key, RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::WEEKDAYS;
 use projectcraft_engine::model::{
@@ -66,6 +68,7 @@ pub(crate) const REPEATS: [(Repeat, &str); 4] =
     [(Repeat::Daily, "Every day"), (Repeat::Weekly, "Weekly"), (Repeat::Monthly, "Monthly"), (Repeat::Yearly, "Yearly")];
 
 /// An exception being typed.
+#[derive(Clone, PartialEq)]
 pub(crate) struct ExceptionForm {
     /// The named exception being changed; `None` adds one.
     index: Option<usize>,
@@ -86,6 +89,9 @@ pub(crate) struct ExceptionForm {
     item: usize,
     /// Ends after this many; blank for none.
     pub(crate) occurrences: String,
+    /// The dates are the days picked in the month, and these are the other runs of them.
+    from_month: bool,
+    more: Vec<(Date, Date)>,
 }
 
 impl Default for ExceptionForm {
@@ -106,6 +112,8 @@ impl Default for ExceptionForm {
             nth: 0,
             item: 3,
             occurrences: String::new(),
+            from_month: false,
+            more: Vec::new(),
         }
     }
 }
@@ -140,6 +148,31 @@ impl ExceptionForm {
         f
     }
 
+    /// The days picked in the month, as the dates of a new exception.
+    fn pick(&mut self, days: &BTreeSet<Date>) {
+        if self.index.is_some() {
+            return;
+        }
+        let mut runs = runs(days).into_iter();
+        let Some((from, to)) = runs.next() else {
+            (self.date, self.finish, self.more, self.from_month) = (String::new(), String::new(), Vec::new(), false);
+            return;
+        };
+        self.date = dates::show(from);
+        self.finish = if to == from { String::new() } else { dates::show(to) };
+        (self.more, self.from_month) = (runs.collect(), true);
+    }
+
+    /// Whether anything is typed that the calendar doesn't have: days picked alone are not.
+    fn waits(&self, rules: &Rules) -> bool {
+        let had = self.index.and_then(|i| Some(ExceptionForm::of(i, rules.exceptions().get(i)?))).unwrap_or_default();
+        let mut now = self.clone();
+        if now.from_month {
+            (now.date, now.finish, now.more, now.from_month) = (String::new(), String::new(), Vec::new(), false);
+        }
+        now != had
+    }
+
     /// The command's params, or why they can't be made.
     pub(crate) fn params(&self) -> Result<Value, &'static str> {
         let mut p = json!({"date": dates::typed(&self.date), "working": self.working});
@@ -159,6 +192,12 @@ impl ExceptionForm {
         }
         if let Some(i) = self.index {
             p["index"] = json!(i.saturating_add(1));
+        }
+        if !self.more.is_empty() {
+            let days = |(from, to): &(Date, Date)| {
+                if from == to { json!({"date": from.to_string()}) } else { json!({"date": from.to_string(), "finish": to.to_string()}) }
+            };
+            p["more"] = self.more.iter().map(days).collect();
         }
         let nth = || {
             let (nth, item) = (NTHS.get(self.nth).map_or("first", |n| n.0), ITEMS.get(self.item).map_or("day", |n| n.0));
@@ -197,13 +236,63 @@ enum DayChoice {
     Times,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct WorkWeekForm {
     index: Option<usize>,
     name: String,
     start: String,
     finish: String,
     days: [(DayChoice, String); 7],
+}
+
+impl WorkWeekForm {
+    fn of(index: usize, w: &projectcraft_engine::model::WorkWeek) -> WorkWeekForm {
+        WorkWeekForm {
+            index: Some(index),
+            name: w.name.clone(),
+            start: dates::show(w.start),
+            finish: dates::show(w.finish),
+            days: std::array::from_fn(|d| match w.week.get(d).and_then(Option::as_ref) {
+                None => (DayChoice::Default, String::new()),
+                Some(t) if t.is_empty() => (DayChoice::Off, String::new()),
+                Some(t) => (DayChoice::Times, times_text(t)),
+            }),
+        }
+    }
+
+    fn waits(&self, rules: &Rules) -> bool {
+        *self != self.index.and_then(|i| Some(WorkWeekForm::of(i, rules.work_weeks().get(i)?))).unwrap_or_default()
+    }
+
+    /// Every work week of the calendar with this one in its place, as `calendar.setWorkWeeks` takes them.
+    fn weeks(&self, rules: &Rules) -> Result<Value, &'static str> {
+        let week = typed_week(self)?;
+        let mut weeks = weeks_json(rules);
+        match self.index.and_then(|i| weeks.get_mut(i)) {
+            Some(w) => *w = week,
+            None => weeks.push(week),
+        }
+        Ok(json!({ "weeks": weeks }))
+    }
+}
+
+/// Days in order, as runs of days next to each other.
+fn runs(days: &BTreeSet<Date>) -> Vec<(Date, Date)> {
+    let mut out: Vec<(Date, Date)> = Vec::new();
+    for d in days {
+        match out.last_mut() {
+            Some((_, to)) if to.add_days(1) == Some(*d) => *to = *d,
+            _ => out.push((*d, *d)),
+        }
+    }
+    out
+}
+
+/// Where the owner was going when something typed was found not applied.
+#[derive(Clone, Copy, PartialEq)]
+enum Leaving {
+    Close,
+    To(Option<CalendarOf>),
 }
 
 /// The dialog's own state: the calendar picked and what is being typed. Everything else it shows
@@ -213,12 +302,16 @@ pub(crate) struct WorkingTimeForm {
     /// The calendar shown; `None` for the project calendar.
     pub(crate) shown: Option<CalendarOf>,
     tab: Tab,
-    /// The month shown, its first day, and the day picked in it.
+    /// The month shown, its first day, the days picked, and the last one clicked.
     month: Option<Date>,
+    days: BTreeSet<Date>,
     picked: Option<Date>,
     /// The weekday whose working times are shown (0 is Monday), and its from/to rows as typed.
     pub(crate) day: usize,
     pub(crate) rows: Vec<(String, String)>,
+    /// The other weekdays to be given the same.
+    also: [bool; 7],
+    leaving: Option<Leaving>,
     /// The weekday and calendar `rows` were read from; `None` reads them again.
     loaded: Option<(usize, Option<CalendarOf>)>,
     exception: ExceptionForm,
@@ -387,7 +480,7 @@ fn month_view(ui: &mut egui::Ui, form: &mut WorkingTimeForm, (start, periods): (
                 let Some(d) = d else { continue };
                 let look = of(d);
                 let (fill, text) = colours(t, look);
-                let picked = form.picked == Some(d);
+                let picked = form.days.contains(&d);
                 let edge = if picked || response.has_focus() { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, t.border) };
                 ui.painter().rect(rect, 2.0, fill, edge, egui::StrokeKind::Inside);
                 let n = d.ymd().2.to_string();
@@ -405,7 +498,7 @@ fn month_view(ui: &mut egui::Ui, form: &mut WorkingTimeForm, (start, periods): (
                 let label = format!("{d}: {what}");
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, picked, &label));
                 if response.on_hover_text(&label).clicked() {
-                    form.picked = Some(d);
+                    form.pick(d, ui.input(|i| i.modifiers));
                 }
             }
             ui.end_row();
@@ -437,6 +530,100 @@ fn month_view(ui: &mut egui::Ui, form: &mut WorkingTimeForm, (start, periods): (
             }
         }
     });
+}
+
+impl WorkingTimeForm {
+    /// A day clicked in the month: alone, with Ctrl added or taken away, with Shift all the days
+    /// from the last one clicked.
+    fn pick(&mut self, day: Date, keys: egui::Modifiers) {
+        match self.picked.filter(|_| keys.shift) {
+            Some(from) => {
+                let (from, to) = (from.min(day), from.max(day));
+                if !keys.command {
+                    self.days.clear();
+                }
+                self.days.extend(std::iter::successors(Some(from), |d| d.add_days(1)).take_while(|d| *d <= to));
+            }
+            None => {
+                if !keys.command {
+                    self.days = BTreeSet::from([day]);
+                } else if !self.days.remove(&day) {
+                    self.days.insert(day);
+                }
+                self.picked = Some(day);
+            }
+        }
+        self.exception.pick(&self.days);
+    }
+
+    /// The weekday's times as typed, and the others given the same.
+    fn week_params(&self) -> Result<Value, &'static str> {
+        let name = |i: usize| WEEKDAYS.get(i).copied().unwrap_or("Mon");
+        let also: Vec<&str> = self.also.iter().enumerate().filter(|(i, on)| **on && *i != self.day).map(|(i, _)| name(i)).collect();
+        let mut p = json!({"weekday": name(self.day), "times": typed_times(&self.rows)?});
+        if !also.is_empty() {
+            p["also"] = json!(also);
+        }
+        Ok(p)
+    }
+
+    /// What a name being typed does.
+    fn name_command(&self, base: CalendarId) -> Option<(&'static str, Value)> {
+        let (new, name, preset) = self.naming.as_ref()?;
+        Some(match (*new, PRESETS.get(*preset)) {
+            (true, Some(p)) => ("calendar.add", json!({"name": name, "preset": p})),
+            (true, None) => ("calendar.add", json!({"name": name, "copyOf": base.0})),
+            (false, _) => ("calendar.rename", json!({"calendar": base.0, "name": name})),
+        })
+    }
+
+    /// Everything typed and not applied, as the commands that would apply it; `set` is the
+    /// weekday's times as they are.
+    #[allow(clippy::type_complexity)]
+    fn waiting(
+        &self,
+        rules: &Rules,
+        set: &[WorkingTime],
+        (base, base_name): (CalendarId, &str),
+        on: &dyn Fn(Value) -> Value,
+    ) -> Vec<Result<(&'static str, Value), &'static str>> {
+        let mut out = Vec::new();
+        let also = self.also.iter().enumerate().any(|(i, on)| *on && i != self.day);
+        if also || self.rows.iter().ne(rows_of(set).iter()) {
+            out.push(self.week_params().map(|p| ("calendar.setWorkingTimes", on(p))));
+        }
+        if self.exception.waits(rules) {
+            out.push(self.exception.params().map(|p| ("calendar.addException", on(p))));
+        }
+        if self.work_week.waits(rules) {
+            out.push(self.work_week.weeks(rules).map(|p| ("calendar.setWorkWeeks", on(p))));
+        }
+        if self.naming.as_ref().is_some_and(|(new, name, _)| !name.trim().is_empty() && (*new || name != base_name)) {
+            out.extend(self.name_command(base).map(Ok));
+        }
+        out
+    }
+
+    /// Drops what command `id` has saved.
+    fn saved(&mut self, id: &str) {
+        match id {
+            "calendar.setWorkingTimes" => (self.loaded, self.also) = (None, [false; 7]),
+            "calendar.addException" => self.exception = ExceptionForm::default(),
+            "calendar.setWorkWeeks" => self.work_week = WorkWeekForm::default(),
+            _ => self.naming = None,
+        }
+    }
+
+    /// Drops what is typed.
+    fn clear(&mut self) {
+        (self.exception, self.work_week, self.naming) = (ExceptionForm::default(), WorkWeekForm::default(), None);
+        (self.loaded, self.also) = (None, [false; 7]);
+        self.days.clear();
+    }
+}
+
+fn rows_of(times: &[WorkingTime]) -> Vec<(String, String)> {
+    times.iter().map(|w| (clock(w.from), clock(w.to))).collect()
 }
 
 /// What a tab asks for: the commands to run, a reason not to, and whether to clear its form.
@@ -484,7 +671,7 @@ impl App {
         // Each weekday's times as set: a resource's own, or its base calendar's.
         let set_times = |i: usize| resource.map_or_else(|| base.weekday_times(i), |r| r.calendar.weekday_times(base, i));
         if form.loaded != Some((form.day, form.shown)) {
-            form.rows = set_times(form.day).iter().map(|w| (clock(w.from), clock(w.to))).collect();
+            form.rows = rows_of(set_times(form.day));
             form.loaded = Some((form.day, form.shown));
         }
         // Each command names the calendar it changes: the one shown as this frame began.
@@ -516,7 +703,10 @@ impl App {
                     let look = |d: Date| day(project, (base, base_name), resource, d).look;
                     month_view(ui, &mut form, (project.start, project.options.periods), look, &t);
                     ui.add_space(6.0);
-                    match form.picked {
+                    match form.days.first().copied() {
+                        Some(_) if form.days.len() > 1 => {
+                            ui.label(tl!("{count} days picked: an exception is for all of them.").replace("{count}", &form.days.len().to_string()));
+                        }
                         Some(d) => {
                             let on = day(project, (base, base_name), resource, d);
                             let text = match on.times {
@@ -530,7 +720,7 @@ impl App {
                             ui.add(egui::Label::new(RichText::new(why).color(t.text_dim)).wrap());
                         }
                         None => {
-                            ui.label(RichText::new(tl!("Click a day to see its working times.")).color(t.text_dim));
+                            ui.label(RichText::new(tl!("Click a day to see its working times; Shift or Ctrl picks several.")).color(t.text_dim));
                         }
                     }
                 });
@@ -581,31 +771,109 @@ impl App {
                 close = ui.button(tl!("Close")).clicked();
             });
         });
+        close |= modal.should_close();
+        // Something typed and not applied: ask before it goes.
+        let waiting = form.waiting(rules, set_times(form.day), (base_id, base_name), &on);
+        if form.leaving.is_none() && asked.commands.is_empty() && !waiting.is_empty() && (close || form.shown != shown) {
+            form.leaving = Some(if close { Leaving::Close } else { Leaving::To(form.shown) });
+            (form.shown, close) = (shown, false);
+        }
+        let mut answer = None;
+        if form.leaving.is_some() {
+            let name = resource.map_or(base_name, |r| r.name.as_str());
+            answer = ask_to_apply(ctx, name);
+        }
+        match answer {
+            Some(Answer::Yes) => {
+                for w in waiting {
+                    match w {
+                        Ok(command) => asked.commands.push(command),
+                        Err(why) => asked.invalid = Some(why),
+                    }
+                }
+                // All of it can be read, or none is applied.
+                if asked.invalid.is_some() {
+                    asked.commands.clear();
+                }
+            }
+            Some(Answer::Cancel) => form.leaving = None,
+            Some(Answer::No) | None => {}
+        }
+        // Hours typed, or weekdays ticked, wait for their own command.
+        let hours = asked.commands.iter().any(|(id, _)| *id == "calendar.setWorkingTimes");
+        let typed = form.rows != rows_of(set_times(form.day));
         let mut ran = true;
         let changed = !asked.commands.is_empty();
         let before: Vec<CalendarId> = self.session.project.calendar_names().map(|(id, _)| id).collect();
         for (id, params) in asked.commands {
-            ran &= self.run(id, params);
+            ran = ran && self.run(id, params);
+            // Saved, so not again if a later one can't be.
+            if ran && answer == Some(Answer::Yes) {
+                form.saved(id);
+            }
+        }
+        if matches!(answer, Some(Answer::Yes | Answer::No))
+            && let Some(to) = form.leaving.take()
+            && asked.invalid.is_none()
+            && ran
+        {
+            self.status.clear();
+            form.clear();
+            if let Leaving::To(to) = to {
+                form.shown = to;
+                self.working_time = Some(form);
+            }
+            return;
         }
         if let Some(why) = asked.invalid {
             self.status = why.to_owned();
         } else if changed && ran {
             // Show the calendar as it now is; a new one, that one.
-            form.loaded = None;
+            if hours || !typed {
+                form.loaded = None;
+            }
             if let Some((id, _)) = self.session.project.calendar_names().find(|(id, _)| !before.contains(id)) {
                 form.shown = Some(CalendarOf::Base(id));
             }
+            if hours {
+                form.also = [false; 7];
+            }
             if asked.clear {
-                (form.exception, form.work_week, form.naming) = (ExceptionForm::default(), WorkWeekForm::default(), None);
+                form.clear();
             }
         }
         if form.shown != shown {
-            (form.exception, form.work_week) = (ExceptionForm::default(), WorkWeekForm::default());
+            form.clear();
         }
-        if !(close || modal.should_close()) {
+        if !close {
             self.working_time = Some(form);
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    Yes,
+    No,
+    Cancel,
+}
+
+/// Asks what becomes of what is typed.
+fn ask_to_apply(ctx: &egui::Context, name: &str) -> Option<Answer> {
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::unique("working_time_waits")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.label(tl!("Do you want to save the changes you typed for the calendar {name}?").replace("{name}", name));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            for (label, a) in [(tl!("Yes"), Answer::Yes), (tl!("No"), Answer::No), (tl!("Cancel"), Answer::Cancel)] {
+                if ui.button(label).clicked() {
+                    answer = Some(a);
+                }
+            }
+        });
+    });
+    answer.or_else(|| modal.should_close().then_some(Answer::Cancel))
 }
 
 /// Which calendar is shown, and what can be done with it as a whole.
@@ -665,7 +933,7 @@ fn pick(
         }
     });
     if let Some((new, name, preset)) = &mut form.naming {
-        let mut cancel = false;
+        let (mut cancel, mut named) = (false, false);
         ui.horizontal(|ui| {
             let label = ui.label(tl!("Calendar name"));
             let r = ui.add(egui::TextEdit::singleline(name).desired_width(180.0)).labelled_by(label.id);
@@ -685,19 +953,15 @@ fn pick(
                     .labelled_by(label.id);
             }
             let ok = ui.add_enabled(!name.trim().is_empty(), egui::Button::new(if *new { tl!("Create") } else { tl!("Rename") })).clicked();
-            if ok || (enter && !name.trim().is_empty()) {
-                let params = match (*new, PRESETS.get(*preset)) {
-                    (true, Some(p)) => json!({"name": name, "preset": p}),
-                    (true, None) => json!({"name": name, "copyOf": base_id.0}),
-                    (false, _) => json!({"calendar": base_id.0, "name": name}),
-                };
-                asked.commands.push((if *new { "calendar.add" } else { "calendar.rename" }, params));
-                asked.clear = true;
-            }
+            named = ok || (enter && !name.trim().is_empty());
             cancel = ui.button(tl!("Cancel")).clicked();
         });
         if *new && *preset == PRESETS.len() {
             ui.label(RichText::new(tl!("A copy has the working week and work weeks, not the exceptions.")).color(t.text_dim));
+        }
+        if named {
+            asked.commands.extend(form.name_command(base_id));
+            asked.clear = true;
         }
         if cancel {
             form.naming = None;
@@ -768,6 +1032,14 @@ fn week_tab(
             ui.label(RichText::new(if mine { tl!("its own") } else { tl!("as the base calendar") }).color(t.text_dim));
         }
     });
+    ui.horizontal(|ui| {
+        ui.label(tl!("and the same for"));
+        for (i, (on, name)) in form.also.iter_mut().zip(WEEKDAYS).enumerate() {
+            if i != form.day && ui.add(egui::Button::selectable(*on, tl!(name)).frame_when_inactive(true)).clicked() {
+                *on = !*on;
+            }
+        }
+    });
     if form.rows.is_empty() {
         ui.label(RichText::new(tl!("Non-working: add working times to work this day.")).color(t.text_dim));
     }
@@ -792,8 +1064,8 @@ fn week_tab(
             form.rows.push((String::new(), String::new()));
         }
         if ui.button(tl!("Apply")).clicked() {
-            match typed_times(&form.rows) {
-                Ok(times) => asked.commands.push(("calendar.setWorkingTimes", on(json!({"weekday": weekday, "times": times})))),
+            match form.week_params() {
+                Ok(params) => asked.commands.push(("calendar.setWorkingTimes", on(params))),
                 Err(why) => asked.invalid = Some(why),
             }
         }
@@ -864,12 +1136,21 @@ fn exceptions_tab(
         let l = ui.label(tl!(label));
         let r = ui.add(egui::TextEdit::singleline(value).hint_text(hint).desired_width(width)).labelled_by(l.id);
         enter |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        r.changed()
     };
     ui.horizontal(|ui| {
         text(ui, "Name", &mut form.name, "", 130.0);
-        text(ui, "Date", &mut form.date, &dates::hint(), 98.0);
-        text(ui, "Finish", &mut form.finish, tl!("same day"), 98.0);
+        let typed = text(ui, "Date", &mut form.date, &dates::hint(), 98.0) | text(ui, "Finish", &mut form.finish, tl!("same day"), 98.0);
+        if typed {
+            // No longer the month's.
+            (form.from_month, form.more) = (false, Vec::new());
+        }
     });
+    if !form.more.is_empty() {
+        let days: Vec<String> = form.more.iter().map(|(a, b)| if a == b { dates::show(*a) } else { dates::span(*a, *b) }).collect();
+        let text = tl!("and {days}").replace("{days}", &days.join(", "));
+        ui.add(egui::Label::new(RichText::new(text.as_str()).color(t.text_dim)).truncate()).on_hover_text(text);
+    }
     ui.horizontal(|ui| {
         ui.radio_value(&mut form.working, false, tl!("Non-working"));
         ui.radio_value(&mut form.working, true, tl!("Working"));
@@ -994,17 +1275,7 @@ fn work_weeks_tab(ui: &mut egui::Ui, form: &mut WorkWeekForm, rules: &Rules, on:
                 ui.label(dates::span(w.start, w.finish));
                 ui.horizontal(|ui| {
                     if ui.small_button(tl!("Edit")).clicked() {
-                        *form = WorkWeekForm {
-                            index: Some(i),
-                            name: w.name.clone(),
-                            start: dates::show(w.start),
-                            finish: dates::show(w.finish),
-                            days: std::array::from_fn(|d| match w.week.get(d).and_then(Option::as_ref) {
-                                None => (DayChoice::Default, String::new()),
-                                Some(t) if t.is_empty() => (DayChoice::Off, String::new()),
-                                Some(t) => (DayChoice::Times, times_text(t)),
-                            }),
-                        };
+                        *form = WorkWeekForm::of(i, w);
                     }
                     if ui.small_button(tl!("Remove")).clicked() {
                         let mut weeks = weeks_json(rules);
@@ -1058,14 +1329,9 @@ fn work_weeks_tab(ui: &mut egui::Ui, form: &mut WorkWeekForm, rules: &Rules, on:
         let typed = !form.start.trim().is_empty() && !form.finish.trim().is_empty();
         let name = if form.index.is_some() { tl!("Save Work Week") } else { tl!("Add Work Week") };
         if ui.add_enabled(typed, egui::Button::new(name)).clicked() {
-            match typed_week(form) {
-                Ok(week) => {
-                    let mut weeks = weeks_json(rules);
-                    match form.index.and_then(|i| weeks.get_mut(i)) {
-                        Some(w) => *w = week,
-                        None => weeks.push(week),
-                    }
-                    asked.commands.push(("calendar.setWorkWeeks", on(json!({ "weeks": weeks }))));
+            match form.weeks(rules) {
+                Ok(params) => {
+                    asked.commands.push(("calendar.setWorkWeeks", on(params)));
                     asked.clear = true;
                 }
                 Err(why) => asked.invalid = Some(why),
@@ -1088,4 +1354,161 @@ fn typed_week(form: &WorkWeekForm) -> Result<Value, &'static str> {
         days.insert((*day).to_owned(), json!(times));
     }
     Ok(json!({"name": form.name.trim(), "start": dates::typed(&form.start), "finish": dates::typed(&form.finish), "days": days}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Modifiers;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn window() -> Harness<'static, App> {
+        let mut app = App::new(projectcraft_engine::sample(), None);
+        app.open_change_working_time();
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(3);
+        h
+    }
+
+    fn click(h: &mut Harness<App>, label: &str) {
+        h.query_all_by_label(label).last().unwrap().click();
+        h.run_steps(4);
+    }
+
+    fn day(h: &mut Harness<App>, n: u32, keys: Modifiers) {
+        h.get_by_label_contains(&format!("2026-11-{n:02}: ")).click_modifiers(keys);
+        h.run_steps(3);
+    }
+
+    fn type_in(h: &mut Harness<App>, label: &str, text: &str) {
+        h.get_by_label(label).focus();
+        h.run_steps(1);
+        h.get_by_label(label).type_text(text);
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn days_picked_together_become_exceptions_in_one_step() {
+        let mut h = window();
+        let before = h.state().session.project.clone();
+        click(&mut h, "Exceptions");
+        day(&mut h, 4, Modifiers::NONE);
+        day(&mut h, 6, Modifiers::SHIFT);
+        day(&mut h, 10, Modifiers::COMMAND);
+        day(&mut h, 12, Modifiers::COMMAND);
+        day(&mut h, 12, Modifiers::COMMAND);
+        assert!(h.query_by_label_contains("4 days picked").is_some());
+        type_in(&mut h, "Name", "Fair");
+        click(&mut h, "Add Exception");
+        let rules = h.state().session.project.calendar.rules().clone();
+        let days: Vec<String> = rules.exceptions().iter().map(|e| format!("{} {} {}", e.name, e.start, e.finish)).collect();
+        assert_eq!(days, ["Fair 2026-11-04 2026-11-06", "Fair 2026-11-10 2026-11-10"], "{}", h.state().status);
+        h.state_mut().session.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(h.state().session.project, before);
+    }
+
+    #[test]
+    fn several_weekdays_are_given_the_same_times() {
+        let mut h = window();
+        let form = h.state_mut().working_time.as_mut().unwrap();
+        form.rows = vec![("7:00".into(), "11:00".into())];
+        (form.also[1], form.also[4]) = (true, true);
+        h.run_steps(2);
+        click(&mut h, "Apply");
+        let hours: Vec<usize> = (0..5).map(|i| h.state().session.project.calendar.weekday_times(i).len()).collect();
+        assert_eq!(hours, [1, 1, 2, 2, 1]);
+        assert_eq!(h.state().working_time.as_ref().unwrap().also, [false; 7]);
+    }
+
+    #[test]
+    fn hours_waiting_outlast_another_change() {
+        let mut h = window();
+        let form = h.state_mut().working_time.as_mut().unwrap();
+        form.rows = vec![("7:00".into(), "11:00".into())];
+        form.also[5] = true;
+        h.run_steps(2);
+        // Thursday off, among Working days: the first is over the month.
+        h.query_all_by_label("Thu").nth(1).unwrap().click();
+        h.run_steps(4);
+        assert!(h.state().session.project.calendar.weekday_times(3).is_empty());
+        click(&mut h, "Close");
+        click(&mut h, "Yes");
+        let hours: Vec<usize> = (0..6).map(|i| h.state().session.project.calendar.weekday_times(i).len()).collect();
+        assert_eq!(hours, [1, 2, 2, 0, 2, 1]);
+    }
+
+    #[test]
+    fn the_one_day_left_picked_is_the_one_described() {
+        let mut h = window();
+        day(&mut h, 4, Modifiers::NONE);
+        day(&mut h, 8, Modifiers::COMMAND);
+        day(&mut h, 8, Modifiers::COMMAND);
+        assert!(h.query_by_label_contains("Working times for 2026-11-04").is_some());
+    }
+
+    #[test]
+    fn what_was_saved_isnt_saved_again_when_the_rest_is_put_right() {
+        let mut h = window();
+        let form = h.state_mut().working_time.as_mut().unwrap();
+        // Another weekday ticked is something typed.
+        form.also[5] = true;
+        (form.exception.name, form.exception.date) = ("Fair".into(), "2026-11-04".into());
+        (form.work_week.name, form.work_week.start, form.work_week.finish) = ("Rush".into(), "soon".into(), "2026-11-06".into());
+        h.run_steps(2);
+        click(&mut h, "Close");
+        click(&mut h, "Yes");
+        assert!(h.state().working_time.is_some() && !h.state().status.is_empty());
+        h.state_mut().working_time.as_mut().unwrap().work_week.start = "2026-11-02".into();
+        h.run_steps(2);
+        click(&mut h, "Close");
+        click(&mut h, "Yes");
+        assert!(h.state().working_time.is_none(), "{}", h.state().status);
+        let c = &h.state().session.project.calendar;
+        assert_eq!((c.rules().exceptions().len(), c.rules().work_weeks().len(), c.weekday_times(5).len()), (1, 1, 2));
+    }
+
+    #[test]
+    fn what_is_typed_is_asked_about_before_it_goes() {
+        let asked = "Do you want to save the changes you typed for the calendar Standard?";
+        let mut h = window();
+        // Days picked alone are nothing typed.
+        click(&mut h, "Exceptions");
+        day(&mut h, 4, Modifiers::NONE);
+        click(&mut h, "Close");
+        assert!(h.state().working_time.is_none());
+
+        h.state_mut().open_change_working_time();
+        h.run_steps(3);
+        click(&mut h, "Exceptions");
+        type_in(&mut h, "Name", "Fair");
+        type_in(&mut h, "Date", "soon");
+        let before = h.state().session.project.clone();
+        click(&mut h, "Close");
+        assert!(h.query_by_label(asked).is_some());
+        click(&mut h, "Cancel");
+        assert!(h.query_by_label(asked).is_none() && h.state().working_time.is_some());
+        // What can't be applied says why and stays.
+        click(&mut h, "Close");
+        click(&mut h, "Yes");
+        assert!(h.state().working_time.is_some() && !h.state().status.is_empty());
+        assert_eq!(h.state().session.project, before);
+        // Another calendar: only once what was typed is applied.
+        let priya = Some(CalendarOf::Resource(projectcraft_engine::model::ResourceId(1)));
+        h.state_mut().working_time.as_mut().unwrap().exception.date = "2026-11-04".into();
+        click(&mut h, "For calendar");
+        click(&mut h, "Priya Shah");
+        assert!(h.query_by_label(asked).is_some());
+        assert_eq!(h.state().working_time.as_ref().unwrap().shown, None);
+        click(&mut h, "Yes");
+        assert_eq!(h.state().working_time.as_ref().unwrap().shown, priya);
+        assert_eq!(h.state().session.project.calendar.rules().exceptions().len(), 1);
+        // No drops it.
+        let before = h.state().session.project.clone();
+        type_in(&mut h, "Name", "Leave");
+        click(&mut h, "Close");
+        click(&mut h, "No");
+        assert!(h.state().working_time.is_none());
+        assert_eq!(h.state().session.project, before);
+    }
 }

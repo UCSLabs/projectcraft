@@ -1367,6 +1367,83 @@ impl Project {
         Ok(())
     }
 
+    /// Sets `field` up as `theirs` is in `other`: its name, formula, list, marks and what summary
+    /// tasks and assignments show. No values come. One set up here or holding values is replaced
+    /// only with `replace`. An error can leave it half done: for a command, which then undoes it.
+    pub fn import_field(
+        &mut self,
+        table: FieldTable,
+        field: CustomField,
+        (other, theirs): (&Project, CustomField),
+        replace: bool,
+    ) -> Result<(), ModelError> {
+        let no = |why: String| Err(ModelError::Invalid(why));
+        if field.kind() != theirs.kind() {
+            return no(format!("{theirs} can't be {field}: they hold different kinds of value"));
+        }
+        let Some(s) = other.fields(table).get(&theirs).cloned() else {
+            return no(format!("{theirs} isn't set up in that plan"));
+        };
+        if !replace && self.field_in_use(table, field) {
+            return no(format!("{} is in use here: say to replace it", self.field_name(table, field)));
+        }
+        let same_money = (&self.currency.code, self.currency.digits) == (&other.currency.code, other.currency.digits);
+        if field.kind() == crate::FieldKind::Cost && !same_money && !s.lookup.is_empty() {
+            return no(format!("its list is in {} and this plan is in {}", other.currency.code, self.currency.code));
+        }
+        // By original names, as formulas are kept.
+        for (_, token) in tokens(&s.formula)? {
+            if let Token::Field(name) = token
+                && let Some(read) = CustomField::from_name(&name)
+                && other.fields(table).get(&read) != self.fields(table).get(&read)
+            {
+                return no(format!("its formula reads {}, which isn't set up the same here: import that first", other.field_name(table, read)));
+            }
+        }
+        self.setup(table, field, |now| *now = crate::FieldSetup::default());
+        // What the formulas here read, which the name it brings could change.
+        let mut read = Vec::new();
+        for (f, setup) in self.fields(table) {
+            for (_, token) in tokens(&setup.formula).unwrap_or_default() {
+                if let Token::Field(name) = token {
+                    read.push((*f, self.formula_ref(table, &name), name));
+                }
+            }
+        }
+        self.set_field_name(table, field, &s.name)?;
+        if let Some((f, _, name)) = read.iter().find(|(_, was, name)| self.formula_ref(table, name) != *was) {
+            return no(format!("{} here reads {name}, which is the name it brings: rename it there first", self.field_name(table, *f)));
+        }
+        for (_, token) in tokens(&s.formula)? {
+            if let Token::Field(name) = token
+                && other.formula_ref(table, &name) != self.formula_ref(table, &name)
+            {
+                return no(format!("its formula reads {name}, which is another field's name here: rename that first"));
+            }
+        }
+        if s.formula.is_empty() {
+            self.put_lookup(table, field, s.lookup)?;
+        } else {
+            self.set_formula_in(table, field, &s.formula, s.formula_on_summaries)?;
+        }
+        self.set_indicators_in(table, field, s.indicators)?;
+        if table == FieldTable::Task {
+            self.set_summary_indicators(field, s.summary_indicators)?;
+            if s.rollup.is_some() {
+                self.set_rollup(field, s.rollup)?;
+            }
+            if s.roll_down {
+                self.set_roll_down(field, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a field is set up or any row has a value in it.
+    pub fn field_in_use(&self, table: FieldTable, field: CustomField) -> bool {
+        self.fields(table).contains_key(&field) || self.custom_values(table).any(|v| v.contains_key(&field))
+    }
+
     /// A project with this one's custom fields and no tasks.
     fn clone_fields(&self) -> Project {
         let mut p = Project::new("", self.start);

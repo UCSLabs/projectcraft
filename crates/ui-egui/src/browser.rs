@@ -50,6 +50,7 @@ pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str]
         FileRequest::Open
         | FileRequest::Compare
         | FileRequest::Pool
+        | FileRequest::FieldsOf
         | FileRequest::OtherPlan
         | FileRequest::LinkTo
         | FileRequest::CheckLinks
@@ -212,6 +213,7 @@ impl FileBrowser {
             FileRequest::Open
             | FileRequest::Compare
             | FileRequest::Pool
+            | FileRequest::FieldsOf
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
@@ -284,6 +286,7 @@ impl App {
             FileRequest::Open
             | FileRequest::Compare
             | FileRequest::Pool
+            | FileRequest::FieldsOf
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
             | FileRequest::CheckLinks
@@ -343,6 +346,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::OpenReport => tl!("Open Report from a File").to_owned(),
         FileRequest::SaveReport => tl!("Save Report to a File").to_owned(),
         FileRequest::ReportsOf => tl!("Copy Report from Another Plan").to_owned(),
+        FileRequest::FieldsOf => tl!("Import Field").to_owned(),
         FileRequest::SaveAs => tl!("Save As").to_owned(),
         FileRequest::Export(f) => i18n::fmt(tl!("Export as {format}"), &[("format", f.name())]),
     });
@@ -458,7 +462,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::OtherPlan => {
             tl!("A plan that shares resources with this one, by name, in any format ProjectCraft opens; it is only read")
         }
-        FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers | FileRequest::Insert => {
+        FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers | FileRequest::Insert | FileRequest::FieldsOf => {
             tl!("The other plan, in any format ProjectCraft opens; it is only read")
         }
         FileRequest::Pool => {
@@ -487,6 +491,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             FileRequest::Open | FileRequest::NewWindow => tl!("Open"),
             FileRequest::Compare => tl!("Compare"),
             FileRequest::Pool => tl!("Take"),
+            FileRequest::FieldsOf => tl!("Import Field"),
             FileRequest::OtherPlan => tl!("Count"),
             FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers => tl!("Choose"),
             FileRequest::Insert => tl!("Insert"),
