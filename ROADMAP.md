@@ -513,7 +513,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Work done after the status date doesn't count in earned value until then, as Microsoft Project's documentation says (0.1.0 counted it)
 - [x] Progress records: what the plan said on each status date, kept when asked (Project ▸ Progress Records…, or with Update Project), listed, replaced and deleted
 
-## M146 — Reports of one's own
+## M146 — Reports of one's own ✅ (2026-12-27)
 
 - [x] A report view: the built-in reports and one's own, following the plan as it changes
 - [x] A designer: charts (column, bar, line, area, pie, doughnut), tables, text and shapes on a page, moved and sized by mouse or keyboard
@@ -522,7 +522,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Reports printed, saved as PDFs, and made by the command line and by assistants
 - [x] Pictures in reports (PNG and JPEG): stored in the plan, or linked to and included in a copy when wanted
 
-## M147 and M148 — More for reports
+## M147 and M148 — More for reports ✅ (2026-12-28)
 
 - [x] M147: a library of reports to use in every plan, shared as files or copied from another plan
 - [x] M148: thirteen more shapes, freeform drawing, callouts, and lines that follow what they join
