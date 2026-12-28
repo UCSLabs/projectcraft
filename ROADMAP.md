@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-26 · **Change list:** minor (0.1.0, the first release) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-28 · **Change list:** minor (0.1.0, the first release) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -530,6 +530,16 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Radar, stock and surface charts; columns, bars, lines, areas and pies with depth
 - [ ] Gap: text has a shadow, a glow, an outline and two colours, but isn't turned, reflected or bevelled; charts and tables have no effects
 
+## M149 — Calendars, resources and custom fields
+
+- [x] Several days picked in the month become exceptions together, and several weekdays are given the same working times
+- [x] What is typed in Change Working Time and not applied is asked about before another calendar shows or it closes
+- [x] Dates typed anywhere run from 1984 to 2149, as in Microsoft Project; plans with others still open
+- [x] A resource's logon account, kept in Microsoft Project XML
+- [x] Assign Resources lists resources by type, group, booking, overallocation, or hours free while the task runs, and opens Resource Graph
+- [x] A custom field set up as it is in another plan (Import Field)
+- [ ] The logon account written to a `.mpp` (the export report says it is dropped)
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -821,6 +831,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-27 | M146: pictures in reports: `report.addPicture`, stored or linked, `report.includeLinks`, pictures in PDFs, and `includePictures` for an assistant's copy |
 | 2026-12-27 | M147: the report library: `library.save`, `library.use`, `library.rename`, `library.delete`, `report.saveFile`, `report.openFile` and `report.copyFrom` |
 | 2026-12-27 | M148: drawing and effects in reports: 19 shapes, freeform, connectors (`joinFrom`, `joinTo`), fills between two colours, `clear`, `effects`, decorative text (`colourTo`, `outline`), radar, stock and surface charts, and charts with depth (`solid`) |
+| 2026-12-28 | M149: several days and weekdays at once in Change Working Time, dates held to 1984 to 2149, logon accounts, filters and Graph in Assign Resources, and `project.importField` |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1072,3 +1083,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-27 | minor | M146 pictures in reports |
 | 2026-12-27 | minor | M147 the report library |
 | 2026-12-27 | minor | M148 drawing and effects |
+| 2026-12-28 | minor | M149 calendars, resources and custom fields |

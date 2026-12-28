@@ -166,11 +166,14 @@ fn bad_constraint_params_change_nothing() {
 fn far_and_early_constraint_dates_never_panic() {
     let mut s = a_then_b();
     // Before the project start: no effect.
-    s.run("task.setConstraint", &json!({"id": 2, "type": "SNET", "date": "0001-01-01"})).unwrap();
+    s.run("task.setConstraint", &json!({"id": 2, "type": "SNET", "date": "1984-01-01"})).unwrap();
     assert_eq!(start_finish(&s, 2), (date("2026-01-08"), date("2026-01-09")));
+    // Dates no command takes now, in a plan from before they were refused.
     for d in ["9999-12-31", "9999-12-30", "0001-01-01"] {
         for ty in ["SNET", "FNET", "SNLT", "FNLT", "MSO", "MFO"] {
-            let _ = s.run("task.setConstraint", &json!({"id": 2, "type": ty, "date": d}));
+            let c = projectcraft_engine::model::Constraint::from_code(ty, Some(date(d).into())).unwrap();
+            s.project.task_mut(TaskId(2)).unwrap().constraint = c;
+            let _ = Session::load_json(&s.save_json().unwrap()).map(|s| s.schedule.is_ok());
         }
     }
 }

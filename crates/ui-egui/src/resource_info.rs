@@ -155,6 +155,7 @@ fn changes(had: &ResourceDetails, now: &ResourceDetails) -> Map<String, Value> {
         }
     };
     put(now.email != had.email, "email", json!(now.email));
+    put(now.logon != had.logon, "logon", json!(now.logon));
     put(now.code != had.code, "code", json!(now.code));
     put(now.proposed != had.proposed, "booking", json!(if now.proposed { "Proposed" } else { "Committed" }));
     put(now.generic != had.generic, "generic", json!(now.generic));
@@ -252,7 +253,11 @@ impl App {
                             ui.end_row();
                         }
                     }
-                    for (label, text, on) in [("Email", &mut d.email, kind != ResourceType::Material), ("Code", &mut d.code, true)] {
+                    for (label, text, on) in [
+                        ("Email", &mut d.email, kind != ResourceType::Material),
+                        ("Logon Account", &mut d.logon, kind == ResourceType::Work),
+                        ("Code", &mut d.code, true),
+                    ] {
                         let l = ui.label(tl!(label));
                         ui.add_enabled(on, egui::TextEdit::singleline(text).desired_width(230.0)).labelled_by(l.id);
                         ui.end_row();

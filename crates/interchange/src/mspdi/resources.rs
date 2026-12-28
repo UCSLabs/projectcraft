@@ -100,8 +100,8 @@ struct FileResource {
     rates: Vec<FileRate>,
     /// Its availability periods, as far as [`MAX_AVAILABILITY`]: from, to and units.
     availability: Vec<[Option<String>; 3]>,
-    /// Accounts and pronunciations, which ProjectCraft doesn't hold.
-    accounts: bool,
+    /// A pronunciation, which ProjectCraft doesn't hold.
+    phonetics: bool,
     /// Its custom field values, the one open last, and whether there were more than a resource has.
     custom: Vec<FileValue>,
     custom_over: bool,
@@ -453,7 +453,8 @@ fn resource_field(r: &mut FileResource, name: &str, text: &str) {
         "IsInactive" => r.details.inactive = truthy(text),
         "IsBudget" => r.details.budget = truthy(text),
         "CanLevel" => r.details.no_leveling = !truthy(text),
-        "NTAccount" | "Phonetics" => r.accounts |= !text.trim().is_empty(),
+        "NTAccount" => text.clone_into(&mut r.details.logon),
+        "Phonetics" => r.phonetics |= !text.trim().is_empty(),
         _ => {}
     }
 }
@@ -605,7 +606,7 @@ impl ResNote {
             ResNote::Rates => (Dropped, "Cost rates", "rates from the same date as another in their table, or past the 25 a table holds"),
             ResNote::Availability => (Dropped, "Resource availability", "periods that overlap, can't be read or are past the 100 a resource holds"),
             ResNote::CustomFields => (Dropped, "Resource custom fields", crate::custom::DROPPED),
-            ResNote::Details => (Dropped, "Resource details", "accounts, pronunciations, or text longer than ProjectCraft holds"),
+            ResNote::Details => (Dropped, "Resource details", "pronunciations, or text longer than ProjectCraft holds"),
         }
     }
 }
@@ -922,7 +923,7 @@ pub(super) fn apply(
         res.details = r.details.clone();
         // Project writes 0 for a material or a cost, which leveling never moves.
         res.details.no_leveling &= kind == ResourceType::Work;
-        if res.details.fit() || r.accounts {
+        if res.details.fit() || r.phonetics {
             n |= ResNote::Details.bit();
         }
         let table = crate::model::FieldTable::Resource;

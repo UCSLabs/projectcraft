@@ -43,6 +43,7 @@ mod details;
 mod direct;
 mod edit;
 mod external;
+mod field_import;
 mod field_list;
 mod files;
 mod find;
@@ -4485,7 +4486,7 @@ mod tests {
         assert_eq!(h.state().session.project.resource_names(TaskId(4)), "Packing boxes[12 boxes]");
         h.get_by_label("Close").click();
         h.run_steps(2);
-        assert!(h.state().assign.is_none());
+        assert!(h.state().assign.is_none(), "{}", h.state().status);
         for _ in 0..4 {
             key(&mut h, Modifiers::COMMAND, Key::Z);
         }

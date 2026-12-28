@@ -59,6 +59,30 @@ impl ResourceUsage {
     }
 }
 
+impl Project {
+    /// The working minutes a work resource has free on the days `from` to `to`: its working time at
+    /// its units each day, less its regular work here and in other plans. A day given too much has
+    /// none, and takes none from the others. 0 for a material or a cost.
+    pub fn minutes_free(&self, usage: &Usage, id: ResourceId, from: Date, to: Date) -> i64 {
+        let Some(r) = self.resource(id).ok().filter(|r| r.kind == ResourceType::Work) else { return 0 };
+        let calendar = self.calendar_of(r);
+        let used = usage.resource(id);
+        let mut free = 0i64;
+        let mut day = Some(from);
+        while let Some(d) = day.filter(|d| *d <= to) {
+            let there = calendar.minutes_on(d).saturating_mul(r.units_on(d).into()) / i64::from(FULL_TIME);
+            let work = used.map_or(0, |u| {
+                let over: i64 = u.overtime.range((d, TaskId(0))..=(d, TaskId(u32::MAX))).map(|(_, w)| *w).sum();
+                let here = u.days.get(&d).copied().unwrap_or(0).saturating_sub(over);
+                here.saturating_add(u.elsewhere.get(&d).copied().unwrap_or(0))
+            });
+            free = free.saturating_add(there.saturating_sub(work).max(0));
+            day = d.add_days(1);
+        }
+        free
+    }
+}
+
 /// Every work resource's usage, in Resource Sheet order.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Usage {
@@ -363,6 +387,28 @@ mod tests {
 
     fn d(s: &str) -> Date {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn minutes_free_are_what_its_work_leaves_each_day() {
+        // A week from Monday 5 January 2026: two days full, then nothing.
+        let mut p = Project::new("t", d("2026-01-05"));
+        let task = p.add_task("Dig", 960).unwrap();
+        let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+        let sand = p.add_resource(Some("Sand"), ResourceType::Material, None).unwrap();
+        p.assign(task, ann, None).unwrap();
+        let free = |p: &Project, id| {
+            let s = crate::schedule(p).unwrap();
+            p.minutes_free(&usage(p, &s).unwrap(), id, d("2026-01-05"), d("2026-01-11"))
+        };
+        assert_eq!((free(&p, ann), free(&p, sand)), (3 * 480, 0), "the weekend has none");
+        // Half time: too much on Monday and Tuesday takes nothing from the other days.
+        p.resource_mut(ann).unwrap().max_units = FULL_TIME / 2;
+        assert_eq!(free(&p, ann), 3 * 240);
+        // A day off, and work in another plan on another.
+        p.set_resource_exception(ann, d("2026-01-07"), Vec::new()).unwrap();
+        p.other_plans.push(crate::OtherPlan { name: "Shed".into(), work: [(ann, vec![(d("2026-01-08"), 60)])].into(), times: BTreeMap::new() });
+        assert_eq!(free(&p, ann), 180 + 240);
     }
 
     #[test]

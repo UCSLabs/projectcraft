@@ -454,6 +454,11 @@ fn custom_fields(p: &mut std::borrow::Cow<'_, Project>, lines: &mut Vec<ReportLi
         p.assignments.iter_mut().for_each(|a| a.custom.clear());
         p.task_fields.values_mut().for_each(|s| s.roll_down = false);
     }
+    if p.resources.iter().any(|r| !r.details.logon.is_empty()) {
+        let why = "logon accounts aren't written to it yet; Microsoft Project XML keeps them";
+        lines.push(line(Outcome::Dropped, "Logon Account", "Project", why));
+        p.to_mut().resources.iter_mut().for_each(|r| r.details.logon.clear());
+    }
     if units {
         let p = p.to_mut();
         let all = p.tasks.iter_mut().map(|t| &mut t.details.custom).chain(p.resources.iter_mut().map(|r| &mut r.details.custom));

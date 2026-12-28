@@ -133,6 +133,50 @@ pub(crate) fn rule_param(v: &Value, times: Vec<model::WorkingTime>) -> Result<Op
     Ok(Some(CalendarException { name, start, finish, occurrences, recurrence, times }))
 }
 
+/// `calendar.addException`: the days from `date`, and the same on each of `more`.
+pub(crate) fn add_exceptions(p: &mut model::Project, v: &Value) -> Result<(), CmdError> {
+    add_exception(p, v)?;
+    let Some(more) = v.get("more") else { return Ok(()) };
+    let list = more.as_array().ok_or_else(|| CmdError::Params("`more` must be a list".into()))?;
+    if list.len() > model::MAX_RULES {
+        return Err(CmdError::Params(format!("a calendar holds at most {} exceptions", model::MAX_RULES)));
+    }
+    if ["index", "occurrences", "recurrence"].iter().any(|k| v.get(k).is_some()) {
+        return Err(CmdError::Params("`more` can't go with `index`, `occurrences` or `recurrence`".into()));
+    }
+    let schema = object(json!({"date": date(), "finish": date()}), &["date"]);
+    for days in list {
+        crate::check_params(&schema, days)?;
+        let mut one = v.clone();
+        if let Some(one) = one.as_object_mut() {
+            one.remove("finish");
+            one.extend(days.as_object().cloned().unwrap_or_default());
+        }
+        add_exception(p, &one)?;
+    }
+    Ok(())
+}
+
+fn add_exception(p: &mut model::Project, v: &Value) -> Result<(), CmdError> {
+    let date = date_param(v, "date")?;
+    let times = if v.get("times").is_some() { Some(times_param(v)?) } else { None };
+    let working = v.get("working").and_then(Value::as_bool).unwrap_or_else(|| times.as_ref().is_some_and(|t| !t.is_empty()));
+    let times = match (working, times) {
+        (false, Some(t)) if !t.is_empty() => return Err(CmdError::Params("a non-working exception has no working times".into())),
+        (true, Some(t)) if t.is_empty() => return Err(CmdError::Params("a working exception needs working times".into())),
+        (true, Some(t)) => t,
+        (true, None) => model::DEFAULT_WORKING_TIMES.to_vec(),
+        (false, _) => Vec::new(),
+    };
+    let on = target(p, v)?;
+    match (rule_param(v, times.clone())?, on) {
+        (Some(e), _) => p.put_exception(on, index_param(v)?, e)?,
+        (None, CalendarOf::Resource(r)) => p.set_resource_exception(r, date, times)?,
+        (None, CalendarOf::Base(c)) => p.base_calendar_mut(c)?.set_exception(date, times)?,
+    }
+    Ok(())
+}
+
 pub(crate) fn work_weeks() -> Value {
     json!({
         "type": "array",
@@ -174,6 +218,7 @@ pub(crate) fn exception_schema(resource: Value) -> Value {
             "occurrences": {"type": "integer", "minimum": 1, "maximum": u32::MAX, "description": "ends after this many"},
             "recurrence": recurrence(),
             "index": {"type": "integer", "minimum": 1, "maximum": model::MAX_RULES, "description": "replaces the named exception at this position (1 first) instead of adding one"},
+            "more": {"type": "array", "items": {"type": "object"}, "maxItems": model::MAX_RULES, "description": "the same on other days too: [{\"date\": \"2026-12-28\", \"finish\": \"2026-12-31\"}], `finish` absent for a single day"},
             "resource": resource,
             "calendar": calendar_id(" to change; absent, the project calendar"),
         }),

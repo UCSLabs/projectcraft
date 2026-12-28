@@ -111,13 +111,60 @@ pub(crate) struct AssignForm {
     pub details: Option<(ResourceId, String, String, String, String, projectcraft_engine::model::Hyperlink)>,
     /// That assignment's own custom fields, as typed.
     fields: Option<crate::custom_fields::FieldRows>,
+    /// Which resources are listed besides those on the tasks.
+    show: Show,
+    /// The least hours one has to have free while the task runs; 0 for any.
+    hours: f64,
+    /// Each work resource's working minutes free then, once asked for.
+    free: Option<BTreeMap<ResourceId, i64>>,
+}
+
+/// Which resources Assign Resources lists.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Show {
+    #[default]
+    All,
+    Type(ResourceType),
+    Generic,
+    Committed,
+    Proposed,
+    Overallocated,
+    Group(String),
+}
+
+impl Show {
+    fn text(&self) -> String {
+        match self {
+            Show::All => tl!("All resources").to_owned(),
+            Show::Type(ResourceType::Work) => tl!("Work resources").to_owned(),
+            Show::Type(ResourceType::Material) => tl!("Material resources").to_owned(),
+            Show::Type(ResourceType::Cost) => tl!("Cost resources").to_owned(),
+            Show::Generic => tl!("Generic").to_owned(),
+            Show::Committed => tl!("Committed").to_owned(),
+            Show::Proposed => tl!("Proposed").to_owned(),
+            Show::Overallocated => tl!("Overallocated resources").to_owned(),
+            Show::Group(g) => crate::i18n::fmt(tl!("Group: {name}"), &[("name", g)]),
+        }
+    }
+
+    fn takes(&self, r: &Resource, over: bool) -> bool {
+        match self {
+            Show::All => true,
+            Show::Type(k) => r.kind == *k,
+            Show::Generic => r.details.generic,
+            Show::Committed => !r.details.proposed,
+            Show::Proposed => r.details.proposed,
+            Show::Overallocated => over,
+            Show::Group(g) => r.group == *g,
+        }
+    }
 }
 
 impl AssignForm {
     /// Each row the focused task has shows its units; the others start empty (the default).
     fn read(project: &Project, task: TaskId, tasks: Vec<TaskId>) -> AssignForm {
         let units = project.assignments_of(task).map(|a| (a.resource, project.units_text_full(a))).collect();
-        AssignForm { task, tasks, units, details: None, fields: None }
+        AssignForm { task, tasks, units, details: None, fields: None, show: Show::All, hours: 0.0, free: None }
     }
 
     /// The params naming the tasks and the resource: `task` for one, `tasks` for a selection.
@@ -194,6 +241,7 @@ impl App {
         // Custom fields, each a command of its own.
         let mut more: Vec<(&'static str, Value)> = Vec::new();
         let mut close = false;
+        let mut graph = None;
         let assigned: Vec<Assignment> = p.assignments_of(form.task).cloned().collect();
         // Who is on any of the selected tasks: none of them can take another's place.
         let chosen: std::collections::HashSet<TaskId> = form.tasks.iter().copied().collect();
@@ -202,11 +250,23 @@ impl App {
         let held: BTreeMap<ResourceId, usize> = p.resources.iter().map(|r| (r.id, held_by(&p, &form.tasks, r.id))).collect();
         let count_of = |id: ResourceId| held.get(&id).copied().unwrap_or(0);
         let others: Vec<ResourceId> = p.resources.iter().map(|r| r.id).filter(|id| !assigned.iter().any(|a| a.resource == *id)).collect();
+        let usage = self.session.usage().ok();
+        if form.hours > 0.0 && form.free.is_none() {
+            let days = self.session.schedule.as_ref().ok().and_then(|s| s.tasks.get(&form.task)).map(|d| (d.start, d.finish));
+            let free = |r: &Resource| Some((r.id, p.minutes_free(usage?, r.id, days?.0, days?.1)));
+            form.free = Some(p.resources.iter().filter(|r| r.kind == ResourceType::Work).filter_map(free).collect());
+        }
+        let need = (form.hours * 60.0).round() as i64;
+        let listed = |id: ResourceId| {
+            let over = usage.is_some_and(|u| u.is_overallocated(id));
+            let free = need <= 0 || form.free.as_ref().and_then(|f| f.get(&id)).is_some_and(|f| *f >= need);
+            free && p.resource(id).is_ok_and(|r| form.show.takes(r, over))
+        };
         let rows: Vec<ResourceId> = assigned
             .iter()
             .map(|a| a.resource)
             .chain(others.iter().copied().filter(|id| count_of(*id) > 0))
-            .chain(others.iter().copied().filter(|id| count_of(*id) == 0))
+            .chain(others.iter().copied().filter(|id| count_of(*id) == 0 && listed(*id)))
             .collect();
         // What one resource's part really cost, as shown, and whether it can be typed.
         let focused = form.task;
@@ -216,7 +276,8 @@ impl App {
         };
         let can_spend = p.options.actual_costs.by_hand || form.tasks.iter().all(|t| p.task(*t).is_ok_and(|t| t.is_complete()));
         let modal = egui::Modal::new(egui::Id::unique("assign_resources")).show(ctx, |ui| {
-            ui.set_width(720.0);
+            // Room for every button of a row, so that assigning one doesn't move the rest.
+            ui.set_width(812.0);
             ui.heading(tl!("Assign Resources"));
             if selected > 1 {
                 let count = selected.to_string();
@@ -225,8 +286,33 @@ impl App {
             } else {
                 ui.label(RichText::new(crate::i18n::fmt(tl!("Task: {name}"), &[("name", &task.name)])).color(t.text_dim));
             }
-            ui.add_space(10.0);
-            if rows.is_empty() {
+            ui.add_space(6.0);
+            if !p.resources.is_empty() {
+                ui.horizontal(|ui| {
+                    let l = ui.label(tl!("Show"));
+                    let combo = egui::ComboBox::from_id_salt("assign_show").width(180.0).selected_text(form.show.text()).show_ui(ui, |ui| {
+                        let kinds = [ResourceType::Work, ResourceType::Material, ResourceType::Cost].map(Show::Type);
+                        let marks = [Show::Generic, Show::Committed, Show::Proposed, Show::Overallocated];
+                        let groups: std::collections::BTreeSet<&str> =
+                            p.resources.iter().map(|r| r.group.as_str()).filter(|g| !g.is_empty()).collect();
+                        let groups = groups.into_iter().map(|g| Show::Group(g.to_owned()));
+                        for s in std::iter::once(Show::All).chain(kinds).chain(marks).chain(groups) {
+                            let text = s.text();
+                            ui.selectable_value(&mut form.show, s, text);
+                        }
+                    });
+                    combo.response.labelled_by(l.id);
+                    ui.add_space(12.0);
+                    let l = ui.label(tl!("With at least this free while the task runs"));
+                    ui.add(egui::DragValue::new(&mut form.hours).range(0.0..=100_000.0).speed(1.0).max_decimals(1).suffix("h"))
+                        .labelled_by(l.id)
+                        .on_hover_text(tl!("Working hours not given to any task on those days; 0 for any"));
+                });
+            }
+            ui.add_space(6.0);
+            if rows.is_empty() && !p.resources.is_empty() {
+                ui.label(RichText::new(tl!("No resource is like that.")).color(t.text_dim));
+            } else if rows.is_empty() {
                 ui.label(
                     RichText::new(tl!("No resources yet. Add them in the Resource Sheet, or type a name in the Resource Names column."))
                         .color(t.text_dim),
@@ -234,8 +320,8 @@ impl App {
             }
             let most = if form.details.is_some() { 200.0 } else { 360.0 };
             egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
-                egui::Grid::new("assign_rows").striped(true).num_columns(8).spacing([12.0, 4.0]).show(ui, |ui| {
-                    for h in ["", "Resource Name", "Type", "Units", "Work", "Contour", "Rates", ""] {
+                egui::Grid::new("assign_rows").striped(true).num_columns(9).spacing([12.0, 4.0]).show(ui, |ui| {
+                    for h in ["", "Resource Name", "Type", "Units", "Work", "Contour", "Rates", "", ""] {
                         ui.label(RichText::new(tl!(h)).strong());
                     }
                     ui.end_row();
@@ -364,6 +450,14 @@ impl App {
                                 }
                             }
                         });
+                        if r.kind == ResourceType::Work {
+                            let tip = tl!("Close this and show how much this resource has to do");
+                            if ui.button(tl!("Graph")).on_hover_text(tip).clicked() {
+                                graph = Some(*id);
+                            }
+                        } else {
+                            ui.label("");
+                        }
                         ui.end_row();
                     }
                 });
@@ -449,7 +543,12 @@ impl App {
             && self.run(cmd, params)
         {
             // Show the assignments as they now are.
-            form = AssignForm::read(&self.session.project, form.task, form.tasks);
+            form = AssignForm { show: form.show, hours: form.hours, ..AssignForm::read(&self.session.project, form.task, form.tasks) };
+        }
+        if graph.is_some() {
+            self.graph_of = graph;
+            self.set_view(crate::View::ResourceGraph);
+            return;
         }
         if !(close || modal.should_close()) {
             self.assign = Some(form);
@@ -497,6 +596,37 @@ mod tests {
         let mine = p.assignments.iter().find(|a| (a.task, a.resource) == (who.task, who.resource)).unwrap();
         let text: Vec<_> = mine.custom.iter().map(|(f, v)| (f.name(), p.field_text(v))).collect();
         assert_eq!(text, [("Text1", "Assigned A".to_owned())], "{}", h.state().status());
+    }
+
+    /// The list is narrowed to some resources, those on the task always among them; Graph shows
+    /// one's work.
+    #[test]
+    fn resources_are_listed_by_type_group_and_time_free() {
+        let mut s = projectcraft_engine::sample();
+        s.run("resource.add", &json!({"name": "Una Busy"})).unwrap();
+        s.run("resource.set", &json!({"id": 6, "group": "Night"})).unwrap();
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(s, None));
+        h.state_mut().sel.select_only(TaskId(1));
+        h.state_mut().open_assign_resources();
+        let shows = |h: &mut Harness<App>, show: super::Show, hours: f64| {
+            let form = h.state_mut().assign.as_mut().unwrap();
+            (form.show, form.hours) = (show, hours);
+            h.run_steps(3);
+            ["Priya Shah", "Tom Okafor", "Packing boxes", "Una Busy"].map(|n| h.query_all_by_label(n).count() > 0)
+        };
+        use super::{ResourceType, Show};
+        assert_eq!(shows(&mut h, Show::All, 0.0), [true; 4]);
+        // Priya is on the task.
+        assert_eq!(shows(&mut h, Show::Type(ResourceType::Material), 0.0), [true, false, true, false]);
+        assert_eq!(shows(&mut h, Show::Group("Night".into()), 0.0), [true, false, false, true]);
+        // Two days: Tom works half time, and boxes have no hours.
+        assert_eq!(shows(&mut h, Show::All, 16.0), [true, false, false, true]);
+        assert_eq!(shows(&mut h, Show::All, 16.5), [true, false, false, false]);
+        assert_eq!(shows(&mut h, Show::Group("Night".into()), 0.0), [true, false, false, true]);
+        h.get_all_by_label("Graph").last().unwrap().click();
+        h.run_steps(3);
+        assert!(h.state().assign.is_none());
+        assert_eq!((h.state().view, h.state().graph_of), (crate::View::ResourceGraph, Some(ResourceId(6))));
     }
 
     #[test]

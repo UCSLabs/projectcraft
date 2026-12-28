@@ -106,6 +106,18 @@ impl Session {
         })
     }
 
+    /// `project.importField`: one undo step; the other plan is only read.
+    pub(crate) fn import_field_command(&mut self, params: &Value) -> Result<(), CmdError> {
+        let other = Session::open_any(Path::new(crate::str_param(params, "path")?))?.project;
+        let table = crate::table_param(params)?;
+        let theirs = other.field_named(table, crate::str_param(params, "from")?)?;
+        let replace = params.get("replace").and_then(Value::as_bool).unwrap_or(false);
+        self.apply("project.importField", |p| {
+            let field = params.get("field").and_then(Value::as_str).map_or(Ok(theirs), |f| p.field_named(table, f))?;
+            Ok(p.import_field(table, field, (&other, theirs), replace)?)
+        })
+    }
+
     /// `project.countPlan`: the work the plan at `path` gives this one's resources, one undo step.
     pub(crate) fn count_plan_command(&mut self, params: &Value) -> Result<(), CmdError> {
         let path = Path::new(crate::str_param(params, "path")?);
@@ -283,6 +295,52 @@ mod tests {
         assert_eq!(s.project.name, "Shed");
         assert!(!s.can_undo(), "an import is a new project, not an edit of the old one");
         assert!(s.import_report().is_some());
+    }
+
+    #[test]
+    fn a_field_is_imported_from_another_plan() {
+        let mut there = crate::sample();
+        let mut set = |id: &str, v: Value| there.run(id, &v).unwrap();
+        set("project.setFieldName", json!({"field": "Number1", "name": "Rate"}));
+        set("project.setFieldFormula", json!({"field": "Number2", "formula": "[Rate] * 2"}));
+        set("project.setFieldName", json!({"field": "Number2", "name": "Twice"}));
+        set("project.setFieldList", json!({"field": "Text1", "values": [{"value": "North"}], "onlyListed": true}));
+        set("task.setField", json!({"ids": [2], "field": "Text1", "value": "North"}));
+        let path = tmp("fields.projectcraft", &there.save_json().unwrap());
+        let held = std::fs::read(&path).unwrap();
+        let mut s = crate::sample();
+        let ask = |v: Value| {
+            let mut v = v;
+            v["path"] = json!(path.display().to_string());
+            v
+        };
+        let before = s.project.clone();
+        for (v, why) in [
+            (json!({"from": "Twice"}), "Rate"),
+            (json!({"from": "Text1", "field": "Number5"}), "different kinds"),
+            (json!({"from": "Text9"}), "isn't set up"),
+            (json!({"from": "Nobody"}), "no custom field"),
+        ] {
+            let e = s.run("project.importField", &ask(v)).unwrap_err().to_string();
+            assert!(e.contains(why), "{e}");
+        }
+        assert_eq!(s.project, before);
+        s.run("project.importField", &ask(json!({"from": "Rate"}))).unwrap();
+        s.run("project.importField", &ask(json!({"from": "Twice"}))).unwrap();
+        let f = |n: &str| model::CustomField::from_name(n).unwrap();
+        let setup = |p: &model::Project, n: &str| p.fields(model::FieldTable::Task).get(&f(n)).cloned();
+        assert_eq!(setup(&s.project, "Number2"), setup(&there.project, "Number2"));
+        // One with values is replaced when told to, and keeps them.
+        s.run("task.setField", &json!({"ids": [3], "field": "Text1", "value": "South"})).unwrap();
+        let v = ask(json!({"from": "Text1"}));
+        assert!(s.run("project.importField", &v).unwrap_err().to_string().contains("in use"));
+        let v = ask(json!({"from": "Text1", "replace": true}));
+        assert_eq!(s.effect("project.importField", &v), Some(crate::Effect::Destructive));
+        s.run("project.importField", &v).unwrap();
+        assert_eq!(setup(&s.project, "Text1"), setup(&there.project, "Text1"));
+        let values = |id: u32| s.project.task(model::TaskId(id)).unwrap().details.custom.get(&f("Text1")).map(|v| s.project.field_text(v));
+        assert_eq!((values(2), values(3).as_deref()), (None, Some("South")), "no values come, and those here stay");
+        assert_eq!(std::fs::read(&path).unwrap(), held);
     }
 
     #[test]

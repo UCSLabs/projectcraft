@@ -380,6 +380,7 @@ impl Session {
             }
             "file.compare" => return self.compare_command(params),
             "project.takeResources" => return self.take_resources_command(params),
+            "project.importField" => return self.import_field_command(params),
             "file.export" => return self.export_command(params, true),
             "file.exportCheck" => return self.export_command(params, false),
             "edit.copy" | "edit.cut" => return self.copy_command(id, params),
@@ -422,6 +423,10 @@ impl Session {
         // A report that goes for another, or from the library for good.
         let brings = |id: &str| id.starts_with("library.") || id == "report.openFile" || id == "report.copyFrom";
         if id == "library.delete" || (brings(id) && params.get("clash").is_some_and(|c| c == "Replace")) {
+            return Some(Effect::Destructive);
+        }
+        // A field set up another way: a formula takes its values.
+        if id == "project.importField" && params.get("replace").is_some_and(|r| r == true) {
             return Some(Effect::Destructive);
         }
         // What a baseline saved is typed over.
@@ -712,7 +717,7 @@ fn moment_param(p: &Project, v: &Value, k: &str, finish: bool) -> Result<Option<
     let Some(text) = v.get(k) else { return Ok(None) };
     let text = text.as_str().ok_or_else(|| CmdError::Params(format!("`{k}` must be text: YYYY-MM-DD or YYYY-MM-DD HH:MM")))?.trim();
     let (day, time) = text.split_once([' ', 'T']).map_or((text, None), |(d, t)| (d, Some(t)));
-    let date = day.parse::<Date>().map_err(|e| CmdError::Params(format!("`{k}`: {e}")))?;
+    let date = in_limits(day.parse::<Date>().map_err(|e| CmdError::Params(format!("`{k}`: {e}")))?)?;
     let minute = match time {
         Some(t) => model::parse_clock(t)?,
         None => {
@@ -888,7 +893,19 @@ fn id_param(v: &Value) -> Result<TaskId, CmdError> {
 }
 
 fn date_param(v: &Value, k: &str) -> Result<Date, CmdError> {
+    in_limits(any_date_param(v, k)?)
+}
+
+/// A date that names something the plan has, to take it out: a plan from before the limits may
+/// have one outside them.
+fn any_date_param(v: &Value, k: &str) -> Result<Date, CmdError> {
     str_param(v, k)?.parse::<Date>().map_err(|e| CmdError::Params(e.to_string()))
+}
+
+/// A date a command is given, refused outside Microsoft Project's own first and last.
+fn in_limits(date: Date) -> Result<Date, CmdError> {
+    let (first, last) = model::rule_dates();
+    if (first..=last).contains(&date) { Ok(date) } else { Err(CmdError::Params(format!("{date}: dates run from {first} to {last}"))) }
 }
 
 fn date() -> Value {
@@ -1051,7 +1068,11 @@ fn field_value() -> Value {
 /// The value given for `field`, read as if typed.
 fn field_param(p: &Project, field: model::CustomField, v: &Value) -> Result<Option<model::FieldValue>, CmdError> {
     let text = v.get("value").map_or_else(String::new, |x| x.as_str().map_or_else(|| x.to_string(), str::to_owned));
-    Ok(p.parse_field(field, &text)?)
+    let value = p.parse_field(field, &text)?;
+    if let Some(model::FieldValue::Date(d)) = value {
+        in_limits(d)?;
+    }
+    Ok(value)
 }
 
 /// Up to three fields to sort or group by, for a schema.
@@ -1256,6 +1277,9 @@ fn resource_fields(v: &Value) -> Result<Vec<ResourceField>, CmdError> {
     if let Some(s) = text("email") {
         out.push(ResourceField::Email(s.into()));
     }
+    if let Some(s) = text("logon") {
+        out.push(ResourceField::Logon(s.into()));
+    }
     if let Some(s) = text("code") {
         out.push(ResourceField::Code(s.into()));
     }
@@ -1420,7 +1444,12 @@ const COMMANDS: &[CommandSpec] = &[
                 &["date"],
             )
         },
-        run: |p, v| Ok(p.start_over(date_param(v, "date")?)?),
+        run: |p, v| {
+            let date = any_date_param(v, "date")?;
+            // Its own is no new date: a plan from before the limits starts over where it was.
+            let own = date == p.start || Some(date) == p.finish;
+            Ok(p.start_over(if own { date } else { in_limits(date)? })?)
+        },
     },
     CommandSpec {
         id: "project.setStatusDate",
@@ -1540,7 +1569,7 @@ const COMMANDS: &[CommandSpec] = &[
                 &["date"],
             )
         },
-        run: |p, v| Ok(p.delete_record(date_param(v, "date")?)?),
+        run: |p, v| Ok(p.delete_record(any_date_param(v, "date")?)?),
     },
     CommandSpec {
         id: "project.setOptions",
@@ -2137,6 +2166,9 @@ const COMMANDS: &[CommandSpec] = &[
                 Some(d) => Some(d.parse::<model::ConstraintDate>().map_err(|e| CmdError::Params(e.to_string()))?),
                 None => None,
             };
+            if let Some(d) = date {
+                in_limits(d.date)?;
+            }
             let kind = str_param(v, "type")?;
             let start = !kind.trim().to_ascii_uppercase().contains('F');
             // The time it would have anyway is the day alone.
@@ -2164,10 +2196,7 @@ const COMMANDS: &[CommandSpec] = &[
             )
         },
         run: |p, v| {
-            let date = match v.get("date").and_then(Value::as_str) {
-                Some(d) => Some(d.parse::<Date>().map_err(|e| CmdError::Params(e.to_string()))?),
-                None => None,
-            };
+            let date = v.get("date").map(|_| date_param(v, "date")).transpose()?;
             p.task_mut(id_param(v)?)?.deadline = date;
             Ok(())
         },
@@ -2329,6 +2358,24 @@ const COMMANDS: &[CommandSpec] = &[
             let field = p.field_named(table, str_param(v, "field")?)?;
             Ok(p.set_field_name(table, field, v.get("name").and_then(Value::as_str).unwrap_or(""))?)
         },
+    },
+    CommandSpec {
+        id: "project.importField",
+        label: "Import Field",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "the plan to take it from: a .projectcraft file, or one file.import takes; it is only read"},
+                    "table": {"type": "string", "enum": FieldTable::NAMES, "description": "whose field; Task unless given"},
+                    "from": {"type": "string", "description": "the field there: Text1, or its own name"},
+                    "field": {"type": "string", "description": "the field here, of the same kind; absent, the same one"},
+                    "replace": {"type": "boolean", "description": "takes the place of one set up or holding values here; without it that is refused"},
+                }),
+                &["path", "from"],
+            )
+        },
+        run: |_, _| Ok(()),
     },
     CommandSpec {
         id: "project.setFieldRollup",
@@ -2866,6 +2913,7 @@ const COMMANDS: &[CommandSpec] = &[
             object(
                 json!({
                     "weekday": {"type": "string", "enum": WEEKDAYS},
+                    "also": {"type": "array", "items": {"type": "string", "enum": WEEKDAYS}, "description": "other weekdays given the same"},
                     "times": times("the weekday's working times, e.g. [\"8:00-12:00\", \"13:00-17:00\"]; none makes it non-working (a week with no working day is refused). Required unless `fromProject`"),
                     "resource": calendar_resource(),
                     "calendar": calendars::calendar_id(" to change; absent, the project calendar"),
@@ -2875,21 +2923,31 @@ const COMMANDS: &[CommandSpec] = &[
             )
         },
         run: |p, v| {
-            let day = str_param(v, "weekday")?;
-            let i = WEEKDAYS
-                .iter()
-                .position(|w| *w == day)
-                .ok_or_else(|| CmdError::Params(format!("`weekday` must be one of {}", WEEKDAYS.join(", "))))?;
+            let mut days = vec![str_param(v, "weekday")?];
+            for day in v.get("also").and_then(Value::as_array).into_iter().flatten() {
+                days.push(day.as_str().ok_or_else(|| CmdError::Params("`also` holds weekday names, e.g. \"Mon\"".into()))?);
+            }
             let from_project = v.get("fromProject").and_then(Value::as_bool).unwrap_or(false);
-            match (calendars::target(p, v)?, from_project, v.get("times").is_some()) {
+            let on = calendars::target(p, v)?;
+            let times = match (on, from_project, v.get("times").is_some()) {
                 (_, true, true) => return Err(CmdError::Params("give `times` or `fromProject`, not both".into())),
-                (CalendarOf::Resource(r), true, false) => p.set_resource_weekday_times(r, i, None)?,
                 (CalendarOf::Base(_), true, false) => return Err(CmdError::Params("`fromProject` is for a resource's calendar".into())),
-                (CalendarOf::Resource(r), false, _) => p.set_resource_weekday_times(r, i, Some(times_param(v)?))?,
-                (CalendarOf::Base(c), false, _) => {
-                    p.base_calendar_mut(c)?.set_weekday_times(i, times_param(v)?)?;
-                    p.check_resource_weeks()?;
+                (CalendarOf::Resource(_), true, false) => None,
+                (_, false, _) => Some(times_param(v)?),
+            };
+            for day in days {
+                let i = WEEKDAYS
+                    .iter()
+                    .position(|w| *w == day)
+                    .ok_or_else(|| CmdError::Params(format!("a weekday must be one of {}", WEEKDAYS.join(", "))))?;
+                match (on, &times) {
+                    (CalendarOf::Resource(r), times) => p.set_resource_weekday_times(r, i, times.clone())?,
+                    (CalendarOf::Base(c), Some(times)) => p.base_calendar_mut(c)?.set_weekday_times(i, times.clone())?,
+                    (CalendarOf::Base(_), None) => {}
                 }
+            }
+            if let CalendarOf::Base(_) = on {
+                p.check_resource_weeks()?;
             }
             Ok(())
         },
@@ -2899,25 +2957,7 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Add Exception",
         effect: Effect::Edit,
         schema: || calendars::exception_schema(calendar_resource()),
-        run: |p, v| {
-            let date = date_param(v, "date")?;
-            let times = if v.get("times").is_some() { Some(times_param(v)?) } else { None };
-            let working = v.get("working").and_then(Value::as_bool).unwrap_or_else(|| times.as_ref().is_some_and(|t| !t.is_empty()));
-            let times = match (working, times) {
-                (false, Some(t)) if !t.is_empty() => return Err(CmdError::Params("a non-working exception has no working times".into())),
-                (true, Some(t)) if t.is_empty() => return Err(CmdError::Params("a working exception needs working times".into())),
-                (true, Some(t)) => t,
-                (true, None) => model::DEFAULT_WORKING_TIMES.to_vec(),
-                (false, _) => Vec::new(),
-            };
-            let on = calendars::target(p, v)?;
-            match (calendars::rule_param(v, times.clone())?, on) {
-                (Some(e), _) => p.put_exception(on, calendars::index_param(v)?, e)?,
-                (None, CalendarOf::Resource(r)) => p.set_resource_exception(r, date, times)?,
-                (None, CalendarOf::Base(c)) => p.base_calendar_mut(c)?.set_exception(date, times)?,
-            }
-            Ok(())
-        },
+        run: calendars::add_exceptions,
     },
     CommandSpec {
         id: "calendar.removeException",
@@ -2939,8 +2979,8 @@ const COMMANDS: &[CommandSpec] = &[
             match (calendars::index_param(v)?, v.get("date"), on) {
                 (Some(_), Some(_), _) => return Err(CmdError::Params("give `date` or `index`, not both".into())),
                 (Some(i), None, _) => p.remove_named_exception(on, i)?,
-                (None, _, CalendarOf::Resource(r)) => p.remove_resource_exception(r, date_param(v, "date")?)?,
-                (None, _, CalendarOf::Base(c)) => p.base_calendar_mut(c)?.remove_exception(date_param(v, "date")?)?,
+                (None, _, CalendarOf::Resource(r)) => p.remove_resource_exception(r, any_date_param(v, "date")?)?,
+                (None, _, CalendarOf::Base(c)) => p.base_calendar_mut(c)?.remove_exception(any_date_param(v, "date")?)?,
             }
             Ok(())
         },
@@ -3095,6 +3135,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "costPerUse": money("work and material resources: charged once per assignment"),
                     "accrueAt": {"type": "string", "enum": model::AccrueAt::NAMES, "description": "when the cost is incurred; Prorated (the default) spreads it over the work"},
                     "email": {"type": "string", "description": "work and cost resources"},
+                    "logon": {"type": "string", "description": "work resources: the account they sign in with at work, kept as text and never used to sign in"},
                     "code": {"type": "string", "description": "any code you use: a cost centre, a payroll number"},
                     "booking": {"type": "string", "enum": ["Committed", "Proposed"]},
                     "generic": {"type": "boolean", "description": "a role, not a person"},
@@ -4623,6 +4664,75 @@ mod tests {
     }
 
     #[test]
+    fn dates_outside_microsoft_projects_are_refused_and_an_old_plans_still_open() {
+        let mut s = sample();
+        for d in ["1984-01-01", "2149-12-31"] {
+            s.run("task.setDeadline", &json!({"id": 2, "date": d})).unwrap();
+        }
+        let before = s.project.clone();
+        for d in ["1983-12-31", "2150-01-01"] {
+            for (id, params) in [
+                ("task.setDeadline", json!({"id": 2, "date": d})),
+                ("task.setConstraint", json!({"id": 2, "type": "SNET", "date": d})),
+                ("task.setConstraint", json!({"id": 2, "type": "SNET", "date": format!("{d} 09:00")})),
+                ("task.setProgress", json!({"id": 2, "actualStart": d})),
+                ("task.setField", json!({"ids": [2], "field": "Date1", "value": d})),
+                ("project.setStart", json!({"date": d})),
+                ("calendar.addException", json!({"date": d})),
+                ("calendar.addException", json!({"date": "2026-11-04", "more": [{"date": d}]})),
+            ] {
+                let e = s.run(id, &params).unwrap_err().to_string();
+                assert!(e.contains("dates run from 1984-01-01 to 2149-12-31"), "{id} {params}: {e}");
+            }
+        }
+        assert_eq!(s.project, before);
+        // One from before the limits opens, and what it holds can be taken out.
+        s.project.calendar.set_exception("1970-01-01".parse().unwrap(), Vec::new()).unwrap();
+        let mut old = Session::load_json(&s.save_json().unwrap()).unwrap();
+        old.run("calendar.removeException", &json!({"date": "1970-01-01"})).unwrap();
+        assert_eq!(old.project, before);
+    }
+
+    #[test]
+    fn several_days_and_weekdays_change_in_one_step() {
+        let mut s = sample();
+        let before = s.project.clone();
+        let more = json!([{"date": "2026-11-10"}, {"date": "2026-11-17", "finish": "2026-11-18"}]);
+        s.run("calendar.addException", &json!({"date": "2026-11-04", "name": "Fair", "more": more})).unwrap();
+        let days: Vec<String> = s.project.calendar.rules().exceptions().iter().map(|e| format!("{} {} {}", e.name, e.start, e.finish)).collect();
+        assert_eq!(days, ["Fair 2026-11-04 2026-11-04", "Fair 2026-11-10 2026-11-10", "Fair 2026-11-17 2026-11-18"]);
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, before);
+        // One that can't be is none of them.
+        for bad in [json!([{"date": "2026-11-10"}, {"date": "soon"}]), json!([{"day": 1}]), json!([3])] {
+            s.run("calendar.addException", &json!({"date": "2026-11-04", "more": bad})).unwrap_err();
+        }
+        let repeats = json!({"date": "2026-11-04", "occurrences": 2, "more": [{"date": "2026-11-10"}]});
+        s.run("calendar.addException", &repeats).unwrap_err();
+        assert_eq!(s.project, before);
+        s.run("calendar.setWorkingTimes", &json!({"weekday": "Mon", "also": ["Tue", "Fri"], "times": ["7:00-11:00"]})).unwrap();
+        let hours = |s: &Session| (0..5).map(|i| s.project.calendar.weekday_times(i).len()).collect::<Vec<_>>();
+        assert_eq!(hours(&s), [1, 1, 2, 2, 1]);
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.project, before);
+    }
+
+    #[test]
+    fn a_logon_account_is_a_persons_text() {
+        let mut s = sample();
+        s.run("resource.set", &json!({"id": 1, "logon": " SITE\\priya "})).unwrap();
+        assert_eq!(s.project.resource(ResourceId(1)).unwrap().details.logon, "SITE\\priya");
+        assert_eq!(Session::load_json(&s.save_json().unwrap()).unwrap().project, s.project);
+        assert!(s.run("resource.set", &json!({"id": 4, "logon": "x"})).is_err(), "a material has none");
+        let there = std::env::temp_dir().join(format!("projectcraft-logon-{}.xml", std::process::id()));
+        let path = there.display().to_string();
+        s.run("file.export", &json!({"format": "mspdi", "path": path})).unwrap();
+        let back = Session::import_file(&there, None).unwrap();
+        assert_eq!(back.project.resource(ResourceId(1)).unwrap().details.logon, "SITE\\priya");
+        std::fs::remove_file(there).unwrap();
+    }
+
+    #[test]
     fn calendar_commands_set_weekdays_and_exceptions_and_refuse_a_week_with_none() {
         let mut s = sample();
         let before = s.project.clone();
@@ -5065,10 +5175,12 @@ mod tests {
                 json!({"weekday": "Tue", "times": ["9:00-12:00", "13:00-16:00"]}),
                 json!({"weekday": "Fri", "times": [], "resource": 2}),
                 json!({"weekday": "Mon", "fromProject": true, "resource": 1}),
+                json!({"weekday": "Mon", "also": ["Tue", "Wed"], "times": ["7:00-15:00"]}),
             ],
             "calendar.addException" => vec![
                 json!({"date": "2026-11-07", "working": true, "times": ["9:00-13:00"]}),
                 json!({"date": "2026-11-10", "resource": 2}),
+                json!({"date": "2026-11-10", "finish": "2026-11-12", "more": [{"date": "2026-11-17"}, {"date": "2026-11-24", "finish": "2026-11-25"}]}),
                 json!({"date": "2026-11-14", "working": true, "times": ["9:00-13:00"], "resource": 1}),
                 json!({"date": "2026-12-24", "finish": "2027-01-01", "name": "Shutdown", "calendar": 2}),
                 json!({"date": "2026-11-02", "occurrences": 6, "recurrence": {"type": "weekly", "every": 2, "days": ["Tue", "Fri"]}, "resource": 2}),
@@ -5118,7 +5230,7 @@ mod tests {
             "task.setCalendar" => vec![json!({"id": 4, "calendar": 2}), json!({"id": 5, "calendar": 1, "ignoreResourceCalendars": true})],
             "resource.setBaseCalendar" => vec![json!({"id": 2, "calendar": 2})],
             "resource.set" => vec![
-                json!({"id": 1, "type": "Work", "initials": "PS", "group": "Ops", "maxUnits": 50, "standardRate": 5000, "overtimeRate": 7000, "costPerUse": 100, "accrueAt": "Start"}),
+                json!({"id": 1, "type": "Work", "initials": "PS", "group": "Ops", "logon": "SITE\\priya", "maxUnits": 50, "standardRate": 5000, "overtimeRate": 7000, "costPerUse": 100, "accrueAt": "Start"}),
                 json!({"id": 4, "type": "Material", "materialLabel": "crates", "standardRate": 300, "costPerUse": 0, "accrueAt": "End"}),
                 json!({"id": 1, "type": "Cost"}),
                 json!({"id": 1, "type": "Cost", "budget": true, "budgetAmount": "£500"}),
@@ -5192,6 +5304,14 @@ mod tests {
             "project.takeResources" => {
                 let pool = concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml");
                 vec![json!({"path": pool}), json!({"path": pool, "planWins": true})]
+            }
+            "project.importField" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-field-{}.projectcraft", std::process::id()));
+                let mut other = sample();
+                other.run("project.setFieldName", &json!({"field": "Number3", "name": "Risk"})).unwrap();
+                std::fs::write(&path, other.save_json().unwrap()).unwrap();
+                let path = path.display().to_string();
+                vec![json!({"path": path, "from": "Risk"}), json!({"path": path, "from": "Number3", "field": "Number4", "replace": true})]
             }
             "project.countPlan" => {
                 let path = std::env::temp_dir().join(format!("projectcraft-hostile-other-{}.projectcraft", std::process::id()));

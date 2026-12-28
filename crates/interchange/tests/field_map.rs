@@ -198,6 +198,7 @@ const MAPS: [Map; 4] = [
             "Code=C9",
             "Group=Crew",
             "EmailAddress=ann@example.com",
+            "NTAccount=ACME/ann",
             "Hyperlink=Site",
             "HyperlinkAddress=https://example.com",
             "HyperlinkSubAddress=top",
@@ -214,7 +215,7 @@ const MAPS: [Map; 4] = [
             "IsCostResource=1",
             "IsBudget=1",
         ],
-        reported: &["NTAccount=ACME/ann", "Phonetics=an"],
+        reported: &["Phonetics=an"],
         silent: &[
             ("The current row of AvailabilityPeriods", &["AvailableFrom=2026-01-07T08:00:00", "AvailableTo=2026-02-07T08:00:00"]),
             ("How a rate is shown", &["OvertimeRateFormat=3", "StandardRateFormat=3"]),
