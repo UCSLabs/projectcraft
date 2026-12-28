@@ -88,6 +88,18 @@ fn saved_dates_are_kept_while_a_task_holds_the_baseline() {
     assert_eq!(lines(&empty), ["Converted | Baseline saved dates | Project"]);
 }
 
+/// How the plan is levelled is ours alone: its own line, once, and nothing else is said to have changed.
+#[test]
+fn leveling_options_are_dropped_and_said_so() {
+    let mut p = plan();
+    let before = lines(&p);
+    p.leveling.automatic = true;
+    let mut after = lines(&p);
+    let i = after.iter().position(|l| l.contains("Leveling options")).unwrap();
+    after.remove(i);
+    assert_eq!(after, before);
+}
+
 #[test]
 fn hostile_text_never_panics_the_check() {
     let mut p = plan();

@@ -409,6 +409,7 @@ impl Project {
     pub fn check_fields(&self) -> Result<(), ModelError> {
         self.wbs.check()?;
         self.arrangement.check()?;
+        self.leveling.check(self)?;
         self.check_saved()?;
         self.check_records()?;
         self.check_reports()?;

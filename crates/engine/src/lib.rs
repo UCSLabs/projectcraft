@@ -108,6 +108,8 @@ pub struct Session {
     read_mark: Option<u64>,
     /// What the last Level All did ([`Session::level_report`]).
     level_report: Option<model::LevelReport>,
+    /// The last command was followed by levelling ([`Session::auto_levelled`]).
+    levelled: bool,
     /// What the last `chain.simulate` found ([`Session::simulated`]).
     simulated: Option<model::Outcome>,
     buffers: OnceCell<std::collections::BTreeMap<TaskId, model::BufferStatus>>,
@@ -175,6 +177,7 @@ impl Session {
             import_report: None,
             read_mark: None,
             level_report: None,
+            levelled: false,
             simulated: None,
             buffers: OnceCell::new(),
             canvas: RefCell::new(None),
@@ -356,6 +359,7 @@ impl Session {
     pub fn run(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
         let spec = COMMANDS.iter().find(|c| c.id == id).ok_or_else(|| CmdError::Unknown(id.chars().take(60).collect()))?;
         check_params(&(spec.schema)(), params)?;
+        self.levelled = false;
         if let Some(done) = self.run_there(id, params) {
             return done;
         }
@@ -367,7 +371,7 @@ impl Session {
             "project.level" => {
                 let mut report = None;
                 self.apply(id, |p| {
-                    report = Some(p.level_with(&level_options(params)?)?);
+                    report = Some(p.level_with(&level_options(params, &p.leveling)?)?);
                     Ok(())
                 })?;
                 self.level_report = report;
@@ -488,6 +492,36 @@ impl Session {
         self.level_report.as_ref()
     }
 
+    /// What levelling did after the last command, when the plan levels by itself and it had to.
+    pub fn auto_levelled(&self) -> Option<&model::LevelReport> {
+        self.level_report.as_ref().filter(|_| self.levelled)
+    }
+
+    /// Levels the plan after an edit since `before`, when its options say so and a resource has too
+    /// much to do. The edit stands whatever comes of it.
+    fn level_after(&mut self, before: &Project) {
+        let p = &self.project;
+        let options = &p.leveling;
+        // How the plan is shown, printed or reported moves no work.
+        let same = (&p.tasks, &p.assignments, &p.resources, &p.leveling) == (&before.tasks, &before.assignments, &before.resources, &before.leveling)
+            && (&p.calendar, &p.calendars, &p.options, &p.other_plans) == (&before.calendar, &before.calendars, &before.options, &before.other_plans)
+            && (p.start, p.finish) == (before.start, before.finish);
+        let Some(s) = self.schedule.as_ref().ok().filter(|_| options.automatic && !same) else { return };
+        if !p.is_over(s, options).unwrap_or(false) {
+            return;
+        }
+        let mut tried = p.clone();
+        let Ok(report) = tried.level_with(options) else { return };
+        tried.settle_manual(p);
+        // With nothing it could move, typed delays stay as they are.
+        if !(report.delayed.is_empty() && report.split.is_empty()) && tried.keep_external(p, &[]).is_ok() {
+            let _ = tried.settle_start();
+            self.project = tried;
+            self.reschedule();
+        }
+        (self.level_report, self.levelled) = (Some(report), true);
+    }
+
     /// What the last `chain.simulate` found.
     pub fn simulated(&self) -> Option<&model::Outcome> {
         self.simulated.as_ref()
@@ -554,6 +588,9 @@ impl Session {
                 )));
             }
             self.reschedule();
+            if id != "project.level" {
+                self.level_after(&before);
+            }
             Ok(())
         }))
         .unwrap_or_else(|_| Err(CmdError::Params(format!("{id} failed unexpectedly; nothing was changed"))));
@@ -1246,30 +1283,48 @@ fn simulated_runs(p: &Project, runs: u32) -> Result<u32, CmdError> {
     Ok(runs)
 }
 
-/// Leveling Options, those not given as Level All has them.
-fn level_options(v: &Value) -> Result<model::LevelOptions, CmdError> {
-    let day = |k: &str| if v.get(k).is_some() { date_param(v, k).map(Some) } else { Ok(None) };
-    let on = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
-    let off = |k: &str| v.get(k).and_then(Value::as_bool) == Some(false);
+/// Leveling Options, those not given as `kept` has them.
+fn level_options(v: &Value, kept: &model::LevelOptions) -> Result<model::LevelOptions, CmdError> {
+    let day = |k: &str, kept| if v.get(k).is_some() { date_param(v, k).map(Some) } else { Ok(kept) };
+    let on = |k: &str, kept| v.get(k).and_then(Value::as_bool).unwrap_or(kept);
     let name = |k: &str| v.get(k).map(|_| str_param(v, k)).transpose();
-    let ids = v.get("resources").and_then(Value::as_array).into_iter().flatten();
+    let ids = |all: &Vec<Value>| all.iter().filter_map(Value::as_u64).map(|n| model::ResourceId(u32::try_from(n).unwrap_or(u32::MAX))).collect();
     Ok(model::LevelOptions {
-        basis: name("basis")?.map(model::LevelBasis::from_name).transpose()?.unwrap_or_default(),
-        order: name("order")?.map(model::LevelOrder::from_name).transpose()?.unwrap_or_default(),
-        from: day("start")?,
-        to: day("finish")?,
-        within_slack: on("withinSlack"),
-        resources: ids.filter_map(Value::as_u64).map(|n| model::ResourceId(u32::try_from(n).unwrap_or(u32::MAX))).collect(),
+        automatic: on("automatic", kept.automatic),
+        basis: name("basis")?.map(model::LevelBasis::from_name).transpose()?.unwrap_or(kept.basis),
+        order: name("order")?.map(model::LevelOrder::from_name).transpose()?.unwrap_or(kept.order),
+        from: day("start", kept.from)?,
+        to: day("finish", kept.to)?,
+        within_slack: on("withinSlack", kept.within_slack),
+        resources: v.get("resources").and_then(Value::as_array).map_or_else(|| kept.resources.clone(), ids),
         // None named is not every task.
         tasks: match v.get("tasks").map(|_| ids_at(v, "tasks")).transpose()? {
             Some(ids) if ids.is_empty() => return Err(CmdError::Params("`tasks` names none: leave it out to level them all".into())),
             ids => ids.unwrap_or_default(),
         },
-        proposed: on("proposed"),
-        keep_delays: on("keepDelays"),
-        whole_tasks: off("individualAssignments"),
-        no_splits: off("split"),
-        manual: on("manualTasks"),
+        proposed: on("proposed", kept.proposed),
+        keep_delays: on("keepDelays", kept.keep_delays),
+        whole_tasks: !on("individualAssignments", !kept.whole_tasks),
+        no_splits: !on("split", !kept.no_splits),
+        manual: on("manualTasks", kept.manual),
+    })
+}
+
+/// The params both levelling commands take; `unless` says what one not given is.
+fn level_params(unless: &str) -> Value {
+    let on = |what: &str| json!({"type": "boolean", "description": format!("{what}; {unless}")});
+    json!({
+        "basis": {"type": "string", "enum": model::LevelBasis::NAMES, "description": format!("how much of a resource's time is looked at together; {unless}")},
+        "order": {"type": "string", "enum": model::LevelOrder::NAMES, "description": format!("which of the tasks that clash is delayed; {unless}")},
+        "start": {"type": "string", "format": "date", "description": format!("YYYY-MM-DD: only overallocations from this day; {unless}")},
+        "finish": {"type": "string", "format": "date", "description": format!("YYYY-MM-DD: only overallocations up to this day; {unless}")},
+        "withinSlack": on("delay no task past its slack, so the project's finish stays"),
+        "resources": {"type": "array", "items": resource_id(" to level; none in the list for all of them"), "maxItems": 1000},
+        "proposed": on("level resources with the Proposed booking type too"),
+        "keepDelays": on("add to the levelling delays there are instead of clearing them first"),
+        "individualAssignments": on("false to move tasks whole, not one resource's work on them"),
+        "split": on("false to delay tasks and never split them"),
+        "manualTasks": on("move manually scheduled tasks too: the dates typed on them, which Clear Leveling doesn't put back"),
     })
 }
 
@@ -1776,28 +1831,25 @@ const COMMANDS: &[CommandSpec] = &[
         label: "Level All",
         effect: Effect::Edit,
         schema: || {
-            object(
-                json!({
-                    "basis": {"type": "string", "enum": model::LevelBasis::NAMES, "description": "how much of a resource's time is looked at together; Day by Day unless given"},
-                    "order": {"type": "string", "enum": model::LevelOrder::NAMES, "description": "which of the tasks that clash is delayed; Standard unless given"},
-                    "start": {"type": "string", "format": "date", "description": "YYYY-MM-DD: only overallocations from this day"},
-                    "finish": {"type": "string", "format": "date", "description": "YYYY-MM-DD: only overallocations up to this day"},
-                    "withinSlack": {"type": "boolean", "description": "delay no task past its slack, so the project's finish stays"},
-                    "resources": {"type": "array", "items": resource_id(" to level; all of them unless given"), "maxItems": 1000},
-                    "tasks": ids_for("the only ones to delay; all of them unless given"),
-                    "proposed": {"type": "boolean", "description": "level resources with the Proposed booking type too"},
-                    "keepDelays": {"type": "boolean", "description": "add to the levelling delays there are instead of clearing them first"},
-                    "individualAssignments": {"type": "boolean", "description": "false to move tasks whole, not one resource's work on them"},
-                    "split": {"type": "boolean", "description": "false to delay tasks and never split them"},
-                    "manualTasks": {"type": "boolean", "description": "move manually scheduled tasks too: the dates typed on them, which Clear Leveling doesn't put back"},
-                }),
-                &[],
-            )
+            let mut params = level_params("as the plan's Leveling Options have it unless given");
+            params["tasks"] = ids_for("the only ones to delay; all of them unless given");
+            object(params, &[])
         },
         run: |p, v| {
-            p.level_with(&level_options(v)?)?;
+            p.level_with(&level_options(v, &p.leveling)?)?;
             Ok(())
         },
+    },
+    CommandSpec {
+        id: "project.setLeveling",
+        label: "Leveling Options",
+        effect: Effect::Edit,
+        schema: || {
+            let mut params = level_params("Level All's usual unless given");
+            params["automatic"] = json!({"type": "boolean", "description": "level after each edit that leaves an overallocation, in the same undo step, which slows a large plan; off unless given"});
+            object(params, &[])
+        },
+        run: |p, v| Ok(p.set_leveling(level_options(v, &model::LevelOptions::default())?)?),
     },
     CommandSpec {
         id: "project.clearLeveling",
@@ -5209,6 +5261,9 @@ mod tests {
             "view.useView" | "view.deleteView" => vec![json!({"name": "weekly"})],
             "view.setSort" => vec![json!({"by": [{"field": "Finish", "descending": true}], "keepOutline": false})],
             "view.setGroup" => vec![json!({"by": [{"field": "Resource Names"}]})],
+            "project.setLeveling" => {
+                vec![json!({"automatic": true, "basis": "Week by Week", "start": "2026-11-02", "split": false, "resources": [1]})]
+            }
             "view.setOutline" => vec![json!({"collapse": [2]}), json!({"level": 1})],
             "view.setProjectSummary" => vec![json!({"show": true})],
             "project.update" => vec![

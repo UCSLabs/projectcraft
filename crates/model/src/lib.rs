@@ -947,6 +947,9 @@ pub struct Project {
     /// Critical chain scheduling, once it has been used ([`Project::start_chain`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain: Option<Box<Chain>>,
+    /// Leveling Options: what Level All does, and whether each edit levels.
+    #[serde(default, skip_serializing_if = "LevelOptions::is_default")]
+    pub leveling: LevelOptions,
 }
 
 fn is_first_id(n: &u32) -> bool {
@@ -992,6 +995,7 @@ impl Project {
             task_fields: BTreeMap::new(),
             resource_fields: BTreeMap::new(),
             chain: None,
+            leveling: LevelOptions::default(),
         }
     }
 

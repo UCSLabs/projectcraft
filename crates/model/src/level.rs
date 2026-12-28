@@ -56,6 +56,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::resource_calendar::{count_to, moment_at};
 use crate::row_of::RowOf;
 use crate::schedule::{schedule_dates, works};
@@ -136,7 +138,7 @@ impl LevelReport {
 /// resource all through its working day.
 ///
 /// lean: by the minute or the hour Max Units are those of the moment the overlap begins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LevelBasis {
     Minute,
     Hour,
@@ -179,7 +181,7 @@ impl LevelBasis {
 }
 
 /// Which of the tasks that clash is delayed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LevelOrder {
     /// The lower row.
     IdOnly,
@@ -203,31 +205,97 @@ impl LevelOrder {
     }
 }
 
-/// Leveling Options. The default is what Level All does.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// Leveling Options, as a plan keeps them. The default is what Level All does in a plan without any.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LevelOptions {
+    /// Levels after each edit that leaves an overallocation.
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub automatic: bool,
     pub basis: LevelBasis,
     pub order: LevelOrder,
     /// Only overallocations from and to these days; none for no limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<Date>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<Date>,
     /// Delays no task by more than its slack, so the project's finish stays.
+    #[serde(skip_serializing_if = "crate::is_false")]
     pub within_slack: bool,
     /// Only these resources (Level Resource); empty for all.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<ResourceId>,
     /// Moves only these tasks and their subtasks (Level Selection), and clears only their delays; empty for all.
+    /// Never kept in a plan.
+    #[serde(skip)]
     pub tasks: Vec<TaskId>,
     /// Levels resources with the Proposed booking type too.
+    #[serde(skip_serializing_if = "crate::is_false")]
     pub proposed: bool,
     /// Adds to the levelling delays there are, instead of clearing them first.
+    #[serde(skip_serializing_if = "crate::is_false")]
     pub keep_delays: bool,
     /// Moves tasks whole: "Leveling can adjust individual assignments on a task" off.
+    #[serde(skip_serializing_if = "crate::is_false")]
     pub whole_tasks: bool,
     /// Stops no task part way: "Leveling can create splits in remaining work" off.
+    #[serde(skip_serializing_if = "crate::is_false")]
     pub no_splits: bool,
     /// Moves manually scheduled tasks too: the dates typed on them, which Clear Leveling doesn't
     /// put back.
+    #[serde(skip_serializing_if = "crate::is_false")]
     pub manual: bool,
+}
+
+impl LevelOptions {
+    pub fn is_default(&self) -> bool {
+        *self == LevelOptions::default()
+    }
+
+    /// Refuses a resource `p` doesn't have, and a range that ends before it begins.
+    pub fn check(&self, p: &Project) -> Result<(), ModelError> {
+        self.resources.iter().try_for_each(|r| p.resource(*r).map(|_| ()))?;
+        if self.from.zip(self.to).is_some_and(|(f, t)| t < f) {
+            return Err(ModelError::Invalid("the levelling range ends before it begins".into()));
+        }
+        Ok(())
+    }
+
+    /// Each work resource of `p` to level, with its calendar, for its room each day.
+    fn rooms(&self, p: &Project) -> BTreeMap<ResourceId, Room> {
+        let chosen = |r: &crate::Resource| {
+            r.kind == ResourceType::Work
+                && !r.details.no_leveling
+                && (self.proposed || !r.details.proposed)
+                && (self.resources.is_empty() || self.resources.contains(&r.id))
+        };
+        let each = p.resources.iter().filter(|r| chosen(r));
+        let mut room: BTreeMap<ResourceId, Room> =
+            each.map(|r| (r.id, Room { resource: r.clone(), cal: p.calendar_of(r).into_owned(), there: Vec::new() })).collect();
+        if self.basis.least().is_some() && !p.other_plans.is_empty() {
+            room.values_mut().for_each(|room| room.fill(&p.other_plans));
+        }
+        room
+    }
+
+    /// The periods each resource of `room` is over in, in the range.
+    fn over_in(&self, load: &Load, room: &BTreeMap<ResourceId, Room>) -> Vec<(ResourceId, BTreeSet<Moment>)> {
+        let first = self.from.map(|d| self.basis.start(d));
+        let within = |d: Date| first.is_none_or(|f| f <= d) && self.to.is_none_or(|t| d <= t);
+        let of_day = |r: &crate::ResourceUsage| {
+            let days = room.get(&r.id)?.over(self.basis, r).into_iter().filter(|d| within(*d));
+            Some((r.id, days.map(|date| Moment { date, minute: 0 }).collect()))
+        };
+        match load {
+            Load::Days(u) => u.resources.iter().filter_map(of_day).collect(),
+            Load::Times(work, least) => {
+                let of = |(r, room): (&ResourceId, &Room)| {
+                    Some((*r, over_from(work.get(r)?, room, *least).into_iter().filter(|m| within(m.date)).collect()))
+                };
+                room.iter().filter_map(of).collect()
+            }
+        }
+    }
 }
 
 /// A task's place in the levelling order: the smaller is kept first. The Standard order's from the
@@ -632,11 +700,22 @@ impl Project {
 
     /// Level All, or a resource, with Leveling Options.
     pub fn level_with(&mut self, options: &LevelOptions) -> Result<LevelReport, ModelError> {
-        options.resources.iter().try_for_each(|r| self.resource(*r).map(|_| ()))?;
-        if options.from.zip(options.to).is_some_and(|(f, t)| t < f) {
-            return Err(ModelError::Invalid("the levelling range ends before it begins".into()));
-        }
+        options.check(self)?;
         level(self, options)
+    }
+
+    /// Whether a resource `options` level has too much to do, with the plan scheduled as `s`.
+    pub fn is_over(&self, s: &crate::Schedule, options: &LevelOptions) -> Result<bool, ModelError> {
+        let room = options.rooms(self);
+        let load = load(&self.with_waits(s), s, &Rows::of(self), &room, options.basis)?;
+        Ok(options.over_in(&load, &room).iter().any(|(_, at)| !at.is_empty()))
+    }
+
+    /// Keeps `options` as the plan's own.
+    pub fn set_leveling(&mut self, options: LevelOptions) -> Result<(), ModelError> {
+        options.check(self)?;
+        self.leveling = LevelOptions { tasks: Vec::new(), ..options };
+        Ok(())
     }
 }
 
@@ -721,43 +800,12 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
         p.clear_leveling_of(&only);
     }
     let basis = options.basis;
-    // Each work resource to level, with its calendar, for its room each day: levelling changes neither.
-    let chosen = |r: &crate::Resource| {
-        r.kind == ResourceType::Work
-            && !r.details.no_leveling
-            && (options.proposed || !r.details.proposed)
-            && (options.resources.is_empty() || options.resources.contains(&r.id))
-    };
-    let mut room: BTreeMap<ResourceId, Room> = p
-        .resources
-        .iter()
-        .filter(|r| chosen(r))
-        .map(|r| (r.id, Room { resource: r.clone(), cal: p.calendar_of(r).into_owned(), there: Vec::new() }))
-        .collect();
-    if basis.least().is_some() && !p.other_plans.is_empty() {
-        room.values_mut().for_each(|room| room.fill(&p.other_plans));
-    }
+    // Levelling changes neither a resource nor its calendar.
+    let room = options.rooms(p);
     let there = room.values().map(|r| r.there.len()).fold(0usize, usize::saturating_add);
     let size = u64::try_from(p.tasks.len().saturating_add(p.assignments.len()).saturating_add(there)).unwrap_or(u64::MAX).max(1);
     let rounds = usize::try_from(LEVEL_BUDGET / size).unwrap_or(MAX_LEVEL_ROUNDS).clamp(1, MAX_LEVEL_ROUNDS);
-    // The periods each is over in, in the range, by resource.
-    let first = options.from.map(|d| basis.start(d));
-    let within = |d: Date| first.is_none_or(|f| f <= d) && options.to.is_none_or(|t| d <= t);
-    let over_in = |load: &Load| -> Vec<(ResourceId, BTreeSet<Moment>)> {
-        let of_day = |r: &crate::ResourceUsage| {
-            let days = room.get(&r.id)?.over(basis, r).into_iter().filter(|d| within(*d));
-            Some((r.id, days.map(|date| Moment { date, minute: 0 }).collect()))
-        };
-        match load {
-            Load::Days(u) => u.resources.iter().filter_map(of_day).collect(),
-            Load::Times(work, least) => {
-                let of = |(r, room): (&ResourceId, &Room)| {
-                    Some((*r, over_from(work.get(r)?, room, *least).into_iter().filter(|m| within(m.date)).collect()))
-                };
-                room.iter().filter_map(of).collect()
-            }
-        }
-    };
+    let over_in = |load: &Load| options.over_in(load, &room);
     let rows = Rows::of(p);
     let row = &rows.row;
     let n = p.tasks.len();

@@ -143,3 +143,86 @@ fn the_plan_without_levelling_starts_where_clearing_it_would() {
         assert_eq!(shown[id], (d.start_at, d.finish_at), "{id}");
     }
 }
+
+/// Turning Automatic on levels once, as Level All would, in the same undo step; from then on so does
+/// an edit that leaves an overallocation. Here, giving the furniture order a day more.
+#[test]
+fn an_automatic_plan_is_levelled_with_each_edit_in_one_undo_step() {
+    let mut by_hand = sample();
+    by_hand.run("project.level", &json!({})).unwrap();
+    let mut s = sample();
+    let first = s.project.clone();
+    s.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+    assert!(over(&s).is_empty() && s.auto_levelled().is_some());
+    assert_eq!(s.project.assignments, by_hand.project.assignments);
+    let on = s.project.clone();
+
+    s.run("task.setDuration", &json!({"id": 3, "duration": 2})).unwrap();
+    assert!(over(&s).is_empty());
+    assert_eq!(s.auto_levelled().unwrap().text(&s.project), "Levelling delayed 1 task.");
+    by_hand.run("task.setDuration", &json!({"id": 3, "duration": 2})).unwrap();
+    by_hand.run("project.level", &json!({})).unwrap();
+    assert_eq!(s.schedule.as_ref().unwrap().tasks, by_hand.schedule.as_ref().unwrap().tasks, "the dates Level All gives");
+    let edited = s.project.clone();
+
+    // Undo and redo put back what was, and level nothing.
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.project, on);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!((&s.project, over(&s)), (&first, vec!["Priya Shah".to_owned()]));
+    s.run("edit.redo", &json!({})).unwrap();
+    s.run("edit.redo", &json!({})).unwrap();
+    assert!(s.project == edited && s.auto_levelled().is_none());
+}
+
+/// A plan saved with Automatic on and too much to do opens as it was saved. How it is shown levels
+/// nothing; an edit does.
+#[test]
+fn opening_or_showing_an_automatic_plan_does_not_level_it() {
+    let mut p = sample().project;
+    p.leveling.automatic = true;
+    let mut s = Session::load_json(&Session::new(p).save_json().unwrap()).unwrap();
+    assert!(s.project.leveling.automatic);
+    s.run("view.setGroup", &json!({"by": [{"field": "Critical"}]})).unwrap();
+    assert_eq!(over(&s), vec!["Priya Shah"]);
+    s.run("task.add", &json!({"name": "Snag list"})).unwrap();
+    assert!(over(&s).is_empty());
+}
+
+/// Nothing can be moved: the edit stands, a typed delay stays, and what is left is said.
+#[test]
+fn an_edit_stands_when_levelling_cannot_settle_it() {
+    let mut s = sample();
+    for id in [2, 3] {
+        s.run("task.setPriority", &json!({"id": id, "priority": 1000})).unwrap();
+    }
+    s.run("task.setLevelingDelay", &json!({"id": 5, "delay": "1d"})).unwrap();
+    s.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+    s.run("task.rename", &json!({"id": 5, "name": "Cabling"})).unwrap();
+    let t = s.project.task(TaskId(5)).unwrap();
+    assert_eq!((t.name.as_str(), t.leveling_delay), ("Cabling", 480));
+    assert_eq!(s.auto_levelled().unwrap().text(&s.project), "Levelling delayed no task. Still overallocated: Priya Shah (from 2026-11-04).");
+}
+
+/// The plan keeps its options, and Level All uses them unless told otherwise. One without any is as before.
+#[test]
+fn the_plan_keeps_its_leveling_options() {
+    let mut s = sample();
+    assert!(!s.save_json().unwrap().contains("leveling\""), "none are written");
+    let options = json!({"order": "ID Only", "withinSlack": true, "individualAssignments": false, "start": "2026-11-02", "resources": [1]});
+    s.run("project.setLeveling", &options).unwrap();
+    assert!(!s.project.leveling.automatic && over(&s) == vec!["Priya Shah"], "off unless asked for");
+    let mut s = Session::load_json(&s.save_json().unwrap()).unwrap();
+    let kept = s.project.leveling.clone();
+    assert!(kept.whole_tasks && kept.within_slack && kept.from.is_some() && kept.resources.len() == 1);
+    let mut told = sample();
+    told.run("project.level", &options).unwrap();
+    s.run("project.level", &json!({})).unwrap();
+    assert_eq!((&s.project.tasks, &s.project.assignments), (&told.project.tasks, &told.project.assignments));
+    assert!(s.run("project.setLeveling", &json!({"start": "2026-11-02", "finish": "2026-11-01"})).is_err());
+    assert!(s.run("project.setLeveling", &json!({"resources": [99]})).is_err());
+    assert_eq!(s.project.leveling, kept);
+    // Its one resource gone, every one is levelled again.
+    s.run("resource.delete", &json!({"ids": [1]})).unwrap();
+    assert!(s.project.leveling.resources.is_empty() && s.save_json().is_ok_and(|t| Session::load_json(&t).is_ok()));
+}

@@ -657,7 +657,7 @@ impl App {
         });
         ui.vertical(|ui| {
             if button(ui, icons::OPTIONS, true, tl!("Leveling Options…"), "", None) {
-                self.level_form.open = true;
+                self.level_form = crate::level_options::LevelForm::of(&self.session.project.leveling);
                 self.status.clear();
             }
             let p = &self.session.project;

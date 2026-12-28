@@ -729,6 +729,8 @@ impl Project {
         }
         let gone: BTreeSet<ResourceId> = ids.iter().copied().collect();
         self.resources.retain(|r| !gone.contains(&r.id));
+        // With none left of those chosen, all of them again.
+        self.leveling.resources.retain(|r| !gone.contains(r));
         for o in &mut self.other_plans {
             o.work.retain(|r, _| !gone.contains(r));
             o.times.retain(|r, _| !gone.contains(r));

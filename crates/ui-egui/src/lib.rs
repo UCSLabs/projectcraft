@@ -738,12 +738,13 @@ impl App {
     /// Runs a command; an error goes to the status bar. True when it ran.
     fn run(&mut self, id: &str, params: Value) -> bool {
         self.session.set_folder(self.path.as_deref().and_then(std::path::Path::parent));
-        self.status = match self.session.run(id, &params) {
-            Ok(()) => String::new(),
+        let ran = self.session.run(id, &params);
+        self.status = match &ran {
+            Ok(()) => self.session.auto_levelled().map(|r| r.text(&self.session.project)).unwrap_or_default(),
             Err(e) => e.to_string(),
         };
         self.forget_time_free();
-        self.status.is_empty()
+        ran.is_ok()
     }
 
     /// Every row's Unique ID, top to bottom.
