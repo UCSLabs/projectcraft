@@ -315,4 +315,32 @@ mod tests {
         click(&mut h, &["View", "Saved Views", "Delete", "Delete Money by path"]);
         assert!(h.state().session.project.saved_views.is_empty());
     }
+    /// Each heading shows what its tasks add up to, in the usage view too, and takes no typing.
+    #[test]
+    fn a_group_s_heading_shows_its_totals() {
+        let mut h = opened();
+        h.state_mut().run("view.setGroup", json!({"by": [{"field": "Critical"}]}));
+        h.state_mut().set_table(Table::Cost);
+        h.run_steps(2);
+        let s = &h.state().session;
+        let g = s.group_totals().unwrap();
+        let heads: Vec<usize> = (0..s.rows().rows.len()).filter(|i| s.rows().under(*i).next().is_some()).collect();
+        assert!(heads.len() == 2, "{heads:?}");
+        for line in heads {
+            let cost = s.project.currency.format(g.dates(line).unwrap().amounts.cost);
+            assert!(h.query_all_by_label(&cost).next().is_some(), "{cost}");
+        }
+        let before = h.state().session.project.clone();
+        let title = h.state().session.rows().rows.iter().find_map(|r| match r {
+            projectcraft_engine::model::ShownRow::Group { title, .. } => Some(title.clone()),
+            _ => None,
+        });
+        h.get_by_label(&title.unwrap()).click();
+        h.run_steps(2);
+        assert!(h.state().editing.is_none() && h.state().session.project == before);
+        h.state_mut().set_view(View::TaskUsage);
+        h.run_steps(2);
+        h.state_mut().run("view.setGroup", json!({"by": []}));
+        assert!(h.state().session.group_totals().is_none());
+    }
 }

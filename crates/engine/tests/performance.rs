@@ -946,7 +946,7 @@ fn a_report_full_of_effects_is_gated() {
 const ROWS_GATE: Duration = Duration::from_millis(250);
 
 /// A 5,000-task plan with 20,000 assignments, filtered, then sorted and grouped by three fields:
-/// its rows under [`ROWS_GATE`] in release (median of 5).
+/// its rows under [`ROWS_GATE`] in release, and its groups' totals as well (median of 5).
 #[test]
 #[ignore = "timing; run in release by `cargo xtask perf`"]
 fn arranging_a_large_plan_stays_fast() {
@@ -969,6 +969,20 @@ fn arranging_a_large_plan_stays_fast() {
     if !cfg!(debug_assertions) {
         assert!(t < ROWS_GATE, "arranging took {t:.2?}, over the {ROWS_GATE:?} gate");
     }
+    let shown = s.rows().clone();
+    let mut times: Vec<Duration> = (0..5)
+        .map(|_| {
+            let t0 = Instant::now();
+            assert!(model::GroupTotals::new(&s.project, s.schedule.as_ref().unwrap(), &shown).is_some());
+            t0.elapsed()
+        })
+        .collect();
+    times.sort();
+    let t = times[times.len() / 2];
+    println!("perf ({build}, median of 5): the totals of its groups {t:.2?} (gate: under {ROWS_GATE:?})");
+    if !cfg!(debug_assertions) {
+        assert!(t < ROWS_GATE, "the groups' totals took {t:.2?}, over the {ROWS_GATE:?} gate");
+    }
 }
 
 /// The most Level All on the staffed 200-task plan may take, in release, rounds and all.
@@ -976,6 +990,9 @@ const LEVEL_GATE: Duration = Duration::from_secs(2);
 /// The most Level All on a large staffed plan may take, in release: its rounds are capped by the
 /// plan's size, so this bounds the worst a big plan costs.
 const LEVEL_LARGE_GATE: Duration = Duration::from_secs(20);
+
+/// The most one edit may take when it levels by itself, in release: up to 1.25 s on CI's machines.
+const AUTO_GATE: Duration = Duration::from_secs(3);
 
 /// Level All on the staffed 200-task plan (30 people on their own calendars, 300 assignments)
 /// through the command, under [`LEVEL_GATE`] in release (median of 3), the same result every
@@ -1042,6 +1059,34 @@ fn levelling_a_staffed_plan_stays_bounded() {
         );
         if !cfg!(debug_assertions) {
             assert!(t < LEVEL_LARGE_GATE, "Level All on {what} took {t:.2?}, over the {LEVEL_LARGE_GATE:?} gate");
+        }
+    }
+}
+
+/// An edit with Automatic levelling on (`project.setLeveling`), which levels again: on the staffed
+/// 200-task plan and on the crowded 5,000-task plan, where rounds run out before all is settled,
+/// under [`AUTO_GATE`] in release (median of 5).
+#[test]
+#[ignore = "timing; run in release by `cargo xtask perf`"]
+fn an_edit_that_levels_by_itself_stays_bounded() {
+    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    for (what, p) in [("200 tasks", staffed(200, 19)), ("5,000 tasks with 20,000 assignments", crowded())] {
+        let id = p.assignments[0].task.0;
+        let mut s = Session::new(p);
+        s.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+        let mut times: Vec<Duration> = (0..5)
+            .map(|i| {
+                let t0 = Instant::now();
+                s.run("task.setDuration", &json!({"id": id, "duration": 11 + i})).unwrap();
+                t0.elapsed()
+            })
+            .collect();
+        assert!(s.auto_levelled().is_some(), "{what}: it levelled");
+        times.sort();
+        let t = times[times.len() / 2];
+        println!("perf ({build}, median of 5): an edit that levels by itself, {what} {t:.2?} (gate: under {AUTO_GATE:?})");
+        if !cfg!(debug_assertions) {
+            assert!(t < AUTO_GATE, "an edit that levels {what} took {t:.2?}, over the {AUTO_GATE:?} gate");
         }
     }
 }

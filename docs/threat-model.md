@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-28 · **Change:** minor (licences) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-28 · **Change:** minor (levelling options) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -61,7 +61,8 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   one of these is refused on load, and an import brings it within them and says so. The critical
   chain has at most 2,000 buffers of each sort and 10,000 runs of a simulation (fewer for a large plan), and what a
   file says of it is checked the same way. Levelling has a
-  cap on its rounds whatever its options, and a speed gate at the most assignments a plan holds.
+  cap on its rounds whatever its options, and a speed gate at the most assignments a plan holds;
+  the options a file holds are checked on load, and opening a file never levels it.
 - **No custom field surprises.** A field's name holds at most `MAX_FIELD_NAME` characters, a text
   value `MAX_FIELD_TEXT`, a list `MAX_LOOKUP` values and an outline code `MAX_CODE_LEVELS` levels;
   numbers and money keep to their caps, and a roll-up's sum is worked out in 128 bits and brought
@@ -384,3 +385,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-27 | minor | The report library and shared reports |
 | 2026-12-27 | minor | Shapes and effects capped |
 | 2026-12-28 | minor | Dependency licences: MPL-2.0 allowed for the spelling checker's crate alone |
+| 2026-12-28 | minor | Levelling options kept in a plan are checked |

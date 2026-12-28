@@ -11,7 +11,7 @@
 //! The default calendar works Monday to Friday, 8 hours a day. The sample project starts on
 //! Monday 2 November 2026. Every date is worked out by hand first.
 
-use projectcraft_engine::model::{DEFAULT_PRIORITY, TaskId};
+use projectcraft_engine::model::{DEFAULT_PRIORITY, Project, ResourceType, TaskId, Units};
 use projectcraft_engine::{Session, sample};
 use serde_json::json;
 
@@ -142,4 +142,147 @@ fn the_plan_without_levelling_starts_where_clearing_it_would() {
     for (id, d) in &s.schedule.as_ref().unwrap().tasks {
         assert_eq!(shown[id], (d.start_at, d.finish_at), "{id}");
     }
+}
+
+/// Turning Automatic on levels once, as Level All would, in the same undo step; from then on so does
+/// an edit that leaves an overallocation. Here, giving the furniture order a day more.
+#[test]
+fn an_automatic_plan_is_levelled_with_each_edit_in_one_undo_step() {
+    let mut by_hand = sample();
+    by_hand.run("project.level", &json!({})).unwrap();
+    let mut s = sample();
+    let first = s.project.clone();
+    s.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+    assert!(over(&s).is_empty() && s.auto_levelled().is_some());
+    assert_eq!(s.project.assignments, by_hand.project.assignments);
+    let on = s.project.clone();
+
+    s.run("task.setDuration", &json!({"id": 3, "duration": 2})).unwrap();
+    assert!(over(&s).is_empty());
+    assert_eq!(s.auto_levelled().unwrap().text(&s.project), "Levelling delayed 1 task.");
+    by_hand.run("task.setDuration", &json!({"id": 3, "duration": 2})).unwrap();
+    by_hand.run("project.level", &json!({})).unwrap();
+    assert_eq!(s.schedule.as_ref().unwrap().tasks, by_hand.schedule.as_ref().unwrap().tasks, "the dates Level All gives");
+    let edited = s.project.clone();
+
+    // Undo and redo put back what was, and level nothing.
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.project, on);
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!((&s.project, over(&s)), (&first, vec!["Priya Shah".to_owned()]));
+    s.run("edit.redo", &json!({})).unwrap();
+    s.run("edit.redo", &json!({})).unwrap();
+    assert!(s.project == edited && s.auto_levelled().is_none());
+}
+
+/// A plan saved with Automatic on and too much to do opens as it was saved. How it is shown levels
+/// nothing; an edit does.
+#[test]
+fn opening_or_showing_an_automatic_plan_does_not_level_it() {
+    let mut p = sample().project;
+    p.leveling.automatic = true;
+    let mut s = Session::load_json(&Session::new(p).save_json().unwrap()).unwrap();
+    assert!(s.project.leveling.automatic);
+    s.run("view.setGroup", &json!({"by": [{"field": "Critical"}]})).unwrap();
+    assert_eq!(over(&s), vec!["Priya Shah"]);
+    s.run("task.add", &json!({"name": "Snag list"})).unwrap();
+    assert!(over(&s).is_empty());
+}
+
+/// Nothing can be moved: the edit stands, a typed delay stays, and what is left is said.
+#[test]
+fn an_edit_stands_when_levelling_cannot_settle_it() {
+    let mut s = sample();
+    for id in [2, 3] {
+        s.run("task.setPriority", &json!({"id": id, "priority": 1000})).unwrap();
+    }
+    s.run("task.setLevelingDelay", &json!({"id": 5, "delay": "1d"})).unwrap();
+    s.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+    s.run("task.rename", &json!({"id": 5, "name": "Cabling"})).unwrap();
+    let t = s.project.task(TaskId(5)).unwrap();
+    assert_eq!((t.name.as_str(), t.leveling_delay), ("Cabling", 480));
+    assert_eq!(s.auto_levelled().unwrap().text(&s.project), "Levelling delayed no task. Still overallocated: Priya Shah (from 2026-11-04).");
+}
+
+/// The plan keeps its options, and Level All uses them unless told otherwise. One without any is as before.
+#[test]
+fn the_plan_keeps_its_leveling_options() {
+    let mut s = sample();
+    assert!(!s.save_json().unwrap().contains("leveling\""), "none are written");
+    let options = json!({"order": "ID Only", "withinSlack": true, "individualAssignments": false, "start": "2026-11-02", "resources": [1]});
+    s.run("project.setLeveling", &options).unwrap();
+    assert!(!s.project.leveling.automatic && over(&s) == vec!["Priya Shah"], "off unless asked for");
+    let mut s = Session::load_json(&s.save_json().unwrap()).unwrap();
+    let kept = s.project.leveling.clone();
+    assert!(kept.whole_tasks && kept.within_slack && kept.from.is_some() && kept.resources.len() == 1);
+    let mut told = sample();
+    told.run("project.level", &options).unwrap();
+    s.run("project.level", &json!({})).unwrap();
+    assert_eq!((&s.project.tasks, &s.project.assignments), (&told.project.tasks, &told.project.assignments));
+    assert!(s.run("project.setLeveling", &json!({"start": "2026-11-02", "finish": "2026-11-01"})).is_err());
+    assert!(s.run("project.setLeveling", &json!({"resources": [99]})).is_err());
+    assert_eq!(s.project.leveling, kept);
+    // Its one resource gone, every one is levelled again.
+    s.run("resource.delete", &json!({"ids": [1]})).unwrap();
+    assert!(s.project.leveling.resources.is_empty() && s.save_json().is_ok_and(|t| Session::load_json(&t).is_ok()));
+}
+
+/// Two tasks clash only because of a delay typed on one: clearing it settles them, as Level All would.
+#[test]
+fn a_typed_delay_that_makes_the_clash_is_cleared() {
+    let mut p = Project::new("Shed", "2026-01-05".parse().unwrap());
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    for name in ["Base", "Walls"] {
+        let id = p.add_task(name, 480).unwrap();
+        p.assign(id, ann, None).unwrap();
+    }
+    let mut s = Session::new(p);
+    s.run("task.setConstraint", &json!({"id": 2, "type": "SNET", "date": "2026-01-06"})).unwrap();
+    s.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+    s.run("task.setLevelingDelay", &json!({"id": 1, "delay": "1d"})).unwrap();
+    assert!(over(&s).is_empty() && s.auto_levelled().unwrap().still_over.is_empty());
+    assert_eq!((dates(&s, 1).0, dates(&s, 2).0), ("2026-01-05".into(), "2026-01-06".into()));
+}
+
+/// What isn't a resource's number is refused, never taken as every resource.
+#[test]
+fn malformed_resources_to_level_are_refused() {
+    let mut s = sample();
+    let before = s.project.clone();
+    for bad in [json!(["1"]), json!([1, -1]), json!([4_294_967_296_u64]), json!([null])] {
+        for id in ["project.setLeveling", "project.level"] {
+            assert!(s.run(id, &json!({"resources": bad})).is_err(), "{id} {bad}");
+        }
+    }
+    assert_eq!(s.project, before);
+}
+
+/// An inserted plan's person chosen for levelling goes with the plan, and the file still opens.
+#[test]
+fn an_inserted_plan_taken_out_leaves_no_one_to_level() {
+    let other = sample();
+    let mut p = Project::new("Master", "2026-11-02".parse().unwrap());
+    p.add_task("Own", 480).unwrap();
+    p.insert_project("Other.projectcraft", (&other.project, other.schedule.as_ref().unwrap()), None).unwrap();
+    let theirs = p.resources.iter().find(|r| r.details.from.is_some()).unwrap().id;
+    let top = p.tasks[1].id;
+    let mut s = Session::new(p);
+    s.run("project.setLeveling", &json!({"resources": [theirs]})).unwrap();
+    s.run("task.delete", &json!({"ids": [top]})).unwrap();
+    assert!(s.project.resources.is_empty() && s.project.leveling.resources.is_empty());
+    Session::load_json(&s.save_json().unwrap()).unwrap();
+}
+
+/// One person at 200% on one task is over wherever it goes: clearing the delay typed on it gains nothing.
+#[test]
+fn a_typed_delay_stays_when_clearing_it_only_moves_the_clash() {
+    let mut p = Project::new("Shed", "2026-01-05".parse().unwrap());
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    let base = p.add_task("Base", 480).unwrap();
+    p.assign(base, ann, Some(Units::Work(20_000))).unwrap();
+    let mut s = Session::new(p);
+    s.run("task.setLevelingDelay", &json!({"id": 1, "delay": "1d"})).unwrap();
+    s.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+    assert_eq!(dates(&s, 1).0, "2026-01-06");
+    assert_eq!(s.auto_levelled().unwrap().text(&s.project), "Levelling delayed no task. Still overallocated: Ann (from 2026-01-06).");
 }

@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 
 use crate::csv_export::Cells;
-use crate::model::{Align, BarText, Column, Date, DateFormat, Font, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId};
+use crate::model::{
+    Align, BarText, Column, Date, DateFormat, Font, GroupTotals, MarkColour, Moment, Periods, Project, Schedule, ShownRow, TaskDates, TaskId,
+};
 use crate::page::{Page, Rgb, link_path, text_width};
 use crate::report::PathShown;
 use crate::table::{SheetColumn, TrackingColumn};
@@ -79,10 +81,24 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
     let shown = cells.sheet.rows();
     let grouped = shown.rows.iter().any(|r| matches!(r, ShownRow::Group { .. }));
     let bold = Font { bold: true, ..Font::default() };
+    let totals = schedule.and_then(|s| GroupTotals::new(p, s, &shown));
+    let earning = columns.iter().any(|c| matches!(c, SheetColumn::Tracking(TrackingColumn::Earned(_))));
+    let earned = totals.as_ref().filter(|_| earning).and_then(|t| Some(t.earned(cells.sheet.earned_values()?)));
+    let heads = totals.as_ref().map(|t| {
+        let mut c = Cells::dated(t.project(), Some(t.schedule()), format);
+        c.sheet = c.sheet.with_earned(earned.as_ref());
+        c
+    });
+    // A heading's cell; empty with nothing under it that counts.
+    let head = |line: usize, c: SheetColumn| match (&totals, &heads) {
+        (Some(t), Some(cells)) if c.is_totalled(p) && t.dates(line).is_some() => cells.text(line, c),
+        _ => String::new(),
+    };
     let mut lines: Vec<Line> = shown
         .rows
         .iter()
-        .map(|r| match r {
+        .enumerate()
+        .map(|(i, r)| match r {
             ShownRow::Task(row) => {
                 let mut line = vec![row.saturating_add(1).to_string(), cells.sheet.name(*row).to_owned()];
                 line.extend(columns.iter().map(|c| cells.text(*row, *c)));
@@ -93,7 +109,7 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
                 Line { cells: line, font, indent: level as f32 * 8.0, task: Some(*row), whole: false }
             }
             ShownRow::Group { level, title, .. } => Line {
-                cells: vec![String::new(), format.heading(title)],
+                cells: [String::new(), format.heading(title)].into_iter().chain(columns.iter().map(|c| head(i, *c))).collect(),
                 font: bold,
                 indent: (*level).min(12) as f32 * 8.0,
                 task: None,

@@ -1162,6 +1162,10 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         ));
         b.resource_columns.clone_from(&p.resource_columns);
     }
+    if p.leveling != b.leveling {
+        lines.push(line(Outcome::Dropped, "Leveling options", "Project", "how the plan is levelled isn't in the file; the delays are"));
+        b.leveling.clone_from(&p.leveling);
+    }
     if p.arrangement != b.arrangement {
         lines.push(line(Outcome::Dropped, "Filter, sort and group", "Project", "how the sheet arranges its rows isn't in the file; every task is"));
         b.arrangement.clone_from(&p.arrangement);

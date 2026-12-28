@@ -106,7 +106,8 @@ enum Of<'a> {
     Assignment(TaskId, ResourceId),
     /// A task, with those under it.
     Tasks(&'a [Task]),
-    Group,
+    /// The tasks under a group's heading.
+    Group(Vec<&'a Task>),
 }
 
 /// One line of the table, for each figure printed.
@@ -137,8 +138,14 @@ impl<'a> Figures<'a> {
     /// A line's days of `figure`, to add up.
     fn days(&self, of: &Of<'a>, figure: DayFigure) -> Days<'a> {
         let every = (ResourceId(0), ResourceId(u32::MAX));
+        let of_task = |t: &Task| -> Days<'a> {
+            if figure == DayFigure::Work {
+                return self.worked.range((t.id, every.0)..=(t.id, every.1)).map(|(_, days)| *days).collect();
+            }
+            let assigned = self.others.assignments.range((t.id, every.0)..=(t.id, every.1)).map(|(_, d)| d);
+            assigned.chain(self.others.fixed.get(&t.id)).filter_map(|d| d.of(figure)).collect()
+        };
         match (of, figure) {
-            (Of::Group, _) => Vec::new(),
             (Of::Elsewhere(days), DayFigure::Work) => vec![*days],
             (Of::Elsewhere(_), _) => Vec::new(),
             (Of::Resource(r), DayFigure::Work) => self.usage.resource(*r).map(|u| &u.days).into_iter().collect(),
@@ -149,16 +156,8 @@ impl<'a> Figures<'a> {
             }
             (Of::Assignment(t, r), DayFigure::Work) => self.worked.get(&(*t, *r)).copied().into_iter().collect(),
             (Of::Assignment(t, r), _) => self.others.assignments.get(&(*t, *r)).and_then(|d| d.of(figure)).into_iter().collect(),
-            (Of::Tasks(tasks), DayFigure::Work) => {
-                tasks.iter().flat_map(|t| self.worked.range((t.id, every.0)..=(t.id, every.1)).map(|(_, days)| *days)).collect()
-            }
-            (Of::Tasks(tasks), _) => {
-                let of_task = |t: &Task| {
-                    let assigned = self.others.assignments.range((t.id, every.0)..=(t.id, every.1)).map(|(_, d)| d);
-                    assigned.chain(self.others.fixed.get(&t.id)).filter_map(|d| d.of(figure)).collect::<Vec<_>>()
-                };
-                tasks.iter().flat_map(of_task).collect()
-            }
+            (Of::Tasks(tasks), _) => tasks.iter().flat_map(of_task).collect(),
+            (Of::Group(tasks), _) => tasks.iter().flat_map(|t| of_task(t)).collect(),
         }
     }
 }
@@ -206,11 +205,13 @@ fn by_task<'a>(p: &'a Project, cells: &Cells, all: bool) -> Vec<Line<'a>> {
     }
     let outline = Outline::of(p);
     let mut out = Vec::new();
-    for row in cells.sheet.rows().rows {
+    let shown = cells.sheet.rows();
+    for (line, row) in shown.rows.iter().enumerate() {
         let i = match row {
-            ShownRow::Task(i) => i,
+            ShownRow::Task(i) => *i,
             ShownRow::Group { level, title, .. } => {
-                out.push(Line { name: title.into(), bold: true, indent: level, of: Of::Group });
+                let under = shown.under(line).filter_map(|row| p.tasks.get(row)).collect();
+                out.push(Line { name: title.clone().into(), bold: true, indent: *level, of: Of::Group(under) });
                 continue;
             }
         };
@@ -309,15 +310,13 @@ pub(crate) fn usage(p: &Project, s: &Schedule, tasks: bool, title: &str, figures
                 let colour = if over.is_some_and(|o| !o.is_empty()) { CRITICAL } else { INK };
                 page.text((left + 3.0 + indent, y + 9.0), NAME_W - indent - 6.0, SIZE, line.bold, colour, &line.name);
             }
-            if !matches!(line.of, Of::Group) {
-                if several {
-                    page.text((left + NAME_W + 3.0, y + 9.0), DETAIL_W - 6.0, 7.0, false, DIM, figure.name());
-                }
-                let total = days.iter().flat_map(|d| d.values()).fold(0i64, |a, w| a.saturating_add(*w));
-                let total = amount(p, &line.of, figure, total);
-                let x = total_at + total_w - 3.0 - text_width(&total, SIZE, line.bold).min(total_w - 4.0);
-                page.text((x, y + 9.0), total_w - 4.0, SIZE, line.bold, INK, &total);
+            if several {
+                page.text((left + NAME_W + 3.0, y + 9.0), DETAIL_W - 6.0, 7.0, false, DIM, figure.name());
             }
+            let total = days.iter().flat_map(|d| d.values()).fold(0i64, |a, w| a.saturating_add(*w));
+            let total = amount(p, &line.of, figure, total);
+            let x = total_at + total_w - 3.0 - text_width(&total, SIZE, line.bold).min(total_w - 4.0);
+            page.text((x, y + 9.0), total_w - 4.0, SIZE, line.bold, INK, &total);
             page.line(vec![(left, y + ROW), (columns.right(), y + ROW)], 0.3, RULE);
         }
         columns.head(&mut page, p, top, end);

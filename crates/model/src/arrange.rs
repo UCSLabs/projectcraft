@@ -435,6 +435,13 @@ impl ShownRows {
     pub fn tasks(&self) -> impl Iterator<Item = usize> {
         self.rows.iter().filter_map(|r| if let ShownRow::Task(row) = r { Some(*row) } else { None })
     }
+
+    /// The tasks (rows) under the heading on `line`, those of the headings under it as well.
+    pub fn under(&self, line: usize) -> impl Iterator<Item = usize> {
+        let count = if let Some(ShownRow::Group { count, .. }) = self.rows.get(line) { *count } else { 0 };
+        let rows = self.rows.iter().skip(line.saturating_add(1)).take(count);
+        rows.filter_map(|r| if let ShownRow::Task(row) = r { Some(*row) } else { None })
+    }
 }
 
 impl SheetText<'_> {

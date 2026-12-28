@@ -77,7 +77,8 @@ impl<'a> SheetText<'a> {
         self
     }
 
-    fn earned_values(&self) -> Option<&crate::EarnedValues> {
+    /// Every row's earned value; none without a schedule or a date to work it out to.
+    pub fn earned_values(&self) -> Option<&crate::EarnedValues> {
         if self.known.is_some() {
             return self.known;
         }
@@ -157,6 +158,12 @@ impl<'a> SheetText<'a> {
     pub fn custom(&self, row: usize, f: crate::CustomField) -> Option<&crate::FieldValue> {
         let own = &self.project.tasks.get(row)?.details.custom;
         self.fields().rows.get(&row).unwrap_or(own).get(&f)
+    }
+
+    /// All of a row's custom fields as shown.
+    pub(crate) fn shown_values(&self, row: usize) -> Option<crate::FieldValues> {
+        let own = &self.project.tasks.get(row)?.details.custom;
+        Some(self.fields().rows.get(&row).unwrap_or(own).clone())
     }
 
     /// Rows in the sheet.

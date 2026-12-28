@@ -540,6 +540,13 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A custom field set up as it is in another plan (Import Field)
 - [ ] The logon account written to a `.mpp` (the export report says it is dropped)
 
+## M150 — Group totals and automatic levelling
+
+- [x] A group's heading shows what its tasks add up to: work, costs, dates, duration, % complete and custom fields, in the task sheet, Task Usage, print and PDF
+- [x] Leveling Options are kept in the plan, and Level All uses them
+- [x] A plan can level itself after each edit, in the same undo step; never on opening, undo or redo
+- [ ] Gap: Leveling Options aren't in Microsoft Project XML or a `.mpp` (the export report says so)
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -832,6 +839,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-27 | M147: the report library: `library.save`, `library.use`, `library.rename`, `library.delete`, `report.saveFile`, `report.openFile` and `report.copyFrom` |
 | 2026-12-27 | M148: drawing and effects in reports: 19 shapes, freeform, connectors (`joinFrom`, `joinTo`), fills between two colours, `clear`, `effects`, decorative text (`colourTo`, `outline`), radar, stock and surface charts, and charts with depth (`solid`) |
 | 2026-12-28 | M149: several days and weekdays at once in Change Working Time, dates held to 1984 to 2149, logon accounts, filters and Graph in Assign Resources, and `project.importField` |
+| 2026-12-28 | M150: totals on the headings of a grouped task sheet; Leveling Options kept in the plan (`project.setLeveling`), and levelling after each edit with Automatic on |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1084,3 +1092,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-27 | minor | M147 the report library |
 | 2026-12-27 | minor | M148 drawing and effects |
 | 2026-12-28 | minor | M149 calendars, resources and custom fields |
+| 2026-12-28 | minor | M150 group totals and automatic levelling |

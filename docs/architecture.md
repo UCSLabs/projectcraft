@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-26 · **Change:** minor (reports)
+> **Status:** current · **Written:** 2026-12-28 · **Change:** minor (group totals, automatic levelling)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -85,6 +85,8 @@ The **report library** (`engine::library`) is a folder of the settings, `reports
 ## Levelling
 `model::level` delays tasks until no resource has more regular work than room, a round at a time, each round a reschedule; the rounds are capped by the plan's size. `LevelOptions` says how much time to look at together, which task gives way, and what to leave alone. Its default is what Level All does.
 
+A plan keeps its own (`Project::leveling`), and Level All uses those. With `automatic` among them, `Session` levels in the same step after a command that changed tasks, assignments, resources, calendars or options, when that leaves a resource with too much to do; so the app, the CLI and an assistant get the same dates. Opening, undo and redo never level.
+
 ## Costs
 **Progress over time.** `model::done` works out how much of each task was done on each day, from its actual start and the days typed; `Project::earned_value` and `Project::earned_through` share it, so the Earned Value table and the report's chart agree at the status date. A **progress record** (`model::history`) is another thing: what the plan said on a status date, stored when asked and never worked out again. Each record holds only the tasks that changed since the one before, and the undo history shares them (`Arc`). The scheduler reads neither.
 
@@ -94,7 +96,7 @@ An assignment's cost is its regular work at its standard rate and its overtime a
 
 **Earned value** (`model::earned`) compares the baseline's cost with the work done and the money spent up to a date: the status date, or the day the app gives when there is none. The model never reads a clock. A baseline holds totals, so its cost is spread evenly over the working time between its dates.
 
-**Arranging rows** (`model::arrange`) filters, sorts, groups and folds the task sheet. The project holds the arrangement; `Session::rows` works the list of rows out once per change, and the sheet and its bars read it. It changes only what shows: IDs, links, outline and dates stay as they are, and a saved or exported file holds every task.
+**Arranging rows** (`model::arrange`) filters, sorts, groups and folds the task sheet. The project holds the arrangement; `Session::rows` works the list of rows out once per change, and the sheet and its bars read it. It changes only what shows: IDs, links, outline and dates stay as they are, and a saved or exported file holds every task. A group's totals (`model::group_totals`) come from a made-up summary task over the group's rows, so the roll-ups, formulas and cells are those of any summary.
 
 **Tables**: `interchange::Table` lists each task table's columns once, for the sheet and for CSV. `model::figures` works out the columns nobody types: late dates, slack, baseline and remaining amounts for tasks, and each resource's totals.
 
@@ -154,3 +156,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-27 | minor | Pictures in reports |
 | 2026-12-27 | minor | The report library |
 | 2026-12-27 | minor | Shapes and effects |
+| 2026-12-28 | minor | Group totals and automatic levelling |

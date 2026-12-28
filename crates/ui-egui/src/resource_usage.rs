@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use egui::{RichText, Sense, Stroke, Vec2};
 use projectcraft_engine::model::{
-    Assignment, Column, Date, DayAmounts, DayFigure, Outline, Project, ResourceId, ResourceType, Schedule, SheetText, ShownRow, ShownRows, TaskId,
-    Usage,
+    Assignment, Column, Date, DayAmounts, DayFigure, GroupTotals, Outline, Project, ResourceId, ResourceType, Schedule, SheetText, ShownRow,
+    ShownRows, Task, TaskId, Usage,
 };
 
 use crate::theme::Tokens;
@@ -184,7 +184,13 @@ fn assignment<'a>(p: &Project, a: &Assignment, name: &'a str, indent: usize, day
 }
 
 /// Each task the sheet shows, as it is filtered, sorted and grouped, then its assignments.
-fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>, shown: &'a ShownRows, other: Option<&Other<'a>>) -> Vec<Row<'a>> {
+fn by_task<'a>(
+    p: &'a Project,
+    s: Option<&'a Schedule>,
+    usage: Option<&'a Usage>,
+    (shown, totals): (&'a ShownRows, Option<&GroupTotals>),
+    other: Option<&Other<'a>>,
+) -> Vec<Row<'a>> {
     let sheet = SheetText::new(p, s);
     let outline = Outline::of(p);
     let mut assigned: HashMap<TaskId, Vec<&Assignment>> = HashMap::new();
@@ -199,12 +205,20 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
     }
     let names: HashMap<ResourceId, &str> = p.resources.iter().map(|r| (r.id, r.name.as_str())).collect();
     let grouped = !p.arrangement.group.is_empty();
+    let days_of = |t: &Task| -> Vec<&'a BTreeMap<Date, i64>> {
+        match other {
+            Some(o) => o.task(t.id).collect(),
+            None => worked.get(&t.id).into_iter().flatten().map(|(_, d)| *d).collect(),
+        }
+    };
     let mut out = Vec::new();
-    for row in &shown.rows {
+    for (line, row) in shown.rows.iter().enumerate() {
         let i = match row {
             ShownRow::Task(i) => *i,
             ShownRow::Group { level, title, .. } => {
                 let name = Cow::Borrowed(title.as_str());
+                let days: Vec<_> = shown.under(line).filter_map(|row| p.tasks.get(row)).flat_map(days_of).collect();
+                let work = || totals.and_then(|g| g.dates(line)).map(|d| assign::work_text(d.amounts.work, p)).unwrap_or_default();
                 out.push(Row {
                     of: None,
                     budget: None,
@@ -213,9 +227,9 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
                     name,
                     strong: true,
                     indent: *level,
-                    work: String::new(),
+                    work: other.map_or_else(work, |o| total(p, o.figure, &days)),
                     over_anywhere: false,
-                    days: Vec::new(),
+                    days,
                     over: None,
                 });
                 continue;
@@ -224,10 +238,7 @@ fn by_task<'a>(p: &'a Project, s: Option<&'a Schedule>, usage: Option<&'a Usage>
         let Some(t) = p.tasks.get(i) else { continue };
         let indent = if grouped { 0 } else { usize::try_from(sheet.level(i).saturating_sub(1).min(20)).unwrap_or(0) };
         let under = p.tasks.get(i..outline.subtree_end(i)).unwrap_or_default();
-        let days: Vec<_> = match other {
-            Some(o) => under.iter().flat_map(|t| o.task(t.id)).collect(),
-            None => under.iter().filter_map(|t| worked.get(&t.id)).flatten().map(|(_, d)| *d).collect(),
-        };
+        let days: Vec<_> = under.iter().flat_map(days_of).collect();
         out.push(Row {
             of: (other.is_some_and(|o| o.figure == DayFigure::ActualCost) && !sheet.is_summary(i)).then_some((t.id, THE_TASK)),
             budget: None,
@@ -319,7 +330,7 @@ impl App {
         let rows_of = |figure: DayFigure| {
             let other = if figure == DayFigure::Work { None } else { self.session.day_amounts().ok().map(|days| Other { figure, days }) };
             if tasks {
-                by_task(p, self.session.schedule.as_ref().ok(), usage, self.session.rows(), other.as_ref())
+                by_task(p, self.session.schedule.as_ref().ok(), usage, (self.session.rows(), self.session.group_totals()), other.as_ref())
             } else {
                 by_resource(p, usage, other.as_ref())
             }

@@ -154,6 +154,7 @@ impl Project {
             None => !r.is_from(plan),
         });
         self.resources.extend(new.into_values());
+        self.forget_unleveled();
         match self.resources.len() > MAX_RESOURCES {
             true => Err(ModelError::Invalid(format!("a project holds at most {MAX_RESOURCES} resources"))),
             false => Ok(own),
@@ -261,6 +262,7 @@ impl Project {
         }
         let working: BTreeSet<ResourceId> = self.assignments.iter().map(|a| a.resource).collect();
         self.resources.retain(|r| r.details.from.is_none() || working.contains(&r.id));
+        self.forget_unleveled();
         let used: BTreeSet<CalendarId> = self.tasks.iter().filter_map(|t| t.calendar).chain(self.resources.iter().filter_map(|r| r.base)).collect();
         self.calendars.retain(|c| c.from.is_none() || used.contains(&c.id) || c.id == self.calendar_id);
     }
