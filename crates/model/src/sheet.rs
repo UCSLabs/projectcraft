@@ -77,7 +77,8 @@ impl<'a> SheetText<'a> {
         self
     }
 
-    fn earned_values(&self) -> Option<&crate::EarnedValues> {
+    /// Every row's earned value; none without a schedule or a date to work it out to.
+    pub fn earned_values(&self) -> Option<&crate::EarnedValues> {
         if self.known.is_some() {
             return self.known;
         }

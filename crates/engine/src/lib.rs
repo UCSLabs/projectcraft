@@ -99,6 +99,8 @@ pub struct Session {
     day_amounts: OnceCell<Result<model::DayAmounts, ModelError>>,
     /// The rows the task sheet shows, worked out as `usage` is ([`Session::rows`]).
     rows: OnceCell<model::ShownRows>,
+    /// What its groups add up to.
+    groups: OnceCell<Option<model::GroupTotals>>,
     /// The path of the task last asked about ([`Session::task_path`]).
     path: RefCell<Option<(TaskId, Rc<model::TaskPath>)>>,
     /// What the import that made this project converted or dropped ([`Session::import_report`]).
@@ -168,6 +170,7 @@ impl Session {
             usage: OnceCell::new(),
             day_amounts: OnceCell::new(),
             rows: OnceCell::new(),
+            groups: OnceCell::new(),
             path: RefCell::new(None),
             import_report: None,
             read_mark: None,
@@ -232,6 +235,7 @@ impl Session {
     /// The custom fields' formulas and roll-ups, once per change rather than each time they show.
     fn work_out_fields(&mut self) {
         self.forget_reports();
+        self.groups = OnceCell::new();
         if let Ok(s) = &mut self.schedule {
             (s.today, s.fields) = (self.today, None);
             s.fields = Some(self.project.shown_fields(Some(s)));
@@ -319,6 +323,12 @@ impl Session {
     /// change.
     pub fn rows(&self) -> &model::ShownRows {
         self.rows.get_or_init(|| model::SheetText::new(&self.project, self.schedule.as_ref().ok()).rows())
+    }
+
+    /// What each group of [`Session::rows`] adds up to, worked out once a change; none when they aren't
+    /// grouped or the plan can't be scheduled.
+    pub fn group_totals(&self) -> Option<&model::GroupTotals> {
+        self.groups.get_or_init(|| model::GroupTotals::new(&self.project, self.schedule.as_ref().ok()?, self.rows())).as_ref()
     }
 
     pub fn can_undo(&self) -> bool {

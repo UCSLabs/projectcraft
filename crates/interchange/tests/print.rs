@@ -357,3 +357,39 @@ fn a_task_path_colours_its_bars_and_the_legend_says_so() {
     assert_eq!(bars(&none), 0);
     assert!(!texts(&none).contains(&"Driving Predecessors"));
 }
+
+/// Each group's heading prints its tasks' totals: in the columns that have one, and by period in the usage views.
+#[test]
+fn a_group_s_heading_prints_its_totals() {
+    let mut p = model::Project::new("t", "2026-01-05".parse().unwrap());
+    let ann = p.add_resource(Some("Ann"), model::ResourceType::Work, None).unwrap();
+    for (name, days, cost, priority) in [("Dig", 2, 1_000, 500), ("Pour", 1, 2_000, 500), ("Paint", 1, 4_000, 700)] {
+        let id = p.add_task(name, days * 480).unwrap();
+        p.set_fixed_cost(id, cost).unwrap();
+        p.task_mut(id).unwrap().priority = priority;
+        p.assign(id, ann, None).unwrap();
+    }
+    let group = vec![model::RowKey { field: model::RowField::from_name("Priority").unwrap(), descending: false }];
+    p.arrangement = model::Arrangement { group, ..Default::default() };
+    p.status_date = Some("2026-01-09".parse().unwrap());
+    let s = model::schedule_own(&mut p).unwrap();
+    p.set_baseline(&s, 0, None, None).unwrap();
+    let s = model::schedule_own(&mut p).unwrap();
+    let print = |what, table: Table| {
+        let pages = pages(&p, Some(&s), what, &table.columns(&p)).pages;
+        texts(&pages[0]).into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let after = |t: &[String], x: &str, n: usize| {
+        let at = t.iter().position(|y| y == x).unwrap_or_else(|| panic!("no {x} in {t:?}"));
+        t[at + 1..at + 1 + n].to_vec()
+    };
+    let cost = print(Printout::Tasks, Table::Cost);
+    assert!(after(&cost, "Priority: 500", 6).contains(&"£30.00".to_owned()), "{cost:?}");
+    assert!(after(&cost, "Priority: 700", 6).contains(&"£40.00".to_owned()), "{cost:?}");
+    let earned = print(Printout::Tasks, Table::EarnedValue);
+    assert!(after(&earned, "Priority: 500", 2).contains(&"£30.00".to_owned()), "{earned:?}");
+    // Dig and Pour both on Monday, then Dig alone.
+    let usage = print(Printout::TaskUsage, Table::Usage);
+    let at = usage.iter().position(|t| t == "Priority: 500").unwrap();
+    assert_eq!((&usage[at - 2..at], &usage[at + 1]), (&["16h".to_owned(), "8h".to_owned()][..], &"24h".to_owned()), "{usage:?}");
+}

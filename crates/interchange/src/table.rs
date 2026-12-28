@@ -7,7 +7,7 @@
 //! Start, Baseline Finish, Start Variance and Finish Variance, with Duration Variance, Work
 //! Variance and Cost Variance. Milestone (the mark) is a column of neither, written when asked for.
 
-use crate::model::{Column, EarnedColumn, Figure, Project, ResourceType};
+use crate::model::{Column, EarnedColumn, FieldTable, Figure, Project, ResourceType};
 
 /// A column of the Tracking or Variance table, or the Milestone column: the ones the Entry
 /// table's columns ([`Column`]) don't have.
@@ -126,6 +126,27 @@ impl SheetColumn {
         match self {
             SheetColumn::Entry(c) => c.name(),
             SheetColumn::Tracking(c) => c.name(),
+        }
+    }
+
+    /// Whether a group's heading shows its tasks' total in it. A custom field's is its roll-up, or its
+    /// formula where summaries use it.
+    pub fn is_totalled(self, p: &Project) -> bool {
+        match self {
+            SheetColumn::Entry(Column::Custom(f)) => {
+                p.rollup(f).is_some() || p.fields(FieldTable::Task).get(&f).is_some_and(|s| s.formula_on_summaries && !s.formula.is_empty())
+            }
+            SheetColumn::Entry(c) => matches!(c, Column::Duration | Column::Start | Column::Finish | Column::Work | Column::Cost),
+            SheetColumn::Tracking(TrackingColumn::Figure(f)) => matches!(
+                f,
+                Figure::RemainingWork
+                    | Figure::PercentWorkComplete
+                    | Figure::RemainingCost
+                    | Figure::BaselineDuration
+                    | Figure::BaselineWork
+                    | Figure::BaselineCost
+            ),
+            SheetColumn::Tracking(c) => !matches!(c, TrackingColumn::Milestone | TrackingColumn::Focused | TrackingColumn::Safe),
         }
     }
 

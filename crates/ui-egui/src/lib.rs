@@ -1504,7 +1504,7 @@ impl App {
             }
             ui.end_row();
             // Every row's cells, read in one pass over the project: what a CSV export writes too.
-            let (cells, earned): (Vec<Vec<(String, bool)>>, Vec<String>) = {
+            let (cells, earned, heads): (Vec<Vec<(String, bool)>>, Vec<String>, Vec<Vec<String>>) = {
                 let (p, s) = (&self.session.project, self.session.schedule.as_ref().ok());
                 let earned = fields.iter().any(|f| matches!(f, Field::Earned(_)));
                 let earned = if earned { self.session.earned_values(self.today) } else { None };
@@ -1517,7 +1517,8 @@ impl App {
                         _ => String::new(),
                     })
                     .collect();
-                (shown.tasks().map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect(), whole)
+                let heads = self.session.group_totals().map(|g| heading_cells(g, p, &shown, &fields, earned)).unwrap_or_default();
+                (shown.tasks().map(|i| fields.iter().map(|&f| shown_cell(&sheet, p, s, i, f)).collect()).collect(), whole, heads)
             };
             if let Some(d) = project_row {
                 let columns: Vec<_> = fields.iter().copied().zip(looks.iter().copied()).collect();
@@ -1543,17 +1544,20 @@ impl App {
                 };
                 let whole = project_row.map(|d| (0.0, project_text(&self.session.project, &d, field, earned.get(k).map_or("", String::as_str))));
                 let rows = shown.tasks().zip(&cells).filter_map(|(row, c)| Some((lead(row), c.get(k)?.0.as_str())));
-                let width = fitting(ui, &heading, rows.chain(whole.iter().map(|(lead, text)| (*lead, text.as_str()))));
+                // A heading's title may be cut short.
+                let heads = heads.iter().filter(|_| field != Field::Name).filter_map(|c| Some((0.0, c.get(k)?.as_str())));
+                let width = fitting(ui, &heading, rows.chain(whole.iter().map(|(lead, text)| (*lead, text.as_str()))).chain(heads));
                 arrange = Some(("view.setColumnLook", json!({"column": field.heading(), "width": width as u32})));
             }
-            let mut cells = cells.into_iter();
+            let (mut cells, mut heads) = (cells.into_iter(), heads.into_iter());
             let mut ends: std::collections::HashMap<TaskId, Ends> = std::collections::HashMap::new();
             let mut tops: Vec<(TaskId, egui::Rect)> = Vec::new();
             for r in &shown.rows {
                 let i = match r {
                     ShownRow::Task(i) => *i,
                     ShownRow::Group { level, title, .. } => {
-                        group_heading(ui, &dates::heading(title), *level, fields.len());
+                        let columns: Vec<_> = fields.iter().copied().zip(looks.iter().copied()).collect();
+                        group_heading(ui, &dates::heading(title), *level, &columns, &heads.next().unwrap_or_default());
                         continue;
                     }
                 };
@@ -1907,19 +1911,64 @@ fn fold_button(ui: &mut egui::Ui, summary: bool, folded: bool, name: &str) -> bo
     r.clicked()
 }
 
-/// A group's heading: its title over the name column, the rest of the line empty.
-fn group_heading(ui: &mut egui::Ui, title: &str, level: usize, columns: usize) {
+/// The cells of each group's heading, top to bottom: what its tasks add up to, empty where nothing does.
+fn heading_cells(
+    g: &projectcraft_engine::model::GroupTotals,
+    p: &Project,
+    shown: &projectcraft_engine::model::ShownRows,
+    fields: &[Field],
+    earned: Option<&projectcraft_engine::model::EarnedValues>,
+) -> Vec<Vec<String>> {
+    let earned = earned.map(|known| g.earned(known));
+    let sheet = SheetText::new(g.project(), Some(g.schedule())).with_earned(earned.as_ref());
+    let totalled: Vec<bool> = fields
+        .iter()
+        .map(|f| match f {
+            Field::Earned(_) => true,
+            _ => SheetColumn::from_name(f.heading()).is_some_and(|c| c.is_totalled(p)),
+        })
+        .collect();
+    let cell = |line: usize, (f, on): (&Field, &bool)| {
+        if *on && g.dates(line).is_some() { shown_cell(&sheet, g.project(), Some(g.schedule()), line, *f).0 } else { String::new() }
+    };
+    let heads = shown.rows.iter().enumerate().filter(|(_, r)| matches!(r, ShownRow::Group { .. }));
+    heads.map(|(line, _)| fields.iter().zip(&totalled).map(|f| cell(line, f)).collect()).collect()
+}
+
+/// A group's heading: its title in the name column and its totals in the others, none of them typed here.
+fn group_heading(ui: &mut egui::Ui, title: &str, level: usize, columns: &[(Field, (f32, Align))], cells: &[String]) {
     ui.label("");
     ui.label("");
-    // Painted, so it runs on over the empty cells beside it.
-    let (rect, r) = ui.allocate_exact_size(Vec2::new(0.0, ROW_H), Sense::hover());
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
-    let at = rect.left_center() + Vec2::new((level as f32) * INDENT_W, 0.0);
-    ui.painter().text(at, egui::Align2::LEFT_CENTER, title, egui::TextStyle::Body.resolve(ui.style()), ui.visuals().strong_text_color());
-    // The rest of the columns, and the chart.
-    (0..columns).for_each(|_| {
-        ui.label("");
-    });
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let colour = ui.visuals().strong_text_color();
+    // With no totals beside it, the title may run on.
+    let alone = cells.iter().all(String::is_empty);
+    for (k, &(field, (width, align))) in columns.iter().enumerate() {
+        let (rect, r) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
+        if field == Field::Name {
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+            let lead = ((level as f32) * INDENT_W).min((width - 4.0).max(0.0));
+            let wrap = if alone { egui::TextWrapMode::Extend } else { egui::TextWrapMode::Truncate };
+            let galley = egui::WidgetText::from(RichText::new(title).strong()).into_galley(ui, Some(wrap), width - lead, egui::TextStyle::Body);
+            let cut = galley.elided;
+            ui.painter().galley(rect.left_center() + Vec2::new(lead, -galley.size().y / 2.0), galley, colour);
+            if cut {
+                r.on_hover_text(title);
+            }
+            continue;
+        }
+        let text = cells.get(k).map_or("", String::as_str);
+        if text.is_empty() {
+            continue;
+        }
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+        let (at, side) = beside(rect, align);
+        let text = if field.amount() && too_wide(ui, text, &font, width) { "###" } else { text };
+        ui.painter().with_clip_rect(rect).text(at, side, text, font.clone(), colour);
+        r.on_hover_text(tl!("Worked out from the tasks in the group"));
+    }
+    // The chart.
+    ui.label("");
     ui.end_row();
 }
 

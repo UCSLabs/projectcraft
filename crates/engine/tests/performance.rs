@@ -946,7 +946,7 @@ fn a_report_full_of_effects_is_gated() {
 const ROWS_GATE: Duration = Duration::from_millis(250);
 
 /// A 5,000-task plan with 20,000 assignments, filtered, then sorted and grouped by three fields:
-/// its rows under [`ROWS_GATE`] in release (median of 5).
+/// its rows under [`ROWS_GATE`] in release, and its groups' totals as well (median of 5).
 #[test]
 #[ignore = "timing; run in release by `cargo xtask perf`"]
 fn arranging_a_large_plan_stays_fast() {
@@ -968,6 +968,20 @@ fn arranging_a_large_plan_stays_fast() {
     println!("perf ({build}, median of 5): the rows of 5,000 tasks filtered, sorted and grouped {t:.2?} (gate: under {ROWS_GATE:?})");
     if !cfg!(debug_assertions) {
         assert!(t < ROWS_GATE, "arranging took {t:.2?}, over the {ROWS_GATE:?} gate");
+    }
+    let shown = s.rows().clone();
+    let mut times: Vec<Duration> = (0..5)
+        .map(|_| {
+            let t0 = Instant::now();
+            assert!(model::GroupTotals::new(&s.project, s.schedule.as_ref().unwrap(), &shown).is_some());
+            t0.elapsed()
+        })
+        .collect();
+    times.sort();
+    let t = times[times.len() / 2];
+    println!("perf ({build}, median of 5): the totals of its groups {t:.2?} (gate: under {ROWS_GATE:?})");
+    if !cfg!(debug_assertions) {
+        assert!(t < ROWS_GATE, "the groups' totals took {t:.2?}, over the {ROWS_GATE:?} gate");
     }
 }
 

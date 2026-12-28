@@ -40,10 +40,10 @@ impl GroupTotals {
         let mut schedule = s.clone();
         let off = p.aside_rows();
         for (line, r) in shown.rows.iter().enumerate() {
-            let ShownRow::Group { count, .. } = r else { continue };
-            let below = shown.rows.get(line.saturating_add(1)..).unwrap_or_default().iter().take(*count);
-            let rows: Vec<usize> = below.filter_map(|r| if let ShownRow::Task(row) = r { Some(*row) } else { None }).collect();
-            let counted: Vec<usize> = rows.into_iter().filter(|row| off.get(*row) != Some(&true)).collect();
+            if let ShownRow::Task(_) = r {
+                continue;
+            }
+            let counted: Vec<usize> = shown.under(line).filter(|row| off.get(*row) != Some(&true)).collect();
             let Some(head) = project.tasks.get_mut(line) else { continue };
             let Some(d) = total(p, s, &counted, head) else { continue };
             head.duration = d.actual_duration.saturating_add(d.remaining_duration);
@@ -76,9 +76,9 @@ impl GroupTotals {
         self.schedule.tasks.get(&self.project.tasks.get(line)?.id)
     }
 
-    /// Each line's earned value, a heading's the sum of its tasks', from `known`, the plan's own.
+    /// Each heading's earned value, the sum of its tasks', from `known`, the plan's own.
     pub fn earned(&self, known: &EarnedValues) -> EarnedValues {
-        let mut out = known.clone();
+        let mut out = EarnedValues::default();
         let outline = Outline::of(&self.project);
         for (line, t) in self.project.tasks.iter().enumerate().filter(|(line, _)| outline.is_summary(*line)) {
             let under = self.project.tasks.get(line..outline.subtree_end(line)).unwrap_or_default();
