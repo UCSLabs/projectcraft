@@ -4,8 +4,8 @@
 # - advisories: a RustSec vulnerability fails the build; an unmaintained or yanked crate warns.
 #   An ignored advisory carries the reason and the date it was looked at.
 # - licenses: OSI-approved permissive licences only. No GPL, LGPL or AGPL, ever (clean room,
-#   CLAUDE.md): a crate offered under "X OR GPL" is taken under X. The one non-OSI licence the
-#   tree needs is allowed for exactly the crate that needs it.
+#   CLAUDE.md): a crate offered under "X OR GPL" is taken under X. Anything else
+#   the tree needs (one non-OSI licence, one MPL-2.0) is allowed for exactly the crate that needs it.
 # - bans: two versions of one crate warn (the GUI stack brings some).
 # - sources: crates.io only; no git dependencies.
 
@@ -55,6 +55,12 @@ allow = [
 # not OSI, used for this crate alone.
 name = "epaint_default_fonts"
 allow = ["Ubuntu-font-1.0"]
+
+[[licenses.exceptions]]
+# 2026-12-28: the spelling checker, accepted by the owner. MPL-2.0 covers that crate's own files only
+# (not the program that uses them), and asks that people can get their source: use it unmodified.
+name = "spellbook"
+allow = ["MPL-2.0"]
 
 [licenses.private]
 ignore = true

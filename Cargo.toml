@@ -36,6 +36,10 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 # The pictures on reports: PNG and JPEG only (approved 2026-12-27). Pure Rust, already in the tree for tests.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
+# Looks words up and suggests spellings, for Spelling (approved 2026-12-28). Pure Rust, with unsafe
+# code of its own inside. MPL-2.0: the exception is in deny.toml; use it unmodified, from crates.io.
+spellbook = "0.4"
+
 # Random numbers and HMAC for the control channel (approved 2026-12-24), as MailCraft.
 ring = "0.17"
 
