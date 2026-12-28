@@ -290,12 +290,13 @@ fn preview(ui: &mut egui::Ui, page: Option<&Page>, room: Vec2) {
 /// A page's marks from `origin`, `scale` pixels a point: the print preview's and the report view's.
 pub(crate) fn draw_marks(painter: &egui::Painter, marks: &[Mark], origin: egui::Pos2, scale: f32) {
     let at = |(x, y): (f32, f32)| origin + Vec2::new(x, y) * scale;
-    let mut p = painter.clone();
+    let (mut p, mut solid) = (painter.clone(), 1.0);
     for mark in marks {
         match mark {
             Mark::Clip(area) => {
                 let own = area.map(|(x0, y0, x1, y1)| egui::Rect::from_min_max(at((x0, y0)), at((x1, y1))));
                 p = painter.with_clip_rect(own.map_or(painter.clip_rect(), |r| r.intersect(painter.clip_rect())));
+                p.multiply_opacity(solid);
             }
             Mark::Picture { x, y, width, height, shot } => {
                 let rect = egui::Rect::from_min_size(at((*x, *y)), Vec2::new(*width, *height) * scale);
@@ -314,6 +315,35 @@ pub(crate) fn draw_marks(painter: &egui::Painter, marks: &[Mark], origin: egui::
                             let said = p.layout(tl!("The picture is damaged: add it again").into(), font, ink, rect.width());
                             p.with_clip_rect(rect.intersect(p.clip_rect())).galley(rect.min, said, ink);
                         }
+                    }
+                }
+            }
+            Mark::Solid(to) => {
+                solid = f32::from(*to) / 100.0;
+                let within = p.clip_rect();
+                p = painter.with_clip_rect(within);
+                p.multiply_opacity(solid);
+            }
+            Mark::Blend { points, ends: [a, b], colours } => {
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let long = (dx * dx + dy * dy).max(0.001);
+                let colour = |q: egui::Pos2| {
+                    let q = (q - origin) / scale;
+                    theme::between(colours.0, colours.1, (((q.x - a.0) * dx + (q.y - a.1) * dy) / long).clamp(0.0, 1.0))
+                };
+                let far = |q: &egui::Pos2| {
+                    let q = (*q - origin) / scale;
+                    ((q.x - a.0) * dx + (q.y - a.1) * dy) / long
+                };
+                let points: Vec<_> = points.iter().map(|q| at(*q)).collect();
+                if egui::Rect::from_points(&points).intersects(p.clip_rect()) {
+                    // What is past either end is of one colour: on its own, as a corner's colour runs to the next.
+                    let past = [on_side(&points, |q| -far(q)), on_side(&points, |q| far(q) - 1.0)];
+                    if past.iter().all(Vec::is_empty) {
+                        filled(&p, &points, colour);
+                    } else {
+                        let between = on_side(&on_side(&points, far), |q| 1.0 - far(q));
+                        past.iter().chain([&between]).filter(|part| part.len() > 2).for_each(|part| filled(&p, part, colour));
                     }
                 }
             }
@@ -401,34 +431,79 @@ fn turn(a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> f32 {
 
 /// Fills a shape that may have hollows in its outline, such as a pie's largest slice.
 fn fill(p: &egui::Painter, points: Vec<egui::Pos2>, colour: theme::Colour) {
-    let around = || points.iter().zip(points.iter().cycle().skip(1)).zip(points.iter().cycle().skip(2));
-    let turns = around().map(|((a, b), c)| turn(*a, *b, *c));
+    if !egui::Rect::from_points(&points).intersects(p.clip_rect()) {
+        return;
+    }
+    let around = points.iter().zip(points.iter().cycle().skip(1)).zip(points.iter().cycle().skip(2));
+    let turns = around.map(|((a, b), c)| turn(*a, *b, *c));
     let (left, right) = turns.fold((false, false), |(l, r), t| (l || t < -0.01, r || t > 0.01));
-    if !(left && right) {
+    if !(left && right) && goes_round_once(&points) {
         p.add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
         return;
     }
-    p.add(egui::Shape::mesh(inside(&points, colour)));
+    filled(p, &points, |_| colour);
     let edge: Vec<_> = points.iter().chain(points.first()).copied().collect();
     p.add(egui::Shape::line(edge, Stroke::new(0.6, colour)));
 }
 
-/// The inside of a shape.
-fn inside(points: &[egui::Pos2], colour: theme::Colour) -> egui::Mesh {
+/// The part of an outline where `side` is more than nothing; none when it is nowhere by more than a hair.
+fn on_side(points: &[egui::Pos2], side: impl Fn(&egui::Pos2) -> f32) -> Vec<egui::Pos2> {
+    if points.iter().all(|p| side(p) <= 0.001) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        let (from, to) = (side(a), side(b));
+        if from >= 0.0 {
+            out.push(*a);
+        }
+        if (from >= 0.0) != (to >= 0.0) {
+            out.push(*a + (*b - *a) * (from / (from - to)));
+        }
+    }
+    out
+}
+
+/// Whether an outline turns once in all: a star drawn in one line turns one way too, but twice round.
+fn goes_round_once(points: &[egui::Pos2]) -> bool {
+    let around = points.iter().zip(points.iter().cycle().skip(1)).zip(points.iter().cycle().skip(2));
+    around.map(|((a, b), c)| turn(*a, *b, *c).atan2((*b - *a).dot(*c - *b))).sum::<f32>().abs() < 7.0
+}
+
+/// The most corners a frame's filled shapes may have before the rest are left to their outlines.
+// lean: worked out again each frame; kept by shape if plans come to need more.
+const MOST_CORNERS: usize = 1_000_000;
+
+/// Fills a shape while there is room for it in this frame.
+fn filled(p: &egui::Painter, points: &[egui::Pos2], colour: impl Fn(egui::Pos2) -> theme::Colour) {
+    let (key, now) = (egui::Id::unique("report-corners"), p.ctx().cumulative_pass_nr());
+    let used = p.ctx().data(|d| d.get_temp::<(u64, usize)>(key)).filter(|(at, _)| *at == now).map_or(0, |(_, n)| n);
+    if used < MOST_CORNERS {
+        let mesh = inside(points, p.clip_rect(), colour);
+        p.ctx().data_mut(|d| d.insert_temp(key, (now, used.saturating_add(mesh.vertices.len()))));
+        p.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// The inside of a shape, each corner of what it is cut into with its own colour.
+fn inside(points: &[egui::Pos2], seen: egui::Rect, colour: impl Fn(egui::Pos2) -> theme::Colour) -> egui::Mesh {
     let mut mesh = egui::Mesh::default();
-    if let Some(cut) = triangles(points) {
-        points.iter().for_each(|q| mesh.colored_vertex(*q, colour));
+    if let Some(cut) = Some(points).filter(|p| p.len() <= 120 && goes_round_once(p)).and_then(triangles) {
+        points.iter().for_each(|q| mesh.colored_vertex(*q, colour(*q)));
         cut.into_iter().for_each(|[a, b, c]| mesh.add_triangle(a, b, c));
         return mesh;
     }
-    // One whose sides cross, as an area's do where it goes below nothing: in rows, each filled where
-    // the outline goes round it, as a PDF has it.
+    // One whose sides cross, or with a great many: in rows, each filled where the outline goes round it,
+    // as a PDF has it.
     let area = egui::Rect::from_points(points);
     let rows = area.height().clamp(1.0, 400.0).ceil();
     let step = area.height() / rows;
     let mut crossed: Vec<(f32, f32, f32, i32)> = Vec::new();
     for row in 0..rows as u16 {
         let (top, foot) = (area.top() + step * f32::from(row), area.top() + step * f32::from(row + 1));
+        if foot < seen.top() || top > seen.bottom() {
+            continue;
+        }
         let middle = f32::midpoint(top, foot);
         crossed.clear();
         for (a, b) in points.iter().zip(points.iter().cycle().skip(1)) {
@@ -443,7 +518,9 @@ fn inside(points: &[egui::Pos2], colour: theme::Colour) -> egui::Mesh {
             round += from.3;
             if round != 0 {
                 let first = u32::try_from(mesh.vertices.len()).unwrap_or(0);
-                [(from.1, top), (to.1, top), (to.2, foot), (from.2, foot)].into_iter().for_each(|q| mesh.colored_vertex(q.into(), colour));
+                for (x, y) in [(from.1, top), (to.1, top), (to.2, foot), (from.2, foot)] {
+                    mesh.colored_vertex(egui::pos2(x, y), colour(egui::pos2(x, y)));
+                }
                 mesh.add_triangle(first, first + 1, first + 2);
                 mesh.add_triangle(first, first + 2, first + 3);
             }
@@ -453,7 +530,6 @@ fn inside(points: &[egui::Pos2], colour: theme::Colour) -> egui::Mesh {
 }
 
 /// Cuts a shape into triangles, a corner at a time. None when its sides cross.
-/// lean: up to the square of its corners in steps; a sweep when shapes have thousands.
 fn triangles(points: &[egui::Pos2]) -> Option<Vec<[u32; 3]>> {
     let get = |i: u32| points.get(i as usize).copied().unwrap_or_default();
     let area: f32 = points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
@@ -512,6 +588,17 @@ mod tests {
         assert_eq!(frame(&[(shot("a", b"not one"), 10.0)])[0], Some(None), "another of the same name, and damaged");
     }
 
+    /// Cut where a blend of colours ends, the parts are the whole.
+    #[test]
+    fn an_outline_is_cut_at_a_blends_ends() {
+        let shape = [(0.0, 0.0), (10.0, 0.0), (10.0, 30.0), (5.0, 40.0), (0.0, 30.0)].map(|(x, y)| egui::pos2(x, y));
+        let far = |p: &egui::Pos2| p.y / 30.0;
+        let area = |p: &[egui::Pos2]| p.iter().zip(p.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum::<f32>().abs() / 2.0;
+        let (before, after) = (on_side(&shape, |q| -far(q)), on_side(&shape, |q| far(q) - 1.0));
+        let between = on_side(&on_side(&shape, far), |q| 1.0 - far(q));
+        assert!(before.is_empty() && (area(&between) - 300.0).abs() < 0.1 && (area(&after) - 50.0).abs() < 0.1);
+    }
+
     /// The triangles cover the shape and no more: their areas add up to its own.
     #[test]
     fn a_shape_with_hollows_is_cut_into_all_of_it() {
@@ -531,13 +618,19 @@ mod tests {
             assert!(cut.len() == shape.len() - 2 && (sum - whole).abs() < whole * 0.001, "{sum} {whole}");
         }
     }
-    /// An area above nothing and then below it crosses itself: two triangles, a quarter of the square each.
+    /// A shape that crosses itself is filled wherever its outline goes round, as a PDF fills it.
     #[test]
-    fn an_area_that_crosses_its_foot_is_filled_as_two() {
-        let points = [(0.0, 0.0), (100.0, 100.0), (100.0, 50.0), (0.0, 50.0)].map(|(x, y)| egui::pos2(x, y));
-        let mesh = inside(&points, Tokens::light().text);
-        let corner = |i: &u32| mesh.vertices[*i as usize].pos;
-        let sum: f32 = mesh.indices.chunks(3).map(|t| turn(corner(&t[0]), corner(&t[1]), corner(&t[2])).abs() / 2.0).sum();
-        assert!((sum - 2_500.0).abs() < 60.0, "{sum}");
+    fn a_shape_that_crosses_itself_is_filled_in_rows() {
+        let at = |points: &[(f32, f32)]| points.iter().map(|(x, y)| egui::pos2(*x, *y)).collect::<Vec<_>>();
+        let area = |points: &[egui::Pos2]| {
+            let mesh = inside(points, egui::Rect::EVERYTHING, |_| Tokens::light().text);
+            let corner = |i: &u32| mesh.vertices[*i as usize].pos;
+            mesh.indices.chunks(3).map(|t| turn(corner(&t[0]), corner(&t[1]), corner(&t[2])).abs() / 2.0).sum::<f32>()
+        };
+        // Two triangles that meet at a point, half of the square.
+        assert!((area(&at(&[(0.0, 0.0), (100.0, 100.0), (100.0, 0.0), (0.0, 100.0)])) - 5_000.0).abs() < 60.0);
+        // Twice round a square covers it once.
+        let square = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        assert!((area(&at(&[square, square].concat())) - 10_000.0).abs() < 1.0);
     }
 }

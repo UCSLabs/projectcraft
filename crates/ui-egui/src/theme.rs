@@ -4,6 +4,12 @@
 
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 
+/// The colour so far, 0 to 1, from one on a page to another.
+pub fn between(from: projectcraft_engine::interchange::page::Rgb, to: projectcraft_engine::interchange::page::Rgb, by: f32) -> Colour {
+    let part = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * by).round() as u8;
+    Color32::from_rgb(part(from.0, to.0), part(from.1, to.1), part(from.2, to.2))
+}
+
 /// A picture's own pixels, red, green, blue and how solid.
 pub fn picture(size: [usize; 2], rgba: &[u8]) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied(size, rgba)

@@ -38,17 +38,24 @@ fn path(out: &mut String, points: &[(f32, f32)], height: f32) {
 }
 
 /// A page's drawing operators; ASCII, as text is written in hexadecimal and so can't end its string.
-fn content(page: &Page, pictures: &BTreeMap<&str, Option<usize>>, replaced: &mut usize) -> String {
+fn content(page: &Page, pictures: &BTreeMap<&str, Option<usize>>, replaced: &mut usize) -> (String, String) {
     let mut out = String::new();
     // Whether a clip is in force: the one before is put back first.
-    let mut clipped = false;
+    let (mut clipped, mut solid, mut before) = (false, 100u8, 100u8);
+    // The blends of colour it names.
+    let (mut shades, mut count) = (String::new(), 0usize);
     for mark in &page.marks {
         match mark {
             Mark::Clip(area) => {
                 if std::mem::replace(&mut clipped, area.is_some()) {
                     out.push_str("Q\n");
+                    // That put back how solid it was before the clip.
+                    if solid != before {
+                        let _ = writeln!(out, "/G{solid} gs");
+                    }
                 }
                 if let Some((x0, y0, x1, y1)) = area {
+                    before = solid;
                     let _ = writeln!(out, "q {} {} {} {} re W n", n(*x0), n(page.height - y1), n(x1 - x0), n(y1 - y0));
                 }
             }
@@ -61,7 +68,28 @@ fn content(page: &Page, pictures: &BTreeMap<&str, Option<usize>>, replaced: &mut
                     let _ = writeln!(out, "0.9 0.9 0.9 rg {x} {foot} {width} {height} re f");
                 }
             }
-            Mark::Fill { points, .. } | Mark::Line { points, .. } if points.len() < 2 => {}
+            Mark::Solid(to) => {
+                solid = (*to).min(100);
+                let _ = writeln!(out, "/G{solid} gs");
+            }
+            Mark::Fill { points, .. } | Mark::Line { points, .. } | Mark::Blend { points, .. } if points.len() < 2 => {}
+            Mark::Blend { points, ends: [a, b], colours } => {
+                count = count.saturating_add(1);
+                let part = |c: Rgb| [c.0, c.1, c.2].map(|v| n(f32::from(v) / 255.0)).join(" ");
+                let _ = write!(
+                    shades,
+                    "/S{count} << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [{} {} {} {}] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [{}] /C1 [{}] >> >> ",
+                    n(a.0),
+                    n(page.height - a.1),
+                    n(b.0),
+                    n(page.height - b.1),
+                    part(colours.0),
+                    part(colours.1)
+                );
+                out.push_str("q\n");
+                path(&mut out, points, page.height);
+                let _ = writeln!(out, "W n /S{count} sh Q");
+            }
             Mark::Fill { points, colour: c } => {
                 out.push_str(&colour(*c, "rg"));
                 path(&mut out, points, page.height);
@@ -90,7 +118,19 @@ fn content(page: &Page, pictures: &BTreeMap<&str, Option<usize>>, replaced: &mut
     if clipped {
         out.push_str("Q\n");
     }
-    out
+    (out, shades)
+}
+
+/// The names a page gives each degree of solidity it uses.
+fn solids(page: &Page) -> String {
+    let used: std::collections::BTreeSet<u8> =
+        page.marks.iter().filter_map(|m| if let Mark::Solid(n) = m { Some((*n).min(100)) } else { None }).collect();
+    let all: String = std::iter::once(100).chain(used).collect::<std::collections::BTreeSet<u8>>().iter().fold(String::new(), |mut all, s| {
+        let part = n(f32::from(*s) / 100.0);
+        let _ = write!(all, "/G{s} << /ca {part} /CA {part} >> ");
+        all
+    });
+    format!("/ExtGState << {all}>> ")
 }
 
 /// A picture's object, and its mask's: the number `mask` when it has one.
@@ -138,13 +178,15 @@ pub fn write(pages: &[Page], title: &str) -> Pdf {
     let named = if named.is_empty() { named } else { format!("/XObject << {named}>> ") };
     let mut replaced = 0;
     for (i, page) in pages.iter().enumerate() {
+        let (stream, shades) = content(page, &pictures, &mut replaced);
+        let shades = if shades.is_empty() { shades } else { format!("/Shading << {shades}>> ") };
+        let states = if stream.contains(" gs\n") { solids(page) } else { String::new() };
         objects.push(format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> {named}>> /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> {named}{shades}{states}>> /Contents {} 0 R >>",
             n(page.width),
             n(page.height),
             9 + 2 * i
         ).into());
-        let stream = content(page, &pictures, &mut replaced);
         objects.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()).into());
     }
     objects.extend(drawn);
@@ -221,6 +263,37 @@ mod tests {
         if let Ok(path) = std::env::var("PROJECTCRAFT_PDF_OUT") {
             std::fs::write(path, &pdf).unwrap();
         }
+    }
+
+    #[test]
+    fn a_blend_and_a_see_through_mark_are_named_on_their_page() {
+        let mut pages = sample();
+        let points = vec![(50.0, 200.0), (150.0, 200.0), (150.0, 260.0), (50.0, 260.0)];
+        pages[0].marks.extend([
+            Mark::Solid(40),
+            Mark::Blend { points, ends: [(50.0, 200.0), (150.0, 200.0)], colours: (Rgb(255, 0, 0), Rgb(0, 0, 255)) },
+            Mark::Clip(Some((0.0, 0.0, 9.0, 9.0))),
+            Mark::Clip(None),
+            Mark::Solid(100),
+        ]);
+        let bytes = write(&pages, "t").bytes;
+        let text = String::from_utf8_lossy(&bytes);
+        for want in ["/G40 << /ca 0.4 /CA 0.4 >>", "/G40 gs", "/Coords [50 642 150 642]", "/C0 [1 0 0] /C1 [0 0 1]", "W n /S1 sh Q", "Q\n/G100 gs"] {
+            assert!(text.contains(want), "{want}");
+        }
+        assert_eq!(text.matches("/ExtGState").count(), 1, "only where it is used");
+        if let Ok(path) = std::env::var("PROJECTCRAFT_PDF_OUT") {
+            std::fs::write(path, &bytes).unwrap();
+        }
+    }
+
+    /// The end of a clip puts back how solid things were at its start; what was said in it still holds.
+    #[test]
+    fn a_clip_doesnt_undo_how_solid_things_are() {
+        let mut p = Page::new(100.0, 100.0);
+        p.marks = vec![Mark::Solid(40), Mark::Clip(Some((0.0, 0.0, 50.0, 50.0))), Mark::Solid(100), Mark::Clip(None)];
+        let text = String::from_utf8_lossy(&write(&[p], "t").bytes).into_owned();
+        assert!(text.contains("/G100 gs\nQ\n/G100 gs"), "{text}");
     }
 
     #[test]

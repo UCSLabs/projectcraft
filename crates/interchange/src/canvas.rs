@@ -4,10 +4,13 @@
 //! A table is as tall as its rows, and what lies below it moves down as far as it grew past the box
 //! it was given. No row is cut by the end of a page: it starts the next, under the headings again.
 
+use std::collections::BTreeMap;
+
 use crate::chart::{self, Look};
+use crate::effects::Room;
 use crate::model::{
     Align, CustomReport, DateFormat, Font, ObjectKind, Project, ReportAlign, ReportBy, ReportObject, ReportPicture, ReportShape, ReportTable,
-    ReportText, Schedule, ShapeKind,
+    ReportText, Schedule, ShapeKind, joined, line_ends,
 };
 use crate::page::{Mark, Page, Rgb, text_width};
 use crate::picture::Shot;
@@ -40,6 +43,8 @@ pub struct Drawn {
     pub warnings: Vec<String>,
     /// Whether the end of a page or the side of the paper cuts it.
     pub cut: bool,
+    /// Drawn without the effects it has: there was no room for them.
+    pub plain: bool,
 }
 
 /// What a page has room for inside its margins, header and footer.
@@ -61,6 +66,7 @@ pub fn draw(report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat)
     let mut out: Vec<(usize, Drawn)> = Vec::with_capacity(order.len());
     let mut room = MAX_CELLS;
     let mut amounts = MAX_AMOUNTS;
+    let mut dots = Room::new();
     for (place, o) in order {
         let moved = grown.iter().filter(|(end, _)| *end <= o.y).map(|(_, by)| *by).fold(0.0, f32::max);
         let mut d = Drawn {
@@ -72,6 +78,7 @@ pub fn draw(report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat)
             marks: Vec::new(),
             warnings: Vec::new(),
             cut: false,
+            plain: false,
         };
         // Marks are gathered on a page of no size; only their places count.
         let mut page = Page::new(0.0, 0.0);
@@ -84,7 +91,15 @@ pub fn draw(report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat)
                     plot.warnings.push("The report's charts have more amounts than are drawn: filter or group them".to_owned());
                 }
                 amounts = amounts.saturating_sub(plot.series.len().saturating_mul(plot.labels.len()));
-                let look = Look { kind: c.chart, theme: report.theme, legend: c.legend, labels: c.labels, p, dates };
+                let look = Look {
+                    kind: c.chart,
+                    theme: report.theme,
+                    legend: c.legend,
+                    labels: c.labels,
+                    solid: c.solid && c.chart.can_be_solid(),
+                    p,
+                    dates,
+                };
                 let top = d.y + title(&mut page, &d, &o.title);
                 let more = plot.more;
                 let foot = d.y + d.height - if plot.warnings.is_empty() && more == 0 { 0.0 } else { NOTE };
@@ -106,21 +121,114 @@ pub fn draw(report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat)
                     grown.push((o.y.saturating_add(o.height), moved));
                 }
             }
-            ObjectKind::Text(t) => text_box(&mut page, &d, t, report, p, s, dates),
+            ObjectKind::Text(t) => text_box(&mut page, &mut d, t, report, p, s, dates, &mut dots),
             ObjectKind::Shape(shape) => draw_shape(&mut page, &d, shape, report),
             ObjectKind::Picture(q) => picture(&mut page, &mut d, q, p),
         }
-        d.marks = page.marks;
-        let crosses = !matches!(o.kind, ObjectKind::Table(_)) && (d.y / size.1).floor() < ((d.y + d.height - 0.05) / size.1).floor();
-        let past = d.y + d.height > size.1 * MAX_PAGES as f32 + 0.05;
-        if past {
+        // A joined line is drawn below.
+        if !matches!(&o.kind, ObjectKind::Shape(s) if s.is_joined()) {
+            finish(&mut d, page.marks, o, report, &mut dots);
+        }
+        if d.y + d.height > size.1 * MAX_PAGES as f32 + 0.05 {
             d.warnings.push(format!("It goes past page {MAX_PAGES}, the last that is printed"));
         }
-        d.cut = crosses || past || d.x + d.width > size.0 + 0.05;
+        d.cut = cut(&d, o, size);
         out.push((place, d));
+    }
+    // The joined lines last, once every box is where it will be.
+    let line = |place: usize| matches!(report.objects.get(place).map(|o| &o.kind), Some(ObjectKind::Shape(s)) if s.shape.is_line());
+    let boxes: BTreeMap<u32, [f32; 4]> = out.iter().filter(|(place, _)| !line(*place)).map(|(_, d)| (d.id, [d.x, d.y, d.width, d.height])).collect();
+    for (place, d) in &mut out {
+        let Some(o) = report.objects.get(*place) else { continue };
+        let ObjectKind::Shape(shape) = &o.kind else { continue };
+        if !shape.is_joined() {
+            continue;
+        }
+        let loose = line_ends([d.x, d.y, d.width, d.height], shape.up, shape.back).map(|(x, y)| [x, y, 0.0, 0.0]);
+        let end = |id: Option<u32>, loose: [f32; 4]| id.and_then(|id| boxes.get(&id)).copied().unwrap_or(loose);
+        let [a, b] = joined(end(shape.join_from, loose[0]), end(shape.join_to, loose[1]));
+        (d.x, d.y) = (a.0.min(b.0), a.1.min(b.1));
+        (d.width, d.height) = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
+        let mut page = Page::new(0.0, 0.0);
+        draw_shape(&mut page, d, &ReportShape { up: b.1 < a.1, back: b.0 < a.0, ..shape.clone() }, report);
+        finish(d, page.marks, o, report, &mut dots);
+        d.cut = cut(d, o, size);
     }
     out.sort_by_key(|(place, _)| *place);
     out.into_iter().map(|(_, d)| d).collect()
+}
+
+/// An object's marks with its effects, all as see-through as it is.
+fn finish(d: &mut Drawn, marks: Vec<Mark>, o: &ReportObject, report: &CustomReport, dots: &mut Room) {
+    // Where it is drawn: what is over it may have moved it down.
+    let there = ReportObject {
+        x: (d.x * 10.0) as i32,
+        y: (d.y * 10.0) as i32,
+        width: (d.width * 10.0) as i32,
+        height: (d.height * 10.0) as i32,
+        ..o.clone()
+    };
+    let (marks, with) = crate::effects::apply(marks, &there, report.theme, dots, &mut d.warnings);
+    (d.marks, d.plain) = (marks, !with);
+    if o.clear > 0 {
+        let left = 100u8.saturating_sub(o.clear);
+        for m in &mut d.marks {
+            if let Mark::Solid(n) = m {
+                *n = u8::try_from(u32::from(*n) * u32::from(left) / 100).unwrap_or(left);
+            }
+        }
+        d.marks.insert(0, Mark::Solid(left));
+        d.marks.push(Mark::Solid(100));
+    }
+}
+
+/// Whether the end of a page or the side of the paper goes through it. A table's rows are never cut.
+fn cut(d: &Drawn, o: &ReportObject, (wide, tall): (f32, f32)) -> bool {
+    let past = d.y + d.height > tall * MAX_PAGES as f32 + 0.05;
+    if past || matches!(o.kind, ObjectKind::Table(_)) {
+        return past || d.x + d.width > wide + 0.05;
+    }
+    let (left, top, right, foot) = d.reach();
+    let page = |y: f32| (y / tall).floor();
+    left < 0.0 || top < 0.0 || right > wide + 0.05 || page(top) < page(foot - 0.05)
+}
+
+/// How far past its box an object's line may go before it counts: half of a wide one.
+const SPARE: f32 = 3.0;
+
+impl Drawn {
+    /// The box, or all it draws where that goes well past it: a callout's tail, a shadow.
+    pub fn reach(&self) -> (f32, f32, f32, f32) {
+        let mut all = (self.x, self.y, self.x + self.width, self.y + self.height);
+        let mut add = |x: f32, y: f32| {
+            all = (
+                if x < self.x - SPARE { all.0.min(x) } else { all.0 },
+                if y < self.y - SPARE { all.1.min(y) } else { all.1 },
+                if x > self.x + self.width + SPARE { all.2.max(x) } else { all.2 },
+                if y > self.y + self.height + SPARE { all.3.max(y) } else { all.3 },
+            );
+        };
+        for m in &self.marks {
+            match m {
+                Mark::Fill { points, .. } | Mark::Blend { points, .. } => points.iter().for_each(|p| add(p.0, p.1)),
+                Mark::Line { points, width, .. } => points.iter().for_each(|p| {
+                    add(p.0 - width / 2.0, p.1 - width / 2.0);
+                    add(p.0 + width / 2.0, p.1 + width / 2.0);
+                }),
+                Mark::Picture { x, y, width, height, .. } => {
+                    add(*x, *y);
+                    add(x + width, y + height);
+                }
+                // Laid out in its box, but for its shadow and glow.
+                Mark::Text { x, y, size, bold, text, .. } => {
+                    add(*x, y - size);
+                    add(x + crate::page::text_width(text, *size, *bold), y + size * 0.25);
+                }
+                Mark::Clip(_) | Mark::Solid(_) => {}
+            }
+        }
+        all
+    }
 }
 
 /// An object's title over it. Returns the room it took.
@@ -303,7 +411,8 @@ fn wrapped(text: &str, size: f32, bold: bool, width: f32, most: usize) -> Vec<St
     out
 }
 
-fn text_box(page: &mut Page, d: &Drawn, t: &ReportText, report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat) {
+#[allow(clippy::too_many_arguments)] // what its codes are filled in from
+fn text_box(page: &mut Page, d: &mut Drawn, t: &ReportText, report: &CustomReport, p: &Project, s: &Schedule, dates: DateFormat, dots: &mut Room) {
     let ends = s.project.as_ref().map_or((p.start, p.start), |x| (x.start, x.finish));
     let codes = [
         ("[Start]", dates.text(ends.0)),
@@ -319,7 +428,14 @@ fn text_box(page: &mut Page, d: &Drawn, t: &ReportText, report: &CustomReport, p
     let colour = t.colour.map_or(INK, |c| rgb(c.rgb(report.theme)));
     let font = Font { bold: t.bold, italic: t.italic, underline: t.underline };
     let room = (d.width - 4.0).max(1.0);
-    for (i, line) in wrapped(&text, size, t.bold, room, most).iter().take(most).enumerate() {
+    let lines = wrapped(&text, size, t.bold, room, most);
+    // A line round it is eight copies, two colours are strips; past the room there is, neither.
+    let each = if t.outline.is_some() { 16 } else { 0 } + if t.colour_to.is_some() { 36 } else { 0 };
+    let decorated = each == 0 || dots.marks(lines.len().min(most).saturating_mul(each)).is_some();
+    if !decorated {
+        d.warnings.push("drawn without its outline and second colour: the report has too much of them".to_owned());
+    }
+    for (i, line) in lines.iter().take(most).enumerate() {
         let line = line.trim_end();
         let spare = (room - text_width(line, size, t.bold)).max(0.0);
         let x = d.x
@@ -329,7 +445,26 @@ fn text_box(page: &mut Page, d: &Drawn, t: &ReportText, report: &CustomReport, p
                 ReportAlign::Centre => spare / 2.0,
                 ReportAlign::Right => spare,
             };
-        page.written((x, d.y + step * i as f32 + size), room + 1.0, size, font, colour, line);
+        let foot = d.y + step * i as f32 + size;
+        if let Some(c) = t.outline.filter(|_| decorated) {
+            let far = (size * 0.035).max(0.4);
+            for (sin, cos) in (0..8u8).map(|n| (f32::from(n) * std::f32::consts::FRAC_PI_4).sin_cos()) {
+                page.written((x + cos * far, foot + sin * far), room + 1.0, size, font, rgb(c.rgb(report.theme)), line);
+            }
+        }
+        page.written((x, foot), room + 1.0, size, font, colour, line);
+        let Some(to) = t.colour_to.filter(|_| decorated).map(|c| rgb(c.rgb(report.theme))) else { continue };
+        // Again in strips, each a little nearer the other colour.
+        const STRIPS: u8 = 12;
+        let (head, tall) = (foot - size * 0.75, size * 0.97 / f32::from(STRIPS));
+        for n in 1..=STRIPS {
+            let mix =
+                |a: u8, b: u8| u8::try_from((u32::from(a) * u32::from(STRIPS - n) + u32::from(b) * u32::from(n)) / u32::from(STRIPS)).unwrap_or(b);
+            let from = head + tall * f32::from(n - 1);
+            page.marks.push(Mark::Clip(Some((x - size, from, x + room + size, from + tall))));
+            page.written((x, foot), room + 1.0, size, font, Rgb(mix(colour.0, to.0), mix(colour.1, to.1), mix(colour.2, to.2)), line);
+        }
+        page.marks.push(Mark::Clip(None));
     }
 }
 
@@ -386,23 +521,28 @@ fn draw_shape(page: &mut Page, d: &Drawn, shape: &ReportShape, report: &CustomRe
             .push(Mark::Fill { points: vec![to, (back.0 - uy * side, back.1 + ux * side), (back.0 + uy * side, back.1 - ux * side)], colour: ink });
         return;
     }
-    let mut points = if shape.shape == ShapeKind::Ellipse {
-        let (cx, cy) = (f32::midpoint(x0, x1), f32::midpoint(y0, y1));
-        let on = |i: u8| {
-            let angle = f32::from(i) / 72.0 * std::f32::consts::TAU;
-            (cx + (x1 - x0) / 2.0 * angle.sin(), cy - (y1 - y0) / 2.0 * angle.cos())
-        };
-        (0..72).map(on).collect()
-    } else {
-        vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-    };
-    if let Some(fill) = shape.fill {
-        page.marks.push(Mark::Fill { points: points.clone(), colour: rgb(fill.rgb(report.theme)) });
+    let mut points = crate::shapes::outline(shape, (x0, y0, x1, y1));
+    let open = shape.shape == ShapeKind::Freeform && !shape.closed;
+    if let Some(fill) = shape.fill.filter(|_| !open) {
+        let fill = rgb(fill.rgb(report.theme));
+        page.marks.push(match shape.fill_to {
+            Some(to) => {
+                let (sin, cos) = f32::from(shape.angle).to_radians().sin_cos();
+                let (cx, cy) = (f32::midpoint(x0, x1), f32::midpoint(y0, y1));
+                // As far as the box reaches that way.
+                let far = (d.width * cos).abs() / 2.0 + (d.height * sin).abs() / 2.0;
+                let ends = [(cx - cos * far, cy - sin * far), (cx + cos * far, cy + sin * far)];
+                Mark::Blend { points: points.clone(), ends, colours: (fill, rgb(to.rgb(report.theme))) }
+            }
+            None => Mark::Fill { points: points.clone(), colour: fill },
+        });
     }
     if let Some(ink) = outline {
-        // Round past the first corner, for a whole one there.
-        let again: Vec<_> = points.iter().take(2).copied().collect();
-        points.extend(again);
+        if !open {
+            // Round past the first corner, for a whole one there.
+            let again: Vec<_> = points.iter().take(2).copied().collect();
+            points.extend(again);
+        }
         page.line(points, weight, ink);
     }
 }
@@ -411,11 +551,11 @@ fn draw_shape(page: &mut Page, d: &Drawn, shape: &ReportShape, report: &CustomRe
 fn reach(mark: &Mark) -> (f32, f32) {
     let ends = |points: &[(f32, f32)], by: f32| points.iter().fold((f32::MAX, f32::MIN), |(top, foot), (_, y)| (top.min(y - by), foot.max(y + by)));
     match mark {
-        Mark::Fill { points, .. } => ends(points, 0.0),
+        Mark::Fill { points, .. } | Mark::Blend { points, .. } => ends(points, 0.0),
         Mark::Line { points, width, .. } => ends(points, width / 2.0),
         Mark::Text { y, size, .. } => (y - size, y + size * 0.25),
         Mark::Picture { y, height, .. } => (*y, y + height),
-        Mark::Clip(_) => (f32::MIN, f32::MAX),
+        Mark::Clip(_) | Mark::Solid(_) => (f32::MIN, f32::MAX),
     }
 }
 
@@ -424,7 +564,7 @@ pub(crate) fn pages(report: &CustomReport, p: &Project, s: &Schedule, dates: Dat
     let (width, height, margin) = p.page.points();
     let (wide, tall) = paper(p);
     let drawn = draw(report, p, s, dates);
-    let end = drawn.iter().map(|d| d.y + d.height).fold(0.0, f32::max);
+    let end = drawn.iter().map(|d| d.reach().3).fold(0.0, f32::max);
     let all = ((end - 0.05) / tall).ceil().max(1.0) as usize;
     let count = all.min(MAX_PAGES);
     let mut pages = vec![Page::new(width, height); count];
@@ -432,8 +572,9 @@ pub(crate) fn pages(report: &CustomReport, p: &Project, s: &Schedule, dates: Dat
     for d in drawn {
         // Whatever is cut is cut at the margins.
         let area = d.cut.then_some((left, top, left + wide, top + tall));
-        let first = (d.y / tall).floor().max(0.0) as usize;
-        let last = ((d.y + d.height) / tall).floor().max(0.0) as usize;
+        let (_, from, _, to) = d.reach();
+        let first = (from / tall).floor().max(0.0) as usize;
+        let last = (to / tall).floor().max(0.0) as usize;
         for (i, page) in pages.iter_mut().enumerate().take(last.saturating_add(1)).skip(first) {
             let (from, to) = (tall * i as f32, tall * (i as f32 + 1.0));
             // More than a hair of it, or the middle of what is no more than that.
@@ -446,6 +587,14 @@ pub(crate) fn pages(report: &CustomReport, p: &Project, s: &Schedule, dates: Dat
             for m in on {
                 let mut m = m.clone();
                 m.shift(left, top - from);
+                if let (Mark::Clip(own), Some(a)) = (&mut m, area) {
+                    // Still inside the margins.
+                    *own = Some(own.map_or(a, |c| {
+                        let (x, y) = (c.0.max(a.0), c.1.max(a.1));
+                        // Never upside down, which a PDF would turn over.
+                        (x, y, c.2.min(a.2).max(x), c.3.min(a.3).max(y))
+                    }));
+                }
                 page.marks.push(m);
             }
             page.marks.extend(area.map(|_| Mark::Clip(None)));
