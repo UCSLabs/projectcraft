@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-27 · **Change:** minor (reports) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-28 · **Change:** minor (licences) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -315,8 +315,8 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 
 - **Dependencies:** `cargo deny check` ([`deny.toml`](../deny.toml); `cargo xtask deny`, a step of
   `cargo xtask ci` and a CI job that `ci-ok` requires) fails on a RustSec vulnerability, allows
-  only OSI-permissive licences (no GPL, LGPL or AGPL) plus one font licence for one crate, and only
-  crates.io as a source (no git dependencies). `Cargo.lock` is committed.
+  only OSI-permissive licences (no GPL, LGPL or AGPL) plus one exception each for two crates (the fonts'
+  licence, and MPL-2.0 for the spelling checker), and only crates.io as a source (no git dependencies). `Cargo.lock` is committed.
 - **Workflows:** every third-party action is pinned to a full commit SHA, kept current by
   Dependabot with a week's cooldown; crates are updated by hand, with Dependabot alerts for known
   vulnerabilities (it sends none for actions pinned by SHA); checkouts don't keep credentials;
@@ -383,3 +383,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-27 | minor | Pictures: decoding, links and what a PDF holds of them |
 | 2026-12-27 | minor | The report library and shared reports |
 | 2026-12-27 | minor | Shapes and effects capped |
+| 2026-12-28 | minor | Dependency licences: MPL-2.0 allowed for the spelling checker's crate alone |
