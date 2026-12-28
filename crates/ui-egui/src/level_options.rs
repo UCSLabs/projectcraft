@@ -2,7 +2,7 @@
 //! it may delay. The plan keeps the choices; Level All uses them, and so does each edit with Automatic on.
 
 use egui::{self, RichText};
-use projectcraft_engine::model::{Date, LevelBasis, LevelOptions, LevelOrder, ResourceType};
+use projectcraft_engine::model::{Date, LevelBasis, LevelOptions, LevelOrder, LevelReport, ResourceType};
 use serde_json::{Value, json};
 
 use crate::App;
@@ -185,7 +185,15 @@ impl App {
             // Kept and levelled in one step.
             let group = self.session.begin_group();
             if self.keep_level_options() {
-                self.level_all();
+                // Automatic may have done it all already.
+                let moved = |r: &&LevelReport| !(r.delayed.is_empty() && r.split.is_empty());
+                let first = self.session.auto_levelled().filter(moved).map(|r| r.text(&self.session.project));
+                if self.level_all()
+                    && self.session.level_report().filter(moved).is_none()
+                    && let Some(first) = first
+                {
+                    self.status = first;
+                }
             }
             self.session.end_group(group);
         } else if keep && self.keep_level_options() {
@@ -269,9 +277,12 @@ mod tests {
         let mut h = opened();
         let first = h.state().session.project.clone();
         click(&mut h, "Level only within available slack");
+        // Automatic does it first, and with its delays kept there is nothing left to do.
+        click(&mut h, "Level automatically after each edit");
+        click(&mut h, "Clear leveling values before leveling");
         click(&mut h, "Level Now");
         let app = h.state();
-        assert!(app.level_form.open && app.session.project.leveling.within_slack && app.status.starts_with("Levelling delayed"));
+        assert!(app.level_form.open && app.session.project.leveling.within_slack && app.status.starts_with("Levelling delayed 1"));
         h.state_mut().session.run("edit.undo", &json!({})).unwrap();
         assert_eq!(h.state().session.project, first);
     }

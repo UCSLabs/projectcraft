@@ -991,8 +991,8 @@ const LEVEL_GATE: Duration = Duration::from_secs(2);
 /// plan's size, so this bounds the worst a big plan costs.
 const LEVEL_LARGE_GATE: Duration = Duration::from_secs(20);
 
-/// The most one edit may take when it levels by itself, in release: about 0.3 s when measured.
-const AUTO_GATE: Duration = Duration::from_secs(1);
+/// The most one edit may take when it levels by itself, in release: up to 1.25 s on CI's machines.
+const AUTO_GATE: Duration = Duration::from_secs(3);
 
 /// Level All on the staffed 200-task plan (30 people on their own calendars, 300 assignments)
 /// through the command, under [`LEVEL_GATE`] in release (median of 3), the same result every

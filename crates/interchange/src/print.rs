@@ -83,7 +83,7 @@ pub(crate) fn sheet(p: &Project, schedule: Option<&Schedule>, columns: &[SheetCo
     let bold = Font { bold: true, ..Font::default() };
     let totals = schedule.and_then(|s| GroupTotals::new(p, s, &shown));
     let earning = columns.iter().any(|c| matches!(c, SheetColumn::Tracking(TrackingColumn::Earned(_))));
-    let earned = totals.as_ref().zip(cells.sheet.earned_values().filter(|_| earning)).map(|(t, known)| t.earned(known));
+    let earned = totals.as_ref().filter(|_| earning).and_then(|t| Some(t.earned(cells.sheet.earned_values()?)));
     let heads = totals.as_ref().map(|t| {
         let mut c = Cells::dated(t.project(), Some(t.schedule()), format);
         c.sheet = c.sheet.with_earned(earned.as_ref());

@@ -288,3 +288,18 @@ fn get_report_says_nothing_of_files_the_owner_didnt_give() {
     assert!(said[0] == said[1] && said[0].contains("--files"), "{said:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A cut that is followed by levelling answers with both: what was cut, and who is still overallocated.
+#[test]
+fn what_levelling_left_is_said_beside_a_command_s_own_report() {
+    let mut policy = Policy::default();
+    policy.option("--allow", "destructive").unwrap();
+    let mut s = sample(policy);
+    for id in [2, 3] {
+        run(&mut s, "task.setPriority", json!({"id": id, "priority": 1000})).unwrap();
+    }
+    run(&mut s, "project.setLeveling", json!({"automatic": true})).unwrap();
+    let done = run(&mut s, "edit.cut", json!({"ids": [8]})).unwrap();
+    let report = done["report"].as_str().unwrap();
+    assert!(report.contains("Settled in") && report.contains("Still overallocated: Priya Shah"), "{report}");
+}

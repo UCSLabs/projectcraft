@@ -247,6 +247,11 @@ pub struct LevelOptions {
     pub manual: bool,
 }
 
+/// The first day of each resource that is over at all.
+fn first_days(over: &[(ResourceId, BTreeSet<Moment>)]) -> Vec<(ResourceId, Date)> {
+    over.iter().filter_map(|(r, at)| at.first().map(|m| (*r, m.date))).collect()
+}
+
 impl LevelOptions {
     pub fn is_default(&self) -> bool {
         *self == LevelOptions::default()
@@ -254,7 +259,13 @@ impl LevelOptions {
 
     /// Refuses a resource `p` doesn't have, and a range that ends before it begins.
     pub fn check(&self, p: &Project) -> Result<(), ModelError> {
-        self.resources.iter().try_for_each(|r| p.resource(*r).map(|_| ()))?;
+        // A file can name very many, so no search of the resources for each.
+        if !self.resources.is_empty() {
+            let there: BTreeSet<ResourceId> = p.resources.iter().map(|r| r.id).collect();
+            if let Some(r) = self.resources.iter().find(|r| !there.contains(r)) {
+                return Err(ModelError::Invalid(format!("no resource {r}")));
+            }
+        }
         if self.from.zip(self.to).is_some_and(|(f, t)| t < f) {
             return Err(ModelError::Invalid("the levelling range ends before it begins".into()));
         }
@@ -263,11 +274,12 @@ impl LevelOptions {
 
     /// Each work resource of `p` to level, with its calendar, for its room each day.
     fn rooms(&self, p: &Project) -> BTreeMap<ResourceId, Room> {
+        let only: BTreeSet<ResourceId> = self.resources.iter().copied().collect();
         let chosen = |r: &crate::Resource| {
             r.kind == ResourceType::Work
                 && !r.details.no_leveling
                 && (self.proposed || !r.details.proposed)
-                && (self.resources.is_empty() || self.resources.contains(&r.id))
+                && (only.is_empty() || only.contains(&r.id))
         };
         let each = p.resources.iter().filter(|r| chosen(r));
         let mut room: BTreeMap<ResourceId, Room> =
@@ -704,11 +716,12 @@ impl Project {
         level(self, options)
     }
 
-    /// Whether a resource `options` level has too much to do, with the plan scheduled as `s`.
-    pub fn is_over(&self, s: &crate::Schedule, options: &LevelOptions) -> Result<bool, ModelError> {
+    /// The resources `options` level that have too much to do, each with the first day it has, with
+    /// the plan scheduled as `s`: as [`LevelReport::still_over`].
+    pub fn over(&self, s: &crate::Schedule, options: &LevelOptions) -> Result<Vec<(ResourceId, Date)>, ModelError> {
         let room = options.rooms(self);
         let load = load(&self.with_waits(s), s, &Rows::of(self), &room, options.basis)?;
-        Ok(options.over_in(&load, &room).iter().any(|(_, at)| !at.is_empty()))
+        Ok(first_days(&options.over_in(&load, &room)))
     }
 
     /// Keeps `options` as the plan's own.
@@ -1021,7 +1034,7 @@ fn level(p: &mut Project, options: &LevelOptions) -> Result<LevelReport, ModelEr
     }
     let s = last.map_or_else(|| schedule_dates(p), Ok)?;
     let load = load(&p.with_waits(&s), &s, &rows, &room, basis)?;
-    report.still_over = over_in(&load).iter().filter_map(|(r, over)| over.first().map(|m| (*r, m.date))).collect();
+    report.still_over = first_days(&over_in(&load));
     for t in &p.tasks {
         let Some(k) = track.get(&t.id) else { continue };
         let now = Held::of(p, &rows, t.id);

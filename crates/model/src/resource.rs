@@ -729,8 +729,7 @@ impl Project {
         }
         let gone: BTreeSet<ResourceId> = ids.iter().copied().collect();
         self.resources.retain(|r| !gone.contains(&r.id));
-        // With none left of those chosen, all of them again.
-        self.leveling.resources.retain(|r| !gone.contains(r));
+        self.forget_unleveled();
         for o in &mut self.other_plans {
             o.work.retain(|r, _| !gone.contains(r));
             o.times.retain(|r, _| !gone.contains(r));
@@ -741,6 +740,15 @@ impl Project {
         self.assignments.retain(|a| !gone.contains(&a.resource));
         self.settle_assigned(&tasks);
         Ok(())
+    }
+
+    /// After resources are taken away, Leveling Options choose only from those left; with none left
+    /// of those chosen, all of them again.
+    pub(crate) fn forget_unleveled(&mut self) {
+        if !self.leveling.resources.is_empty() {
+            let left: BTreeSet<ResourceId> = self.resources.iter().map(|r| r.id).collect();
+            self.leveling.resources.retain(|r| left.contains(r));
+        }
     }
 
     /// Moves resources above `to` (to the end if `None`), keeping their order. Refused if any is

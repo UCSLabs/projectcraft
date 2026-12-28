@@ -11,7 +11,7 @@
 //! The default calendar works Monday to Friday, 8 hours a day. The sample project starts on
 //! Monday 2 November 2026. Every date is worked out by hand first.
 
-use projectcraft_engine::model::{DEFAULT_PRIORITY, TaskId};
+use projectcraft_engine::model::{DEFAULT_PRIORITY, Project, ResourceType, TaskId};
 use projectcraft_engine::{Session, sample};
 use serde_json::json;
 
@@ -225,4 +225,50 @@ fn the_plan_keeps_its_leveling_options() {
     // Its one resource gone, every one is levelled again.
     s.run("resource.delete", &json!({"ids": [1]})).unwrap();
     assert!(s.project.leveling.resources.is_empty() && s.save_json().is_ok_and(|t| Session::load_json(&t).is_ok()));
+}
+
+/// Two tasks clash only because of a delay typed on one: clearing it settles them, as Level All would.
+#[test]
+fn a_typed_delay_that_makes_the_clash_is_cleared() {
+    let mut p = Project::new("Shed", "2026-01-05".parse().unwrap());
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    for name in ["Base", "Walls"] {
+        let id = p.add_task(name, 480).unwrap();
+        p.assign(id, ann, None).unwrap();
+    }
+    let mut s = Session::new(p);
+    s.run("task.setConstraint", &json!({"id": 2, "type": "SNET", "date": "2026-01-06"})).unwrap();
+    s.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+    s.run("task.setLevelingDelay", &json!({"id": 1, "delay": "1d"})).unwrap();
+    assert!(over(&s).is_empty() && s.auto_levelled().unwrap().still_over.is_empty());
+    assert_eq!((dates(&s, 1).0, dates(&s, 2).0), ("2026-01-05".into(), "2026-01-06".into()));
+}
+
+/// What isn't a resource's number is refused, never taken as every resource.
+#[test]
+fn malformed_resources_to_level_are_refused() {
+    let mut s = sample();
+    let before = s.project.clone();
+    for bad in [json!(["1"]), json!([1, -1]), json!([4_294_967_296_u64]), json!([null])] {
+        for id in ["project.setLeveling", "project.level"] {
+            assert!(s.run(id, &json!({"resources": bad})).is_err(), "{id} {bad}");
+        }
+    }
+    assert_eq!(s.project, before);
+}
+
+/// An inserted plan's person chosen for levelling goes with the plan, and the file still opens.
+#[test]
+fn an_inserted_plan_taken_out_leaves_no_one_to_level() {
+    let other = sample();
+    let mut p = Project::new("Master", "2026-11-02".parse().unwrap());
+    p.add_task("Own", 480).unwrap();
+    p.insert_project("Other.projectcraft", (&other.project, other.schedule.as_ref().unwrap()), None).unwrap();
+    let theirs = p.resources.iter().find(|r| r.details.from.is_some()).unwrap().id;
+    let top = p.tasks[1].id;
+    let mut s = Session::new(p);
+    s.run("project.setLeveling", &json!({"resources": [theirs]})).unwrap();
+    s.run("task.delete", &json!({"ids": [top]})).unwrap();
+    assert!(s.project.resources.is_empty() && s.project.leveling.resources.is_empty());
+    Session::load_json(&s.save_json().unwrap()).unwrap();
 }

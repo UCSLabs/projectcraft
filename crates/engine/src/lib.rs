@@ -507,17 +507,18 @@ impl Session {
             && (&p.calendar, &p.calendars, &p.options, &p.other_plans) == (&before.calendar, &before.calendars, &before.options, &before.other_plans)
             && (p.start, p.finish) == (before.start, before.finish);
         let Some(s) = self.schedule.as_ref().ok().filter(|_| options.automatic && !same) else { return };
-        if !p.is_over(s, options).unwrap_or(false) {
-            return;
-        }
+        let Some(over) = p.over(s, options).ok().filter(|over| !over.is_empty()) else { return };
         let mut tried = p.clone();
-        let Ok(report) = tried.level_with(options) else { return };
+        let Ok(mut report) = tried.level_with(options) else { return };
         tried.settle_manual(p);
-        // With nothing it could move, typed delays stay as they are.
-        if !(report.delayed.is_empty() && report.split.is_empty()) && tried.keep_external(p, &[]).is_ok() {
+        // When it helps nobody, typed delays stay as they are; clearing them alone can help.
+        let helps = !(report.delayed.is_empty() && report.split.is_empty()) || report.still_over != over;
+        if helps && tried.keep_external(p, &[]).is_ok() {
             let _ = tried.settle_start();
             self.project = tried;
             self.reschedule();
+        } else {
+            (report.delayed, report.split, report.still_over) = (Vec::new(), Vec::new(), over);
         }
         (self.level_report, self.levelled) = (Some(report), true);
     }
@@ -1288,7 +1289,10 @@ fn level_options(v: &Value, kept: &model::LevelOptions) -> Result<model::LevelOp
     let day = |k: &str, kept| if v.get(k).is_some() { date_param(v, k).map(Some) } else { Ok(kept) };
     let on = |k: &str, kept| v.get(k).and_then(Value::as_bool).unwrap_or(kept);
     let name = |k: &str| v.get(k).map(|_| str_param(v, k)).transpose();
-    let ids = |all: &Vec<Value>| all.iter().filter_map(Value::as_u64).map(|n| model::ResourceId(u32::try_from(n).unwrap_or(u32::MAX))).collect();
+    let id = |n: &Value| {
+        let n = n.as_u64().and_then(|n| u32::try_from(n).ok());
+        n.map(model::ResourceId).ok_or_else(|| CmdError::Params("`resources` takes resource numbers".into()))
+    };
     Ok(model::LevelOptions {
         automatic: on("automatic", kept.automatic),
         basis: name("basis")?.map(model::LevelBasis::from_name).transpose()?.unwrap_or(kept.basis),
@@ -1296,7 +1300,10 @@ fn level_options(v: &Value, kept: &model::LevelOptions) -> Result<model::LevelOp
         from: day("start", kept.from)?,
         to: day("finish", kept.to)?,
         within_slack: on("withinSlack", kept.within_slack),
-        resources: v.get("resources").and_then(Value::as_array).map_or_else(|| kept.resources.clone(), ids),
+        resources: match v.get("resources").and_then(Value::as_array) {
+            Some(ids) => ids.iter().map(id).collect::<Result<_, _>>()?,
+            None => kept.resources.clone(),
+        },
         // None named is not every task.
         tasks: match v.get("tasks").map(|_| ids_at(v, "tasks")).transpose()? {
             Some(ids) if ids.is_empty() => return Err(CmdError::Params("`tasks` names none: leave it out to level them all".into())),

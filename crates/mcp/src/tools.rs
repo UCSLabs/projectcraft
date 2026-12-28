@@ -153,7 +153,8 @@ impl Plan {
             "edit.copy" | "edit.cut" => s.clipboard_text().map(str::to_owned),
             _ => None,
         };
-        let report = report.or_else(|| s.auto_levelled().map(|r| r.text(&s.project)));
+        let levelled = s.auto_levelled().map(|r| r.text(&s.project));
+        let report = [report, levelled].into_iter().flatten().reduce(|a, b| format!("{a}\n{b}"));
         let finish = s.schedule.as_ref().map(|d| d.finish.to_string());
         Ok(match finish {
             Ok(finish) => json!({"done": id, "report": report, "projectFinish": finish}),
