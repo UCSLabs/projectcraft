@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 projectcraft-time = { workspace = true }
 serde = { workspace = true }
+spellbook = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
