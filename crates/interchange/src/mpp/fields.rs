@@ -365,7 +365,7 @@ pub(super) fn apply(p: &mut Project, block: &[u8]) -> Unread {
     }
     // A formula can read another's field, and only one that isn't yet reading it.
     for r in all.iter().filter(|r| !r.formula.is_empty()) {
-        if p.set_formula_in(r.table, r.field, &r.formula, r.on_summaries).is_err() {
+        if p.set_kept_formula(r.table, r.field, &r.formula, r.on_summaries).is_err() {
             out.formulas.push(r.field.to_string());
         }
     }

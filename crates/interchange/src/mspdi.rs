@@ -1068,7 +1068,7 @@ impl FileProject {
         let mut kept = 0usize;
         for d in self.definitions.iter().filter(|d| !d.formula.is_empty()) {
             let set = match d.id.and_then(field_of) {
-                Some((table, field)) => p.set_formula_in(table, field, &crate::formula::from_file(&d.formula), d.formula_on_summaries).is_ok(),
+                Some((table, field)) => p.set_kept_formula(table, field, &crate::formula::from_file(&d.formula), d.formula_on_summaries).is_ok(),
                 None => false,
             };
             kept += usize::from(!set);
