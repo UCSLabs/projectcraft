@@ -11,7 +11,7 @@
 //! The default calendar works Monday to Friday, 8 hours a day. The sample project starts on
 //! Monday 2 November 2026. Every date is worked out by hand first.
 
-use projectcraft_engine::model::{DEFAULT_PRIORITY, Project, ResourceType, TaskId};
+use projectcraft_engine::model::{DEFAULT_PRIORITY, Project, ResourceType, TaskId, Units};
 use projectcraft_engine::{Session, sample};
 use serde_json::json;
 
@@ -271,4 +271,18 @@ fn an_inserted_plan_taken_out_leaves_no_one_to_level() {
     s.run("task.delete", &json!({"ids": [top]})).unwrap();
     assert!(s.project.resources.is_empty() && s.project.leveling.resources.is_empty());
     Session::load_json(&s.save_json().unwrap()).unwrap();
+}
+
+/// One person at 200% on one task is over wherever it goes: clearing the delay typed on it gains nothing.
+#[test]
+fn a_typed_delay_stays_when_clearing_it_only_moves_the_clash() {
+    let mut p = Project::new("Shed", "2026-01-05".parse().unwrap());
+    let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+    let base = p.add_task("Base", 480).unwrap();
+    p.assign(base, ann, Some(Units::Work(20_000))).unwrap();
+    let mut s = Session::new(p);
+    s.run("task.setLevelingDelay", &json!({"id": 1, "delay": "1d"})).unwrap();
+    s.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+    assert_eq!(dates(&s, 1).0, "2026-01-06");
+    assert_eq!(s.auto_levelled().unwrap().text(&s.project), "Levelling delayed no task. Still overallocated: Ann (from 2026-01-06).");
 }

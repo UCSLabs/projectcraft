@@ -512,7 +512,7 @@ impl Session {
         let Ok(mut report) = tried.level_with(options) else { return };
         tried.settle_manual(p);
         // When it helps nobody, typed delays stay as they are; clearing them alone can help.
-        let helps = !(report.delayed.is_empty() && report.split.is_empty()) || report.still_over != over;
+        let helps = !(report.delayed.is_empty() && report.split.is_empty()) || report.still_over.len() < over.len();
         if helps && tried.keep_external(p, &[]).is_ok() {
             let _ = tried.settle_start();
             self.project = tried;
