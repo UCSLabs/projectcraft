@@ -42,6 +42,8 @@ pub enum FileRequest {
     Compare,
     /// Resource › Take from a Pool: a plan whose resources to take, only read.
     Pool,
+    /// Resource › Resource Pool: the pool this plan shares or is to share, for what comes next.
+    SharedPool(crate::pool::Step),
     /// Resource › Count Another Plan's Work: a plan sharing resources with this one, only read.
     OtherPlan,
     /// Task › Link to Another Plan's Task: the plan it is in, only read.
@@ -178,6 +180,7 @@ impl App {
             (FileRequest::NewWindow, Some(p)) => self.open_in_new_window(&p),
             (FileRequest::Compare, Some(p)) => self.compare_with(&p),
             (FileRequest::Pool, Some(p)) => self.take_from_pool(&p),
+            (FileRequest::SharedPool(step), Some(p)) => self.pool_picked(step, p),
             (FileRequest::OtherPlan, Some(p)) => self.count_plan(&p),
             (FileRequest::LinkTo, Some(p)) => self.link_to_plan(&p),
             (FileRequest::CheckLinks, Some(p)) => self.check_links_with(&p),
@@ -269,6 +272,7 @@ impl App {
         self.reports = Default::default();
         (self.painter, self.column_drag, self.bar_pull, self.drawing, self.row_pull, self.adding) = (None, None, None, None, None, None);
         self.forget_chain();
+        self.pool_form = None;
         self.plans_opened += 1;
     }
 
@@ -617,7 +621,7 @@ impl App {
 
     /// Keeps what is being typed in a cell. False when that asks something first (a resource's new
     /// type), or a new task is refused: the owner answers, and saves or closes again.
-    fn settle_editing(&mut self) -> bool {
+    pub(crate) fn settle_editing(&mut self) -> bool {
         let kept = self.keep_report_draft();
         self.commit_editing();
         kept && self.resources.retype.is_none() && self.adding.is_none()
@@ -852,6 +856,7 @@ impl App {
     pub(crate) fn file_keys(&mut self, ctx: &egui::Context) {
         if self.start.open
             || self.external.is_some()
+            || self.pool_form.is_some()
             || self.prompt.is_some()
             || self.overwrite.is_some()
             || self.recovery_offered()

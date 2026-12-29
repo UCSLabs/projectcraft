@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-28 · **Change:** minor (levelling options) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-29 · **Change:** minor (resource pools) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -171,6 +171,15 @@ have produced.
   `project.saveInserted` writes it, to a `.projectcraft` file whose plan is still the one the copy
   was made from. The name kept in a plan is looked for in the plan's own folder, never by a path in it
   (`crates/engine/src/inserted.rs`).
+- **A resource pool is read or written only when asked:** opening, saving and scheduling never touch
+  it. A plan keeps the pool's file name, never its folder, and a name that is a path is refused on
+  loading; where pools are is kept in the app's settings on this computer. Updating shows what would be
+  written first, and refuses, changing nothing, when the pool is open in a window here, has changed
+  since it was read, or isn't a `.projectcraft` file. The write is atomic, the previous pool stays as
+  `.bak`, and what is written is first checked to open again. The pool holds each sharing plan's file
+  name, a random ID and its hours by day, never its tasks: whoever can read the pool sees those
+  (`crates/engine/src/pool.rs`, `crates/model/src/pool.rs`). Not covered: another program, or a
+  ProjectCraft on another computer, saving the pool in the moment between the last look and the write.
 - **An export never overwrites a project:** `file.export` only takes a name with the format's
   extension (`.xml`, `.csv`, `.xlsx`, `.pdf` or `.mpp`), so never a `.projectcraft` or the project's own file; it is
   written atomically, all text is XML-escaped and characters XML can't hold are dropped

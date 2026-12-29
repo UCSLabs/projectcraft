@@ -136,7 +136,7 @@ impl Session {
     }
 
     /// [`Session::save_json`] for a file: refused when it is more than opens again.
-    fn file_text(p: &Project, most: u64) -> Result<String, CmdError> {
+    pub(crate) fn file_text(p: &Project, most: u64) -> Result<String, CmdError> {
         let text = serde_json::to_string_pretty(&Session::json_of(p)?).map_err(|e| CmdError::Io(e.to_string()))?;
         if text.len() as u64 > most {
             return Err(CmdError::Io(format!(
@@ -160,7 +160,7 @@ impl Session {
             })?,
             false => (Session::file_text(&p, MAX_FILE_BYTES)?, None),
         };
-        replace_file(path, true, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))?;
+        write_plan(path, &text)?;
         Ok(report)
     }
 
@@ -185,6 +185,11 @@ impl Session {
         let text = Session::file_text(p, MAX_FILE_BYTES)?;
         replace_file(path, false, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
     }
+}
+
+/// Writes a plan's text atomically, with what was there kept as `<path>.bak`.
+pub(crate) fn write_plan(path: &Path, text: &str) -> Result<(), CmdError> {
+    replace_file(path, true, |f| f.write_all(text.as_bytes())).map_err(|e| CmdError::Io(format!("{}: {e}", path.display())))
 }
 
 /// Refuses calendars whose exceptions and work weeks cover more days together than
@@ -771,9 +776,12 @@ mod tests {
             model::Busy { from: model::Moment { date: there[0].0, minute: 480 }, to: model::Moment { date: there[1].0, minute: 570 }, units: 10_000 };
         p.other_plans = vec![model::OtherPlan {
             name: "Shop fit.projectcraft".into(),
+            id: Some(7),
+            kept: model::Kept::FromPool,
             work: [(model::ResourceId(1), there.to_vec())].into(),
             times: [(model::ResourceId(1), vec![busy])].into(),
         }];
+        (p.pool, p.plan_id) = (Some(model::PoolLink { file: "People.projectcraft".into(), plan_wins: true }), Some(u64::MAX));
         p.gantt = model::GanttFormat {
             critical: false,
             slack: true,

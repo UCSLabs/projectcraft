@@ -237,6 +237,42 @@ fn nothing_is_saved_from_a_window_but_a_copy() {
     call(&mut s, "save", json!({"copy": "copy.projectcraft"})).unwrap();
 }
 
+/// The pool is another file, out of undo's reach: written only where files are allowed, with both
+/// kinds of leave, and never for a plan open in a window.
+#[test]
+fn a_resource_pool_is_updated_only_with_the_owners_leave() {
+    let dir = folder("pool");
+    let pool = dir.join("People.projectcraft");
+    projectcraft_engine::sample().save_to(&pool).unwrap();
+    let main = dir.join("main.projectcraft");
+    let mut own = projectcraft_engine::sample();
+    own.project.name = "Main".into();
+    own.save_to(&main).unwrap();
+    let before = std::fs::read(&pool).unwrap();
+    let files = || Some(FilesDir::new(&dir).unwrap());
+    let path = json!({"path": "People.projectcraft"});
+    let update = json!({"path": "People.projectcraft", "name": "main.projectcraft"});
+    for (allow, wants) in [(vec![], "--allow destructive"), (vec![Allow::Destructive], "--allow save"), (vec![Allow::Save], "--allow destructive")] {
+        let mut s = Server::new(Plan::open(&main, Policy { files: files(), allow }).unwrap());
+        // Sharing, refreshing and looking are ordinary.
+        assert!(run(&mut s, "project.shareResources", path.clone()).unwrap()["report"].is_string());
+        run(&mut s, "project.refreshPool", path.clone()).unwrap();
+        assert!(run(&mut s, "project.checkPool", update.clone()).unwrap()["report"].as_str().unwrap().contains("version"));
+        for id in ["project.updatePool", "project.leavePool"] {
+            assert!(run(&mut s, id, update.clone()).unwrap_err().contains(wants), "{id}");
+        }
+    }
+    assert_eq!(std::fs::read(&pool).unwrap(), before);
+    let mut s = Server::new(Plan::open(&main, Policy { files: files(), allow: Allow::ALL.to_vec() }).unwrap());
+    run(&mut s, "project.shareResources", path).unwrap();
+    // Without a path it would look where the plan says.
+    assert!(run(&mut s, "project.updatePool", json!({"name": "main.projectcraft"})).unwrap_err().contains("path"));
+    run(&mut s, "project.updatePool", update.clone()).unwrap();
+    assert_ne!(std::fs::read(&pool).unwrap(), before);
+    let mut s = Server::new(Plan::in_window(Policy { files: files(), allow: Allow::ALL.to_vec() }));
+    assert!(run(&mut s, "project.updatePool", update).unwrap_err().contains("owner's window"));
+}
+
 /// Tasks are named by number, and another plan has the same ones.
 #[test]
 fn what_was_meant_for_one_plan_never_changes_the_next() {

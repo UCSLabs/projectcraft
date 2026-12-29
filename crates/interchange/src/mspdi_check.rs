@@ -1143,6 +1143,12 @@ fn rules(p: &Project, b: &mut Project, lines: &mut Vec<ReportLine>) {
         lines.push(line(Outcome::Dropped, "Work in other plans", "Project", "the work counted from other plans isn't in the file"));
         b.other_plans.clone_from(&p.other_plans);
     }
+    if p.pool != b.pool {
+        lines.push(line(Outcome::Dropped, "Resource pool", "Project", "which pool the plan shares isn't in the file"));
+        b.pool.clone_from(&p.pool);
+    }
+    // Says nothing by itself.
+    b.plan_id = p.plan_id;
     if p.page != b.page || p.page_text != b.page_text {
         lines.push(line(Outcome::Dropped, "Page Setup", "Project", "how the plan prints isn't in the file"));
         b.page = p.page;

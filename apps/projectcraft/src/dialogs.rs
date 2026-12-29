@@ -60,6 +60,7 @@ impl Dialogs {
             FileRequest::Open
             | FileRequest::Compare
             | FileRequest::Pool
+            | FileRequest::SharedPool(_)
             | FileRequest::FieldsOf
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
@@ -97,6 +98,7 @@ impl Dialogs {
             FileRequest::Open
             | FileRequest::Compare
             | FileRequest::Pool
+            | FileRequest::SharedPool(_)
             | FileRequest::FieldsOf
             | FileRequest::OtherPlan
             | FileRequest::LinkTo

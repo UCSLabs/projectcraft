@@ -48,6 +48,9 @@ impl eframe::App for Shell {
         if let Some(recent) = self.app.take_recent_changed() {
             settings::save_recent(recent);
         }
+        if let Some(pools) = self.app.take_pools_changed() {
+            settings::save_pools(pools);
+        }
         if let Some(on) = self.app.take_autosave_changed() {
             settings::save_autosave(on);
         }
@@ -109,6 +112,7 @@ fn main() {
         app.keep_library(folder);
     }
     app.recent = settings::load_recent();
+    app.pools = settings::load_pools();
     app.show_start_screen(settings::load_start_screen());
     app.show_dates_as(settings::load_date_format());
     app.fold_ribbon(settings::load_ribbon_folded());

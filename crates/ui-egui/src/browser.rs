@@ -50,6 +50,7 @@ pub(crate) fn listed_extensions(request: FileRequest) -> &'static [&'static str]
         FileRequest::Open
         | FileRequest::Compare
         | FileRequest::Pool
+        | FileRequest::SharedPool(_)
         | FileRequest::FieldsOf
         | FileRequest::OtherPlan
         | FileRequest::LinkTo
@@ -213,6 +214,7 @@ impl FileBrowser {
             FileRequest::Open
             | FileRequest::Compare
             | FileRequest::Pool
+            | FileRequest::SharedPool(_)
             | FileRequest::FieldsOf
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
@@ -286,6 +288,7 @@ impl App {
             FileRequest::Open
             | FileRequest::Compare
             | FileRequest::Pool
+            | FileRequest::SharedPool(_)
             | FileRequest::FieldsOf
             | FileRequest::OtherPlan
             | FileRequest::LinkTo
@@ -334,6 +337,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::Open => tl!("Open").to_owned(),
         FileRequest::Compare => tl!("Compare Projects").to_owned(),
         FileRequest::Pool => tl!("Take Resources from a Pool").to_owned(),
+        FileRequest::SharedPool(_) => tl!("Resource Pool").to_owned(),
         FileRequest::OtherPlan => tl!("Count Another Plan's Work").to_owned(),
         FileRequest::LinkTo => tl!("Link to Another Plan's Task").to_owned(),
         FileRequest::CheckLinks => tl!("Links Between Projects").to_owned(),
@@ -468,6 +472,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
         FileRequest::Pool => {
             tl!("A plan whose resources to take, in any format ProjectCraft opens; it is only read. Resources both have become the pool's")
         }
+        FileRequest::SharedPool(_) => tl!("The plan whose resources are shared. Only a .projectcraft file can be updated; others are only read"),
         FileRequest::Compare => tl!("An earlier version of the open plan, in any format ProjectCraft opens; it is only read"),
         FileRequest::Picture => tl!("PNG (*.png) and JPEG (*.jpg) pictures: a copy is stored in the plan"),
         FileRequest::LinkPicture => tl!("PNG (*.png) and JPEG (*.jpg) pictures: read from the file each time, not stored in the plan"),
@@ -492,6 +497,7 @@ fn body(ui: &mut Ui, b: &mut FileBrowser, t: &Tokens) -> Option<Option<PathBuf>>
             FileRequest::Compare => tl!("Compare"),
             FileRequest::Pool => tl!("Take"),
             FileRequest::FieldsOf => tl!("Import Field"),
+            FileRequest::SharedPool(_) => tl!("Choose"),
             FileRequest::OtherPlan => tl!("Count"),
             FileRequest::LinkTo | FileRequest::CheckLinks | FileRequest::Followers => tl!("Choose"),
             FileRequest::Insert => tl!("Insert"),

@@ -127,6 +127,12 @@ impl Plan {
             }
             self.may(Allow::Save, id)?;
         }
+        if matches!(id, "project.updatePool" | "project.leavePool") {
+            if self.in_window {
+                return Err("the plan is open in its owner's window: they update its resource pool there".into());
+            }
+            self.may(Allow::Save, id)?;
+        }
         // The owner's library is outside the plan and undo, and holds reports of their other plans.
         if id.starts_with("library.") {
             self.may(Allow::Save, id)?;
@@ -149,6 +155,8 @@ impl Plan {
             "project.level" => s.level_report().map(|r| r.text(&s.project)),
             "chain.start" => Some(s.chain_text()),
             "chain.simulate" => s.simulated().map(|r| r.text(&s.project)),
+            "project.shareResources" | "project.refreshPool" => s.pool_refresh().map(|r| r.text()),
+            "project.checkPool" | "project.updatePool" => s.pool_change().map(|c| c.text()),
             "file.compare" => s.comparison().map(projectcraft_engine::model::compare_text),
             "edit.copy" | "edit.cut" => s.clipboard_text().map(str::to_owned),
             _ => None,

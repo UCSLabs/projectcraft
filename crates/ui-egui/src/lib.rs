@@ -53,6 +53,7 @@ mod import_report;
 mod indicator;
 mod network;
 mod options;
+mod pool;
 mod print;
 mod recurring;
 mod start;
@@ -469,6 +470,10 @@ pub struct App {
     /// Recently opened or saved files, newest first (the shell loads and persists it).
     pub recent: Vec<std::path::PathBuf>,
     recent_changed: bool,
+    /// Where the resource pools shared lately are, newest first; plans keep only their names. The shell persists it.
+    pub pools: Vec<std::path::PathBuf>,
+    pools_changed: bool,
+    pool_form: Option<pool::PoolForm>,
     /// A dialog for the shell to show.
     file_request: Option<FileRequest>,
     /// The unsaved-changes prompt, and what follows it.
@@ -637,6 +642,9 @@ impl App {
             saved,
             recent: Vec::new(),
             recent_changed: false,
+            pools: Vec::new(),
+            pools_changed: false,
+            pool_form: None,
             file_request: None,
             prompt: None,
             after_save: None,
@@ -953,6 +961,7 @@ impl App {
         self.report_dialog_form(&ctx);
         self.library_dialog(&ctx);
         self.external_dialog(&ctx);
+        self.pool_dialog(&ctx);
         self.start_screen(&ctx);
         self.recurring_dialog(&ctx);
         self.interim_dialog(&ctx);
@@ -1001,6 +1010,7 @@ impl App {
             || self.reports.form.is_some()
             || self.reports.ask.is_some()
             || self.external.is_some()
+            || self.pool_form.is_some()
             || self.start.open
             || self.recurring.is_some()
             || self.interim.is_some()

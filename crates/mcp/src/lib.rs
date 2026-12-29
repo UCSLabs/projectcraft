@@ -32,7 +32,7 @@ pub use server::{MAX_LINE, Server};
 pub enum Allow {
     /// Take work away: delete tasks, clear a baseline, put another plan in this one's place.
     Destructive,
-    /// Write the plan back to its file, or one inserted in it to its own.
+    /// Write the plan back to its file, one inserted in it to its own, or its work to its resource pool.
     Save,
 }
 
@@ -86,6 +86,11 @@ pub fn settings_dir() -> Option<PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .map(|c| c.join("projectcraft"))
     }
+}
+
+/// The folder of untitled plans' recovery copies, and of the locks of the plans open in windows.
+pub fn recovery_dir() -> Option<PathBuf> {
+    settings_dir().map(|d| d.join("recovery"))
 }
 
 /// The folder of the owner's report library.
