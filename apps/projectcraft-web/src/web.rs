@@ -20,6 +20,9 @@ const RECOVERY: &str = "projectcraft.recovery.";
 const LIBRARY: &str = "projectcraft.library.";
 /// Where the library is in the page's memory.
 const SHELF: &str = "library";
+/// The words added to the spelling checker, and where they are in the page's memory.
+const WORDS: &str = "projectcraft.words";
+const WORDS_FILE: &str = "words.txt";
 const RIBBON: &str = "projectcraft.ribbon-folded";
 const START_SCREEN: &str = "projectcraft.start-screen";
 
@@ -189,6 +192,23 @@ fn fill_shelf() {
     }
 }
 
+/// The owner's words, as another page has left them, too.
+fn fill_words() {
+    if let Some(text) = storage().and_then(|s| s.get_item(WORDS).ok()?) {
+        let _ = memory::put(Path::new(WORDS_FILE), text.into_bytes());
+    }
+}
+
+/// Puts them in the browser's storage, with those another page has added since.
+fn keep_words(bytes: &[u8]) -> Result<(), String> {
+    let s = storage().ok_or("this browser keeps nothing for the page")?;
+    let there = s.get_item(WORDS).ok().flatten().unwrap_or_default();
+    let new = String::from_utf8_lossy(bytes);
+    let all: std::collections::BTreeSet<&str> = there.lines().chain(new.lines()).collect();
+    let text: String = all.into_iter().map(|w| format!("{w}\n")).collect();
+    s.set_item(WORDS, &text).map_err(|_| "This browser has no room for the word, so it is known only until the page is closed".to_owned())
+}
+
 /// Where a file of the library is in the browser's storage; none for any other.
 fn shelved(path: &Path) -> Option<String> {
     let name = path.strip_prefix(SHELF).ok()?.to_str()?;
@@ -255,6 +275,8 @@ impl Shell {
         app.today = Some(today());
         fill_shelf();
         app.keep_library(PathBuf::from(SHELF));
+        fill_words();
+        app.keep_words(Path::new(WORDS_FILE));
         app.show_start_screen(setting(START_SCREEN).unwrap_or(true));
         app.fold_ribbon(setting(RIBBON).unwrap_or(false));
         if sampled {
@@ -334,6 +356,7 @@ impl Shell {
                     });
                     Ok(())
                 }
+                Change::Written(path, bytes) if path == Path::new(WORDS_FILE) => keep_words(bytes),
                 Change::Written(path, _) | Change::Removed(path) if shelved(path).is_some() => {
                     let key = shelved(path).unwrap_or_default();
                     let now = if let Change::Written(_, bytes) = &change { Some(String::from_utf8_lossy(bytes).into_owned()) } else { None };
@@ -380,6 +403,7 @@ impl eframe::App for Shell {
         // Not while something of this page's is still on its way there.
         if KEEPING.get() == 0 && STALE.take() {
             fill_shelf();
+            fill_words();
             self.app.library_changed();
         }
         for why in SAID.take() {

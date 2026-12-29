@@ -355,6 +355,7 @@ mod tests {
         soft_constraints: false,
         autolink: false,
         new_on_today: false,
+        spelling: crate::PlanSpelling::Automatic,
         standard_rate: 0,
         overtime_rate: 0,
         fixed_cost_accrual: crate::AccrueAt::Prorated,

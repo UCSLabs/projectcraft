@@ -567,6 +567,7 @@ mod tests {
             soft_constraints: true,
             autolink: true,
             new_on_today: true,
+            spelling: model::PlanSpelling::American,
             standard_rate: 1250,
             overtime_rate: 1875,
             fixed_cost_accrual: AccrueAt::End,

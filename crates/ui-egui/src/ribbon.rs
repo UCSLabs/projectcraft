@@ -60,6 +60,7 @@ impl Tab {
             Tab::Report => &[("Reports", App::reports_group), ("This Plan", App::plan_report_group)],
             Tab::Project => &[
                 ("Properties", App::properties_group),
+                ("Proofing", App::proofing_group),
                 ("Working Time", App::working_time_group),
                 ("Fields", App::fields_group),
                 ("Baselines", App::baseline_group),
@@ -759,6 +760,13 @@ impl App {
                 self.external = Some(external::ExternalForm::List(None));
             }
         });
+    }
+
+    fn proofing_group(&mut self, ui: &mut Ui) {
+        let tip = tl!("Find words that may be misspelt in names, notes and custom text fields");
+        if button(ui, icons::SPELLING, true, tl!("Spelling…"), tip, Some(&crate::spelling_view::SPELLING)) {
+            self.open_spelling();
+        }
     }
 
     fn working_time_group(&mut self, ui: &mut Ui) {
