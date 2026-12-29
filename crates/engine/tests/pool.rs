@@ -113,16 +113,42 @@ fn a_renamed_plan_and_a_copy_are_told_apart() {
     a.run("project.refreshPool", &json!({})).unwrap();
     assert_eq!(elsewhere(&a), 480);
 
-    // A copy whose file couldn't be saved with its ID gets the same one again.
+    // It is saved with its ID before the pool has work under it: one that can't be saved changes neither.
     let own = dir.join("D.projectcraft");
     a.save_to(&own).unwrap();
-    let ids = [0; 2].map(|_| {
-        let mut d = Session::open(&own).unwrap();
-        d.run("project.updatePool", &json!({"path": path, "name": "D.projectcraft", "as": "copy"})).unwrap();
-        d.project.plan_id
-    });
-    assert!(ids[0] == ids[1] && ids[0] != a.project.plan_id);
-    assert_eq!(shared(&path).len(), 3);
+    let mut d = Session::open(&own).unwrap();
+    let copy = json!({"path": path, "name": "D.projectcraft", "as": "copy"});
+    let (was, before) = (d.project.clone(), std::fs::read(&path).unwrap());
+    d.set_own_file(Some((own.clone(), 1)));
+    assert!(d.run("project.updatePool", &copy).unwrap_err().to_string().contains("changed since"));
+    assert!(d.project == was && std::fs::read(&path).unwrap() == before);
+    d.set_own_file(Some(own.clone()).zip(d.read_mark()));
+    d.run("project.updatePool", &copy).unwrap();
+    assert_eq!((Session::open(&own).unwrap().project, shared(&path).len()), (d.project.clone(), 3));
+    assert_eq!(d.own_file().map(|(_, mark)| *mark), projectcraft_engine::file_mark(&own));
+
+    // One that counts as many plans as it can is refused before anything is written.
+    a.save_to(&own).unwrap();
+    let mut full = Session::open(&own).unwrap();
+    for i in full.project.other_plans.len()..projectcraft_engine::model::MAX_OTHER_PLANS {
+        let mut o = full.project.other_plans[0].clone();
+        (o.name, o.id, o.kept) = (format!("{i}.projectcraft"), None, Kept::Counted);
+        full.project.other_plans.push(o);
+    }
+    let (was, before) = (full.project.clone(), std::fs::read(&path).unwrap());
+    assert!(full.run("project.updatePool", &copy).unwrap_err().to_string().contains("at most"));
+    assert!(full.project == was && std::fs::read(&path).unwrap() == before);
+
+    // Undone to when it shared another pool, that one's work is as it was.
+    let other = dir.join("Others.projectcraft");
+    new("Others").save_to(&other).unwrap();
+    let mut e = Session::open(&own).unwrap();
+    e.run("project.shareResources", &json!({"path": other})).unwrap();
+    let there = elsewhere(&e);
+    e.run("project.shareResources", &json!({"path": path})).unwrap();
+    e.run("project.updatePool", &json!({"path": path, "name": "E.projectcraft", "as": "copy"})).unwrap();
+    e.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(elsewhere(&e), there);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

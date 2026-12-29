@@ -521,7 +521,7 @@ pub struct App {
     /// Asking before this XML file, another program's, is written over.
     overwrite: Option<std::path::PathBuf>,
     /// The version of the plan's XML file that ProjectCraft last wrote, or read as its own.
-    xml_mark: Option<u64>,
+    own_mark: Option<u64>,
     /// What other programs won't see in the XML just saved, until the status line says so.
     unseen: Option<projectcraft_engine::interchange::Report>,
     /// The last export's report, with the status line that tells of it: opened from that line.
@@ -670,7 +670,7 @@ impl App {
             plans_opened: 0,
             report_dialog: None,
             overwrite: None,
-            xml_mark: None,
+            own_mark: None,
             unseen: None,
             last_export: None,
             table: tracking::Table::default(),
