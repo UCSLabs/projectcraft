@@ -130,12 +130,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         Some("run") => {
-            // Which version of the file the plan is in, marked before it is read, and the plan as it is there.
-            let mark = |path: std::path::PathBuf| Some((projectcraft_engine::file_mark(&path)?, path));
-            let changed = |(was, path): &(u64, std::path::PathBuf)| projectcraft_engine::file_mark(path) != Some(*was);
-            let opened = args.get(1).filter(|a| !a.starts_with("--")).and_then(|a| mark(a.into()));
             let (mut s, used) = open(args.get(1..).unwrap_or_default())?;
-            let mut own = opened.map(|file| (file, s.project.clone()));
+            // The file the plan is in, and the plan as it is there.
+            let opened = args.get(1).filter(|a| !a.starts_with("--")).map(std::path::PathBuf::from);
+            s.set_own_file(opened.zip(s.read_mark()));
+            let mut held = s.project.clone();
             let mut it = args.iter().skip(1 + used);
             while let Some(a) = it.next() {
                 let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
@@ -144,28 +143,16 @@ fn run(args: Vec<String>) -> Result<(), String> {
                         let (id, params) = v.split_once('=').unwrap_or((v, "{}"));
                         let params = serde_json::from_str(params).map_err(|e| format!("{id}: params aren't JSON: {e}"))?;
                         let updates = id == "project.updatePool";
-                        let saved = own.as_ref().filter(|((_, path), held)| updates && !projectcraft_engine::is_xml(path) && *held == s.project);
-                        let saved = saved.map(|(file, _)| file.clone());
-                        if updates && saved.is_none() {
+                        if updates && !s.own_file().is_some_and(|(path, _)| !projectcraft_engine::is_xml(path) && held == s.project) {
                             return Err(format!(
                                 "{id}: --save the plan to a .projectcraft file first: the pool is given the work that is in its file, under the ID there"
                             ));
                         }
-                        if let Some((_, path)) = saved.as_ref().filter(|file| changed(file)) {
-                            return Err(format!("{id}: {} has been changed since it was read: nothing was written", path.display()));
-                        }
-                        let plan_id = s.project.plan_id;
                         s.run(id, &params).map_err(|e| format!("{id}: {e}"))?;
-                        // A copy has an ID of its own now, which its file must have too.
-                        if let Some(file) = saved.filter(|_| s.project.plan_id != plan_id) {
-                            let unsaved = |e: String| format!("the pool is updated, but this plan couldn't be saved under its new ID: {e}");
-                            if changed(&file) {
-                                return Err(unsaved(format!("{} has been changed since it was read", file.1.display())));
-                            }
-                            let path = file.1;
-                            let (_, now) = s.save_marked(&path).map_err(|e| unsaved(e.to_string()))?;
-                            noteln!("{} saved with an ID of its own", path.display());
-                            own = Some(((now, path), s.project.clone()));
+                        // A copy was saved with an ID of its own.
+                        if updates && s.project != held {
+                            noteln!("the plan's file has an ID of its own now");
+                            held = s.project.clone();
                         }
                         if let Some(report) = s.level_report().filter(|_| id == "project.level").or(s.auto_levelled()) {
                             noteln!("{}", report.text(&s.project));
@@ -210,7 +197,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
                         }
                         let (_, now) = s.save_marked(path).map_err(|e| e.to_string())?;
                         sweep(path);
-                        own = Some(((now, path.to_path_buf()), s.project.clone()));
+                        s.set_own_file(Some((path.to_path_buf(), now)));
+                        held = s.project.clone();
                     }
                     _ => return Err(format!("unknown option {a}\n\n{USAGE}")),
                 }

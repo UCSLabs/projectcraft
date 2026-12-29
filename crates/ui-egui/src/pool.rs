@@ -171,18 +171,19 @@ impl App {
         }
         let id = self.session.project.plan_id;
         self.session.set_locks(self.lock_dir().map(Path::to_path_buf));
-        if !self.run("project.updatePool", params) {
+        self.session.set_own_file(Some(own.clone()).zip(self.own_mark));
+        let done = self.run("project.updatePool", params);
+        // A copy was saved with an ID of its own, whatever became of the pool.
+        if self.session.project.plan_id != id
+            && let Some((_, mark)) = self.session.own_file().cloned()
+        {
+            self.written(&own, None, mark);
+        }
+        if !done {
             return false;
         }
         self.remember_pool(&change.path);
         self.status = i18n::fmt(tl!("{path} updated"), &[("path", &change.path.display().to_string())]);
-        // A copy has an ID of its own now, which its file must have too.
-        if self.session.project.plan_id != id
-            && let Err(e) = self.write_file(&own)
-        {
-            self.status =
-                i18n::fmt(tl!("The pool is updated, but this plan couldn't be saved; save it before closing: {error}"), &[("error", &e.to_string())]);
-        }
         true
     }
 
@@ -424,6 +425,13 @@ mod tests {
         assert!(was(&h));
         click(&mut h, "It is a copy: both are plans of their own, and the work of both counts");
         assert!(!was(&h), "the other's work stays: this is beside it");
+        // Its file changed by someone else meanwhile: neither is written over.
+        let (mine, theirs, held) = (std::fs::read(&copy).unwrap(), b"theirs".to_vec(), std::fs::read(&pool).unwrap());
+        std::fs::write(&copy, &theirs).unwrap();
+        click(&mut h, "Update the Pool");
+        assert!(h.state().status.contains("has been changed since"), "{}", h.state().status);
+        assert_eq!((std::fs::read(&copy).unwrap(), std::fs::read(&pool).unwrap()), (theirs, held));
+        std::fs::write(&copy, mine).unwrap();
         click(&mut h, "Update the Pool");
         assert!(h.state().pool_form.is_none(), "{}", h.state().status);
         let there = Session::open(&copy).unwrap().project.plan_id;
