@@ -175,7 +175,8 @@ have produced.
   it. A plan keeps the pool's file name, never its folder, and a name that is a path is refused on
   loading; where pools are is kept in the app's settings on this computer. Updating shows what would be
   written first, and refuses, changing nothing, when the pool is open in a window here, has changed
-  since it was read, or isn't a `.projectcraft` file. The write is atomic, the previous pool stays as
+  since it was read, or isn't a `.projectcraft` file; when it can't be told whether a window has it
+  open; and when the plan isn't saved, so that the pool never has work under an ID no file has. The write is atomic, the previous pool stays as
   `.bak`, and what is written is first checked to open again. The pool holds each sharing plan's file
   name, a random ID and its hours by day, never its tasks: whoever can read the pool sees those
   (`crates/engine/src/pool.rs`, `crates/model/src/pool.rs`). Not covered: another program, or a

@@ -265,10 +265,22 @@ fn a_resource_pool_is_updated_only_with_the_owners_leave() {
     assert_eq!(std::fs::read(&pool).unwrap(), before);
     let mut s = Server::new(Plan::open(&main, Policy { files: files(), allow: Allow::ALL.to_vec() }).unwrap());
     run(&mut s, "project.shareResources", path).unwrap();
+    // Its ID must be in its file before the pool has work under it.
+    assert!(run(&mut s, "project.updatePool", update.clone()).unwrap_err().contains("save the plan first"));
+    assert_eq!(std::fs::read(&pool).unwrap(), before);
+    call(&mut s, "save", json!({})).unwrap();
     // Without a path it would look where the plan says.
     assert!(run(&mut s, "project.updatePool", json!({"name": "main.projectcraft"})).unwrap_err().contains("path"));
     run(&mut s, "project.updatePool", update.clone()).unwrap();
     assert_ne!(std::fs::read(&pool).unwrap(), before);
+    // A copy is saved with an ID of its own.
+    let id = |path: &Path| Session::open(path).unwrap().project.plan_id;
+    let copy = dir.join("copy.projectcraft");
+    std::fs::copy(&main, &copy).unwrap();
+    let mut s = Server::new(Plan::open(&copy, Policy { files: files(), allow: Allow::ALL.to_vec() }).unwrap());
+    run(&mut s, "project.updatePool", json!({"path": "People.projectcraft", "name": "copy.projectcraft", "as": "copy"})).unwrap();
+    assert!(id(&copy).is_some() && id(&copy) != id(&main));
+    assert_eq!(Session::open(&pool).unwrap().project.other_plans.len(), 2);
     let mut s = Server::new(Plan::in_window(Policy { files: files(), allow: Allow::ALL.to_vec() }));
     assert!(run(&mut s, "project.updatePool", update).unwrap_err().contains("owner's window"));
 }

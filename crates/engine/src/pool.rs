@@ -154,15 +154,12 @@ impl Session {
         let other_name = self.project.known_as(&pool).filter(|known| known != name);
         let copy = other_name.is_some() && params.get("as").is_some_and(|a| a == "copy");
         let id = if copy { self.new_plan_id()? } else { old };
-        let mut update = pool.update_from(&self.project, name, id, s, usage)?;
-        if id != old {
-            // Beside the one it is a copy of, whose work stays.
-            update.work.0 = 0;
-        }
+        let update = pool.update_from(&self.project, name, id, s, usage)?;
         Ok(Ready { pool, id, change: PoolChange { path, version, update, other_name } })
     }
 
-    /// `project.checkPool` and `project.updatePool`. The pool isn't this plan: no undo step.
+    /// `project.checkPool` and `project.updatePool`. The pool isn't this plan: no undo step, but for
+    /// the work of the plan this was a copy of, which counts here from then on.
     pub(crate) fn update_pool_command(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
         if id == "project.checkPool" {
             self.pool_change = Some(self.pool_ready(params)?.change);
@@ -178,7 +175,15 @@ impl Session {
             return Err(CmdError::Params(format!("the pool knows this plan as {known}: say `as` renamed, or copy when both are plans of their own")));
         }
         write(&ready.pool, &path, &ready.change.version)?;
+        let old = self.project.plan_id.filter(|old| *old != ready.id);
         self.set_plan_id(ready.id);
+        if let Some(old) = old {
+            // The pool is written, so it is no failure if this can't be kept: the next refresh says why.
+            let _ = self.apply(id, |p| {
+                p.count_original(&ready.pool, old)?;
+                crate::file::validate(p)
+            });
+        }
         self.pool_change = Some(ready.change);
         self.found(&path);
         Ok(())
@@ -205,15 +210,18 @@ impl Session {
         Ok(())
     }
 
-    /// The pool, for as long as it is being written; an error when a window has it open.
+    /// The pool, for as long as it is being written; an error when a window has it open, or that can't
+    /// be known.
     fn lock_pool(&self, path: &Path) -> Result<Option<std::fs::File>, CmdError> {
         let Some((dir, key)) = self.locks.as_ref().zip(crate::locks::whole(path)) else { return Ok(None) };
-        if crate::create_private_dir_all(dir).is_err() {
-            return Ok(None);
-        }
+        let name = crate::import::own_name(path);
+        let bad = |e: std::io::Error| CmdError::Io(format!("{name}: can't tell whether it is open in a window, so nothing was written: {e}"));
+        crate::create_private_dir_all(dir).map_err(bad)?;
         match crate::locks::lock(&crate::locks::plan_lock(dir, &key)) {
-            Some(held) => Ok(held.ok()),
-            None => Err(CmdError::Params(format!("{} is open in a window: close it there first", crate::import::own_name(path)))),
+            // lean: a settings folder without locks; no window there holds one either.
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::Unsupported => Ok(None),
+            Some(held) => held.map(Some).map_err(bad),
+            None => Err(CmdError::Params(format!("{name} is open in a window: close it there first"))),
         }
     }
 }

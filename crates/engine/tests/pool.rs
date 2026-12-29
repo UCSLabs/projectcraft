@@ -99,6 +99,7 @@ fn a_renamed_plan_and_a_copy_are_told_apart() {
     let mut b = Session::load_json(&a.save_json().unwrap()).unwrap();
     b.run("project.updatePool", &json!({"path": path, "name": "B.projectcraft", "as": "copy"})).unwrap();
     assert_ne!(a.project.plan_id, b.project.plan_id);
+    assert_eq!(elsewhere(&b), 480, "the one it is a copy of is another plan now");
     // Said again, it is the same copy.
     b.run("project.updatePool", &json!({"path": path, "name": "B.projectcraft", "as": "copy"})).unwrap();
     a.run("project.updatePool", &json!({"name": "C.projectcraft", "as": "renamed"})).unwrap();
@@ -129,6 +130,20 @@ fn a_pool_is_written_only_when_it_can_be() {
     }
     assert_eq!(std::fs::read(&path).unwrap(), before);
     drop(held);
+    // Nor when it can't be told whether it is open: the lock's place, or its folder, is something else.
+    let lock = locks::plan_lock(&locked, &key);
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    for place in [locked.clone(), path.clone()] {
+        a.set_locks(Some(place));
+        for command in ["project.updatePool", "project.leavePool"] {
+            let e = a.run(command, &json!({"name": "A.projectcraft"})).unwrap_err().to_string();
+            assert!(e.contains("can't tell whether"), "{e}");
+        }
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_dir(&lock).unwrap();
+    a.set_locks(Some(locked));
     a.run("project.updatePool", &json!({"name": "A.projectcraft"})).unwrap();
 
     // Another format is only read.

@@ -34,10 +34,11 @@ pub(crate) enum PoolForm {
         change: PoolChange,
         copy: Option<bool>,
     },
-    /// Where the pool is if it was found, the name this plan's work is under there, and whether to take it out.
+    /// Where the pool is if it was found, the name this plan's work is under there or why it can't be
+    /// read, and whether to take that work out.
     Stop {
         path: Option<PathBuf>,
-        known: Option<String>,
+        known: Result<Option<String>, String>,
         take_out: bool,
     },
     /// Resources here that the pool lacks.
@@ -92,7 +93,7 @@ impl App {
         }
         match self.pool_place() {
             Some(path) => self.pool_picked(step, path),
-            None if step == Step::Stop => self.pool_form = Some(PoolForm::Stop { path: None, known: None, take_out: false }),
+            None if step == Step::Stop => self.pool_form = Some(PoolForm::Stop { path: None, known: Ok(None), take_out: false }),
             None => self.file_request = Some(FileRequest::SharedPool(step)),
         }
     }
@@ -109,7 +110,7 @@ impl App {
             Step::Refresh => _ = self.refresh_pool("project.refreshPool", json!({"path": path.display().to_string()}), &path),
             Step::Update => self.look_at_pool(&path),
             Step::Stop => {
-                let known = Session::open_any(&path).ok().and_then(|pool| self.session.project.known_as(&pool.project));
+                let known = Session::open_any(&path).map(|pool| self.session.project.known_as(&pool.project)).map_err(|e| e.to_string());
                 self.pool_form = Some(PoolForm::Stop { path: Some(path), known, take_out: false });
             }
         }
@@ -139,6 +140,10 @@ impl App {
             self.status = tl!("Save this plan first: the pool is given the work that is in its file").to_owned();
             return;
         };
+        if self.path.as_deref().is_some_and(projectcraft_engine::is_xml) {
+            self.status = tl!("Save this plan as a .projectcraft file first: Microsoft Project XML doesn't keep which pool it shares").to_owned();
+            return;
+        }
         if self.run("project.checkPool", json!({"path": path.display().to_string(), "name": name})) {
             self.pool_form = self.session.pool_change().cloned().map(|change| PoolForm::Update { change, copy: None });
         } else {
@@ -149,6 +154,18 @@ impl App {
     /// Whether it was written.
     fn update_pool(&mut self, change: &PoolChange, copy: Option<bool>) -> bool {
         let Some(own) = self.path.clone() else { return false };
+        // Undo works behind the form: what is written is what was shown, and is in the plan's file.
+        self.look_at_pool(&change.path);
+        match &self.pool_form {
+            Some(PoolForm::Update { change: now, .. }) if (&now.update, &now.other_name) == (&change.update, &change.other_name) => {
+                self.pool_form = None
+            }
+            Some(_) => {
+                self.status = tl!("What would be written has changed: look again").to_owned();
+                return false;
+            }
+            None => return false,
+        }
         let mut params = json!({"path": change.path.display().to_string(), "name": file_name(&own), "seen": change.version});
         if let (Some(copy), Some(o)) = (copy, params.as_object_mut()) {
             o.insert("as".into(), json!(if copy { "copy" } else { "renamed" }));
@@ -195,7 +212,7 @@ impl App {
             match &mut form {
                 PoolForm::Share { path, plan_wins } => self.share_form(ui, &t, path.as_deref(), plan_wins),
                 PoolForm::Update { change, copy } => self.update_form(ui, &t, height, change, copy),
-                PoolForm::Stop { path, known, take_out } => self.stop_form(ui, &t, path.as_deref(), known.as_deref(), take_out),
+                PoolForm::Stop { path, known, take_out } => self.stop_form(ui, &t, path.as_deref(), known, take_out),
                 PoolForm::Missing(missing) => {
                     ui.heading(tl!("Not in the Pool"));
                     ui.label(tl!("These resources of this plan aren't in the pool. Nothing was deleted; Update Pool adds them there."));
@@ -280,7 +297,7 @@ impl App {
         .inner
     }
 
-    fn stop_form(&mut self, ui: &mut egui::Ui, t: &Tokens, path: Option<&Path>, known: Option<&str>, take_out: &mut bool) -> bool {
+    fn stop_form(&mut self, ui: &mut egui::Ui, t: &Tokens, path: Option<&Path>, known: &Result<Option<String>, String>, take_out: &mut bool) -> bool {
         ui.heading(tl!("Stop Sharing Resources"));
         ui.label(tl!("The resources stay in this plan. The work of the other plans is no longer counted."));
         ui.add_space(6.0);
@@ -292,11 +309,15 @@ impl App {
                     self.file_request = Some(FileRequest::SharedPool(Step::Stop));
                 }
             }
-            (Some(_), None) => _ = ui.label(RichText::new(tl!("The pool has none of this plan's work.")).color(t.text_dim)),
-            (Some(p), Some(known)) => {
+            (Some(_), Err(e)) => {
+                let text = i18n::fmt(tl!("The pool can't be read, so this plan's work stays in it: {error}"), &[("error", e)]);
+                ui.label(RichText::new(text).color(t.warning));
+            }
+            (Some(_), Ok(None)) => _ = ui.label(RichText::new(tl!("The pool has none of this plan's work.")).color(t.text_dim)),
+            (Some(p), Ok(Some(known))) => {
                 ui.checkbox(take_out, tl!("Take this plan's work out of the pool too"));
                 ui.label(RichText::new(p.display().to_string()).color(t.text_dim));
-                if known != own {
+                if *known != own {
                     let text = tl!("It is kept there as {file}. Leave it if that is another plan, which this one is a copy of.");
                     ui.label(RichText::new(i18n::fmt(text, &[("file", known)])).color(t.warning));
                 }
@@ -368,6 +389,16 @@ mod tests {
         h.run_steps(3);
         assert_eq!(std::fs::read(&pool).unwrap(), before, "shown first");
         assert!(h.query_by_label("Resources added").is_some());
+        // Undone behind the form: not what was shown, nor in the plan's file.
+        assert!(h.state_mut().run("task.rename", json!({"id": 1, "name": "Other"})));
+        click(&mut h, "Update the Pool");
+        assert!(h.state().status.starts_with("Save this plan first") && h.state().pool_form.is_some(), "{}", h.state().status);
+        // Saved since, with other work: shown anew.
+        assert!(h.state_mut().run("task.setDuration", json!({"id": 2, "duration": 30})));
+        h.state_mut().write_file(&own).unwrap();
+        click(&mut h, "Update the Pool");
+        assert!(h.state().status.starts_with("What would be written") && h.state().pool_form.is_some(), "{}", h.state().status);
+        assert_eq!(std::fs::read(&pool).unwrap(), before);
         click(&mut h, "Update the Pool");
         assert!(h.state().pool_form.is_none() && h.state().status.ends_with("updated"), "{}", h.state().status);
         assert!(!h.state().is_dirty() && Session::open(&pool).unwrap().project.is_pool());
@@ -390,6 +421,14 @@ mod tests {
 
         h.state_mut().pool_step(Step::Refresh);
         assert!(!h.state().session.project.other_plans.is_empty(), "{}", h.state().status);
+        // One that can't be read isn't one without this plan's work.
+        let good = std::fs::read(&pool).unwrap();
+        std::fs::write(&pool, "{").unwrap();
+        h.state_mut().pool_step(Step::Stop);
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("The pool can't be read").is_some() && h.query_by_label_contains("has none of").is_none());
+        click(&mut h, "Cancel");
+        std::fs::write(&pool, good).unwrap();
         h.state_mut().pool_step(Step::Stop);
         h.run_steps(3);
         click(&mut h, "Take this plan's work out of the pool too");

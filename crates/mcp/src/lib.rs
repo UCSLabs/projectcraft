@@ -168,6 +168,13 @@ impl Plan {
         ))
     }
 
+    /// Whether the plan's own file holds it as it is now.
+    fn is_saved(&self) -> Result<bool, String> {
+        let Some(own) = &self.own else { return Ok(false) };
+        let now = fingerprint(self.session.save_json().map_err(|e| e.to_string())?.as_bytes());
+        Ok(now == own.held && version(&own.path)? == now)
+    }
+
     /// Saves the plan to its own file, unless that has changed since it was opened or last saved;
     /// or, given `copy`, to a new file in the folder of files.
     fn save(&mut self, copy: Option<&str>, include: bool) -> Result<PathBuf, String> {

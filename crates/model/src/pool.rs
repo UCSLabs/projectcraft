@@ -134,6 +134,18 @@ fn check_file(name: &str) -> Result<String, ModelError> {
     if name.is_empty() { Err(ModelError::Invalid("the other plan's file has no name".into())) } else { Ok(name) }
 }
 
+/// Whether both are the work of one plan: by ID, or by name where one is from before it had an ID.
+fn same_plan(a: &OtherPlan, b: &OtherPlan) -> bool {
+    if a.id.is_some() && b.id.is_some() { a.id == b.id } else { a.name == b.name }
+}
+
+/// The work of a plan's own people: those of plans inserted in it are those plans' to share.
+fn own_usage(plan: &Project, usage: &Usage) -> Usage {
+    let mut usage = usage.clone();
+    usage.resources.retain(|u| plan.resource(u.id).is_ok_and(|r| r.details.from.is_none()));
+    usage
+}
+
 fn not_sharing() -> ModelError {
     ModelError::Invalid("this plan shares no resource pool: choose one in Resource ▸ Share Resources first".into())
 }
@@ -201,7 +213,8 @@ impl Project {
     /// place of what was kept as that before. Overtime isn't counted, as in this plan.
     pub fn count_plan(&mut self, name: &str, other: &Project, s: &crate::Schedule, usage: &Usage) -> Result<(), ModelError> {
         let new = self.work_of(name, other, s, usage)?;
-        if new.id.is_some() && self.other_plans.iter().any(|o| o.kept != Kept::Counted && o.id == new.id) {
+        let is_pool = self.pool.as_ref().is_some_and(|l| l.file == new.name);
+        if is_pool || self.other_plans.iter().any(|o| o.kept != Kept::Counted && same_plan(o, &new)) {
             return Err(ModelError::Invalid(format!("the work of {} is counted already, through the resource pool", new.name)));
         }
         if new.work.is_empty() {
@@ -296,31 +309,43 @@ impl Project {
         if !pool.resources.is_empty() {
             self.take_resources(pool, plan_wins)?;
         }
+        let mut new = vec![OtherPlan { id: None, kept: Kept::FromPool, ..self.work_of(&file, pool, s, &own_usage(pool, usage))? }];
+        new.extend(self.shared_in(pool, |id| id != self.plan_id));
+        new.retain(|o| !o.work.is_empty());
+        self.other_plans.retain(|o| o.kept != Kept::FromPool);
+        let plans = new.iter().map(|o| o.name.clone()).collect();
+        self.keep_from_pool(new)?;
+        let there: std::collections::BTreeSet<String> = pool.resources.iter().map(|r| r.name.to_lowercase()).collect();
+        let lacks = |r: &&Resource| r.details.from.is_none() && !there.contains(&r.name.to_lowercase());
+        let missing = self.resources.iter().filter(lacks).map(|r| r.name.clone()).collect();
+        Ok(PoolRefresh { missing, plans, known_as: self.known_as(pool) })
+    }
+
+    /// The work `pool` keeps of the plans of these IDs, for this plan's people.
+    fn shared_in(&self, pool: &Project, wanted: impl Fn(Option<u64>) -> bool) -> Vec<OtherPlan> {
         let own = self.work_by_name();
         let here: BTreeMap<ResourceId, ResourceId> =
             pool.work_by_name().into_iter().filter_map(|(name, there)| Some((there, *own.get(&name)?))).collect();
-        let mut new = vec![OtherPlan { id: None, kept: Kept::FromPool, ..self.work_of(&file, pool, s, usage)? }];
-        new.extend(pool.other_plans.iter().filter(|o| o.kept == Kept::Shared && o.id != self.plan_id).map(|o| OtherPlan {
+        let shared = pool.other_plans.iter().filter(|o| o.kept == Kept::Shared && wanted(o.id)).map(|o| OtherPlan {
             name: o.name.clone(),
             id: o.id,
             kept: Kept::FromPool,
             work: o.work.iter().filter_map(|(r, days)| Some((*here.get(r)?, days.clone()))).collect(),
             times: o.times.iter().filter_map(|(r, times)| Some((*here.get(r)?, times.clone()))).collect(),
-        }));
-        new.retain(|o| !o.work.is_empty());
-        // Nor counted twice where it was counted from its file before; one from then may have no ID.
-        self.other_plans.retain(|o| {
-            let same = |n: &OtherPlan| if o.id.is_some() && n.id.is_some() { o.id == n.id } else { o.name == n.name };
-            o.kept != Kept::FromPool && !new.iter().any(same)
         });
-        let plans = new.iter().map(|o| o.name.clone()).collect();
-        for o in new {
-            self.keep_plan(None, o)?;
-        }
-        let there: std::collections::BTreeSet<String> = pool.resources.iter().map(|r| r.name.to_lowercase()).collect();
-        let lacks = |r: &&Resource| r.details.from.is_none() && !there.contains(&r.name.to_lowercase());
-        let missing = self.resources.iter().filter(lacks).map(|r| r.name.clone()).collect();
-        Ok(PoolRefresh { missing, plans, known_as: self.known_as(pool) })
+        shared.filter(|o| !o.work.is_empty()).collect()
+    }
+
+    /// Keeps these from the pool, none twice where it was counted from its file before.
+    fn keep_from_pool(&mut self, new: Vec<OtherPlan>) -> Result<(), ModelError> {
+        self.other_plans.retain(|o| !new.iter().any(|n| same_plan(o, n)));
+        new.into_iter().try_for_each(|o| self.keep_plan(None, o))
+    }
+
+    /// This plan was a copy of the one of ID `id` and now has its own: that one's work in `pool`
+    /// is another plan's from here on.
+    pub fn count_original(&mut self, pool: &Project, id: u64) -> Result<(), ModelError> {
+        self.keep_from_pool(self.shared_in(pool, |i| i == Some(id)))
     }
 
     /// This plan is the pool: takes from `plan`, in the file `name`, the resources this one lacks, those
@@ -333,13 +358,13 @@ impl Project {
         if plan.resources.iter().any(|r| r.details.from.is_none()) {
             self.take_resources(plan, !link.plan_wins)?;
         }
-        // The people of plans inserted there are those plans' to share.
-        let mut usage = usage.clone();
-        usage.resources.retain(|u| plan.resource(u.id).is_ok_and(|r| r.details.from.is_none()));
-        let new = OtherPlan { id: Some(id), kept: Kept::Shared, ..self.work_of(name, plan, s, &usage)? };
-        let at = self.other_plans.iter().position(|o| o.kept == Kept::Shared && o.id == Some(id));
+        let new = OtherPlan { id: Some(id), kept: Kept::Shared, ..self.work_of(name, plan, s, &own_usage(plan, usage))? };
         let sum = |o: &OtherPlan| o.work.values().flatten().fold(0i64, |a, (_, w)| a.saturating_add(*w));
-        let was = at.and_then(|at| self.other_plans.get(at)).map_or(0, sum);
+        let is_it = |o: &OtherPlan| if o.kept == Kept::Counted { same_plan(o, &new) } else { o.id == new.id };
+        let was = self.other_plans.iter().filter(|o| is_it(o)).map(sum).fold(0, i64::saturating_add);
+        // Counted by hand from its file before it shared: this is in place of that.
+        self.other_plans.retain(|o| o.kept != Kept::Counted || !is_it(o));
+        let at = self.other_plans.iter().position(is_it);
         let (work, people) = ((was, sum(&new)), new.work.len());
         match at {
             Some(at) if new.work.is_empty() => _ = self.other_plans.remove(at),
@@ -662,6 +687,56 @@ mod tests {
         let mut bad = pool.clone();
         bad.other_plans[1].id = bad.other_plans[0].id;
         assert!(bad.check_other_plans().is_err());
+    }
+
+    /// The pool's work, and that of a plan it counted by hand or has inserted in it, is there once.
+    #[test]
+    fn work_that_reaches_the_pool_two_ways_counts_once() {
+        let seen = |p: &Project| {
+            let s = crate::schedule(p).unwrap();
+            let u = p.usage(&s).unwrap();
+            (s, u)
+        };
+        let plan_of = |minutes: i64| {
+            let mut p = plan();
+            let task = p.add_task("A", minutes).unwrap();
+            let ann = p.add_resource(Some("Ann"), ResourceType::Work, None).unwrap();
+            p.assign(task, ann, None).unwrap();
+            p
+        };
+        let there = |p: &Project| p.work_elsewhere(p.resources[0].id).values().sum::<i64>();
+        let link = || PoolLink { file: "People.projectcraft".into(), plan_wins: false };
+
+        // The pool's own work, counted by hand too: refused, whether or not it has any or an ID.
+        let (mut pool, mut p) = (plan_of(480), plan_of(960));
+        let (s, u) = seen(&pool);
+        p.share_pool(link(), 1, &pool, &s, &u).unwrap();
+        assert_eq!(there(&p), 480);
+        for id in [None, Some(7)] {
+            pool.plan_id = id;
+            assert!(p.clone().count_plan("People.projectcraft", &pool, &s, &u).unwrap_err().to_string().contains("through the resource pool"));
+            let mut idle = p.clone();
+            idle.other_plans.clear();
+            assert!(idle.count_plan("People.projectcraft", &pool, &s, &u).is_err());
+        }
+
+        // Counted by the pool before the plan shared it, with an ID then or without.
+        let (sp, up) = seen(&p);
+        for (id, name) in [(None, "A.projectcraft"), (Some(1), "Old.projectcraft")] {
+            let mut pool = plan_of(480);
+            let was = Project { plan_id: id, pool: None, other_plans: Vec::new(), ..p.clone() };
+            pool.count_plan(name, &was, &sp, &up).unwrap();
+            let done = pool.update_from(&p, "A.projectcraft", 1, &sp, &up).unwrap();
+            assert_eq!((done.work, pool.other_plans.len(), there(&pool)), ((960, 960), 1, 960));
+            assert!(pool.count_plan(name, &was, &sp, &up).is_err());
+        }
+
+        // Inserted in the pool: its people's work is its own to share, not the pool's.
+        let mut holds = plan_of(480);
+        holds.resources[0].details.from = Some(crate::ResourceFrom { plan: "A.projectcraft".into(), id: ResourceId(1) });
+        let (s, u) = seen(&holds);
+        p.refresh_pool("People.projectcraft", &holds, &s, &u).unwrap();
+        assert_eq!(there(&p), 0);
     }
 
     #[test]

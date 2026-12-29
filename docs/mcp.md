@@ -57,7 +57,7 @@ You decide when you start it. Nothing the assistant says, and nothing written in
 | Bring in a report from a file or another plan over one of the same name | no | `--allow destructive` |
 | Save an inserted plan to its own file | no | `--files` and `--allow save`; never in a window |
 | Share a resource pool, refresh from it, or look at what an update would write | no | `--files`, with the pool in the folder |
-| Update a resource pool, or take the plan's work out of it | no | `--files`, `--allow destructive` and `--allow save`; never in a window |
+| Update a resource pool (the plan must be saved first), or take the plan's work out of it | no | `--files`, `--allow destructive` and `--allow save`; never in a window |
 | Read or write other files | no | `--files FOLDER`: only in that folder, and an export never over a file that is there |
 
 Give `--allow` once for each. `--files` alone lets it save a copy of the plan under a new name, in a window too.

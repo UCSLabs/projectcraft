@@ -132,6 +132,9 @@ impl Plan {
                 return Err("the plan is open in its owner's window: they update its resource pool there".into());
             }
             self.may(Allow::Save, id)?;
+            if id == "project.updatePool" && !self.is_saved()? {
+                return Err("save the plan first, with the save tool: the pool is given the work that is in its file, under the ID there".into());
+            }
         }
         // The owner's library is outside the plan and undo, and holds reports of their other plans.
         if id.starts_with("library.") {
@@ -139,9 +142,15 @@ impl Plan {
         }
         // A task of an inserted plan is changed in a copy read from that plan's own file.
         let before = self.session.hold_to(self.others());
+        let plan_id = self.session.project.plan_id;
         let ran = self.run_held(id, params, effect, names_file);
         self.session.hold_to(before);
         ran?;
+        // A copy has an ID of its own now, which its file must have too.
+        let unsaved = match id == "project.updatePool" && self.session.project.plan_id != plan_id {
+            true => self.save(None, false).err().map(|e| format!("The pool is updated, but this plan couldn't be saved, and must be: {e}")),
+            false => None,
+        };
         let s = &self.session;
         let report = match id {
             "file.import" => {
@@ -162,7 +171,7 @@ impl Plan {
             _ => None,
         };
         let levelled = s.auto_levelled().map(|r| r.text(&s.project));
-        let report = [report, levelled].into_iter().flatten().reduce(|a, b| format!("{a}\n{b}"));
+        let report = [report, levelled, unsaved].into_iter().flatten().reduce(|a, b| format!("{a}\n{b}"));
         let finish = s.schedule.as_ref().map(|d| d.finish.to_string());
         Ok(match finish {
             Ok(finish) => json!({"done": id, "report": report, "projectFinish": finish}),
