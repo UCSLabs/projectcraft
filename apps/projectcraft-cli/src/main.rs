@@ -163,9 +163,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
                                 return Err(unsaved(format!("{} has been changed since it was read", file.1.display())));
                             }
                             let path = file.1;
-                            s.save_to(&path).map_err(|e| unsaved(e.to_string()))?;
+                            let (_, now) = s.save_marked(&path).map_err(|e| unsaved(e.to_string()))?;
                             noteln!("{} saved with an ID of its own", path.display());
-                            own = mark(path).map(|file| (file, s.project.clone()));
+                            own = Some(((now, path), s.project.clone()));
                         }
                         if let Some(report) = s.level_report().filter(|_| id == "project.level").or(s.auto_levelled()) {
                             noteln!("{}", report.text(&s.project));
@@ -208,9 +208,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
                                 "--save {v}: another program was the last to save that file, and what ProjectCraft can't read in it would go; save under another name, or delete it first"
                             ));
                         }
-                        s.save_to(path).map_err(|e| e.to_string())?;
+                        let (_, now) = s.save_marked(path).map_err(|e| e.to_string())?;
                         sweep(path);
-                        own = mark(path.to_path_buf()).map(|file| (file, s.project.clone()));
+                        own = Some(((now, path.to_path_buf()), s.project.clone()));
                     }
                     _ => return Err(format!("unknown option {a}\n\n{USAGE}")),
                 }

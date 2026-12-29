@@ -151,17 +151,19 @@ impl Session {
     /// either. The previous save is kept as `<path>.bak`. A `.xml` is written as Microsoft Project
     /// XML, with a report of what other programs won't see in it and the [`file_mark`] of what was written.
     pub fn save_to(&self, path: &Path) -> Result<Option<(Report, u64)>, CmdError> {
+        self.save_marked(path).map(|(report, mark)| Some((report?, mark)))
+    }
+
+    /// [`Session::save_to`], with the [`file_mark`] of what was written, whatever is there by now.
+    pub fn save_marked(&self, path: &Path) -> Result<(Option<Report>, u64), CmdError> {
         let p = self.written_for(Cow::Borrowed(&self.project), path, usize::MAX);
         crate::pictures::check_links(&p)?;
         let (text, report) = match is_xml(path) {
-            true => self.save_xml(&p).map(|(text, report)| {
-                let mark = mark(text.as_bytes());
-                (text, Some((report, mark)))
-            })?,
+            true => self.save_xml(&p).map(|(text, report)| (text, Some(report)))?,
             false => (Session::file_text(&p, MAX_FILE_BYTES)?, None),
         };
         write_plan(path, &text)?;
-        Ok(report)
+        Ok((report, mark(text.as_bytes())))
     }
 
     /// Saves a copy atomically, always as `.projectcraft` JSON and without a `.bak`.

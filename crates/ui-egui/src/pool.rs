@@ -158,9 +158,7 @@ impl App {
         // Undo works behind the form: what is written is what was shown, and is in the plan's file.
         self.look_at_pool(&change.path, copy);
         match &self.pool_form {
-            Some(PoolForm::Update { change: now, .. }) if (&now.update, &now.other_name) == (&change.update, &change.other_name) => {
-                self.pool_form = None
-            }
+            Some(PoolForm::Update { change: now, .. }) if now == change => self.pool_form = None,
             Some(_) => {
                 self.status = tl!("What would be written has changed: look again").to_owned();
                 return false;
@@ -403,6 +401,12 @@ mod tests {
         click(&mut h, "Update the Pool");
         assert!(h.state().status.starts_with("What would be written") && h.state().pool_form.is_some(), "{}", h.state().status);
         assert_eq!(std::fs::read(&pool).unwrap(), before);
+        // The pool has changed since: that is shown anew too, and can then be done.
+        let mut other = Session::open(&pool).unwrap();
+        other.run("task.add", &json!({"name": "Upkeep", "duration": 1})).unwrap();
+        other.save_to(&pool).unwrap();
+        click(&mut h, "Update the Pool");
+        assert!(h.state().status.starts_with("What would be written") && h.state().pool_form.is_some(), "{}", h.state().status);
         click(&mut h, "Update the Pool");
         assert!(h.state().pool_form.is_none() && h.state().status.ends_with("updated"), "{}", h.state().status);
         assert!(!h.state().is_dirty() && Session::open(&pool).unwrap().project.is_pool());

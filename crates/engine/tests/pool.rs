@@ -103,12 +103,26 @@ fn a_renamed_plan_and_a_copy_are_told_apart() {
     assert_ne!(a.project.plan_id, b.project.plan_id);
     assert_eq!(elsewhere(&b), 480, "the one it is a copy of is another plan now");
     assert_eq!(b.schedule.as_ref().unwrap().finish, finish, "as the pool was told");
+    b.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(elsewhere(&b), 480, "wherever undo goes");
+    b.run("edit.redo", &json!({})).unwrap();
     // Said again, it is the same copy.
     b.run("project.updatePool", &json!({"path": path, "name": "B.projectcraft", "as": "copy"})).unwrap();
     a.run("project.updatePool", &json!({"name": "C.projectcraft", "as": "renamed"})).unwrap();
     assert_eq!(shared(&path), [("C.projectcraft".to_owned(), 480), ("B.projectcraft".to_owned(), 480)]);
     a.run("project.refreshPool", &json!({})).unwrap();
     assert_eq!(elsewhere(&a), 480);
+
+    // A copy whose file couldn't be saved with its ID gets the same one again.
+    let own = dir.join("D.projectcraft");
+    a.save_to(&own).unwrap();
+    let ids = [0; 2].map(|_| {
+        let mut d = Session::open(&own).unwrap();
+        d.run("project.updatePool", &json!({"path": path, "name": "D.projectcraft", "as": "copy"})).unwrap();
+        d.project.plan_id
+    });
+    assert!(ids[0] == ids[1] && ids[0] != a.project.plan_id);
+    assert_eq!(shared(&path).len(), 3);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

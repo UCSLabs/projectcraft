@@ -47,11 +47,17 @@ fn a_pool_is_updated_only_from_a_saved_plan() {
     assert_eq!(there, [id("A.projectcraft"), id("B.projectcraft")]);
 
     // Changed by someone else once it was read: the program waits, its reports filling the pipe, until they are read.
+    // Few commands of long reports: Windows takes a command line of 32,767 characters at most.
+    let people: Vec<String> = (0..60).map(|i| format!(r#"resource.add={{"name":"{} {i}"}}"#, "Long".repeat(12))).collect();
+    let mut args = vec!["A.projectcraft"];
+    args.extend(people.iter().flat_map(|p| ["--cmd", p]));
+    args.extend(["--save", "A.projectcraft"]);
+    ok(&args);
     let (own, was) = (dir.join("A.projectcraft"), std::fs::read(&pool).unwrap());
     let check = r#"project.checkPool={"path":"People.projectcraft","name":"A.projectcraft"}"#;
     let mut c = Command::new(env!("CARGO_BIN_EXE_projectcraft-cli"));
     c.current_dir(&dir).env("PROJECTCRAFT_PROFILE_DIR", dir.join("profile")).args(["run", "A.projectcraft"]);
-    for command in std::iter::repeat_n(check, 700).chain([update]) {
+    for command in std::iter::repeat_n(check, 50).chain([update]) {
         c.args(["--cmd", command]);
     }
     let mut child = c.stderr(std::process::Stdio::piped()).spawn().unwrap();
