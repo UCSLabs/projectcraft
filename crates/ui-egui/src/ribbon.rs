@@ -600,6 +600,32 @@ impl App {
 
     fn pool_group(&mut self, ui: &mut Ui) {
         ui.vertical(|ui| {
+            let shares = self.session.project.pool.is_some();
+            if button(
+                ui,
+                icons::BETWEEN,
+                true,
+                tl!("Share Resources…"),
+                tl!("Use the resources of a pool, and see the work other plans give them"),
+                None,
+            ) {
+                self.open_share();
+            }
+            let tip = tl!("Take the pool's resources and the other plans' work again, as they are now");
+            if button(ui, icons::REFRESH_POOL, shares, tl!("Refresh from Pool"), tip, None) {
+                self.pool_step(crate::pool::Step::Refresh);
+            }
+            menu(ui, icons::UPDATE_POOL, tl!("Resource Pool"), |ui| {
+                let tip = tl!("Put this plan's work and new resources in the pool, for the other plans to see. It is shown first");
+                if ui.add_enabled(shares, Button::new(tl!("Update Pool…"))).on_hover_text(tip).clicked() {
+                    self.pool_step(crate::pool::Step::Update);
+                }
+                if ui.add_enabled(shares, Button::new(tl!("Stop Sharing…"))).clicked() {
+                    self.pool_step(crate::pool::Step::Stop);
+                }
+            });
+        });
+        ui.vertical(|ui| {
             let tip = tl!("Add another plan's resources, and make those both have the same as there");
             if button(ui, icons::POOL, true, tl!("Take from a Pool…"), tip, None) {
                 self.file_request = Some(files::FileRequest::Pool);
@@ -608,7 +634,14 @@ impl App {
             if button(ui, icons::COUNTED, true, tl!("Count Another Plan's Work…"), tip, None) {
                 self.file_request = Some(files::FileRequest::OtherPlan);
             }
-            let counted: Vec<String> = self.session.project.other_plans.iter().map(|o| o.name.clone()).collect();
+            let counted: Vec<String> = self
+                .session
+                .project
+                .other_plans
+                .iter()
+                .filter(|o| o.kept == projectcraft_engine::model::Kept::Counted)
+                .map(|o| o.name.clone())
+                .collect();
             ui.add_enabled_ui(!counted.is_empty(), |ui| {
                 menu(ui, icons::NOT_COUNTED, tl!("Stop Counting"), |ui| {
                     for name in counted {

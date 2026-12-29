@@ -5,9 +5,10 @@
 //! a lock goes when its program ends, however it ends.
 //! lean: not across users or computers sharing a folder; needs a lock beside the plan.
 
-use std::fs::{File, TryLockError};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::fs::File;
 use std::path::{Path, PathBuf};
+
+use projectcraft_engine::locks::{lock, plan_lock, whole};
 
 use crate::App;
 
@@ -19,28 +20,6 @@ const MAX_UNTITLED: usize = 50;
 pub(crate) struct Held {
     key: Option<PathBuf>,
     _lock: Option<File>,
-}
-
-/// Locks the empty file at `path`: `None` when another window has it.
-fn lock(path: &Path) -> Option<std::io::Result<File>> {
-    let file = match File::options().create(true).truncate(false).write(true).open(path) {
-        Ok(f) => f,
-        Err(e) => return Some(Err(e)),
-    };
-    match file.try_lock() {
-        Ok(()) => Some(Ok(file)),
-        Err(TryLockError::WouldBlock) => None,
-        Err(TryLockError::Error(e)) => Some(Err(e)),
-    }
-}
-
-/// `path` however it was written, though the file may not exist yet.
-fn whole(path: &Path) -> Option<PathBuf> {
-    let there = || {
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        Some(parent.canonicalize().ok()?.join(path.file_name()?))
-    };
-    path.canonicalize().ok().or_else(there)
 }
 
 /// An untitled plan's recovery copy, in a folder other windows use too: the first no window has,
@@ -77,9 +56,7 @@ impl App {
         if projectcraft_engine::create_private_dir_all(dir).is_err() {
             return Ok(Held::default());
         }
-        let mut hash = DefaultHasher::new();
-        key.hash(&mut hash);
-        match lock(&dir.join(format!("open-{:016x}.lock", hash.finish()))) {
+        match lock(&plan_lock(dir, &key)) {
             Some(held) => Ok(Held { key: Some(key), _lock: held.ok() }),
             None => Err(crate::i18n::fmt(tl!("{path} is open in another window"), &[("path", &path.display().to_string())])),
         }

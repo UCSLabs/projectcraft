@@ -62,6 +62,7 @@ impl Project {
         self.baselines_saved.clear();
         self.progress_records.clear();
         self.other_plans.clear();
+        (self.pool, self.plan_id) = (None, None);
         self.status_date = None;
         self.move_to(date, true)
     }

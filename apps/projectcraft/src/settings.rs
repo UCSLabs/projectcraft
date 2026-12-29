@@ -1,22 +1,35 @@
 //! The app's settings folder and what's kept in it: the recent-files list (`recent-files.txt`, one
-//! path a line), the autosave switch (`autosave.txt`, `off` when turned off) and an untitled
+//! path a line), where resource pools are (`pools.txt`, the same), the autosave switch (`autosave.txt`, `off` when turned off) and an untitled
 //! project's recovery copy (`recovery/`), and the report library (`reports/`).
 
 use std::path::PathBuf;
 
 use projectcraft_engine::model::DateFormat;
 
-pub use projectcraft_mcp::{library_dir, settings_dir};
+pub use projectcraft_mcp::{library_dir, recovery_dir, settings_dir};
 
 fn recent_file() -> Option<PathBuf> {
     settings_dir().map(|d| d.join("recent-files.txt"))
 }
 
+/// Where the resource pools shared lately are (`pools.txt`): plans keep only their names.
+fn pools_file() -> Option<PathBuf> {
+    settings_dir().map(|d| d.join("pools.txt"))
+}
+
 /// The recent-files list, with files that no longer exist pruned. Empty when there is none or it can't be read.
 pub fn load_recent() -> Vec<PathBuf> {
+    load_paths(recent_file())
+}
+
+pub fn load_pools() -> Vec<PathBuf> {
+    load_paths(pools_file())
+}
+
+fn load_paths(file: Option<PathBuf>) -> Vec<PathBuf> {
     // Capped read: the file is ours, but a damaged one shouldn't cost memory.
     let mut bytes = Vec::new();
-    if let Some(Ok(f)) = recent_file().map(std::fs::File::open) {
+    if let Some(Ok(f)) = file.map(std::fs::File::open) {
         let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, 64 * 1024), &mut bytes);
     }
     let text = String::from_utf8_lossy(&bytes);
@@ -26,11 +39,19 @@ pub fn load_recent() -> Vec<PathBuf> {
 /// Writes the recent-files list, followed by what other windows have put there since.
 /// A failure only loses the list, so it's reported and otherwise ignored.
 pub fn save_recent(list: &[PathBuf]) {
+    save_paths(recent_file(), list);
+}
+
+pub fn save_pools(list: &[PathBuf]) {
+    save_paths(pools_file(), list);
+}
+
+fn save_paths(file: Option<PathBuf>, list: &[PathBuf]) {
     let mut list = list.to_vec();
-    let others: Vec<PathBuf> = load_recent().into_iter().filter(|p| !list.contains(p)).collect();
+    let others: Vec<PathBuf> = load_paths(file.clone()).into_iter().filter(|p| !list.contains(p)).collect();
     list.extend(others);
     list.truncate(projectcraft_ui_egui::MAX_RECENT);
-    let Some(file) = recent_file() else {
+    let Some(file) = file else {
         return;
     };
     let result = file
@@ -38,13 +59,8 @@ pub fn save_recent(list: &[PathBuf]) {
         .map_or(Ok(()), projectcraft_engine::create_private_dir_all)
         .and_then(|()| projectcraft_engine::write_private(&file, projectcraft_ui_egui::recent_text(&list).as_bytes()));
     if let Err(e) = result {
-        eprintln!("couldn't save the recent-files list to {}: {e}", file.display());
+        eprintln!("couldn't save the list of files in {}: {e}", file.display());
     }
-}
-
-/// The folder for an untitled project's recovery copy.
-pub fn recovery_dir() -> Option<PathBuf> {
-    settings_dir().map(|d| d.join("recovery"))
 }
 
 /// The files of the settings.

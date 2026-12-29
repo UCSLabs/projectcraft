@@ -1777,6 +1777,8 @@ mod tests {
     #[test]
     fn by_the_minute_other_plans_work_takes_its_share_of_the_day() {
         let there = |ann: ResourceId, days: &[(&str, i64)]| crate::OtherPlan {
+            id: None,
+            kept: Default::default(),
             name: "Fair".into(),
             work: [(ann, days.iter().map(|(day, w)| (d(day), *w)).collect())].into(),
             times: Default::default(),
@@ -1960,7 +1962,7 @@ mod tests {
                 let at = |date: Date, minute: u16| Moment { date, minute };
                 let busy = |(d, w): &(Date, i64)| crate::Busy { from: at(*d, 600), to: at(*d, 780), units: *w as u32 * 20 };
                 let times = elsewhere.iter().filter(|(r, _)| r.0 != 2).map(|(r, days)| (*r, days.iter().map(busy).collect())).collect();
-                p.other_plans = vec![crate::OtherPlan { name: "Fair".into(), work: elsewhere, times }];
+                p.other_plans = vec![crate::OtherPlan { name: "Fair".into(), id: None, kept: Default::default(), work: elsewhere, times }];
                 p.check_other_plans().unwrap();
             }
             let before = p.clone();

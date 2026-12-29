@@ -15,7 +15,9 @@ mod file;
 mod import;
 mod inserted;
 pub mod library;
+pub mod locks;
 pub mod pictures;
+mod pool;
 pub mod reports;
 mod templates;
 
@@ -32,6 +34,7 @@ pub use projectcraft_time as time;
 pub use export::check_export_path;
 pub use file::{FORMAT_VERSION, MAX_FILE_BYTES, TempSweep, create_private_dir_all, file_mark, is_anothers, is_xml, sweep_stale_temps, write_private};
 pub use inserted::Others;
+pub use pool::PoolChange;
 pub use templates::{TEMPLATES, Template};
 
 use model::{CalendarOf, Date, FieldTable, ModelError, Project, ResourceField, ResourceId, Schedule, TaskId, Usage};
@@ -132,6 +135,9 @@ pub struct Session {
     today: Option<model::Date>,
     /// This plan's folder, and where the other plans looked at are, by file name ([`Session::plan_path`]).
     folder: Option<std::path::PathBuf>,
+    locks: Option<std::path::PathBuf>,
+    pool_refresh: Option<model::PoolRefresh>,
+    pool_change: Option<pool::PoolChange>,
     found: std::collections::BTreeMap<String, std::path::PathBuf>,
     others: Others,
     links: pictures::Links,
@@ -191,6 +197,9 @@ impl Session {
             redo: Vec::new(),
             today: None,
             folder: None,
+            locks: None,
+            pool_refresh: None,
+            pool_change: None,
             others: Others::Any,
             links: pictures::Links::default(),
             library: None,
@@ -389,6 +398,9 @@ impl Session {
                 return Ok(());
             }
             "project.countPlan" => return self.count_plan_command(params),
+            "project.shareResources" | "project.refreshPool" => return self.refresh_pool_command(id, params),
+            "project.checkPool" | "project.updatePool" => return self.update_pool_command(id, params),
+            "project.leavePool" => return self.leave_pool_command(params),
             "task.linkExternal" | "project.updateExternal" | "project.showFollowers" | "project.insertProject" => {
                 return self.external_command(id, params);
             }
@@ -704,6 +716,18 @@ fn object(properties: Value, required: &[&str]) -> Value {
 
 fn no_params() -> Value {
     object(json!({}), &[])
+}
+
+fn pool_path() -> Value {
+    json!({"type": "string", "description": "where the pool's file is; absent, where it was last looked at, or beside this plan"})
+}
+
+fn own_file() -> Value {
+    json!({"type": "string", "description": "this plan's own file name, which its work in the pool is shown under; save the plan first"})
+}
+
+fn known_as() -> Value {
+    json!({"type": "string", "enum": ["renamed", "copy"], "description": "when the pool knows this plan by another file name: it was renamed, or it is a copy that is a plan of its own; absent, it is refused then"})
 }
 
 fn task_id() -> Value {
@@ -4467,6 +4491,75 @@ const COMMANDS: &[CommandSpec] = &[
         run: |p, v| Ok(p.forget_plan(str_param(v, "name")?)?),
     },
     CommandSpec {
+        id: "project.shareResources",
+        label: "Share Resources",
+        effect: Effect::Edit,
+        schema: || {
+            object(
+                json!({
+                    "path": {"type": "string", "description": "the resource pool: a plan whose resources this one shares. They come in, with the work of the other plans that share it; it is only read. A .projectcraft file, or one file.import takes, which can't be updated from here"},
+                    "planWins": {"type": "boolean", "description": "a resource both have stays this plan's; absent: it becomes the pool's"},
+                }),
+                &["path"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.refreshPool",
+        label: "Refresh Resource Pool",
+        effect: Effect::Edit,
+        schema: || object(json!({"path": pool_path()}), &[]),
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.checkPool",
+        label: "Look at What Updating the Pool Would Change",
+        effect: Effect::Read,
+        schema: || object(json!({"path": pool_path(), "name": own_file(), "as": known_as()}), &["name"]),
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.updatePool",
+        label: "Update Resource Pool",
+        effect: Effect::Destructive,
+        schema: || {
+            object(
+                json!({
+                    "path": pool_path(),
+                    "name": own_file(),
+                    "as": known_as(),
+                    "seen": {"type": "string", "description": "the version project.checkPool said: refused if the pool isn't that one any more"},
+                }),
+                &["name"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.leavePool",
+        label: "Take This Plan's Work out of the Pool",
+        effect: Effect::Destructive,
+        schema: || {
+            object(
+                json!({
+                    "path": pool_path(),
+                    "name": own_file(),
+                    "as": {"type": "string", "enum": ["renamed"], "description": "when the pool knows this plan by another file name: the work is this plan's all the same; absent, it is refused then"},
+                }),
+                &["name"],
+            )
+        },
+        run: |_, _| Ok(()),
+    },
+    CommandSpec {
+        id: "project.stopSharing",
+        label: "Stop Sharing Resources",
+        effect: Effect::Edit,
+        schema: no_params,
+        run: |p, _| Ok(p.stop_sharing()?),
+    },
+    CommandSpec {
         id: "file.compare",
         label: "Compare Projects",
         effect: Effect::Read,
@@ -5509,6 +5602,28 @@ mod tests {
                 let name = path.file_name().unwrap().to_string_lossy();
                 vec![json!({"name": name}), json!({"name": name, "path": path.display().to_string()})]
             }
+            "project.shareResources" => {
+                let path = std::env::temp_dir().join(format!("projectcraft-hostile-share-{}.projectcraft", std::process::id()));
+                std::fs::write(&path, sample().save_json().unwrap()).unwrap();
+                vec![json!({"path": path}), json!({"path": path, "planWins": true})]
+            }
+            "project.refreshPool" => {
+                // It has one more than when it was shared.
+                hostile_base();
+                let mut pool = Session::open(&hostile_pool_path()).unwrap();
+                if pool.run("resource.add", &json!({"name": "Crane"})).is_ok() {
+                    pool.save_to(&hostile_pool_path()).unwrap();
+                }
+                vec![json!({"path": hostile_pool_path()})]
+            }
+            "project.checkPool" | "project.updatePool" => {
+                vec![
+                    json!({"path": hostile_pool_path(), "name": "Own.projectcraft"}),
+                    json!({"path": hostile_pool_path(), "name": "Own.projectcraft", "as": "copy"}),
+                ]
+            }
+            "project.leavePool" => vec![json!({"path": hostile_pool_path(), "name": "Own.projectcraft"})],
+            "project.stopSharing" => vec![json!({})],
             "project.forgetPlan" => vec![json!({"name": "Other.projectcraft"})],
             "file.compare" => vec![json!({"path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/garden-studio.xml")})],
             "file.import" => {
@@ -5664,8 +5779,18 @@ mod tests {
         s.project.save_view("Weekly", "Gantt Chart", "Entry").unwrap();
         s.project.gantt.slack = false;
         s.project.save_table(model::SavedTable { name: "Costs".into(), columns: vec!["Cost".into()] }).unwrap();
-        s.project.other_plans =
-            vec![model::OtherPlan { name: "Other.projectcraft".into(), work: [(ResourceId(1), vec![(day, 60)])].into(), times: Default::default() }];
+        // A pool that has this plan's work already.
+        let pool = Session::new(Project::new("Pool", s.project.start));
+        pool.save_to(&hostile_pool_path()).unwrap();
+        s.run("project.shareResources", &json!({"path": hostile_pool_path()})).unwrap();
+        s.run("project.updatePool", &json!({"name": "Own.projectcraft"})).unwrap();
+        s.project.other_plans.push(model::OtherPlan {
+            name: "Other.projectcraft".into(),
+            id: None,
+            kept: Default::default(),
+            work: [(ResourceId(1), vec![(day, 60)])].into(),
+            times: Default::default(),
+        });
         // Another plan inserted last, and changed here.
         let path = hostile_held_path();
         let mut held = Session::new(Project::new("Held", s.project.start));
@@ -5678,6 +5803,10 @@ mod tests {
         let dig = s.project.tasks.iter().find(|t| t.name == "Dig").unwrap().id.0;
         s.run("task.rename", &json!({"id": dig, "name": "Dig out"})).unwrap();
         (s.project, held)
+    }
+
+    fn hostile_pool_path() -> std::path::PathBuf {
+        hostile_held_path().with_extension("pool.projectcraft")
     }
 
     /// A file of its own for each test running at once.
@@ -5766,7 +5895,7 @@ mod tests {
         for c in commands() {
             for valid in baselines(c) {
                 let mut s = ready(c.id);
-                let before = s.project.clone();
+                let mut before = s.project.clone();
                 match s.run(c.id, &valid) {
                     Err(e) => shallow.push(format!("{} {valid}: {e}", c.id)),
                     // An export changes no project: it writes its file instead.
@@ -5804,6 +5933,13 @@ mod tests {
                     // The check changes nothing either: it leaves its report.
                     Ok(()) if c.id == "file.exportCheck" => {
                         if s.project != before || s.export_report().is_none() {
+                            shallow.push(format!("{} {valid} left no report, or changed the project", c.id));
+                        }
+                    }
+                    // The pool is another file: only a copy's ID changes here.
+                    Ok(()) if matches!(c.id, "project.checkPool" | "project.updatePool" | "project.leavePool") => {
+                        before.plan_id = s.project.plan_id;
+                        if s.project != before || (s.pool_change().is_none() && c.id != "project.leavePool") {
                             shallow.push(format!("{} {valid} left no report, or changed the project", c.id));
                         }
                     }

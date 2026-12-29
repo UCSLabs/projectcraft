@@ -567,7 +567,16 @@ mod tests {
             let threads: Vec<_> = (0..8)
                 .map(|_| {
                     let (mut file, folder) = (file.clone(), dir.clone());
-                    std::thread::spawn(move || Library::new(folder).save(&mut file, false, both).is_ok())
+                    // One that waited too long says so, and is tried again as its owner would.
+                    std::thread::spawn(move || {
+                        loop {
+                            match Library::new(folder.clone()).save(&mut file, false, both) {
+                                Err(e) if e.to_string().contains("try again") => {}
+                                Err(e) if both => panic!("{e}"),
+                                done => return done.is_ok(),
+                            }
+                        }
+                    })
                 })
                 .collect();
             threads.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count()

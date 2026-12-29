@@ -407,7 +407,13 @@ mod tests {
         assert_eq!(free(&p, ann), 3 * 240);
         // A day off, and work in another plan on another.
         p.set_resource_exception(ann, d("2026-01-07"), Vec::new()).unwrap();
-        p.other_plans.push(crate::OtherPlan { name: "Shed".into(), work: [(ann, vec![(d("2026-01-08"), 60)])].into(), times: BTreeMap::new() });
+        p.other_plans.push(crate::OtherPlan {
+            name: "Shed".into(),
+            id: None,
+            kept: Default::default(),
+            work: [(ann, vec![(d("2026-01-08"), 60)])].into(),
+            times: BTreeMap::new(),
+        });
         assert_eq!(free(&p, ann), 180 + 240);
     }
 

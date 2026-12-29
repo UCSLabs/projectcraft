@@ -32,7 +32,7 @@ pub use server::{MAX_LINE, Server};
 pub enum Allow {
     /// Take work away: delete tasks, clear a baseline, put another plan in this one's place.
     Destructive,
-    /// Write the plan back to its file, or one inserted in it to its own.
+    /// Write the plan back to its file, one inserted in it to its own, or its work to its resource pool.
     Save,
 }
 
@@ -86,6 +86,11 @@ pub fn settings_dir() -> Option<PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .map(|c| c.join("projectcraft"))
     }
+}
+
+/// The folder of untitled plans' recovery copies, and of the locks of the plans open in windows.
+pub fn recovery_dir() -> Option<PathBuf> {
+    settings_dir().map(|d| d.join("recovery"))
 }
 
 /// The folder of the owner's report library.
@@ -161,6 +166,13 @@ impl Plan {
         Err(format!(
             "{doing} is for the plan's owner to allow: they can start {start} with `--allow{space}{name}`. Ask them; don't look for another way"
         ))
+    }
+
+    /// Whether the plan's own file holds it as it is now.
+    fn is_saved(&self) -> Result<bool, String> {
+        let Some(own) = &self.own else { return Ok(false) };
+        let now = fingerprint(self.session.save_json().map_err(|e| e.to_string())?.as_bytes());
+        Ok(now == own.held && version(&own.path)? == now)
     }
 
     /// Saves the plan to its own file, unless that has changed since it was opened or last saved;

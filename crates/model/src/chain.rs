@@ -989,6 +989,13 @@ impl Project {
         for (id, b) in plan.before {
             let Ok(t) = self.task(id) else { continue };
             if t.actual_start.is_none() && !self.is_summary(id) {
+                // What levelling delayed them since can be more than the duration that goes back.
+                for a in self.assignments.iter_mut().filter(|a| a.task == id) {
+                    a.leveling_delay = 0;
+                    if b.assignments.iter().any(|w| w.resource == a.resource && w.units == a.units) {
+                        a.delay = 0;
+                    }
+                }
                 self.set_focused(id, b.duration, b.unit)?;
                 for a in self.assignments.iter_mut().filter(|a| a.task == id) {
                     if let Some(was) = b.assignments.iter().find(|w| w.resource == a.resource && w.units == a.units) {

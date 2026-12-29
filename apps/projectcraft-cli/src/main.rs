@@ -72,6 +72,7 @@ fn open(args: &[String]) -> Result<(Session, usize), String> {
                 note!("{}", report.text());
             }
             s.set_library(library());
+            s.set_locks(projectcraft_mcp::recovery_dir());
             Ok((s, 2))
         }
         source => Ok((open_one(source)?, 1)),
@@ -81,6 +82,7 @@ fn open(args: &[String]) -> Result<(Session, usize), String> {
 fn open_one(source: Option<&str>) -> Result<Session, String> {
     let mut s = open_plan(source)?;
     s.set_library(library());
+    s.set_locks(projectcraft_mcp::recovery_dir());
     Ok(s)
 }
 
@@ -128,7 +130,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         Some("run") => {
+            // Which version of the file the plan is in, marked before it is read, and the plan as it is there.
+            let mark = |path: std::path::PathBuf| Some((projectcraft_engine::file_mark(&path)?, path));
+            let changed = |(was, path): &(u64, std::path::PathBuf)| projectcraft_engine::file_mark(path) != Some(*was);
+            let opened = args.get(1).filter(|a| !a.starts_with("--")).and_then(|a| mark(a.into()));
             let (mut s, used) = open(args.get(1..).unwrap_or_default())?;
+            let mut own = opened.map(|file| (file, s.project.clone()));
             let mut it = args.iter().skip(1 + used);
             while let Some(a) = it.next() {
                 let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
@@ -136,11 +143,36 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     "--cmd" => {
                         let (id, params) = v.split_once('=').unwrap_or((v, "{}"));
                         let params = serde_json::from_str(params).map_err(|e| format!("{id}: params aren't JSON: {e}"))?;
+                        let updates = id == "project.updatePool";
+                        let saved = own.as_ref().filter(|((_, path), held)| updates && !projectcraft_engine::is_xml(path) && *held == s.project);
+                        let saved = saved.map(|(file, _)| file.clone());
+                        if updates && saved.is_none() {
+                            return Err(format!(
+                                "{id}: --save the plan to a .projectcraft file first: the pool is given the work that is in its file, under the ID there"
+                            ));
+                        }
+                        if let Some((_, path)) = saved.as_ref().filter(|file| changed(file)) {
+                            return Err(format!("{id}: {} has been changed since it was read: nothing was written", path.display()));
+                        }
+                        let plan_id = s.project.plan_id;
                         s.run(id, &params).map_err(|e| format!("{id}: {e}"))?;
+                        // A copy has an ID of its own now, which its file must have too.
+                        if let Some(file) = saved.filter(|_| s.project.plan_id != plan_id) {
+                            let unsaved = |e: String| format!("the pool is updated, but this plan couldn't be saved under its new ID: {e}");
+                            if changed(&file) {
+                                return Err(unsaved(format!("{} has been changed since it was read", file.1.display())));
+                            }
+                            let path = file.1;
+                            let (_, now) = s.save_marked(&path).map_err(|e| unsaved(e.to_string()))?;
+                            noteln!("{} saved with an ID of its own", path.display());
+                            own = Some(((now, path), s.project.clone()));
+                        }
                         if let Some(report) = s.level_report().filter(|_| id == "project.level").or(s.auto_levelled()) {
                             noteln!("{}", report.text(&s.project));
                         }
                         let said = match id {
+                            "project.shareResources" | "project.refreshPool" => s.pool_refresh().map(|r| r.text()),
+                            "project.checkPool" | "project.updatePool" => s.pool_change().map(|c| c.text()),
                             "library.save" | "report.saveFile" => s.left_linked_text(),
                             "library.use" | "report.openFile" | "report.copyFrom" => s.brought().map(projectcraft_engine::library::Brought::text),
                             _ => None,
@@ -176,8 +208,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
                                 "--save {v}: another program was the last to save that file, and what ProjectCraft can't read in it would go; save under another name, or delete it first"
                             ));
                         }
-                        s.save_to(path).map_err(|e| e.to_string())?;
+                        let (_, now) = s.save_marked(path).map_err(|e| e.to_string())?;
                         sweep(path);
+                        own = Some(((now, path.to_path_buf()), s.project.clone()));
                     }
                     _ => return Err(format!("unknown option {a}\n\n{USAGE}")),
                 }
@@ -297,6 +330,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         file => Plan::open(std::path::Path::new(file), policy)?,
     };
     plan.set_library(library());
+    plan.session.set_locks(projectcraft_mcp::recovery_dir());
     written(Server::new(plan).serve(std::io::stdin().lock(), std::io::stdout().lock()))
 }
 

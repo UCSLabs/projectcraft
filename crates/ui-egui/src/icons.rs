@@ -55,6 +55,11 @@ pub(crate) const INFO: Icon = Icon::Lucide('\u{F000E}'); // info
 pub(crate) const ASSIGN: Icon = Icon::Lucide('\u{F000F}'); // user-check
 pub(crate) const NEW_RESOURCE: Icon = Icon::Lucide('\u{F0010}'); // user-plus
 pub(crate) const POOL: Icon = Icon::Lucide('\u{F0011}'); // users
+/// Out of the tray, and into it.
+pub(crate) const REFRESH_POOL: Icon =
+    Icon::Own(&[Frame(1.5, 10.0, 14.5, 14.0)], &[Line(&[(8.0, 8.5), (8.0, 1.5)]), Line(&[(4.5, 5.0), (8.0, 1.5), (11.5, 5.0)])]);
+pub(crate) const UPDATE_POOL: Icon =
+    Icon::Own(&[Frame(1.5, 10.0, 14.5, 14.0)], &[Line(&[(8.0, 1.5), (8.0, 8.5)]), Line(&[(4.5, 5.0), (8.0, 8.5), (11.5, 5.0)])]);
 pub(crate) const COUNTED: Icon = Icon::Lucide('\u{F0012}'); // calculator
 pub(crate) const NOT_COUNTED: Icon = Icon::Lucide('\u{F0013}'); // user-x
 pub(crate) const OPTIONS: Icon = Icon::Lucide('\u{F0014}'); // sliders-horizontal

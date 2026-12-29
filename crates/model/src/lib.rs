@@ -53,7 +53,7 @@ pub use formula::{FORMULA_ERROR, FUNCTIONS, MAX_FORMULA, ShownFields, formula_fi
 pub use gantt::{BarColours, BarText, Font, GanttFormat, TextColours, TextFonts};
 pub use indicator::{Indicator, MAX_INDICATORS, Mark, MarkColour};
 pub use page_setup::{MAX_PAGE_TEXT, PageSetup, PageText, Paper};
-pub use pool::{Busy, MAX_OTHER_DAYS, MAX_OTHER_PLANS, OtherPlan};
+pub use pool::{Busy, Kept, MAX_OTHER_DAYS, MAX_OTHER_PLANS, OtherPlan, PoolLink, PoolRefresh, PoolUpdate};
 pub use recurring::InterimFrom;
 mod done;
 mod earned;
@@ -915,6 +915,13 @@ pub struct Project {
     /// The work other plans give this one's resources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_plans: Vec<OtherPlan>,
+    /// The resource pool this plan shares ([`Project::share_pool`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<PoolLink>,
+    /// Tells this plan from the others that share its pool, whatever its file is called: random, made
+    /// when it first shares one. A copy of the file has the same one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<u64>,
     /// The custom fields the Resource Sheet shows after its own columns.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub resource_columns: BTreeSet<CustomField>,
@@ -979,6 +986,8 @@ impl Project {
             baselines_saved: BTreeMap::new(),
             gantt: GanttFormat::default(),
             other_plans: Vec::new(),
+            pool: None,
+            plan_id: None,
             page: PageSetup::default(),
             page_text: PageText::default(),
             properties: Properties::default(),

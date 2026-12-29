@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-28 · **Change list:** minor (0.1.0, the first release) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-29 · **Change list:** minor (0.1.0, the first release) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -547,6 +547,14 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] A plan can level itself after each edit, in the same undo step; never on opening, undo or redo
 - [ ] Gap: Leveling Options aren't in Microsoft Project XML or a `.mpp` (the export report says so)
 
+## M151 — A shared resource pool
+
+- [x] Several plans share the resources of one pool, and each sees the work the others give them, in overallocation and levelling
+- [x] Refresh from the pool in one undo step; update it after seeing what will be written
+- [x] A renamed plan and a copy are told apart, so no work is counted twice
+- [x] Stop sharing, with or without taking the plan's work out of the pool
+- [ ] Gap: which pool a plan shares isn't in Microsoft Project XML or a `.mpp` (the export report says so)
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -840,6 +848,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-27 | M148: drawing and effects in reports: 19 shapes, freeform, connectors (`joinFrom`, `joinTo`), fills between two colours, `clear`, `effects`, decorative text (`colourTo`, `outline`), radar, stock and surface charts, and charts with depth (`solid`) |
 | 2026-12-28 | M149: several days and weekdays at once in Change Working Time, dates held to 1984 to 2149, logon accounts, filters and Graph in Assign Resources, and `project.importField` |
 | 2026-12-28 | M150: totals on the headings of a grouped task sheet; Leveling Options kept in the plan (`project.setLeveling`), and levelling after each edit with Automatic on |
+| 2026-12-29 | M151: a shared resource pool: `project.shareResources`, `project.refreshPool`, `project.checkPool`, `project.updatePool`, `project.leavePool` and `project.stopSharing` |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1093,3 +1102,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-27 | minor | M148 drawing and effects |
 | 2026-12-28 | minor | M149 calendars, resources and custom fields |
 | 2026-12-28 | minor | M150 group totals and automatic levelling |
+| 2026-12-29 | minor | M151 a shared resource pool |

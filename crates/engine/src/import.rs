@@ -10,7 +10,7 @@ use crate::interchange::{self, Format, MAX_IMPORT_BYTES, Outcome, OwnPart, Repor
 use crate::{CmdError, Session};
 
 /// The name of the file at `path`.
-fn own_name(path: &Path) -> String {
+pub(crate) fn own_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
@@ -233,10 +233,10 @@ impl Session {
             Format::from_code(code).ok_or_else(|| CmdError::Params(format!("unknown format `{}`", code.chars().take(20).collect::<String>())))?;
         let path = crate::str_param(params, "path")?;
         let new = Session::import_file(Path::new(path), Some(format))?;
-        // The owner's library is theirs, whichever plan is open.
-        let library = self.library.take();
+        // The owner's library is theirs, whichever plan is open; and so are the locks.
+        let (library, locks) = (self.library.take(), self.locks.take());
         *self = new;
-        self.library = library;
+        (self.library, self.locks) = (library, locks);
         Ok(())
     }
 }
