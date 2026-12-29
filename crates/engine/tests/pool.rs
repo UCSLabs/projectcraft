@@ -157,3 +157,19 @@ fn a_pool_is_written_only_when_it_can_be() {
     assert!(b.project.other_plans.iter().all(|o| o.kept == Kept::FromPool));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Levelled around other plans' work, a plan's assignments can start later than its tasks once lasted.
+#[test]
+fn the_critical_chain_can_be_turned_off_after_leveling_around_another_plan() {
+    let dir = dir("chain");
+    let path = dir.join("Other.projectcraft");
+    projectcraft_engine::sample().save_to(&path).unwrap();
+    let mut s = projectcraft_engine::sample();
+    s.run("project.countPlan", &json!({"path": path})).unwrap();
+    let work: Vec<_> = s.project.tasks.iter().map(|t| (t.id, t.duration)).collect();
+    for id in ["chain.start", "project.level", "chain.stop"] {
+        s.run(id, &json!({})).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    assert_eq!(s.project.tasks.iter().map(|t| (t.id, t.duration)).collect::<Vec<_>>(), work);
+    std::fs::remove_dir_all(dir).unwrap();
+}
