@@ -108,7 +108,7 @@ impl App {
                 self.pool_form = Some(PoolForm::Share { path: Some(path), plan_wins: wins });
             }
             Step::Refresh => _ = self.refresh_pool("project.refreshPool", json!({"path": path.display().to_string()}), &path),
-            Step::Update => self.look_at_pool(&path),
+            Step::Update => self.look_at_pool(&path, None),
             Step::Stop => {
                 let known = Session::open_any(&path).map(|pool| self.session.project.known_as(&pool.project)).map_err(|e| e.to_string());
                 self.pool_form = Some(PoolForm::Stop { path: Some(path), known, take_out: false });
@@ -134,7 +134,7 @@ impl App {
 
     /// Shows what updating the pool would write. The plan is saved first, so that the pool never has
     /// work, or an ID, that no file does.
-    fn look_at_pool(&mut self, path: &Path) {
+    fn look_at_pool(&mut self, path: &Path, copy: Option<bool>) {
         let own = self.path.as_deref().filter(|_| !self.is_dirty()).map(file_name);
         let Some(name) = own else {
             self.status = tl!("Save this plan first: the pool is given the work that is in its file").to_owned();
@@ -144,8 +144,9 @@ impl App {
             self.status = tl!("Save this plan as a .projectcraft file first: Microsoft Project XML doesn't keep which pool it shares").to_owned();
             return;
         }
-        if self.run("project.checkPool", json!({"path": path.display().to_string(), "name": name})) {
-            self.pool_form = self.session.pool_change().cloned().map(|change| PoolForm::Update { change, copy: None });
+        let known_as = if copy == Some(true) { "copy" } else { "renamed" };
+        if self.run("project.checkPool", json!({"path": path.display().to_string(), "name": name, "as": known_as})) {
+            self.pool_form = self.session.pool_change().cloned().map(|change| PoolForm::Update { change, copy });
         } else {
             self.status = i18n::fmt(tl!("Couldn't use the resource pool: {error}"), &[("error", &self.status)]);
         }
@@ -155,7 +156,7 @@ impl App {
     fn update_pool(&mut self, change: &PoolChange, copy: Option<bool>) -> bool {
         let Some(own) = self.path.clone() else { return false };
         // Undo works behind the form: what is written is what was shown, and is in the plan's file.
-        self.look_at_pool(&change.path);
+        self.look_at_pool(&change.path, copy);
         match &self.pool_form {
             Some(PoolForm::Update { change: now, .. }) if (&now.update, &now.other_name) == (&change.update, &change.other_name) => {
                 self.pool_form = None
@@ -281,8 +282,11 @@ impl App {
         });
         if let Some(known) = &change.other_name {
             ui.label(RichText::new(i18n::fmt(tl!("The pool knows this plan as {file}."), &[("file", known)])).strong());
-            ui.radio_value(copy, Some(false), tl!("It was renamed: replace the work kept there under that name"));
-            ui.radio_value(copy, Some(true), tl!("It is a copy: both are plans of their own, and the work of both counts"));
+            let renamed = ui.radio_value(copy, Some(false), tl!("It was renamed: replace the work kept there under that name"));
+            let copied = ui.radio_value(copy, Some(true), tl!("It is a copy: both are plans of their own, and the work of both counts"));
+            if renamed.changed() || copied.changed() {
+                self.look_at_pool(&change.path, *copy);
+            }
             ui.add_space(6.0);
         }
         ui.horizontal(|ui| {
@@ -412,7 +416,10 @@ mod tests {
         h.run_steps(3);
         click(&mut h, "Update the Pool");
         assert!(h.state().pool_form.is_some(), "it must be said which");
+        let was = |h: &Harness<App>| matches!(&h.state().pool_form, Some(PoolForm::Update { change, .. }) if change.update.work.0 > 0);
+        assert!(was(&h));
         click(&mut h, "It is a copy: both are plans of their own, and the work of both counts");
+        assert!(!was(&h), "the other's work stays: this is beside it");
         click(&mut h, "Update the Pool");
         assert!(h.state().pool_form.is_none(), "{}", h.state().status);
         let there = Session::open(&copy).unwrap().project.plan_id;

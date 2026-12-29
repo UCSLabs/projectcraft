@@ -158,8 +158,8 @@ impl Session {
         Ok(Ready { pool, id, change: PoolChange { path, version, update, other_name } })
     }
 
-    /// `project.checkPool` and `project.updatePool`. The pool isn't this plan: no undo step, but for
-    /// the work of the plan this was a copy of, which counts here from then on.
+    /// `project.checkPool` and `project.updatePool`. The pool isn't this plan: no undo step. The
+    /// work of the plan this was a copy of counts here from then on.
     pub(crate) fn update_pool_command(&mut self, id: &str, params: &Value) -> Result<(), CmdError> {
         if id == "project.checkPool" {
             self.pool_change = Some(self.pool_ready(params)?.change);
@@ -178,11 +178,13 @@ impl Session {
         let old = self.project.plan_id.filter(|old| *old != ready.id);
         self.set_plan_id(ready.id);
         if let Some(old) = old {
-            // The pool is written, so it is no failure if this can't be kept: the next refresh says why.
-            let _ = self.apply(id, |p| {
-                p.count_original(&ready.pool, old)?;
-                crate::file::validate(p)
-            });
+            // Nothing is levelled: the pool was given the dates as they are.
+            let kept = self.project.other_plans.clone();
+            if self.project.count_original(&ready.pool, old).is_err() {
+                // The pool is written, so this is no failure: the next refresh says why.
+                self.project.other_plans = kept;
+            }
+            self.rescheduled();
         }
         self.pool_change = Some(ready.change);
         self.found(&path);

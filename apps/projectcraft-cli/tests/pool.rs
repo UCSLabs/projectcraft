@@ -1,5 +1,6 @@
 //! The command line gives a pool only the work, and the ID, that a plan's file has.
 
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -44,5 +45,23 @@ fn a_pool_is_updated_only_from_a_saved_plan() {
     assert!(id("B.projectcraft").is_some() && id("B.projectcraft") != id("A.projectcraft"));
     let there: Vec<_> = Session::open(&pool).unwrap().project.other_plans.iter().map(|o| o.id).collect();
     assert_eq!(there, [id("A.projectcraft"), id("B.projectcraft")]);
+
+    // Changed by someone else once it was read: the program waits, its reports filling the pipe, until they are read.
+    let (own, was) = (dir.join("A.projectcraft"), std::fs::read(&pool).unwrap());
+    let check = r#"project.checkPool={"path":"People.projectcraft","name":"A.projectcraft"}"#;
+    let mut c = Command::new(env!("CARGO_BIN_EXE_projectcraft-cli"));
+    c.current_dir(&dir).env("PROJECTCRAFT_PROFILE_DIR", dir.join("profile")).args(["run", "A.projectcraft"]);
+    for command in std::iter::repeat_n(check, 700).chain([update]) {
+        c.args(["--cmd", command]);
+    }
+    let mut child = c.stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut said = child.stderr.take().unwrap();
+    let mut text = vec![0];
+    said.read_exact(&mut text).unwrap();
+    std::fs::write(&own, "theirs").unwrap();
+    said.read_to_end(&mut text).unwrap();
+    assert!(!child.wait().unwrap().success() && text.len() > 80_000, "{}", text.len());
+    assert!(String::from_utf8_lossy(&text).contains("has been changed since it was read"));
+    assert_eq!((std::fs::read(&pool).unwrap(), std::fs::read(&own).unwrap()), (was, b"theirs".to_vec()));
     std::fs::remove_dir_all(dir).unwrap();
 }

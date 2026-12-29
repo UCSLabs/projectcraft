@@ -97,9 +97,12 @@ fn a_renamed_plan_and_a_copy_are_told_apart() {
     }
     assert_eq!(std::fs::read(&path).unwrap(), before);
     let mut b = Session::load_json(&a.save_json().unwrap()).unwrap();
+    b.run("project.setLeveling", &json!({"automatic": true})).unwrap();
+    let finish = b.schedule.as_ref().unwrap().finish;
     b.run("project.updatePool", &json!({"path": path, "name": "B.projectcraft", "as": "copy"})).unwrap();
     assert_ne!(a.project.plan_id, b.project.plan_id);
     assert_eq!(elsewhere(&b), 480, "the one it is a copy of is another plan now");
+    assert_eq!(b.schedule.as_ref().unwrap().finish, finish, "as the pool was told");
     // Said again, it is the same copy.
     b.run("project.updatePool", &json!({"path": path, "name": "B.projectcraft", "as": "copy"})).unwrap();
     a.run("project.updatePool", &json!({"name": "C.projectcraft", "as": "renamed"})).unwrap();
