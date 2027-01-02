@@ -201,9 +201,15 @@ impl App {
         if self.updates.asks.is_empty() { None } else { Some(self.updates.asks.remove(0)) }
     }
 
-    /// Another window has checked today: there is no need to.
-    pub fn update_check_done_elsewhere(&mut self, at: u64) {
-        (self.updates.stage, self.updates.settings.checked) = (Stage::Idle, at);
+    /// Whether the check can be left out, as another window checked today, `at` that time. One asked for can't.
+    pub fn update_checked_elsewhere(&mut self, at: u64) -> bool {
+        let u = &mut self.updates;
+        let today = u.now.checked_sub(at).is_some_and(|ago| ago < A_DAY);
+        if today && matches!(u.stage, Stage::Checking(false)) {
+            (u.stage, u.settings.checked) = (Stage::Idle, at);
+            return true;
+        }
+        false
     }
 
     /// The newest release, if there is one, or why it couldn't be asked.
@@ -493,6 +499,15 @@ mod tests {
             let mut h = window(copy, settings);
             assert!(asks(&mut h).is_empty() && h.query_by_label_contains("once a day?").is_none());
         }
+        // Once a day for all windows together, but always when asked for.
+        let mut h = window(copy(), on());
+        assert!(!h.state_mut().update_checked_elsewhere(NOW - A_DAY) && !h.state_mut().update_checked_elsewhere(NOW + 5));
+        assert!(h.state_mut().update_checked_elsewhere(NOW - 60));
+        asks(&mut h);
+        h.run_steps(2);
+        assert!(asks(&mut h).is_empty());
+        h.state_mut().check_for_updates();
+        assert!(!h.state_mut().update_checked_elsewhere(NOW - 60));
         // Due after a day, or when the clock was set back.
         for checked in [NOW - A_DAY, NOW + 5] {
             assert_eq!(asks(&mut window(copy(), UpdateSettings { checked, ..on() })), [UpdateAsk::Check]);

@@ -65,6 +65,9 @@ impl Updater {
             }
             let asked = if go_back { folders.kept(way) } else { started.go_back.clone().filter(|kept| offer(&running, kept)) };
             if asked.is_some() {
+                if !window.is_last() {
+                    return Err("another ProjectCraft window is open: close the others first".into());
+                }
                 self_update::on_close(&folders, way, window, Some(Leave::GoBack), None, settings::skip_update)?;
                 std::process::exit(0);
             }
@@ -110,6 +113,7 @@ impl Updater {
         while let Some(ask) = app.take_update_ask() {
             match ask {
                 UpdateAsk::Keep(setting) => settings::save_update(setting),
+                UpdateAsk::Check if app.update_checked_elsewhere(settings::load_updates().checked) => {}
                 UpdateAsk::Check => self.on_a_thread(ctx, || Answer::Checked(projectcraft_net::update::latest().map_err(|e| e.to_string()))),
                 UpdateAsk::Download(release) => {
                     let (folders, ending) = (self.folders.clone(), self.way.as_ref().and_then(Way::ending));
