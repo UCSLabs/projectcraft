@@ -1,0 +1,341 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "updated_at": "2027-01-02T11:30:00+00:00",
+  "capabilities": {
+    "PLAN-01": {
+      "title": "Plan tasks, links and the critical path",
+      "status": "done",
+      "note": "M0 and M1 are ticked complete",
+      "evidence": [
+        "ROADMAP.md, M0 (2026-10-15) and M1 (2026-10-16), complete",
+        "https://github.com/UCSLabs/projectcraft/releases/tag/v0.1.0"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "PLAN-02": {
+      "title": "The full task model",
+      "status": "done",
+      "note": "All of M8 is ticked",
+      "evidence": [
+        "ROADMAP.md, M8, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/166 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "PLAN-03": {
+      "title": "Scheduling options",
+      "status": "done",
+      "note": "All these milestones are ticked",
+      "evidence": [
+        "ROADMAP.md, M15, M16, M30 to M32, M44, M51 and M140, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/166 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/193 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "CAL-01": {
+      "title": "Working calendars",
+      "status": "in_progress",
+      "note": "Built 2026-12-22; M7 awaits the owner's review",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "RES-01": {
+      "title": "Resources, assignments and costs",
+      "status": "done",
+      "note": "M2 is ticked complete",
+      "evidence": [
+        "ROADMAP.md, M2 (2026-10-17), complete",
+        "https://github.com/UCSLabs/projectcraft/releases/tag/v0.1.0"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "RES-02": {
+      "title": "Rates, availability and overtime",
+      "status": "in_progress",
+      "note": "Built 2026-12-22; M9 awaits the owner's review",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "RES-03": {
+      "title": "Leveling",
+      "status": "in_progress",
+      "note": "Leveling works; two items are open in M142 and M150",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "RES-04": {
+      "title": "Group resources",
+      "status": "planned",
+      "note": "Issue #211 is open",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "COST-01": {
+      "title": "Actual costs by hand and by day",
+      "status": "done",
+      "note": "All these milestones are ticked",
+      "evidence": [
+        "ROADMAP.md, M34, M35, M49 and M52, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/166 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "COST-02": {
+      "title": "Budgets",
+      "status": "in_progress",
+      "note": "Budgets work; one .mpp item in M29 is open",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "TRACK-01": {
+      "title": "Baselines and tracking",
+      "status": "in_progress",
+      "note": "Built 2026-12-20; M3 awaits the owner's review",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "TRACK-02": {
+      "title": "Earned value and progress over time",
+      "status": "done",
+      "note": "M145 is ticked complete",
+      "evidence": [
+        "ROADMAP.md, M145 (2026-12-27), complete",
+        "https://github.com/UCSLabs/projectcraft/pull/202 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "TRACK-03": {
+      "title": "Work typed by day",
+      "status": "in_progress",
+      "note": "Works in the views; two file items are open",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "CHAIN-01": {
+      "title": "Critical chain",
+      "status": "done",
+      "note": "M125 is ticked",
+      "evidence": [
+        "https://github.com/UCSLabs/projectcraft/issues/145 closed as completed",
+        "https://github.com/UCSLabs/projectcraft/pull/173 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "MULTI-01": {
+      "title": "Links between plans and master plans",
+      "status": "done",
+      "note": "All these items are ticked",
+      "evidence": [
+        "ROADMAP.md, M25, M37, M69, M81 and M93 to M95, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/166 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "MULTI-02": {
+      "title": "A shared resource pool",
+      "status": "in_progress",
+      "note": "The pool works; the file gap in M151 is open",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "FIELD-01": {
+      "title": "Custom fields and outline codes",
+      "status": "done",
+      "note": "All these milestones are ticked",
+      "evidence": [
+        "ROADMAP.md, M10, M14 and M18, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/166 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "FIELD-02": {
+      "title": "Custom fields on assignments",
+      "status": "in_progress",
+      "note": "Works in the program and XML; writing to .mpp is open",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "VIEW-01": {
+      "title": "Views, tables, filters and groups",
+      "status": "done",
+      "note": "M11 and M131 are ticked",
+      "evidence": [
+        "ROADMAP.md, M11 and M131, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/183 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "VIEW-02": {
+      "title": "Ribbon, status bar and columns",
+      "status": "done",
+      "note": "All these milestones are ticked",
+      "evidence": [
+        "ROADMAP.md, M118, M132 and M134, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/168 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/184 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/186 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "VIEW-03": {
+      "title": "Bar styles, text styles and the task path",
+      "status": "done",
+      "note": "All these milestones are ticked",
+      "evidence": [
+        "ROADMAP.md, M19, M24 and M61, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/166 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "EDIT-01": {
+      "title": "Everyday editing",
+      "status": "done",
+      "note": "All these milestones are ticked",
+      "evidence": [
+        "ROADMAP.md, M13, M128, M129, M133, M135 and M136, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/178 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/181 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/185 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/187 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/188 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "EDIT-02": {
+      "title": "Spelling",
+      "status": "in_progress",
+      "note": "Works in British and American English; other languages and underlining while you type are open",
+      "evidence": [
+        "https://github.com/UCSLabs/projectcraft/pull/223"
+      ],
+      "updated_at": "2027-01-02T11:30:00+00:00"
+    },
+    "START-01": {
+      "title": "Start screen and templates",
+      "status": "in_progress",
+      "note": "Templates in other languages are open",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "FILE-01": {
+      "title": "Microsoft Project XML and CSV",
+      "status": "done",
+      "note": "M4 is ticked complete",
+      "evidence": [
+        "ROADMAP.md, M4 (2026-10-17), complete",
+        "https://github.com/UCSLabs/projectcraft/issues/105 closed as completed"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "FILE-02": {
+      "title": "Say what a file will not keep",
+      "status": "done",
+      "note": "All of M4b is ticked",
+      "evidence": [
+        "ROADMAP.md, M4b, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/159 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "FILE-03": {
+      "title": "Open and write .mpp files",
+      "status": "in_progress",
+      "note": "M6 is marked in progress; .mpp export is experimental",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "FILE-04": {
+      "title": "Keep a plan as Microsoft Project XML",
+      "status": "done",
+      "note": "M124 is ticked",
+      "evidence": [
+        "https://github.com/UCSLabs/projectcraft/issues/146 closed as completed",
+        "https://github.com/UCSLabs/projectcraft/pull/172 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "FILE-05": {
+      "title": "Import Primavera XER files",
+      "status": "planned",
+      "note": "Listed under \"Later\"",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "OUT-01": {
+      "title": "Excel, PDF and printing",
+      "status": "in_progress",
+      "note": "Every item is ticked, but M12 is still headed \"in progress\"",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "REPORT-01": {
+      "title": "Built-in reports",
+      "status": "done",
+      "note": "M130 is ticked",
+      "evidence": [
+        "ROADMAP.md, M130, every item ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/182 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "REPORT-02": {
+      "title": "Reports of your own",
+      "status": "done",
+      "note": "Marked complete; M148 records a small gap in text, chart and table effects",
+      "evidence": [
+        "ROADMAP.md, M146 (2026-12-27), and M147 and M148 (2026-12-28), complete",
+        "https://github.com/UCSLabs/projectcraft/pull/203 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/205 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/206 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "REPORT-03": {
+      "title": "Milestone trend chart",
+      "status": "planned",
+      "note": "Listed under \"Later\"",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "MONEY-01": {
+      "title": "Convert a plan to another currency",
+      "status": "planned",
+      "note": "Changing currency keeps each number today",
+      "evidence": [],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "AGENT-01": {
+      "title": "Control by scripts and AI assistants",
+      "status": "done",
+      "note": "M119 is ticked",
+      "evidence": [
+        "ROADMAP.md, M119, ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/169 merged",
+        "https://github.com/UCSLabs/projectcraft/pull/170 merged"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "WEB-01": {
+      "title": "ProjectCraft in a browser",
+      "status": "done",
+      "note": "M120 is ticked and shipped in 0.1.0",
+      "evidence": [
+        "ROADMAP.md, M120, ticked",
+        "https://github.com/UCSLabs/projectcraft/pull/171 merged",
+        "https://github.com/UCSLabs/projectcraft/releases/tag/v0.1.0"
+      ],
+      "updated_at": "2026-12-31T09:59:10+00:00"
+    },
+    "REL-01": {
+      "title": "Releases for every system",
+      "status": "in_progress",
+      "note": "0.2.0 is out; the macOS version is not signed",
+      "evidence": [
+        "https://github.com/UCSLabs/projectcraft/releases/tag/v0.2.0"
+      ],
+      "updated_at": "2027-01-02T11:30:00+00:00"
+    }
+  }
+}

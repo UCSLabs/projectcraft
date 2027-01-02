@@ -4,6 +4,8 @@
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
+What each feature is, with an id: [`docs/ROADMAP.md`](docs/ROADMAP.md). How far each one is: [`docs/roadmap-state.json`](docs/roadmap-state.json).
+
 ## Headline numbers (2026-10-17)
 
 | Number | Value | Kind |
@@ -1115,3 +1117,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-29 | minor | M151 a shared resource pool |
 | 2027-01-02 | minor | M152 spelling |
 | 2027-01-02 | minor | A decimal comma is refused, not read as thousands |
+| 2027-01-02 | minor | Links to the list of features and how far each one is (#218) |
