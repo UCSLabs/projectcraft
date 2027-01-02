@@ -2,7 +2,7 @@
 
 ProjectCraft runs on your own computer. There is no ProjectCraft account, and your plans stay where
 you keep them. The project receives nothing from you unless you press Send report in Help › Report a
-Problem, and then only what that window showed you.
+Problem, and then only what that window showed you. It looks for new versions only if you say yes to that.
 
 ## What the project collects
 
@@ -22,9 +22,21 @@ Nothing by itself. ProjectCraft has no telemetry, no analytics, no crash reporti
 | When | To | What is sent |
 |---|---|---|
 | You press Send report in Report a Problem | the project's report relay, `mailcraft.work` | what the window shows, below |
+| Once a day, if you said yes to that; or you press Check for Updates | GitHub (`api.github.com`) | a question for the project's newest release, from "ProjectCraft". Nothing about you, your computer, your plans or the version you have |
+| A new version is downloaded: by itself if you said yes to that, or when you press Update | GitHub (`github.com` and its `githubusercontent.com` download hosts) | a question for that file |
 
-Everything else works with no connection. Open on GitHub and the links in Help › About open a page in
+Like any site, GitHub sees the IP address that asks, and treats it by its own privacy statement. Help › About
+switches the daily check, and installing new versions, on and off. Only the Windows installer's copy and the
+AppImage install new versions themselves; the others tell you of them. The browser version doesn't check.
+
+Everything else works with no connection. Open on GitHub, What's new and the links in Help › About open a page in
 your browser, which is then between you and that site.
+
+An organisation can switch updates off for everyone on a computer: on Windows with
+`msiexec /i <the .msi> DISABLEAUTOMATICUPDATES=1`, or the value `DisableAutomaticUpdates` (a DWORD of 1) under
+`HKEY_LOCAL_MACHINE\Software\Policies\ProjectCraft`; on Linux and FreeBSD with a file
+`/etc/projectcraft/no-automatic-updates`; on macOS with a file
+`/Library/Application Support/ProjectCraft/no-automatic-updates`.
 
 ## Problem reports
 
@@ -61,3 +73,4 @@ Ask in [the project's issues](https://github.com/UCSLabs/projectcraft/issues), w
 | Date | Change |
 |---|---|
 | 2027-01-02 | First version, with Report a Problem |
+| 2027-01-02 | Updates |

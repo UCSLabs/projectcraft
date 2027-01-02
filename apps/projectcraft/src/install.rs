@@ -167,6 +167,14 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_registry_of_this_computer_is_read() {
+        let windows = registry(r"HKLM\Software\Microsoft\Windows NT\CurrentVersion", Some("SystemRoot"), "REG_SZ").unwrap();
+        assert!(Path::new(&windows).is_dir(), "{windows}");
+        assert_eq!(registry(r"HKLM\Software\Policies\ProjectCraft-none", None, "REG_SZ"), None);
+    }
+
     #[test]
     fn a_registry_value_is_read_in_any_language() {
         let said = "\r\nHKEY_LOCAL_MACHINE\\Software\\X\r\n    (Standard)    REG_SZ    C:\\Program Files\\ProjectCraft\\projectcraft.exe\r\n\r\n";

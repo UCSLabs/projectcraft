@@ -25,9 +25,9 @@
       Compressed="yes"
       Language="1033">
     <SummaryInformation Description="ProjectCraft project scheduling" Manufacturer="ProjectCraft contributors" />
-    <!-- A newer version replaces the one installed, and so does the same X.Y.Z (successive
-         pre-releases of one X.Y.Z replace each other; MSI versions are numeric). -->
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of ProjectCraft is already installed." />
+    <!-- Any version replaces the one installed: a newer one, the same X.Y.Z (successive pre-releases of
+         one X.Y.Z; MSI versions are numeric), and an older one, which is how ProjectCraft goes back. -->
+    <MajorUpgrade AllowDowngrades="yes" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Icon Id="ProjectcraftIcon.ico" SourceFile="$(var.IconPath)" />
@@ -52,6 +52,20 @@
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchProjectcraft"
           Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
     </UI>
+
+    <!-- An organisation switches updates off for every user of the computer with
+         `msiexec /i projectcraft-....msi DISABLEAUTOMATICUPDATES=1`: that writes the policy value the program
+         reads, and it is removed with the program. A Group Policy can set the same value instead. -->
+    <Property Id="DISABLEAUTOMATICUPDATES" Secure="yes" />
+
+    <!-- An install over another goes into that one's folder, unless INSTALLFOLDER says otherwise. The folder is
+         read from the machine's App Paths, which only an administrator can write. A search of the type `file`
+         gives the folder of the file the value names. -->
+    <Property Id="PREVIOUSINSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="PreviousInstallFolder" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\App Paths\projectcraft.exe" Type="file" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSINSTALLFOLDER]" After="AppSearch" Sequence="both"
+        Condition="PREVIOUSINSTALLFOLDER AND NOT INSTALLFOLDER AND NOT Installed" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="ProjectCraft" />
@@ -84,6 +98,9 @@
         <RegistryValue Root="HKLM" Key="Software\Classes\ProjectCraft.Project\shell\open\command" Value="&quot;[#ProjectcraftExe]&quot; &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.projectcraft\OpenWithProgids" Name="ProjectCraft.Project" Value="" Type="string" />
         <RegistryValue Root="HKLM" Key="Software\Classes\.projectcraft" Value="ProjectCraft.Project" Type="string" />
+      </Component>
+      <Component Id="ProjectcraftUpdatePolicy" Guid="6E0F4B0B-7C0E-4C0B-9E6C-2D9B1D5B7A31" Condition="DISABLEAUTOMATICUPDATES = 1">
+        <RegistryValue Root="HKLM" Key="Software\Policies\ProjectCraft" Name="DisableAutomaticUpdates" Value="1" Type="integer" KeyPath="yes" />
       </Component>
       <Component Id="ProjectcraftCli">
         <File Id="ProjectcraftCliExe" Source="$(var.BinDir)\projectcraft-cli.exe" KeyPath="yes" />

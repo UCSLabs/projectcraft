@@ -270,6 +270,9 @@ jobs:
       matrix:
         arch: [x64, x86]
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-windows-${{ matrix.arch }}
@@ -306,6 +309,10 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList @('/x', $entry.PSChildName, '/qn', '/norestart') -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "uninstall failed ($($p.ExitCode))" }
           if (Test-Path (Join-Path $dir 'projectcraft.exe')) { throw 'uninstall left projectcraft.exe behind' }
+      - name: Update and go back with the MSI
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: ./packaging/windows/check-update.ps1 (Get-Item dist/release/*.msi).FullName
 
   # Compiles the two macOS programs for both architectures. No signing secret, no environment.
   macos-build:

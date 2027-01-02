@@ -9,7 +9,7 @@ ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://g
 | L0 | `projectcraft-time` | — | `Date` (days since 1970-01-01), weekday, ISO text |
 | L1 | `projectcraft-model` | time | `Project`, `Task`, `Link`, `Calendar`; `schedule()` (critical path) |
 | L2 | `projectcraft-interchange` | model, quick-xml | other programs' files: Microsoft Project XML (MSPDI) and CSV import to a new project and an import report; MSPDI and CSV export; XER later |
-| L2 | `projectcraft-net` | model, rustls | every connection ProjectCraft makes: sending a problem report ([`PRIVACY.md`](../PRIVACY.md)). Empty in the browser |
+| L2 | `projectcraft-net` | model, rustls | every connection ProjectCraft makes: sending a problem report, asking for and downloading a new version ([`PRIVACY.md`](../PRIVACY.md)). Empty in the browser |
 | L4 | `projectcraft-engine` | model, time, interchange | `Session` (project, schedule, undo), `COMMANDS`, sample, JSON file, `file.import`, `file.export`, `file.exportCheck` |
 | L5 | `projectcraft-mcp` | engine | MCP server: an AI assistant works on a plan through its commands, within what the owner allowed ([mcp.md](mcp.md)) |
 | L6 | `projectcraft-ui-egui` | engine | Gantt Chart view |

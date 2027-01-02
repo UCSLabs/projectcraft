@@ -1,6 +1,6 @@
 # Releasing ProjectCraft
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2027-01-02 · **Change:** minor (the release keys) · **Status:** in use from 0.1.0.
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2027-01-02 · **Change:** minor (the release signature) · **Status:** in use from 0.1.0.
 
 `.github/workflows/release.yml` and `package.yml` build, sign and draft a release, with the
 scripts in `packaging/`. They are MailCraft's, under the rules below; a change that breaks one
@@ -66,9 +66,11 @@ The general recipe for a Craft app is [craftrules `release/playbook.md`](https:/
 
 ## The release keys
 
-A later version will install its own updates, and trust one only when the release is signed with the
-project's own ed25519 key. There are two keys: the one in use, and a spare for when the first is lost or
-stolen. Nothing uses them yet.
+Copies from the `.msi` and the AppImage install their own updates from 0.3.0 on. They trust one only when
+`SHA256SUMS.txt.sig` is a signature over `SHA256SUMS.txt` by the project's own ed25519 key. `release.yml` makes it
+with `packaging/sign-sums.sh`, which fails the release if the key is missing or isn't the one copies trust. There are
+two keys: the one in use, and a spare for when the first is lost or stolen. Both public keys are `RELEASE_KEYS` in
+`crates/net/src/download.rs`, the one in use first.
 
 1. `cargo xtask release-key new <folder>`, with a folder outside the repository, writes the two
    private keys and prints the two public ones. It never writes over keys that are there.
@@ -78,6 +80,15 @@ stolen. Nothing uses them yet.
    copy prints its public key, which must be the one printed in step 1. Then delete the folder.
 
 If both private keys are lost, copies already out can't update themselves again.
+
+**When the one in use is lost or stolen:** put the spare in the `release` environment, make a new spare, and put both
+public keys in `RELEASE_KEYS`, the old spare first. Copies already out trust that release by the spare.
+
+**What copies rely on:** a file keeps its name (`projectcraft-<version>-windows-x64.msi`, `-linux-x86_64.AppImage` and
+so on), the newest stable release is the one GitHub calls latest, and a release that fixes a security problem names
+its advisory (`GHSA-...`) in its notes, which makes ProjectCraft say so. Plans: raise `FORMAT_VERSION` when an older
+version would do harm to a newer plan. It refuses one with a higher number and leaves the file alone; within the same
+number it drops what it doesn't know when it saves, which is what going back warns of.
 
 ## Before the first release (repository settings)
 
@@ -96,3 +107,4 @@ These are settings, not files, so the workflow can't set them:
 | 2026-12-25 | minor | The browser version |
 | 2026-12-26 | patch | 0.1.0: Windows signed through Azure, macOS not yet |
 | 2027-01-02 | minor | The release keys |
+| 2027-01-02 | minor | The signature, and what copies that update themselves rely on |

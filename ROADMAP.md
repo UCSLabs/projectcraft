@@ -571,6 +571,16 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Open on GitHub instead, filled in, for a public issue; the only way in the browser version
 - [x] [`PRIVACY.md`](PRIVACY.md): what ProjectCraft connects to, when, and what is sent
 
+## M154 — Updates
+
+- [x] Looks for a new version once a day, once its owner has said yes, and when asked (Help tab)
+- [x] The Windows installer's copy and the AppImage install it when the last window closes; the others tell of it
+- [x] Only a release signed with the project's own key is installed
+- [x] Going back to the version before, offered when a new one doesn't start
+- [x] An organisation can switch it off for everyone on a computer
+- [ ] Gap: on macOS new versions are only told of, until that version is signed
+- [ ] Gap: after the first update on Windows there is no version to go back to yet
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -867,6 +877,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-29 | M151: a shared resource pool: `project.shareResources`, `project.refreshPool`, `project.checkPool`, `project.updatePool`, `project.leavePool` and `project.stopSharing` |
 | 2027-01-02 | M152: spelling: `project.checkSpelling`, `spelling.addWord`, and `spelling` in `project.setOptions` |
 | 2027-01-02 | M153: Help tab: Report a Problem and About; the `projectcraft-net` crate, the one place that connects; `PRIVACY.md` |
+| 2027-01-02 | M154: updates: the daily check, signed downloads, installing when the last window closes, going back; `app.checkForUpdates`; releases signed by `packaging/sign-sums.sh` |
 | 2027-01-02 | Fix: a decimal comma (`15,50`) in an amount or a Number field is refused. It was read as 1,550.00, 100 times too high, as typed and in CSV files. Commas between thousands are read as before (#214) |
 
 ## Revision history
@@ -1125,3 +1136,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2027-01-02 | minor | M152 spelling |
 | 2027-01-02 | minor | A decimal comma is refused, not read as thousands |
 | 2027-01-02 | minor | M153 Report a Problem |
+| 2027-01-02 | minor | M154 updates |

@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2027-01-02 · **Change:** minor (problem reports) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2027-01-02 · **Change:** minor (problem reports, updates) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -22,9 +22,9 @@ one.
 
 ## What ProjectCraft does not do
 
-- **No connection its owner didn't ask for.** ProjectCraft connects for one thing: a problem report, when the owner
-  presses Send report (see "Problem reports"). No telemetry, no update check, no fonts or pictures from the
-  web, no cloud storage. One crate, `projectcraft-net`, makes every connection, and `cargo xtask layers` fails if
+- **No connection its owner didn't ask for.** ProjectCraft connects for a problem report, when the owner
+  presses Send report (see "Problem reports"), and for updates, when they said yes or press the button (see
+  "Updates"). No telemetry, no fonts or pictures from the web, no cloud storage. One crate, `projectcraft-net`, makes every connection, and `cargo xtask layers` fails if
   any other of ours depends on a TLS or HTTP library.
 - **The browser version sends nothing either.** It is a static site; its page may only connect to
   where it came from (a content security policy in `index.html`), and fetches only the program. Files
@@ -321,6 +321,29 @@ wrong thing in it, or a hostile answer, is what there is to fear.
   answers are understood, and nothing of one is shown but the report's number. Property tests read arbitrary bytes.
 - **Opening a page** passes only an `https://` address of the project to the system's opener, never through a shell.
 
+### Updates
+
+A copy that installs an update runs what it downloaded, so whoever could pass a file off as a release would run
+code on every owner's computer.
+
+- **Trusted by our own signature alone.** `SHA256SUMS.txt` of each release is signed with an ed25519 key that is in
+  the protected `release` environment and offline; a copy carries its public key and a spare's
+  (`net::download::RELEASE_KEYS`). A file is taken only when that signature holds, the list has its checksum, and its
+  name says a version newer than the one running. Whoever takes over the repository can't make one.
+- **Checked again just before it is installed**, from the disk. On Windows the file is held open from that check
+  until Windows Installer is done, so nothing changes it between; the AppImage's copy is checked once more in its
+  new place, before it is renamed over the old one.
+- **GitHub's answers are hostile.** An answer of at most 512 KB in 10 seconds, a download of at most 400 MB, only
+  HTTPS and only GitHub's hosts for releases, redirects too. No text of a release is shown, and its page's address
+  is made here. Property tests read arbitrary answers, lists and signatures.
+- **Nothing is installed while a window is open.** Every window holds a lock; the last to close installs. Unsaved work
+  gets its usual question first. It sees its own user's windows only: on a computer with several users, Windows
+  Installer asks about the others'.
+- **A version that doesn't start can be gone back from**, and is never installed by itself again. The `.msi` gone back
+  to is checked by its release's signature too; the AppImage kept is as open to its owner's other programs as the one in use.
+- **An assistant** can ask for a check while the daily one is on, and for nothing else (`app.checkForUpdates`).
+- An organisation can switch all of it off for everyone on a computer ([`PRIVACY.md`](../PRIVACY.md)).
+
 ### Other programs and users on the same computer
 
 A project file holds people's names (its resources), which is personal data. It is protected as
@@ -422,4 +445,5 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-28 | minor | Levelling options kept in a plan are checked |
 | 2027-01-02 | minor | The spelling checker and the owner's words |
 | 2027-01-02 | minor | Problem reports: the first connection, and the one crate that makes it |
+| 2027-01-02 | minor | Updates |
 | 2027-01-02 | patch | The cap on the owner's words, and who is told of a damaged file |

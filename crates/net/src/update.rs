@@ -136,6 +136,14 @@ mod tests {
         }
     }
 
+    /// By hand: `cargo test -p projectcraft-net -- --ignored github`.
+    #[test]
+    #[ignore = "asks the real GitHub"]
+    fn github_has_a_release() {
+        let found = latest().unwrap().unwrap();
+        assert!(found.version.is_newer_than(&Version::parse("0.1.9").unwrap()) && found.assets.len() > 10, "{found:?}");
+    }
+
     proptest! {
         #[test]
         fn any_answer_is_read_without_a_panic(bytes in proptest::collection::vec(any::<u8>(), 0..200), tag in ".{0,20}", notes in ".{0,60}") {

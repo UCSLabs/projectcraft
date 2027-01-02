@@ -35,6 +35,7 @@ Anything that breaks what ProjectCraft promises (see the threat model and the ru
   read or run anything else;
 - ProjectCraft connecting to anything its owner didn't ask it to ([`PRIVACY.md`](PRIVACY.md) lists what it
   connects to and when), or sending anything of a plan;
+- ProjectCraft installing a file that the project didn't sign as an update, or an older version by itself;
 - the MCP server doing what its owner did not allow (`--allow`, `--files`), or the control channel
   accepting a command without its key, or listening anywhere but loopback;
 - anything in this repository's build or workflows that would let a pull request or a dependency

@@ -77,7 +77,6 @@ fn in_another_process(f: &Folders) -> std::process::Child {
     child
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn only_the_last_window_to_close_installs() {
     let f = scratch("last");
@@ -110,15 +109,15 @@ fn a_start_while_it_is_installed_waits_or_is_refused() {
     fs::remove_dir_all(&f.0).unwrap();
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_new_version_is_put_in_place_and_the_old_one_can_be_gone_back_to() {
-    use std::os::unix::fs::PermissionsExt as _;
     let (f, running) = (scratch("image"), running().unwrap());
     let (way, program) = image(&f);
     assert_eq!(f.kept(&way), None);
     assert_eq!(close(&f, &way, open(&f), None), (Ok(()), None));
-    assert_eq!((text(&program).as_str(), fs::metadata(&program).unwrap().permissions().mode() & 0o777), ("the new one", 0o755));
+    assert_eq!(text(&program), "the new one");
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&program).unwrap().permissions()) & 0o777, 0o755);
     assert!(!f.updates().exists() && f.kept(&way) == Some(running.clone()));
     // The new version: it runs, and there is nothing to say.
     assert_eq!(at_start(&f, &v("99.0.0"), &open(&f), &way), Started::default());
@@ -141,7 +140,6 @@ fn close_back(f: &Folders, way: &Way) -> (Result<(), String>, Option<Version>) {
     (Ok(()), skipped)
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_failure_at_any_step_leaves_a_program_that_starts() {
     let f = scratch("fails");
