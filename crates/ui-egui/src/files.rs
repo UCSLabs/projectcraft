@@ -475,14 +475,22 @@ impl App {
     /// Writes the project to `path` (atomically) and marks it clean. Undo history is kept: saving,
     /// manual or auto, never clears it. A clean save deletes the recovery copy.
     pub(crate) fn write_file(&mut self, path: &Path) -> Result<(), projectcraft_engine::CmdError> {
-        let saved = self.session.save_to(path)?;
-        self.saved_xml(saved);
+        let (report, mark) = self.session.save_marked(path)?;
+        self.written(path, report, mark);
+        Ok(())
+    }
+
+    /// The plan is in the file `path` as it is now.
+    pub(crate) fn written(&mut self, path: &Path, report: Option<Report>, mark: u64) {
+        self.last_export = None;
+        // What other programs won't see in it.
+        self.unseen = report.filter(|r| !r.lines.is_empty());
+        self.own_mark = Some(mark);
         self.saved = self.session.project.clone();
         self.unsaved_import = false;
         push_recent(&mut self.recent, path);
         self.recent_changed = true;
         self.drop_recovery();
-        Ok(())
     }
 
     /// Removes the temporary files that unfinished saves left beside `path`, after an open or a
@@ -525,21 +533,13 @@ impl App {
     /// After opening a plan's own file: the report of one in XML that is not as ProjectCraft saved it.
     pub(crate) fn opened_xml(&mut self) {
         let Some(path) = self.path.as_deref().filter(|p| is_xml(p)) else {
-            (self.report_dialog, self.xml_mark) = (None, None);
+            (self.report_dialog, self.own_mark) = (None, self.session.read_mark());
             return;
         };
         let report = self.session.import_report().cloned();
-        self.xml_mark = self.session.read_mark();
+        self.own_mark = self.session.read_mark();
         let file = crate::import_report::file_name(path);
         self.report_dialog = report.map(|report| ReportDialog { file, report, kind: ReportKind::Opened });
-    }
-
-    /// After a save: which version of the file is ProjectCraft's, and what other programs won't see in it.
-    fn saved_xml(&mut self, saved: Option<(Report, u64)>) {
-        self.last_export = None;
-        let (report, mark) = saved.unzip();
-        self.xml_mark = mark;
-        self.unseen = report.filter(|r| !r.lines.is_empty());
     }
 
     /// Adds to the status line how much of the plan just saved as XML other programs won't see.
@@ -558,7 +558,7 @@ impl App {
     /// Whether `path` is XML another program wrote, or anything changed since ProjectCraft read or
     /// wrote it: the owner is asked before it is written over.
     pub(crate) fn is_anothers(&self, path: &Path) -> bool {
-        is_xml(path) && projectcraft_engine::disk::is_file(path) && (self.xml_mark.is_none() || file_mark(path) != self.xml_mark)
+        is_xml(path) && projectcraft_engine::disk::is_file(path) && (self.own_mark.is_none() || file_mark(path) != self.own_mark)
     }
 
     /// Asks before Save writes over another program's XML.

@@ -107,18 +107,45 @@ impl Session {
         Ok(hash.finish())
     }
 
-    /// The ID of this plan as a copy of the one of ID `old`: the same each time for the file `name` in
-    /// this folder, so that when its file couldn't be saved with it, trying again doesn't count it twice.
-    /// lean: another copy put in the same place before the first one, renamed, has updated the pool gets its ID.
-    fn copy_id(&self, name: &str, old: u64, pool: &Project) -> Result<u64, CmdError> {
-        let own = |id: &u64| *id != old && !pool.other_plans.iter().any(|o| o.id == Some(*id) && o.name != name);
-        let folder = self.folder.as_deref().and_then(|f| crate::locks::whole(&f.join(name)));
-        let id = folder.map(|file| {
-            let mut hash = std::hash::DefaultHasher::new();
-            std::hash::Hash::hash(&(old, file), &mut hash);
-            hash.finish()
-        });
-        id.filter(own).map_or_else(|| self.new_plan_id(), Ok)
+    /// Which file this plan is in, and the [`crate::file_mark`] it had when read or saved: `project.updatePool`
+    /// writes nothing when it has changed since, and saves a copy there under its new ID before the
+    /// pool has work under it.
+    pub fn set_own_file(&mut self, own: Option<(PathBuf, u64)>) {
+        self.own_file = own;
+    }
+
+    /// The file of [`Session::set_own_file`], as it was last saved.
+    pub fn own_file(&self) -> Option<&(PathBuf, u64)> {
+        self.own_file.as_ref()
+    }
+
+    /// Gives this plan, a copy of the one of ID `old`, the ID `id`, and counts that one's work in
+    /// `pool` as another plan's; then saves it. On an error it is as it was. Nothing is levelled: the
+    /// pool is given the dates as they are.
+    fn become_copy(&mut self, pool: &Project, old: u64, id: u64) -> Result<(), CmdError> {
+        let mut new = self.project.clone();
+        new.plan_id = Some(id);
+        new.count_original(pool, old)?;
+        let was = std::mem::replace(&mut self.project, new);
+        if let Some((path, _)) = self.own_file.clone() {
+            match self.save_marked(&path) {
+                Ok((_, mark)) => self.own_file = Some((path, mark)),
+                Err(e) => {
+                    self.project = was;
+                    return Err(e);
+                }
+            }
+        }
+        self.set_plan_id(id);
+        // Another pool's work, before this one was shared, is as it was.
+        for p in self.undo.iter_mut().chain(&mut self.redo).map(|(_, p)| p).filter(|p| p.pool == self.project.pool) {
+            let kept = p.other_plans.clone();
+            if p.count_original(pool, old).is_err() {
+                p.other_plans = kept;
+            }
+        }
+        self.rescheduled();
+        Ok(())
     }
 
     /// Gives this plan an ID, wherever undo goes: the pool may have its work under it by then.
@@ -167,7 +194,7 @@ impl Session {
         // One the pool knows by its name is no copy, whatever is said: its work would be there twice.
         let other_name = self.project.known_as(&pool).filter(|known| known != name);
         let copy = other_name.is_some() && params.get("as").is_some_and(|a| a == "copy");
-        let id = if copy { self.copy_id(name, old, &pool)? } else { old };
+        let id = if copy { self.new_plan_id()? } else { old };
         let update = pool.update_from(&self.project, name, id, s, usage)?;
         Ok(Ready { pool, id, change: PoolChange { path, version, update, other_name } })
     }
@@ -188,20 +215,21 @@ impl Session {
         if let Some(known) = ready.change.other_name.as_ref().filter(|_| params.get("as").is_none()) {
             return Err(CmdError::Params(format!("the pool knows this plan as {known}: say `as` renamed, or copy when both are plans of their own")));
         }
-        write(&ready.pool, &path, &ready.change.version)?;
-        let old = self.project.plan_id.filter(|old| *old != ready.id);
-        self.set_plan_id(ready.id);
-        if let Some(old) = old {
-            // Nothing is levelled: the pool was given the dates as they are.
-            let each = self.undo.iter_mut().chain(&mut self.redo).map(|(_, p)| p).chain([&mut self.project]);
-            for p in each.filter(|p| p.pool.is_some()) {
-                let kept = p.other_plans.clone();
-                if p.count_original(&ready.pool, old).is_err() {
-                    // The pool is written, so this is no failure: the next refresh says why.
-                    p.other_plans = kept;
-                }
-            }
-            self.rescheduled();
+        if let Some((own, mark)) = &self.own_file
+            && crate::file_mark(own) != Some(*mark)
+        {
+            return Err(CmdError::Io(format!("{} has been changed since it was read: nothing was written", crate::import::own_name(own))));
+        }
+        let copy_of = self.project.plan_id.filter(|old| *old != ready.id);
+        if let Some(old) = copy_of {
+            self.become_copy(&ready.pool, old, ready.id)?;
+        }
+        if let Err(e) = write(&ready.pool, &path, &ready.change.version) {
+            // One with an ID the pool doesn't know is a plan that has yet to update it.
+            return Err(match copy_of {
+                Some(_) => CmdError::Io(format!("this plan is one of its own now, but the pool wasn't updated: {e}")),
+                None => e,
+            });
         }
         self.pool_change = Some(ready.change);
         self.found(&path);

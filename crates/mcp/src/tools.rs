@@ -132,6 +132,8 @@ impl Plan {
                 return Err("the plan is open in its owner's window: they update its resource pool there".into());
             }
             self.may(Allow::Save, id)?;
+            let mark = self.own.as_ref().and_then(|own| projectcraft_engine::file_mark(&own.path).map(|mark| (own.path.clone(), mark)));
+            self.session.set_own_file(mark);
             if id == "project.updatePool" && !self.is_saved()? {
                 return Err("save the plan first, with the save tool: the pool is given the work that is in its file, under the ID there".into());
             }
@@ -145,12 +147,14 @@ impl Plan {
         let plan_id = self.session.project.plan_id;
         let ran = self.run_held(id, params, effect, names_file);
         self.session.hold_to(before);
+        // A copy was saved with an ID of its own, whatever became of the pool.
+        if id == "project.updatePool"
+            && self.session.project.plan_id != plan_id
+            && let Some(own) = &mut self.own
+        {
+            own.held = crate::fingerprint(self.session.save_json().map_err(|e| e.to_string())?.as_bytes());
+        }
         ran?;
-        // A copy has an ID of its own now, which its file must have too.
-        let unsaved = match id == "project.updatePool" && self.session.project.plan_id != plan_id {
-            true => self.save(None, false).err().map(|e| format!("The pool is updated, but this plan couldn't be saved, and must be: {e}")),
-            false => None,
-        };
         let s = &self.session;
         let report = match id {
             "file.import" => {
@@ -172,7 +176,7 @@ impl Plan {
             _ => None,
         };
         let levelled = s.auto_levelled().map(|r| r.text(&s.project));
-        let report = [report, levelled, unsaved].into_iter().flatten().reduce(|a, b| format!("{a}\n{b}"));
+        let report = [report, levelled].into_iter().flatten().reduce(|a, b| format!("{a}\n{b}"));
         let finish = s.schedule.as_ref().map(|d| d.finish.to_string());
         Ok(match finish {
             Ok(finish) => json!({"done": id, "report": report, "projectFinish": finish}),

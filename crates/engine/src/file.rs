@@ -129,8 +129,10 @@ impl Session {
         if bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(CmdError::Io(format!("{}: larger than {} MB", path.display(), MAX_FILE_BYTES / 1024 / 1024)));
         }
+        let read = mark(&bytes);
         let text = String::from_utf8(bytes).map_err(|_| CmdError::Io(format!("{}: not a ProjectCraft project (not UTF-8 text)", path.display())))?;
         let mut s = Session::load_json(&text)?;
+        s.read_mark = Some(read);
         s.set_folder(path.parent());
         Ok(s)
     }
