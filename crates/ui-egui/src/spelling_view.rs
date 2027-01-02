@@ -5,7 +5,7 @@ use std::path::Path;
 
 use egui::text::{CCursor, LayoutJob};
 use egui::{Key, Modifiers, RichText, TextFormat};
-use projectcraft_engine::model::{FieldTable, Misspelt, SpeltPart, SpeltParts, SpeltRow, SpeltText, respelt, spelling_key};
+use projectcraft_engine::model::{FieldTable, Misspelt, SpeltPart, SpeltParts, SpeltRow, SpeltText, spelling_key};
 use serde_json::json;
 
 use crate::theme::Tokens;
@@ -40,6 +40,11 @@ enum Do {
     Add,
     /// What is checked was changed.
     Again,
+}
+
+/// Whether there is something to put in the word's place.
+fn can_change(form: &SpellForm, at: &Misspelt) -> bool {
+    !at.read_only && !form.with.trim().is_empty() && form.with.trim() != at.word
 }
 
 impl App {
@@ -109,19 +114,15 @@ impl App {
             }
             Do::Change | Do::ChangeAll => {
                 let with = form.with.trim().to_owned();
-                // Where the new word ends: what follows it is as long as it was.
-                // lean: Change All may also change one passed over earlier in this text, which moves this; count those if it matters.
-                let end = self.session.project.spelt_text(at.at).and_then(|text| {
-                    let rest = text.len().checked_sub(at.range.end)?;
-                    respelt(text, &at.range, &with)?.len().checked_sub(rest)
-                });
                 let all = (what == Do::ChangeAll).then_some(form.parts);
-                if let Err(e) = self.session.respell(&at, &with, all) {
-                    form.message = e.to_string();
-                    return;
+                match self.session.respell(&at, &with, all) {
+                    // What was put there isn't asked about.
+                    Ok(end) => after = end,
+                    Err(e) => {
+                        form.message = e.to_string();
+                        return;
+                    }
                 }
-                // What was put there isn't asked about.
-                after = end.unwrap_or(after);
             }
             Do::Ignore | Do::Again => {}
         }
@@ -169,6 +170,11 @@ impl App {
 
     pub(crate) fn spelling_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.spelling.take() else { return };
+        // An undo, or an assistant, may have changed the text: it is gone through again from its start.
+        if let Some(at) = form.at.as_ref().filter(|at| !self.session.still_there(at)) {
+            form.from = Some((at.at, 0));
+            self.next_misspelt(&mut form);
+        }
         let t = Tokens::get(ctx);
         let (mut what, mut close) = (None, false);
         let modal = egui::Modal::new(egui::Id::unique("spelling")).show(ctx, |ui| {
@@ -194,7 +200,7 @@ impl App {
                             state.store(ctx, r.id);
                         }
                         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                            what = Some(Do::Change);
+                            what = can_change(&form, &at).then_some(Do::Change);
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
@@ -210,7 +216,7 @@ impl App {
                 }
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    let can = !at.read_only && !form.with.trim().is_empty() && form.with.trim() != at.word;
+                    let can = can_change(&form, &at);
                     for (name, on, does) in [
                         (tl!("Change"), can, Do::Change),
                         (tl!("Change All"), can, Do::ChangeAll),
@@ -288,6 +294,42 @@ mod tests {
             app.spell(&mut form, Do::Change);
             assert_eq!(form.at.map(|m| m.word).as_deref(), Some(then), "{}", app.session.project.tasks[0].name);
         }
+    }
+
+    #[test]
+    fn change_all_goes_on_after_the_word_where_one_before_it_changed_too() {
+        let mut s = Session::new(Project::new("t", "2026-01-05".parse().unwrap()));
+        s.run("task.add", &json!({"name": "Plasterrerrrr Plasterrerrrr teh"})).unwrap();
+        let mut app = App::new(s, None);
+        app.open_spelling();
+        let mut form = app.spelling.take().unwrap();
+        app.spell(&mut form, Do::Ignore);
+        form.with = "a".into();
+        app.spell(&mut form, Do::ChangeAll);
+        assert_eq!((app.session.project.tasks[0].name.as_str(), form.at.map(|m| m.word).as_deref()), ("A A teh", Some("teh")));
+    }
+
+    #[test]
+    fn enter_puts_nothing_in_place_of_a_word_and_an_undo_finds_the_word_again() {
+        let mut s = Session::new(Project::new("t", "2026-01-05".parse().unwrap()));
+        s.run("task.add", &json!({"name": "cat wals"})).unwrap();
+        s.run("task.rename", &json!({"id": 1, "name": "teh wals"})).unwrap();
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 800.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(s, None));
+        h.run_steps(3);
+        h.key_press(Key::F7);
+        h.run_steps(4);
+        assert_eq!(word(&h).as_deref(), Some("teh"));
+        h.state_mut().spelling.as_mut().unwrap().with.clear();
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert_eq!((h.state().session.project.tasks[0].name.as_str(), word(&h).as_deref()), ("teh wals", Some("teh")));
+        h.state_mut().run("edit.undo", json!({}));
+        h.run_steps(4);
+        assert_eq!(word(&h).as_deref(), Some("wals"));
+        click(&mut h, "walls");
+        click(&mut h, "Change");
+        assert_eq!(h.state().session.project.tasks[0].name, "cat walls");
     }
 
     #[test]

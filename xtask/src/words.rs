@@ -5,6 +5,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+/// The licence of the rules asks for it.
+const MODIFIED: &str = "# Modified for ProjectCraft from SCOWL's en_GB-ise.aff and en_US.aff: their comments are left out.\n";
 const TO: &str = "crates/model/assets/spelling";
 
 /// The words both dictionaries have, those only the first has, and those only the second has.
@@ -30,9 +32,13 @@ pub fn run(root: &Path, from: &Path) -> Result<(), String> {
     let [both, only_gb, only_us] = split(&read("en_GB-ise.dic")?, &read("en_US.dic")?);
     let to = root.join(TO);
     std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
-    for (name, text) in
-        [("english.aff", gb), ("english.dic", both), ("en_GB.dic", only_gb), ("en_US.dic", only_us), ("README_en_US.txt", read("README_en_US.txt")?)]
-    {
+    for (name, text) in [
+        ("english.aff", format!("{MODIFIED}{gb}")),
+        ("english.dic", both),
+        ("en_GB.dic", only_gb),
+        ("en_US.dic", only_us),
+        ("README_en_US.txt", read("README_en_US.txt")?),
+    ] {
         std::fs::write(to.join(name), &text).map_err(|e| format!("{name}: {e}"))?;
         println!("{TO}/{name}: {} lines, {} bytes", text.lines().count(), text.len());
     }
