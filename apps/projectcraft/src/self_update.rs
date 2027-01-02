@@ -268,11 +268,13 @@ fn replace_image(f: &Folders, image: &Path, new: &Path, sum: Option<[u8; 32]>, r
         fs::copy(new, &staged)?;
         #[cfg(unix)]
         fs::set_permissions(&staged, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
-        let mut file = File::open(&staged)?;
+        // (Windows flushes only what can be written.)
+        let mut file = fs::OpenOptions::new().read(true).write(true).open(&staged)?;
         if sum.is_some() && sha256(&mut file) != sum {
             return Err(io::Error::other("it isn't the file that was checked"));
         }
         file.sync_all()?;
+        drop(file);
         if sum.is_some() {
             // One back, and no more.
             let _ = fs::remove_dir_all(f.previous());

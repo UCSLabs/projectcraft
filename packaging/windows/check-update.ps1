@@ -29,21 +29,22 @@ $older = Join-Path $work 'older.msi'
 Copy-Item $Msi $older -Force
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $db = $installer.OpenDatabase($older, 1)
-function Query([string]$Sql) {
+function Change([string]$Sql) {
   $view = $db.OpenView($Sql)
   $view.Execute()
-  $row = $view.Fetch()
   $view.Close()
-  if ($row) { $row.StringData(1) }
 }
-$version = Query "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductVersion'"
-Query "UPDATE ``Property`` SET ``Value`` = '0.0.1' WHERE ``Property`` = 'ProductVersion'"
-Query "UPDATE ``Property`` SET ``Value`` = '$([guid]::NewGuid().ToString('B').ToUpper())' WHERE ``Property`` = 'ProductCode'"
+$view = $db.OpenView("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductVersion'")
+$view.Execute()
+$version = $view.Fetch().StringData(1)
+$view.Close()
+Change "UPDATE ``Property`` SET ``Value`` = '0.0.1' WHERE ``Property`` = 'ProductVersion'"
+Change "UPDATE ``Property`` SET ``Value`` = '$([guid]::NewGuid().ToString('B').ToUpper())' WHERE ``Property`` = 'ProductCode'"
 $summary = $db.SummaryInformation(1)
 $summary.Property(9) = [guid]::NewGuid().ToString('B').ToUpper()
 $summary.Persist()
 $db.Commit()
-$summary = $db = $installer = $null
+$view = $summary = $db = $installer = $null
 [GC]::Collect(); [GC]::WaitForPendingFinalizers()
 
 Install '/i', "`"$older`"", "INSTALLFOLDER=`"$folder`"", 'DISABLEAUTOMATICUPDATES=1'
