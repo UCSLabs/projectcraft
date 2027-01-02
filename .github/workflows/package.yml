@@ -226,7 +226,7 @@ jobs:
         run: echo "configured=${AZURE_CLIENT_ID:+true}" >> "$GITHUB_OUTPUT"
       - name: Sign in to Azure (OIDC)
         if: steps.azure.outputs.configured == 'true'
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -618,7 +618,7 @@ jobs:
           targets: wasm32-unknown-unknown
       # wasm-bindgen must be the version in Cargo.lock: trunk runs offline below, so another one
       # fails the build instead of being downloaded.
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: trunk@0.21.14,wasm-bindgen@0.2.130
       # wasm-opt from binaryen version_123 (the one trunk 0.21.14 asks for), pinned and checked:
