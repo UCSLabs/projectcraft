@@ -109,15 +109,19 @@ impl App {
             }
             Do::Change | Do::ChangeAll => {
                 let with = form.with.trim().to_owned();
-                let new =
-                    self.session.project.spelt_text(at.at).and_then(|text| Some(respelt(text, &at.range, &with)?.len().saturating_sub(text.len())));
+                // Where the new word ends: what follows it is as long as it was.
+                // lean: Change All may also change one passed over earlier in this text, which moves this; count those if it matters.
+                let end = self.session.project.spelt_text(at.at).and_then(|text| {
+                    let rest = text.len().checked_sub(at.range.end)?;
+                    respelt(text, &at.range, &with)?.len().checked_sub(rest)
+                });
                 let all = (what == Do::ChangeAll).then_some(form.parts);
                 if let Err(e) = self.session.respell(&at, &with, all) {
                     form.message = e.to_string();
                     return;
                 }
                 // What was put there isn't asked about.
-                after = after.saturating_add(new.unwrap_or(0));
+                after = end.unwrap_or(after);
             }
             Do::Ignore | Do::Again => {}
         }
@@ -265,6 +269,20 @@ mod tests {
 
     fn word(h: &Harness<App>) -> Option<String> {
         h.state().spelling.as_ref().and_then(|f| f.at.as_ref()).map(|m| m.word.clone())
+    }
+
+    #[test]
+    fn a_shorter_or_longer_word_put_in_passes_over_nothing_after_it() {
+        for (name, with, then) in [("Plasterrerrrr teh wals", "a", "teh"), ("Teh wals", "qqqqqqqq zzzz", "wals")] {
+            let mut s = Session::new(Project::new("t", "2026-01-05".parse().unwrap()));
+            s.run("task.add", &json!({"name": name})).unwrap();
+            let mut app = App::new(s, None);
+            app.open_spelling();
+            let mut form = app.spelling.take().unwrap();
+            form.with = with.into();
+            app.spell(&mut form, Do::Change);
+            assert_eq!(form.at.map(|m| m.word).as_deref(), Some(then), "{}", app.session.project.tasks[0].name);
+        }
     }
 
     #[test]

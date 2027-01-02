@@ -1,6 +1,6 @@
 # Working on a plan with an AI assistant (MCP)
 
-> **Status:** current · **Written:** 2026-12-29 · **Change:** minor (resource pools)
+> **Status:** current · **Written:** 2027-01-02 · **Change:** minor (spelling)
 
 `projectcraft-cli mcp` is an MCP server (Model Context Protocol) on standard input and output. An assistant that speaks MCP can read a plan and change it with the same commands as the window. It works on a plan's file, or on the plan open in a window.
 
@@ -55,6 +55,8 @@ You decide when you start it. Nothing the assistant says, and nothing written in
 | Change tasks of a plan inserted in this one | only one already changed here and kept in this plan | `--files`, with that plan's file in the folder |
 | Use or change the owner's report library | no | `--allow save`; and `--allow destructive` to delete a report there or replace one with another |
 | Bring in a report from a file or another plan over one of the same name | no | `--allow destructive` |
+| Check spelling (the words the owner added are known to it, and not listed) | yes | |
+| Add a word to the owner's dictionary | no | never |
 | Save an inserted plan to its own file | no | `--files` and `--allow save`; never in a window |
 | Share a resource pool, refresh from it, or look at what an update would write | no | `--files`, with the pool in the folder |
 | Update a resource pool (the plan must be saved first), or take the plan's work out of it | no | `--files`, `--allow destructive` and `--allow save`; never in a window |
@@ -92,3 +94,4 @@ An assistant sends what it reads to whoever runs it. Don't give it a plan that m
 |---|---|---|
 | 2026-12-24 | new | The server for a plan's file |
 | 2026-12-24 | minor | The plan open in a window |
+| 2027-01-02 | minor | Spelling |

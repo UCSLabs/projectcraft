@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Last reviewed:** 2026-10-17 · **Last updated:** 2026-12-29 · **Change list:** minor (0.1.0, the first release) · **Target:** Microsoft Project (desktop)
+> **Last reviewed:** 2026-10-17 · **Last updated:** 2027-01-02 · **Change list:** minor (0.1.0, the first release) · **Target:** Microsoft Project (desktop)
 
 ProjectCraft aims for parity with Microsoft Project's scheduling, as its documentation describes it. Each roadmap milestone has a pass/fail checklist; it is reached when every item passes.
 
@@ -555,6 +555,14 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 - [x] Stop sharing, with or without taking the plan's work out of the pool
 - [ ] Gap: which pool a plan shares isn't in Microsoft Project XML or a `.mpp` (the export report says so)
 
+## M152 — Spelling
+
+- [x] Spelling (Project tab, F7) stops at each word it doesn't know in task and resource names, notes and custom text fields, with suggestions
+- [x] Ignore, Ignore All, Change, Change All and Add to Dictionary; each change is one undo step
+- [x] British and American English, chosen for each plan, or off for a plan in another language
+- [x] The owner's own words are kept on this computer, never in a plan
+- [ ] Gap: no other languages, and nothing is underlined as it is typed
+
 ## Still to come from comparing with Microsoft Project
 
 - [x] Projects inserted in a project (a master project), read-only and updated on request (M69)
@@ -849,6 +857,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-28 | M149: several days and weekdays at once in Change Working Time, dates held to 1984 to 2149, logon accounts, filters and Graph in Assign Resources, and `project.importField` |
 | 2026-12-28 | M150: totals on the headings of a grouped task sheet; Leveling Options kept in the plan (`project.setLeveling`), and levelling after each edit with Automatic on |
 | 2026-12-29 | M151: a shared resource pool: `project.shareResources`, `project.refreshPool`, `project.checkPool`, `project.updatePool`, `project.leavePool` and `project.stopSharing` |
+| 2027-01-02 | M152: spelling: `project.checkSpelling`, `spelling.addWord`, and `spelling` in `project.setOptions` |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1103,3 +1112,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-28 | minor | M149 calendars, resources and custom fields |
 | 2026-12-28 | minor | M150 group totals and automatic levelling |
 | 2026-12-29 | minor | M151 a shared resource pool |
+| 2027-01-02 | minor | M152 spelling |

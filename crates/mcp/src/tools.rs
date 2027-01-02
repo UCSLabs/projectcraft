@@ -204,7 +204,7 @@ impl Plan {
                 _ => run(&files.existing(&given)?),
             }
         } else if effect == Effect::File && !id.starts_with("library.") {
-            Err(format!("{id} isn't for assistants"))
+            Err(format!("{id} isn't for assistants: the owner does it in the window"))
         } else {
             self.session.run(id, &params).map_err(|e| e.to_string())
         }
