@@ -1,6 +1,6 @@
 # Releasing ProjectCraft
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2026-12-26 · **Change:** patch (0.1.0: Windows signed, macOS not yet) · **Status:** in use from 0.1.0.
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2027-01-02 · **Change:** minor (the release keys) · **Status:** in use from 0.1.0.
 
 `.github/workflows/release.yml` and `package.yml` build, sign and draft a release, with the
 scripts in `packaging/`. They are MailCraft's, under the rules below; a change that breaks one
@@ -64,6 +64,21 @@ The general recipe for a Craft app is [craftrules `release/playbook.md`](https:/
 9. **A job that signs doesn't build.** Programs are compiled in jobs without secrets and handed on
    by digest (`packaging/ci/handoff.sh`); a job with a secret never runs `cargo` or what was built.
 
+## The release keys
+
+A later version will install its own updates, and trust one only when the release is signed with the
+project's own ed25519 key. There are two keys: the one in use, and a spare for when the first is lost or
+stolen. Nothing uses them yet.
+
+1. `cargo xtask release-key new <folder>`, with a folder outside the repository, writes the two
+   private keys and prints the two public ones. It never writes over keys that are there.
+2. Put the one in use in the `release` environment, and nowhere else online:
+   `gh secret set PROJECTCRAFT_RELEASE_KEY --env release < <folder>/projectcraft-release-key-in-use.pkcs8.b64`.
+3. Keep both private keys offline, in two places. `cargo xtask release-key check <file>` on each
+   copy prints its public key, which must be the one printed in step 1. Then delete the folder.
+
+If both private keys are lost, copies already out can't update themselves again.
+
 ## Before the first release (repository settings)
 
 These are settings, not files, so the workflow can't set them:
@@ -80,3 +95,4 @@ These are settings, not files, so the workflow can't set them:
 | 2026-12-24 | major | The release workflow, how to make a release, and rule 9 |
 | 2026-12-25 | minor | The browser version |
 | 2026-12-26 | patch | 0.1.0: Windows signed through Azure, macOS not yet |
+| 2027-01-02 | minor | The release keys |
