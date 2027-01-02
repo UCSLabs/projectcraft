@@ -22,7 +22,8 @@ const LIBRARY: &str = "projectcraft.library.";
 const SHELF: &str = "library";
 /// The words added to the spelling checker, and where they are in the page's memory.
 const WORDS: &str = "projectcraft.words";
-const WORDS_FILE: &str = "words.txt";
+/// In a folder, which no file of the person's is: [`path_of`].
+const WORDS_FILE: &str = "settings/words.txt";
 const RIBBON: &str = "projectcraft.ribbon-folded";
 const START_SCREEN: &str = "projectcraft.start-screen";
 
@@ -276,7 +277,7 @@ impl Shell {
         fill_shelf();
         app.keep_library(PathBuf::from(SHELF));
         fill_words();
-        app.keep_words(Path::new(WORDS_FILE));
+        app.keep_words(Path::new(WORDS_FILE), sampled);
         app.show_start_screen(setting(START_SCREEN).unwrap_or(true));
         app.fold_ribbon(setting(RIBBON).unwrap_or(false));
         if sampled {

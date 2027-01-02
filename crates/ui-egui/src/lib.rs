@@ -566,6 +566,8 @@ pub struct App {
     print_dialog: Option<print::PrintDialog>,
     find: Option<find::FindForm>,
     spelling: Option<spelling_view::SpellForm>,
+    /// The file of the owner's words, for every plan opened from here on.
+    words_file: Option<std::path::PathBuf>,
     comparison: Option<compare::Comparison>,
     records: Option<records::RecordsForm>,
     reports: report_view::ReportView,
@@ -707,6 +709,7 @@ impl App {
             print_dialog: None,
             find: None,
             spelling: None,
+            words_file: None,
             comparison: None,
             records: None,
             reports: report_view::ReportView::default(),

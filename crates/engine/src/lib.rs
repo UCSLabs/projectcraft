@@ -146,6 +146,8 @@ pub struct Session {
     words: Option<spelling::OwnWords>,
     speller: Option<spelling::Loaded>,
     misspelt: Vec<model::Misspelt>,
+    /// Where that check put a damaged file of the owner's words.
+    words_aside: Option<std::path::PathBuf>,
     library: Option<library::Library>,
     brought: Option<library::Brought>,
     left_linked: Vec<String>,
@@ -211,6 +213,7 @@ impl Session {
             words: None,
             speller: None,
             misspelt: Vec::new(),
+            words_aside: None,
             library: None,
             brought: None,
             left_linked: Vec::new(),
@@ -699,6 +702,12 @@ impl Session {
         if self.project != group.before {
             self.keep_step(label, group.before);
         }
+    }
+
+    /// Ends a group as if none of it had been done; Undo is as it was too.
+    fn drop_group(&mut self, group: Group) {
+        (self.project, self.undo) = (group.before, group.undo);
+        self.rescheduled();
     }
 
     fn step(&mut self, undo: bool) -> Result<(), CmdError> {
