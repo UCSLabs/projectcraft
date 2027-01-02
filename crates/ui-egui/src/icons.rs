@@ -115,6 +115,12 @@ pub(crate) const AUTO: Icon =
     Icon::Own(&[Block(1.0, 5.5, 7.0, 10.5)], &[Line(&[(8.5, 8.0), (14.5, 8.0)]), Line(&[(11.5, 5.0), (14.5, 8.0), (11.5, 11.0)])]);
 /// Held at its own dates: a bar between two stops.
 pub(crate) const MANUAL: Icon = Icon::Own(&[Block(4.0, 5.5, 12.0, 10.5)], &[Line(&[(1.5, 2.0), (1.5, 14.0)]), Line(&[(14.5, 2.0), (14.5, 14.0)])]);
+/// A speech bubble with an exclamation mark.
+pub(crate) const PROBLEM: Icon = Icon::Own(
+    &[Line(&[(6.0, 11.5), (3.5, 14.5), (3.5, 11.5), (1.5, 11.5), (1.5, 2.0), (14.5, 2.0), (14.5, 11.5), (6.0, 11.5)])],
+    &[Line(&[(8.0, 4.2), (8.0, 7.2)]), Dot(8.0, 9.3, 0.9)],
+);
+pub(crate) const ABOUT: Icon = Icon::Own(&[Ring(8.0, 8.0, 6.5)], &[Line(&[(8.0, 7.5), (8.0, 11.5)]), Dot(8.0, 4.9, 0.9)]);
 /// A word, and that it is right.
 pub(crate) const SPELLING: Icon =
     Icon::Own(&[Line(&[(1.5, 8.0), (4.5, 1.5), (7.5, 8.0)]), Line(&[(2.6, 5.6), (6.4, 5.6)])], &[Line(&[(6.0, 11.0), (9.0, 14.0), (14.5, 7.0)])]);

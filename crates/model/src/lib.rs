@@ -41,6 +41,7 @@ mod path;
 pub use path::{PathParts, TaskPath};
 mod per_assignment;
 mod picture;
+pub mod problem;
 pub use per_assignment::PerAssignment;
 pub use picture::base64;
 pub use picture::{MAX_PICTURE_BYTES, MAX_PICTURES_BYTES, Picture, is_picture};

@@ -8,12 +8,15 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use projectcraft_engine::Session;
+use projectcraft_engine::model::problem::NotSent;
 use projectcraft_ui_egui::App;
 
 mod control;
 mod dialogs;
+mod install;
 mod quit;
 mod settings;
+mod web_page;
 
 struct Shell {
     app: App,
@@ -22,6 +25,33 @@ struct Shell {
     started: std::time::Instant,
     /// The assistant that works on the plan here, if the owner started the window with `--control`.
     control: Option<control::Control>,
+    /// The answer to the problem report that is on its way.
+    report: Option<std::sync::mpsc::Receiver<Result<u64, NotSent>>>,
+}
+
+impl Shell {
+    /// Sends the report its owner let go, on a thread, and hands back the answer.
+    fn send_report(&mut self, ctx: &eframe::egui::Context) {
+        use std::sync::mpsc::{TryRecvError, channel};
+        if let Some(report) = self.app.take_report() {
+            let ((to, answer), ctx) = (channel(), ctx.clone());
+            let sent = std::thread::Builder::new().name("report".into()).spawn(move || {
+                let _ = to.send(projectcraft_net::report::send(&report));
+                ctx.request_repaint();
+            });
+            // (Without the thread nothing went, and its end of the channel is gone.)
+            self.report = sent.is_ok().then_some(answer);
+            if self.report.is_none() {
+                self.app.report_answered(Err(NotSent::Unreachable));
+            }
+        }
+        match self.report.as_ref().map(|r| r.try_recv()) {
+            Some(Ok(answer)) => self.app.report_answered(answer),
+            Some(Err(TryRecvError::Disconnected)) => self.app.report_answered(Err(NotSent::Garbled)),
+            Some(Err(TryRecvError::Empty)) | None => return,
+        }
+        self.report = None;
+    }
 }
 
 impl eframe::App for Shell {
@@ -44,6 +74,12 @@ impl eframe::App for Shell {
             && let Err(e) = another(path.as_deref())
         {
             eprintln!("couldn't start another window: {e}");
+        }
+        self.send_report(ui.ctx());
+        if let Some(page) = self.app.take_web_page()
+            && let Err(e) = web_page::open(&page)
+        {
+            eprintln!("couldn't open the browser: {e}");
         }
         if let Some(recent) = self.app.take_recent_changed() {
             settings::save_recent(recent);
@@ -83,6 +119,7 @@ fn main() {
         println!("projectcraft {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    projectcraft_engine::faults::watch();
     let policy = match control::options(&args) {
         Ok(p) => p,
         Err(e) => refuse(&e),
@@ -153,7 +190,14 @@ fn main() {
                 Ok(c) => c,
                 Err(e) => refuse(&format!("--control: {e}")),
             };
-            Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now(), control }))
+            let about = projectcraft_engine::diagnostics::About {
+                version: env!("CARGO_PKG_VERSION").into(),
+                platform: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+                install: install::kind().into(),
+                graphics: cc.wgpu_render_state.as_ref().map(|s| format!("{:?}", s.adapter.get_info().backend)).unwrap_or_default(),
+            };
+            app.set_about(about, projectcraft_net::report::relay().is_some());
+            Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now(), control, report: None }))
         }),
     );
     if let Err(e) = ran {

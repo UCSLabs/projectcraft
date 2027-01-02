@@ -57,6 +57,13 @@ allow = ["Ubuntu-font-1.0"]
 name = "spellbook"
 allow = ["MPL-2.0"]
 
+[[licenses.exceptions]]
+# 2027-01-02: Mozilla's root certificates as data, under a permissive data licence that isn't OSI's, for this
+# crate alone. rustls-platform-verifier names it only for the browser, where projectcraft-net has no TLS: it is
+# in no build of ours, which check certificates with the system's own list.
+name = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [licenses.private]
 ignore = true
 

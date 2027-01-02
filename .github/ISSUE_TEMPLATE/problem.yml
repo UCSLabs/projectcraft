@@ -1,0 +1,29 @@
+name: Report a problem
+description: Something went wrong, was lost, crashed, or doesn't match Microsoft Project.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is **public**. Please leave out real names, costs and anything else from your plan, and describe it with a small invented example. To report it privately instead, use Help › Report a Problem in ProjectCraft on your computer (not the browser version). For a security problem, [report it here](https://github.com/UCSLabs/projectcraft/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: ProjectCraft version
+      description: Help › About, or the release you installed.
+      placeholder: e.g. 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      placeholder: e.g. Windows 11 x64, macOS 15 Apple silicon, Fedora 42
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: The steps that lead to it, if you know them.
+    validations:
+      required: true

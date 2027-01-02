@@ -9,6 +9,8 @@ description = "ProjectCraft project model: tasks, links, working calendars and t
 workspace = true
 
 [dependencies]
+# A problem report is sent as JSON.
+serde_json.workspace = true
 projectcraft-time = { workspace = true }
 serde = { workspace = true }
 spellbook = { workspace = true }

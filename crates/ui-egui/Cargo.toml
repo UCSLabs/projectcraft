@@ -3,6 +3,7 @@ name = "projectcraft-ui-egui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "ProjectCraft front end on egui: the Gantt Chart view (task sheet and bars)"
 
 [lints]

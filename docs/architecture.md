@@ -1,6 +1,6 @@
 # Architecture
 
-> **Status:** current · **Written:** 2026-12-28 · **Change:** minor (group totals, automatic levelling)
+> **Status:** current · **Written:** 2027-01-02 · **Change:** minor (the `net` crate)
 
 ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://github.com/UCSLabs/mailcraft/blob/main/docs/architecture.md).
 
@@ -9,12 +9,13 @@ ProjectCraft is a Cargo workspace of layered crates, as in [MailCraft](https://g
 | L0 | `projectcraft-time` | — | `Date` (days since 1970-01-01), weekday, ISO text |
 | L1 | `projectcraft-model` | time | `Project`, `Task`, `Link`, `Calendar`; `schedule()` (critical path) |
 | L2 | `projectcraft-interchange` | model, quick-xml | other programs' files: Microsoft Project XML (MSPDI) and CSV import to a new project and an import report; MSPDI and CSV export; XER later |
+| L2 | `projectcraft-net` | model, rustls | every connection ProjectCraft makes: sending a problem report ([`PRIVACY.md`](../PRIVACY.md)). Empty in the browser |
 | L4 | `projectcraft-engine` | model, time, interchange | `Session` (project, schedule, undo), `COMMANDS`, sample, JSON file, `file.import`, `file.export`, `file.exportCheck` |
 | L5 | `projectcraft-mcp` | engine | MCP server: an AI assistant works on a plan through its commands, within what the owner allowed ([mcp.md](mcp.md)) |
 | L6 | `projectcraft-ui-egui` | engine | Gantt Chart view |
 | apps | `projectcraft`, `projectcraft-cli`, `projectcraft-web` | any | desktop shell (eframe), command line, the same window in a browser |
 
-`cargo xtask layers` enforces that a crate depends only on lower layers and that nothing below L6 uses a UI toolkit. `cargo xtask wasm` checks that every crate up to L5, `ui-egui` and `projectcraft-web` builds for `wasm32-unknown-unknown`.
+`cargo xtask layers` enforces that a crate depends only on lower layers and that nothing below L6 uses a UI toolkit, and that only `projectcraft-net` depends on a TLS or HTTP library. `cargo xtask wasm` checks that every crate up to L5, `ui-egui` and `projectcraft-web` builds for `wasm32-unknown-unknown`.
 
 ## Data flow
 1. The UI or CLI calls `Session::run(id, params)`. Each `CommandSpec` declares a params JSON Schema and an effect (`read`/`edit`/`destructive`/`file`); params are checked against the schema first, so unknown or mistyped fields are refused.
@@ -157,3 +158,4 @@ What the program protects, from whom, and which code does it: [threat-model.md](
 | 2026-12-27 | minor | The report library |
 | 2026-12-27 | minor | Shapes and effects |
 | 2026-12-28 | minor | Group totals and automatic levelling |
+| 2027-01-02 | minor | `net` crate (L2): the one place that connects |

@@ -1,2 +1,8 @@
 [alias]
 xtask = "run --package xtask --"
+
+[env]
+# Where Help > Report a Problem > Send report sends a report its owner wrote, on their click alone: the
+# project's report relay, which files it privately for the maintainers. A fork that sets it empty
+# offers Open on GitHub alone. An address, not a secret.
+PROJECTCRAFT_REPORT_URL = "https://mailcraft.work/api/report"
