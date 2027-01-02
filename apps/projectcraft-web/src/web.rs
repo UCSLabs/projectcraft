@@ -276,11 +276,8 @@ impl Shell {
         app.today = Some(today());
         fill_shelf();
         app.keep_library(PathBuf::from(SHELF));
-        // The sample keeps nothing.
-        if !sampled {
-            fill_words();
-            app.keep_words(Path::new(WORDS_FILE));
-        }
+        fill_words();
+        app.keep_words(Path::new(WORDS_FILE), sampled);
         app.show_start_screen(setting(START_SCREEN).unwrap_or(true));
         app.fold_ribbon(setting(RIBBON).unwrap_or(false));
         if sampled {

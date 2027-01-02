@@ -48,9 +48,10 @@ fn can_change(form: &SpellForm, at: &Misspelt) -> bool {
 }
 
 impl App {
-    /// Where the owner's words are kept.
-    pub fn keep_words(&mut self, file: &Path) {
-        self.session.set_words(Some(file));
+    /// Where the owner's words are kept: for the plan open now, unless it is the sample, and those opened later.
+    pub fn keep_words(&mut self, file: &Path, sample: bool) {
+        self.words_file = Some(file.to_path_buf());
+        self.session.set_words((!sample).then_some(file));
     }
 
     pub(crate) fn open_spelling(&mut self) {
@@ -333,6 +334,15 @@ mod tests {
     }
 
     #[test]
+    fn the_sample_has_no_words_of_the_owners_and_a_plan_opened_after_it_has() {
+        let mut app = App::new(projectcraft_engine::sample(), None);
+        app.keep_words(Path::new("words.txt"), true);
+        assert!(app.session.words().is_none());
+        app.start_new(Session::new(Project::new("t", "2026-01-05".parse().unwrap())));
+        assert!(app.session.words().is_some());
+    }
+
+    #[test]
     fn the_plan_is_gone_through_word_by_word() {
         let mut s = Session::new(Project::new("t", "2026-01-05".parse().unwrap()));
         for name in ["Paint teh wals", "Clean teh floor", "Storytold", "Storytold visit"] {
@@ -342,7 +352,7 @@ mod tests {
         let words = std::env::temp_dir().join(format!("projectcraft-spelling-ui-{}.txt", std::process::id()));
         let _ = std::fs::remove_file(&words);
         let mut app = App::new(s, None);
-        app.keep_words(&words);
+        app.keep_words(&words, false);
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 800.0)).build_ui_state(|ui, app: &mut App| app.ui(ui), app);
         h.run_steps(3);
         h.key_press(Key::F7);

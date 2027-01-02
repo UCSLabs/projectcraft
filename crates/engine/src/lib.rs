@@ -704,6 +704,12 @@ impl Session {
         }
     }
 
+    /// Ends a group as if none of it had been done; Undo is as it was too.
+    fn drop_group(&mut self, group: Group) {
+        (self.project, self.undo) = (group.before, group.undo);
+        self.rescheduled();
+    }
+
     fn step(&mut self, undo: bool) -> Result<(), CmdError> {
         let (from, to) = if undo { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         if let Some((label, p)) = from.pop() {

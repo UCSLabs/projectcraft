@@ -111,11 +111,6 @@ impl Session {
         self.speller = None;
     }
 
-    /// The owner's words are where `other` has them.
-    pub fn keep_words_of(&mut self, other: &Session) {
-        self.words = other.words.clone();
-    }
-
     pub fn words(&self) -> Option<&OwnWords> {
         self.words.as_ref()
     }
@@ -211,7 +206,7 @@ impl Session {
         }
         let mut places = vec![(found.at, found.range.clone())];
         if let Some(parts) = all {
-            let speller = self.speller().ok_or_else(changed)?;
+            let speller = self.speller().ok_or_else(|| CmdError::Params("the plan's spelling language has changed: check it again".into()))?;
             let key = spelling_key(&found.word);
             let none = BTreeSet::new();
             let same = self.project.misspelt(speller, parts, &none, None).filter(|m| !m.read_only && spelling_key(&m.word) == key);
@@ -244,14 +239,15 @@ impl Session {
                 break;
             }
         }
-        let steps = self.steps(true).count();
-        self.end_group(group);
-        if done.is_err() && steps > 0 {
+        let nothing = done.is_err() || !self.can_undo();
+        if done.is_err() {
             // Not half of them.
-            self.run("edit.undo", &json!({}))?;
+            self.drop_group(group);
+        } else {
+            self.end_group(group);
         }
-        if done.is_err() || steps == 0 {
-            // Nothing changed, so what could be redone still can.
+        if nothing {
+            // What could be redone still can.
             self.redo = redo;
         }
         done.map(|()| end)
@@ -306,6 +302,7 @@ mod tests {
         s.run("task.rename", &json!({"id": 1, "name": "x"})).unwrap();
         assert!(s.respell(&found[1], "walls", None).is_err());
         s.run("project.setOptions", &json!({"spelling": "Off"})).unwrap();
+        assert!(s.respell(&found[2], "the", Some(SpeltParts::default())).unwrap_err().to_string().contains("language has changed"));
         assert!(s.run("project.checkSpelling", &json!({})).unwrap_err().to_string().contains("off for this plan"));
         s.run("project.setOptions", &json!({"spelling": "American English"})).unwrap();
         s.run("task.rename", &json!({"id": 1, "name": "Color"})).unwrap();
@@ -342,6 +339,11 @@ mod tests {
         s.run("edit.redo", &json!({})).unwrap();
         assert_eq!(s.project.tasks.last().unwrap().name, "Undone");
         assert!(!s.can_redo());
+        // Nor is the oldest step that can be undone lost.
+        while s.steps(true).count() < crate::UNDO_DEPTH {
+            s.run("task.add", &json!({"name": "Done"})).unwrap();
+        }
+        assert!(s.respell(&teh, "there", Some(SpeltParts::default())).is_err() && s.steps(true).count() == crate::UNDO_DEPTH);
     }
 
     #[test]
@@ -387,6 +389,13 @@ mod tests {
         std::fs::write(&file, &damaged).unwrap();
         other.run("project.checkSpelling", &json!({})).unwrap();
         assert!(other.misspelt_text().starts_with("Part of the owner's words couldn't be read"));
+        // Also when every word is known.
+        std::fs::write(&file, &damaged).unwrap();
+        let mut known = Session::new(crate::model::Project::new("t", "2026-01-05".parse().unwrap()));
+        known.set_words(Some(&file));
+        known.run("project.checkSpelling", &json!({})).unwrap();
+        let said = format!("Part of the owner's words couldn't be read: that file is kept as {}\nNo word is unknown", aside.display());
+        assert_eq!(known.misspelt_text(), said);
         // All the words there may be fit; a file past that is left as it is.
         let longest = |i: usize| format!("{}{}", char::from_u32(0x20000 + i as u32).unwrap(), "\u{20000}".repeat(MAX_WORD - 1));
         std::fs::write(&file, (0..MAX_ADDED).map(|i| longest(i) + "\n").collect::<String>()).unwrap();

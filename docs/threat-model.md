@@ -103,8 +103,9 @@ may be malformed, enormous, or crafted to make the scheduler loop or overflow.
   It passes over words of more than 64 letters, compares those of more than 20 only with words a letter or two
   away, and tells a command of at most 1,000. The crate that does the looking up (`spellbook`) has unsafe code
   inside; a property test puts arbitrary text through its check and its suggestions. Its word lists are built
-  into the program. The file of the owner's words is capped at 4 MB and 10,000 words: a larger one is refused
-  and left alone, and a damaged one is kept beside it and said, by the window and by the check as a command.
+  into the program. Of the file of the owner's words, one over 4 MiB is refused and left alone. One that is
+  damaged, or has more than 10,000 words, is kept beside it as it was and said, by the window and by the check
+  as a command; the words that can be used go on in its place.
 - **No calendar bombs.** A calendar holds at most `MAX_RULES` exceptions and as many work weeks,
   working out their days is bounded (`MAX_RULE_STEPS`), a file whose rules cover more than
   `MAX_RULE_DAYS` days in all is refused before any is worked out, and an edit past that is refused
