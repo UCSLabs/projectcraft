@@ -1,6 +1,6 @@
 [package]
 name = "projectcraft-net"
-description = "Every connection ProjectCraft makes: a problem report its owner sends (empty on wasm)"
+description = "Every connection ProjectCraft makes: a problem report its owner sends, and updates (empty on wasm)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,7 @@ workspace = true
 projectcraft-model.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+ring.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
 

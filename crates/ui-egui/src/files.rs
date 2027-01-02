@@ -741,7 +741,10 @@ impl App {
         });
         match answer {
             None => {}
-            Some(Answer::Cancel) => self.prompt = None,
+            Some(Answer::Cancel) => {
+                self.prompt = None;
+                self.stay();
+            }
             Some(Answer::Discard) => {
                 self.prompt = None;
                 self.proceed(then);

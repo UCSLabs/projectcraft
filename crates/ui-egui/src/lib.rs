@@ -568,6 +568,7 @@ pub struct App {
     find: Option<find::FindForm>,
     spelling: Option<spelling_view::SpellForm>,
     help: help::Help,
+    updates: updates::Updates,
     comparison: Option<compare::Comparison>,
     records: Option<records::RecordsForm>,
     reports: report_view::ReportView,
@@ -710,6 +711,7 @@ impl App {
             find: None,
             spelling: None,
             help: help::Help::default(),
+            updates: updates::Updates::default(),
             comparison: None,
             records: None,
             reports: report_view::ReportView::default(),
@@ -882,6 +884,7 @@ impl App {
         self.sheet_keys(&ctx);
 
         egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui));
+        self.updates_bar(ui);
         egui::Panel::bottom("status").show(ui, |ui| {
             let text = match &self.session.schedule {
                 Err(e) => {
@@ -975,6 +978,7 @@ impl App {
         self.spelling_dialog(&ctx);
         self.problem_dialog(&ctx);
         self.about_dialog(&ctx);
+        self.go_back_dialog(&ctx);
         self.start_screen(&ctx);
         self.recurring_dialog(&ctx);
         self.interim_dialog(&ctx);
@@ -1026,6 +1030,7 @@ impl App {
             || self.pool_form.is_some()
             || self.spelling.is_some()
             || self.helping()
+            || self.asks_to_go_back()
             || self.start.open
             || self.recurring.is_some()
             || self.interim.is_some()
