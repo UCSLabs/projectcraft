@@ -20,7 +20,7 @@ ProjectCraft aims for parity with Microsoft Project's scheduling, as its documen
 | Microsoft Project XML import | 2,000 tasks, 30 resources, 300 assignments (2 MB), as Open does it (read, scheduled, compared with the file's dates): ~20 ms (gate 1 s) | measured (`cargo xtask perf`, release) |
 | Microsoft Project XML export | the same plan: ~5 ms (gate 1 s) | measured (`cargo xtask perf`, release) |
 | CSV export | the same plan, every column (194 KB): ~3 ms, importing it again ~7 ms (gate 1 s); 20,000 tasks (2 MB) ~30 ms | measured (`cargo xtask perf`, release) |
-| Releases | 0.1.0 (December 2026) | measured |
+| Releases | 0.1.0 (December 2026), 0.2.0 (January 2027) | measured |
 
 ## M0 — Foundations ✅ (2026-10-15)
 - [x] Workspace, layering, `cargo xtask ci`, CI on three systems
