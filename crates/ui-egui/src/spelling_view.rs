@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use egui::text::LayoutJob;
+use egui::text::{CCursor, LayoutJob};
 use egui::{Key, Modifiers, RichText, TextFormat};
 use projectcraft_engine::model::{FieldTable, Misspelt, SpeltPart, SpeltParts, SpeltRow, SpeltText, respelt, spelling_key};
 use serde_json::json;
@@ -187,6 +187,11 @@ impl App {
                         let r = ui.add(egui::TextEdit::singleline(&mut form.with).desired_width(260.0)).labelled_by(label.id);
                         if std::mem::take(&mut form.focus) {
                             r.request_focus();
+                            // All of it, so that what is typed takes its place.
+                            let mut state = egui::text_edit::TextEditState::load(ctx, r.id).unwrap_or_default();
+                            let all = egui::text::CCursorRange::two(CCursor::new(0), CCursor::new(form.with.chars().count()));
+                            state.cursor.set_char_range(Some(all));
+                            state.store(ctx, r.id);
                         }
                         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                             what = Some(Do::Change);
@@ -306,6 +311,9 @@ mod tests {
         h.run_steps(2);
         click(&mut h, "Change All");
         assert_eq!((word(&h).as_deref(), h.state().session.project.tasks[1].name.as_str()), (Some("wals"), "Clean the floor"));
+        h.event(egui::Event::Text("walls".into()));
+        h.run_steps(2);
+        assert_eq!(h.state().spelling.as_ref().unwrap().with, "walls", "typed in place of what was suggested");
         click(&mut h, "Ignore");
         assert_eq!(word(&h).as_deref(), Some("Storytold"));
         click(&mut h, "Add to Dictionary");

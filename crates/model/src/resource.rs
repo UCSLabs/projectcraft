@@ -366,6 +366,27 @@ pub(crate) fn parse_fixed(text: &str, digits: u32, max: i64) -> Option<i64> {
     (n <= max).then_some(n)
 }
 
+/// [`parse_fixed`] for an amount that may have thousands commas: `1,234.50`, or `12,34,567` as
+/// India writes it. Any other comma is refused, so a decimal comma (`15,50`, `0,500`) is never
+/// read as an amount many times too high.
+pub(crate) fn parse_grouped(text: &str, digits: u32) -> Option<i64> {
+    let whole = text.split_once('.').map_or(text, |(whole, _)| whole);
+    if let Some((rest, last)) = whole.rsplit_once(',') {
+        let mut groups = rest.split(',').map(str::len);
+        let first = groups.next()?;
+        // Between the first and the last, all threes, or all twos as in India.
+        let middle: Vec<usize> = groups.collect();
+        let western = first <= 3 && middle.iter().all(|n| *n == 3);
+        let indian = first <= 2 && middle.iter().all(|n| *n == 2);
+        if last.len() != 3 || first == 0 || rest.starts_with('0') || !(western || indian) {
+            return None;
+        }
+        let bare = format!("{}{}", whole.replace(',', ""), text.get(whole.len()..)?);
+        return parse_fixed(&bare, digits, i64::MAX);
+    }
+    parse_fixed(text, digits, i64::MAX)
+}
+
 /// Writes `n` units of `10^-digits` as a decimal with exactly `digits` places.
 pub(crate) fn fixed_text(n: i64, digits: u32) -> String {
     let scale = 10u64.saturating_pow(digits);
@@ -440,8 +461,7 @@ pub fn parse_money(text: &str, symbol: &str, digits: u32) -> Result<i64, ModelEr
         // Either side, wherever the currency shows it.
         t = t.strip_prefix(symbol).or_else(|| t.strip_suffix(symbol)).unwrap_or(t).trim();
     }
-    let t: String = t.chars().filter(|c| *c != ',').collect();
-    let n = parse_fixed(&t, digits, i64::MAX).ok_or_else(bad)?;
+    let n = parse_grouped(t, digits).ok_or_else(bad)?;
     check_money(n)
 }
 
@@ -994,8 +1014,29 @@ mod tests {
         assert_eq!(parse_money("1,234", "£", 2).unwrap(), 123_400);
         assert_eq!(parse_money(".5", "£", 2).unwrap(), 50);
         assert_eq!(parse_money("7", "", 0).unwrap(), 7);
+        assert_eq!(parse_money("£1,234,567.89/h", "£", 2).unwrap(), 123_456_789);
+        assert_eq!(parse_money("12,34,567", "₹", 2).unwrap(), 123_456_700, "grouped as in India");
         for bad in ["", "£", "-1", "1.234", "1e5", "£ x", "10000000001", "$5"] {
             assert!(parse_money(bad, "£", 2).is_err(), "{bad}");
+        }
+        // A comma anywhere but between thousands: a decimal comma, never an amount 100 times over.
+        for bad in [
+            "15,50",
+            "£15,50",
+            "15,5",
+            "0,500",
+            "1.234,50",
+            "1,234,50",
+            "1234,567",
+            ",500",
+            "1,,234",
+            "1,234,",
+            "1.5,000",
+            "1,234,56,789",
+            "123,45,678",
+        ] {
+            assert!(parse_money(bad, "£", 2).is_err(), "{bad}");
+            assert!(parse_money(bad, "£", 3).is_err(), "{bad}");
         }
         assert_eq!(format_money(123_456_789, "£", 2), "£1,234,567.89");
         assert_eq!(format_money(5, "£", 2), "£0.05");

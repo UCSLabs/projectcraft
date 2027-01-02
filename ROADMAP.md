@@ -20,7 +20,7 @@ ProjectCraft aims for parity with Microsoft Project's scheduling, as its documen
 | Microsoft Project XML import | 2,000 tasks, 30 resources, 300 assignments (2 MB), as Open does it (read, scheduled, compared with the file's dates): ~20 ms (gate 1 s) | measured (`cargo xtask perf`, release) |
 | Microsoft Project XML export | the same plan: ~5 ms (gate 1 s) | measured (`cargo xtask perf`, release) |
 | CSV export | the same plan, every column (194 KB): ~3 ms, importing it again ~7 ms (gate 1 s); 20,000 tasks (2 MB) ~30 ms | measured (`cargo xtask perf`, release) |
-| Releases | 0.1.0 (December 2026) | measured |
+| Releases | 0.1.0 (December 2026), 0.2.0 (January 2027) | measured |
 
 ## M0 — Foundations ✅ (2026-10-15)
 - [x] Workspace, layering, `cargo xtask ci`, CI on three systems
@@ -858,6 +858,7 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-28 | M150: totals on the headings of a grouped task sheet; Leveling Options kept in the plan (`project.setLeveling`), and levelling after each edit with Automatic on |
 | 2026-12-29 | M151: a shared resource pool: `project.shareResources`, `project.refreshPool`, `project.checkPool`, `project.updatePool`, `project.leavePool` and `project.stopSharing` |
 | 2027-01-02 | M152: spelling: `project.checkSpelling`, `spelling.addWord`, and `spelling` in `project.setOptions` |
+| 2027-01-02 | Fix: a decimal comma (`15,50`) in an amount or a Number field is refused. It was read as 1,550.00, 100 times too high, as typed and in CSV files. Commas between thousands are read as before (#214) |
 
 ## Revision history
 | Date | Change | Summary |
@@ -1113,3 +1114,4 @@ Every calendar a Microsoft Project plan can have, kept as it was made
 | 2026-12-28 | minor | M150 group totals and automatic levelling |
 | 2026-12-29 | minor | M151 a shared resource pool |
 | 2027-01-02 | minor | M152 spelling |
+| 2027-01-02 | minor | A decimal comma is refused, not read as thousands |

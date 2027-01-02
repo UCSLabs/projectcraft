@@ -433,7 +433,8 @@ mod tests {
                     }
                 }
                 // Whatever the splitting would have passed over.
-                (s.knows(&text), s.suggest(&text));
+                s.knows(&text);
+                s.suggest(&text);
                 Ok(())
             })?;
         }
