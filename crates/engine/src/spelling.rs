@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::model::{English, Misspelt, Speller, SpeltPart, SpeltParts, SpeltRow, SpeltText, respelt, spelling_key};
+use crate::model::{English, Misspelt, Speller, SpeltPart, SpeltParts, SpeltRow, SpeltText, respelt, spelling_key, words};
 use crate::{CmdError, Session, create_private_dir_all, object, str_param, write_private};
 
 /// The most words the owner can add.
@@ -195,9 +195,10 @@ impl Session {
         Ok(())
     }
 
-    /// Whether the word is still where it was found.
+    /// Whether the word is still where it was found, and not the start of a longer one.
     pub fn still_there(&self, found: &Misspelt) -> bool {
-        self.project.spelt_text(found.at).and_then(|text| text.get(found.range.clone())) == Some(found.word.as_str())
+        let text = self.project.spelt_text(found.at).unwrap_or("");
+        text.get(found.range.clone()) == Some(found.word.as_str()) && words(text).contains(&found.range)
     }
 
     /// Puts `with` in place of a word [`Project::misspelt`](crate::model::Project::misspelt) found, by the
@@ -218,6 +219,7 @@ impl Session {
         }
         // From the end, so that what is before stays where it is.
         places.reverse();
+        let redo = std::mem::take(&mut self.redo);
         let group = self.begin_group();
         let mut done = Ok(());
         let mut end = found.range.end;
@@ -245,9 +247,12 @@ impl Session {
         let steps = self.steps(true).count();
         self.end_group(group);
         if done.is_err() && steps > 0 {
-            // Not half of them, nor by Redo.
+            // Not half of them.
             self.run("edit.undo", &json!({}))?;
-            self.redo.pop();
+        }
+        if done.is_err() || steps == 0 {
+            // Nothing changed, so what could be redone still can.
+            self.redo = redo;
         }
         done.map(|()| end)
     }
@@ -319,15 +324,24 @@ mod tests {
             assert!(s.respell(&teh, "the", all).is_err());
         }
         assert_eq!(s.project.tasks[0].name, "Cat wals");
+        s.run("task.rename", &json!({"id": 1, "name": "Tehran wals"})).unwrap();
+        assert!(!s.still_there(&teh) && s.respell(&teh, "the", None).is_err(), "part of another word now");
         // The name would be cut short, after the others were changed.
         let long = format!("teh {} end", "x".repeat(247));
         s.run("task.rename", &json!({"id": 1, "name": long})).unwrap();
         s.run("project.checkSpelling", &json!({})).unwrap();
-        let (teh, before) = (s.misspelt[0].clone(), s.project.clone());
+        let teh = s.misspelt[0].clone();
+        // What was undone before can still be redone after.
+        s.run("task.add", &json!({"name": "Undone"})).unwrap();
+        s.run("edit.undo", &json!({})).unwrap();
+        let before = s.project.clone();
         for all in [None, Some(SpeltParts::default())] {
             assert!(s.respell(&teh, "there", all).unwrap_err().to_string().contains("longer than 255"));
-            assert!(s.project == before && !s.can_redo());
+            assert!(s.project == before);
         }
+        s.run("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.project.tasks.last().unwrap().name, "Undone");
+        assert!(!s.can_redo());
     }
 
     #[test]
