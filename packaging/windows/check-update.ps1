@@ -9,7 +9,7 @@ $folder = Join-Path $env:SystemDrive 'Craft Tools\ProjectCraft'
 $policy = 'HKLM:\SOFTWARE\Policies\ProjectCraft'
 
 function Installed {
-  @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'ProjectCraft' })
+  Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'ProjectCraft' }
 }
 function Install([string[]]$Arguments) {
   $log = Join-Path $work 'install.log'
@@ -17,7 +17,7 @@ function Install([string[]]$Arguments) {
   if ($p.ExitCode -notin 0, 3010) { Get-Content $log -Tail 60; throw "msiexec $Arguments failed ($($p.ExitCode))" }
 }
 function Check([string]$Version) {
-  $there = Installed
+  $there = @(Installed)
   if ($there.Count -ne 1 -or $there[0].DisplayVersion -ne $Version) { throw "installed: $($there.DisplayVersion), not $Version alone" }
   if (-not (Test-Path (Join-Path $folder 'projectcraft.exe'))) { throw "$Version isn't in $folder" }
   if (Test-Path (Join-Path $env:ProgramFiles 'ProjectCraft\projectcraft.exe')) { throw "$Version went to the usual folder" }
@@ -54,7 +54,7 @@ Install '/i', "`"$Msi`""
 Check $version
 Install '/i', "`"$older`""
 Check '0.0.1'
-Install '/x', (Installed)[0].PSChildName
-if ((Installed).Count -ne 0 -or (Test-Path (Join-Path $folder 'projectcraft.exe'))) { throw 'something is left' }
+Install '/x', @(Installed)[0].PSChildName
+if (@(Installed).Count -ne 0 -or (Test-Path (Join-Path $folder 'projectcraft.exe'))) { throw 'something is left' }
 if ((Test-Path $policy) -and (Get-ItemProperty $policy).PSObject.Properties['DisableAutomaticUpdates']) { throw 'the policy is left' }
 Write-Output 'updated, gone back and removed'

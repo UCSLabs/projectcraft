@@ -133,10 +133,13 @@ fn a_new_version_is_put_in_place_and_the_old_one_can_be_gone_back_to() {
     fs::remove_dir_all(&f.0).unwrap();
 }
 
-/// Going back starts the program again; here that is no program, which is all that fails.
+/// Going back starts the program again; here that is no program, which is all that may fail.
 fn close_back(f: &Folders, way: &Way) -> (Result<(), String>, Option<Version>) {
     let (done, skipped) = close(f, way, open(f), Some(Leave::GoBack));
-    assert!(done.unwrap_err().contains("couldn't be started again"));
+    // (macOS hands a file that is no program to the shell.)
+    if let Err(e) = done {
+        assert!(e.contains("couldn't be started again"), "{e}");
+    }
     (Ok(()), skipped)
 }
 
