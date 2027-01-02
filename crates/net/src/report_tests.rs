@@ -65,7 +65,7 @@ fn each_refusal_of_the_relay_is_told_apart() {
         ("503 Service Unavailable", r#"{"error":"unavailable"}"#, NotSent::Unavailable),
         ("502 Bad Gateway", r#"{"error":"failed"}"#, NotSent::Failed),
         ("500 Internal Server Error", "oops", NotSent::Unavailable),
-        ("504 Gateway Timeout", "", NotSent::Unavailable),
+        ("504 Gateway Timeout", "", NotSent::TooSlow),
         ("404 Not Found", r#"{"reference":7}"#, NotSent::Garbled),
         ("302 Found", "", NotSent::Garbled),
         ("200 OK", "not json", NotSent::Garbled),

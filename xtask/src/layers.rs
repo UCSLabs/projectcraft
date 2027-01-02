@@ -68,7 +68,7 @@ pub const UI_CRATES: &[&str] = &["egui", "eframe", "winit", "egui_kittest", "rfd
 
 /// Crates that make connections: only [`NET`] may use one, the programs included.
 pub const NET_CRATES: &[&str] =
-    &["rustls*", "native-tls", "openssl", "hyper*", "reqwest", "ureq", "curl", "isahc", "attohttpc", "minreq", "tungstenite"];
+    &["rustls*", "*-rustls", "*native-tls", "*openssl", "boring", "hyper*", "reqwest", "ureq", "curl", "isahc", "attohttpc", "minreq", "tungstenite"];
 pub const NET: &str = "net";
 
 /// First layer allowed to use UI crates.
@@ -87,11 +87,12 @@ fn is_ui_crate(name: &str) -> bool {
     listed(UI_CRATES, name)
 }
 
-/// Entries ending in `*` are prefixes.
+/// Entries ending in `*` are prefixes, those starting with it suffixes.
 fn listed(crates: &[&str], name: &str) -> bool {
-    crates.iter().any(|p| match p.strip_suffix('*') {
-        Some(prefix) => name.starts_with(prefix),
-        None => name == *p,
+    crates.iter().any(|p| match (p.strip_suffix('*'), p.strip_prefix('*')) {
+        (Some(prefix), _) => name.starts_with(prefix),
+        (_, Some(suffix)) => name.ends_with(suffix),
+        _ => name == *p,
     })
 }
 
@@ -306,7 +307,7 @@ mod tests {
 
     #[test]
     fn only_net_makes_connections() {
-        for dep in ["rustls", "rustls-platform-verifier", "ureq", "hyper-util"] {
+        for dep in ["rustls", "rustls-platform-verifier", "tokio-rustls", "tokio-native-tls", "ureq", "hyper-util"] {
             assert!(check(&[c("projectcraft-net", &[(dep, Normal, false)])]).is_empty());
             for other in ["projectcraft-engine", "projectcraft", "projectcraft-cli", "xtask"] {
                 let v = check(&[c(other, &[(dep, Normal, false)])]);

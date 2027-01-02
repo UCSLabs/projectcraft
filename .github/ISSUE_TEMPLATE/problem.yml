@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        This issue is **public**. Please leave out real names, costs and anything else from your plan, and describe it with a small invented example. To report it privately instead, use Help › Report a Problem in ProjectCraft. For a security problem, [report it here](https://github.com/UCSLabs/projectcraft/security/advisories/new).
+        This issue is **public**. Please leave out real names, costs and anything else from your plan, and describe it with a small invented example. To report it privately instead, use Help › Report a Problem in ProjectCraft on your computer (not the browser version). For a security problem, [report it here](https://github.com/UCSLabs/projectcraft/security/advisories/new).
   - type: input
     id: version
     attributes:

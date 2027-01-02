@@ -127,9 +127,6 @@ impl App {
     pub(crate) fn open_problem(&mut self) {
         self.commit_editing();
         self.help.open = true;
-        if !self.help.sending {
-            (self.help.failed, self.help.message) = (false, String::new());
-        }
     }
 
     pub(crate) fn open_about(&mut self) {
@@ -231,7 +228,12 @@ impl App {
         }
         // What is typed stays for the next time.
         if close || modal.should_close() {
-            self.help.open = false;
+            let h = &mut self.help;
+            h.open = false;
+            // Nor is it forgotten that it wasn't sent, or may have been; or what comes of one on its way.
+            if !h.sending && !h.failed {
+                h.message.clear();
+            }
         }
     }
 
@@ -356,6 +358,16 @@ mod tests {
         click(&mut h, "Report a Problem…");
         assert_eq!(h.state().help.draft.text, "I zoomed out & they went");
         assert!(h.state_mut().take_report().is_none());
+        assert!(h.query_by_label(why(NotSent::Garbled)).is_some(), "that it may have arrived is still said");
+        // An answer that comes while it is closed is there when it is opened, and once.
+        click(&mut h, "Try again");
+        click(&mut h, "Close");
+        h.state_mut().report_answered(Ok(7));
+        click(&mut h, "Report a Problem…");
+        assert!(h.query_by_label_contains("R-7").is_some());
+        click(&mut h, "Close");
+        click(&mut h, "Report a Problem…");
+        assert!(h.query_by_label_contains("R-7").is_none());
     }
 
     #[test]
