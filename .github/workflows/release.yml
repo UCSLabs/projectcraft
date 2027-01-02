@@ -164,6 +164,23 @@ jobs:
         run: |
           files=(*)
           sha256sum -- "${files[@]}" | tee SHA256SUMS.txt
+      # As a release's, with a key made here.
+      - name: The checksums can be signed
+        run: |
+          set -euo pipefail
+          keys="$RUNNER_TEMP/keys"
+          cargo run --locked --quiet --package xtask -- release-key new "$keys"
+          key="$keys/projectcraft-release-key-in-use.pkcs8.b64"
+          PROJECTCRAFT_RELEASE_KEY="$(cat "$key")"
+          RELEASE_PUBLIC_KEY="$(cargo run --locked --quiet --package xtask -- release-key check "$key" | sed 's/.*: //')"
+          export PROJECTCRAFT_RELEASE_KEY RELEASE_PUBLIC_KEY
+          bash packaging/sign-sums.sh artifacts
+          # Another key than the one copies trust is refused.
+          if env -u RELEASE_PUBLIC_KEY bash packaging/sign-sums.sh artifacts; then
+            echo "::error::a key that no copy trusts was taken"
+            exit 1
+          fi
+          rm -r "$keys"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dry-run-sums
@@ -246,6 +263,17 @@ jobs:
         run: |
           files=(*)
           sha256sum -- "${files[@]}" | tee SHA256SUMS.txt
+      # A copy finds its file by name, and trusts it by this signature alone.
+      - name: Sign the checksums
+        env:
+          PROJECTCRAFT_RELEASE_KEY: ${{ secrets.PROJECTCRAFT_RELEASE_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          for file in windows-x64.msi windows-x86.msi windows-arm64.msi linux-x86_64.AppImage linux-aarch64.AppImage; do
+            grep -q "  projectcraft-$VERSION-$file\$" artifacts/SHA256SUMS.txt || { echo "::error::there is no $file for copies to update from"; exit 1; }
+          done
+          bash packaging/sign-sums.sh artifacts
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

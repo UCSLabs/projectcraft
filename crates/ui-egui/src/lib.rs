@@ -63,6 +63,7 @@ mod status_bar;
 mod task_info;
 mod team_planner;
 mod timeline;
+pub mod updates;
 mod wbs_codes;
 mod windows;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};
@@ -568,6 +569,7 @@ pub struct App {
     find: Option<find::FindForm>,
     spelling: Option<spelling_view::SpellForm>,
     help: help::Help,
+    updates: updates::Updates,
     /// The file of the owner's words, for every plan opened from here on.
     words_file: Option<std::path::PathBuf>,
     comparison: Option<compare::Comparison>,
@@ -712,6 +714,7 @@ impl App {
             find: None,
             spelling: None,
             help: help::Help::default(),
+            updates: updates::Updates::default(),
             words_file: None,
             comparison: None,
             records: None,
@@ -885,6 +888,7 @@ impl App {
         self.sheet_keys(&ctx);
 
         egui::Panel::top("ribbon").show(ui, |ui| self.ribbon(ui));
+        self.updates_bar(ui);
         egui::Panel::bottom("status").show(ui, |ui| {
             let text = match &self.session.schedule {
                 Err(e) => {
@@ -978,6 +982,7 @@ impl App {
         self.spelling_dialog(&ctx);
         self.problem_dialog(&ctx);
         self.about_dialog(&ctx);
+        self.go_back_dialog(&ctx);
         self.start_screen(&ctx);
         self.recurring_dialog(&ctx);
         self.interim_dialog(&ctx);
@@ -1029,6 +1034,7 @@ impl App {
             || self.pool_form.is_some()
             || self.spelling.is_some()
             || self.helping()
+            || self.asks_to_go_back()
             || self.start.open
             || self.recurring.is_some()
             || self.interim.is_some()

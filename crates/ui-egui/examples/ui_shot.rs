@@ -73,6 +73,9 @@ fn run() -> Result<(), String> {
         if let Some(theme) = l.get("theme").and_then(Value::as_str) {
             harness.state_mut().appearance = if theme == "dark" { ThemePreference::Dark } else { ThemePreference::Light };
             harness.run_steps(4);
+        } else if let Some(what) = l.get("updates").and_then(Value::as_str) {
+            updates(harness.state_mut(), what);
+            harness.run_steps(4);
         } else if let Some(dir) = l.get("library").and_then(Value::as_str) {
             harness.state_mut().keep_library(dir.into());
         } else if let Some(id) = l.get("cmd").and_then(Value::as_str) {
@@ -194,4 +197,19 @@ fn pointer(h: &mut egui_kittest::Harness<App>, pos: egui::Pos2, by: egui::Vec2, 
         h.event(press(pos + by, false));
     }
     h.run_steps(3);
+}
+
+/// `{"updates": "ask" | "ready" | "told"}`: the bar under the ribbon.
+fn updates(app: &mut App, what: &str) {
+    use projectcraft_engine::model::update::{Release, Version};
+    use projectcraft_ui_egui::updates::{UpdateCopy, UpdateSettings};
+    let v = |text| Version::parse(text).expect("a version");
+    let copy =
+        UpdateCopy { running: v("0.3.0"), installs: what != "told", off: false, development: false, kept: Some(v("0.2.0")), not_installed: None };
+    app.set_updates(copy, UpdateSettings { check: (what != "ask").then_some(true), ..UpdateSettings::default() });
+    if what != "ask" {
+        app.updates_tick(1_800_000_000);
+        app.update_checked(Ok(Some(Release { version: v("0.4.0"), page: "https://github.com".into(), security: true, assets: vec![] })));
+        app.update_downloaded(Ok(()));
+    }
 }

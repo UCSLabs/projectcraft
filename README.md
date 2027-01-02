@@ -39,7 +39,8 @@ ProjectCraft follows the architecture and conventions of [MailCraft](https://git
 - **Reports of your own:** charts (columns to radar, stock and surface, flat or with depth), tables, text, shapes, connectors, freehand drawing and pictures (PNG and JPEG), with shadows, glows and other effects, laid out on a page by mouse or keyboard (freehand drawing by mouse), each chart and table with its own fields, filter, groups and sort, saved with the plan and printed or saved as a PDF. Keep them in a library to use in every plan, or share one as a file.
 - **Files:** `.projectcraft` (JSON), or Microsoft Project XML (`.xml`): opened, saved back to the same file and opened again with nothing lost, and readable by other programs. Imports Microsoft Project files (`.mpp` and `.mpt`, 2007 and later), Excel workbooks, CSV and text; exports Microsoft Project XML and `.mpp`, CSV, text, Excel workbooks and PDF, each with a report of what the file can't hold. Exporting `.mpp` is experimental, and warns so every time: the plans we test with open in Microsoft Project 2024 with the same dates, work and costs, but it may miss things, so check the file and keep a copy in another format.
 - **Plans that belong together:** links between tasks of different plans, plans inserted in a master plan, and resources shared from a pool.
-- **Help:** Report a Problem shows all it will send, and sends it privately to the project when you press Send report. Nothing else connects anywhere.
+- **Help:** Report a Problem shows all it will send, and sends it privately to the project when you press Send report.
+- **Updates:** if you say yes, it looks for a new version once a day; the Windows installer's copy and the AppImage then install it when you close them, and can go back.
 - **Agents:** a CLI, a control channel and an MCP server expose every command, within what you allow; the same registry drives the ribbon.
 
 ## What it looks like

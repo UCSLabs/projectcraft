@@ -769,6 +769,9 @@ impl App {
         if button(ui, icons::PROBLEM, true, tl!("Report a Problem…"), tl!("Tell the ProjectCraft team what went wrong"), None) {
             self.open_problem();
         }
+        if self.has_updates() && button(ui, icons::UPDATES, true, tl!("Check for Updates"), tl!("Ask whether a new version is out"), None) {
+            self.check_for_updates();
+        }
         if button(ui, icons::ABOUT, true, tl!("About"), tl!("The version, the licence and the project's pages"), None) {
             self.open_about();
         }

@@ -150,6 +150,8 @@ pub struct Session {
     misspelt: Vec<model::Misspelt>,
     /// Where that check put a damaged file of the owner's words.
     words_aside: Option<std::path::PathBuf>,
+    /// Whether a check for updates may be asked for here (none: there is no window), and whether one was.
+    update_check: (Option<bool>, bool),
     library: Option<library::Library>,
     brought: Option<library::Brought>,
     left_linked: Vec<String>,
@@ -216,6 +218,7 @@ impl Session {
             speller: None,
             misspelt: Vec::new(),
             words_aside: None,
+            update_check: (None, false),
             library: None,
             brought: None,
             left_linked: Vec::new(),
@@ -370,6 +373,16 @@ impl Session {
         (if undo { &self.undo } else { &self.redo }).iter().rev().map(|(label, _)| *label)
     }
 
+    /// Whether `app.checkForUpdates` may ask the window for a check; `None` where there is none.
+    pub fn let_check_for_updates(&mut self, on: Option<bool>) {
+        self.update_check.0 = on;
+    }
+
+    /// Whether one was asked for since this was last called.
+    pub fn take_update_check(&mut self) -> bool {
+        std::mem::take(&mut self.update_check.1)
+    }
+
     /// Keeps `before` as the step `label` was.
     fn keep_step(&mut self, label: &'static str, before: Project) {
         self.undo.push((label, before));
@@ -425,6 +438,17 @@ impl Session {
             "file.exportCheck" => return self.export_command(params, false),
             "edit.copy" | "edit.cut" => return self.copy_command(id, params),
             "edit.paste" => return self.paste_command(params),
+            "app.checkForUpdates" => {
+                let refused = |why: &str| Err(CmdError::Params(why.into()));
+                return match self.update_check.0 {
+                    None => refused("only a ProjectCraft window checks for updates"),
+                    Some(false) => refused("its owner hasn't switched the daily check for updates on"),
+                    Some(true) => {
+                        self.update_check.1 = true;
+                        Ok(())
+                    }
+                };
+            }
             "project.checkSpelling" | "spelling.addWord" => return self.spelling_command(id, params),
             _ if id.starts_with("library.") || matches!(id, "report.saveFile" | "report.openFile" | "report.copyFrom") => {
                 return self.library_command(spec, params);
@@ -1656,6 +1680,13 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec { id: "report.set", label: "Report Settings", effect: Effect::Edit, schema: reports::set_schema, run: reports::set },
     CommandSpec { id: "report.delete", label: "Delete Report", effect: Effect::Destructive, schema: reports::delete_schema, run: reports::delete },
     CommandSpec { id: "report.addObjects", label: "Add to Report", effect: Effect::Edit, schema: reports::add_schema, run: reports::add },
+    CommandSpec {
+        id: "app.checkForUpdates",
+        label: "Check for Updates",
+        effect: Effect::Read,
+        schema: || object(json!({}), &[]),
+        run: |_, _| Ok(()),
+    },
     CommandSpec { id: "project.checkSpelling", label: "Spelling", effect: Effect::Read, schema: spelling::check_schema, run: |_, _| Ok(()) },
     CommandSpec { id: "spelling.addWord", label: "Add to Dictionary", effect: Effect::File, schema: spelling::add_schema, run: |_, _| Ok(()) },
     CommandSpec { id: "library.save", label: "Save to Library", effect: Effect::File, schema: library::save_schema, run: |_, _| Ok(()) },
@@ -5729,6 +5760,7 @@ mod tests {
     /// The plan `id` has something to do on.
     fn ready(id: &str) -> Session {
         let mut s = hostile_base();
+        s.let_check_for_updates(Some(true));
         if id == "spelling.addWord" {
             s.set_words(Some(&std::env::temp_dir().join(format!("projectcraft-hostile-words-{}.txt", std::process::id()))));
         }
@@ -5944,7 +5976,7 @@ mod tests {
                             shallow.push(format!("{} {valid} left the library as it was, or changed the project", c.id));
                         }
                     }
-                    Ok(()) if c.id == "project.checkSpelling" || c.id == "spelling.addWord" => {
+                    Ok(()) if matches!(c.id, "project.checkSpelling" | "spelling.addWord" | "app.checkForUpdates") => {
                         if s.project != before {
                             shallow.push(format!("{} {valid} changed the project", c.id));
                         }

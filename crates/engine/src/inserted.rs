@@ -230,7 +230,7 @@ impl Session {
             None => {
                 let path = self.plan_path(&from.plan).ok_or_else(|| {
                     CmdError::Params(format!(
-                        "{} isn't beside this plan: choose it in Project ▸ Links Between Projects to change its tasks here",
+                        "{} isn't beside this plan: choose it in Project > Links Between Projects to change its tasks here",
                         model::file_name(&from.plan)
                     ))
                 })?;

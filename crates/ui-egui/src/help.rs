@@ -89,6 +89,12 @@ fn why(e: NotSent) -> &'static str {
     }
 }
 
+impl Help {
+    pub(crate) fn open_page(&mut self, page: String) {
+        self.page = Some(page);
+    }
+}
+
 impl App {
     /// What the shell knows of the program, and whether it can send a problem report.
     pub fn set_about(&mut self, about: About, sends_reports: bool) {
@@ -126,6 +132,10 @@ impl App {
     pub(crate) fn open_about(&mut self) {
         self.commit_editing();
         self.help.about_open = true;
+    }
+
+    pub(crate) fn close_about(&mut self) {
+        self.help.about_open = false;
     }
 
     pub(crate) fn helping(&self) -> bool {
@@ -228,7 +238,7 @@ impl App {
     }
 
     pub(crate) fn about_dialog(&mut self, ctx: &egui::Context) {
-        if !self.help.about_open {
+        if !self.help.about_open || self.asks_to_go_back() {
             return;
         }
         let t = Tokens::get(ctx);
@@ -246,6 +256,7 @@ impl App {
                     page = Some(address);
                 }
             }
+            self.updates_in_about(ui);
             ui.add_space(8.0);
             close = ui.button(tl!("Close")).clicked() || ui.input(|i| i.key_pressed(Key::Enter));
         });

@@ -2741,6 +2741,7 @@ version = "0.2.0"
 dependencies = [
  "projectcraft-model",
  "proptest",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "serde_json",

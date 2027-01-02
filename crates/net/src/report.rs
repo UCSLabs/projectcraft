@@ -58,7 +58,7 @@ pub(crate) fn send_within(url: &str, report: &ProblemReport, patience: Duration)
     let body = report.json().map_err(NotSent::Refused)?;
     let url = Url::parse(url).map_err(|_| NotSent::Unreachable)?;
     let headers = [("Content-Type", "application/json"), ("Accept", "application/json")];
-    let request = Request { method: "POST", headers: &headers, body: Some(body.as_bytes()), patience, max_body: MAX_ANSWER };
+    let request = Request { method: "POST", headers: &headers, body: Some(body.as_bytes()), patience: patience.into(), max_body: MAX_ANSWER as u64 };
     match http::request(&url, &request) {
         Ok(reply) => answer(reply.status, &reply.body),
         Err(NetError::TooSlow) => Err(NotSent::TooSlow),

@@ -13,7 +13,8 @@ use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use crate::NetError;
 
 const USER_AGENT: &str = "ProjectCraft";
-const MAX_URL: usize = 2_000;
+/// GitHub sends a download on to an address of over a thousand letters.
+const MAX_URL: usize = 8_000;
 /// Most bytes and lines of an answer's status line and headers.
 const MAX_HEAD: u64 = 48 * 1024;
 const MAX_HEAD_LINES: usize = 200;
@@ -30,6 +31,22 @@ pub(crate) struct Url {
     secure: bool,
     /// The path and the query.
     path: String,
+}
+
+/// How long a request may take.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Patience {
+    pub(crate) connect: Duration,
+    /// Without a byte coming, once connected.
+    pub(crate) idle: Duration,
+    /// For everything after connecting.
+    pub(crate) total: Duration,
+}
+
+impl From<Duration> for Patience {
+    fn from(each: Duration) -> Patience {
+        Patience { connect: each, idle: each, total: each }
+    }
 }
 
 fn is_this_machine(host: &str) -> bool {
@@ -70,6 +87,11 @@ impl Url {
         Ok(Url { host: host.to_owned(), port, secure, path })
     }
 
+    /// Whether it is one of `hosts`, over HTTPS on the usual port.
+    pub(crate) fn is_on(&self, hosts: &[&str]) -> bool {
+        self.secure && self.port == 443 && hosts.iter().any(|h| self.host.eq_ignore_ascii_case(h))
+    }
+
     /// As the `Host` header says it.
     fn authority(&self) -> String {
         let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
@@ -81,9 +103,16 @@ pub(crate) struct Request<'a> {
     pub(crate) method: &'static str,
     pub(crate) headers: &'a [(&'static str, &'a str)],
     pub(crate) body: Option<&'a [u8]>,
-    /// How long connecting may take, and as long again for everything after it.
-    pub(crate) patience: Duration,
-    pub(crate) max_body: usize,
+    pub(crate) patience: Patience,
+    pub(crate) max_body: u64,
+}
+
+/// What an answer says before its body.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Head {
+    pub(crate) status: u16,
+    pub(crate) location: Option<String>,
+    pub(crate) content_range: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -96,13 +125,14 @@ pub(crate) struct Reply {
 struct Timed {
     tcp: TcpStream,
     until: Instant,
+    idle: Duration,
 }
 
 impl Timed {
     fn left(&self) -> std::io::Result<Option<Duration>> {
         let left = self.until.saturating_duration_since(Instant::now());
         // No time at all would mean "wait for ever".
-        if left.is_zero() { Err(ErrorKind::TimedOut.into()) } else { Ok(Some(left)) }
+        if left.is_zero() { Err(ErrorKind::TimedOut.into()) } else { Ok(Some(left.min(self.idle))) }
     }
 }
 
@@ -176,9 +206,9 @@ fn tls() -> Result<Arc<ClientConfig>, NetError> {
     Ok(TLS.get_or_init(|| Arc::new(config)).clone())
 }
 
-/// A connection, secure unless it is to this machine, made within `patience`; then as long again to use it.
-fn connect(url: &Url, patience: Duration) -> Result<Stream, NetError> {
-    let until = Instant::now() + patience;
+/// A connection, secure unless it is to this machine.
+fn connect(url: &Url, patience: Patience) -> Result<Stream, NetError> {
+    let until = Instant::now() + patience.connect;
     let found = (url.host.as_str(), url.port).to_socket_addrs().map_err(|_| NetError::Unreachable)?;
     let addresses: Vec<SocketAddr> = found.filter(|a| url.secure || a.ip().is_loopback()).take(MAX_ADDRESSES).collect();
     let mut tcp = None;
@@ -195,9 +225,9 @@ fn connect(url: &Url, patience: Duration) -> Result<Stream, NetError> {
     }
     let tcp = tcp.ok_or(NetError::Unreachable)?;
     let _ = tcp.set_nodelay(true);
-    let mut timed = Timed { tcp, until };
+    let mut timed = Timed { tcp, until, idle: patience.idle.max(Duration::from_millis(1)) };
     if !url.secure {
-        timed.until = Instant::now() + patience;
+        timed.until = Instant::now() + patience.total;
         return Ok(Stream::Plain(timed));
     }
     let name = ServerName::try_from(url.host.clone()).map_err(|_| NetError::Address)?;
@@ -206,7 +236,7 @@ fn connect(url: &Url, patience: Duration) -> Result<Stream, NetError> {
     while connection.is_handshaking() {
         connection.complete_io(&mut timed).map_err(|_| NetError::Unreachable)?;
     }
-    timed.until = Instant::now() + patience;
+    timed.until = Instant::now() + patience.total;
     Ok(Stream::Tls(Box::new(StreamOwned::new(connection, timed))))
 }
 
@@ -217,7 +247,15 @@ fn lost(e: std::io::Error) -> NetError {
     }
 }
 
+/// An answer whole, in memory.
 pub(crate) fn request(url: &Url, request: &Request<'_>) -> Result<Reply, NetError> {
+    let mut body = Vec::new();
+    let head = stream(url, request, &|_| true, &mut body)?;
+    Ok(Reply { status: head.status, body })
+}
+
+/// An answer whose body goes into `sink` as it comes, if `accept` takes its head.
+pub(crate) fn stream(url: &Url, request: &Request<'_>, accept: &dyn Fn(&Head) -> bool, sink: &mut dyn Write) -> Result<Head, NetError> {
     let mut stream = connect(url, request.patience)?;
     let mut head =
         format!("{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {USER_AGENT}\r\nConnection: close\r\n", request.method, url.path, url.authority());
@@ -231,7 +269,7 @@ pub(crate) fn request(url: &Url, request: &Request<'_>) -> Result<Reply, NetErro
     stream.write_all(head.as_bytes()).map_err(lost)?;
     stream.write_all(request.body.unwrap_or_default()).map_err(lost)?;
     stream.flush().map_err(lost)?;
-    read_reply(&mut BufReader::new(stream), request.max_body)
+    read_reply(&mut BufReader::new(stream), request.max_body, accept, sink)
 }
 
 /// A line without its end, of what is left of `most` bytes.
@@ -255,12 +293,13 @@ enum Ends {
     WithTheConnection,
 }
 
-fn read_head(from: &mut impl BufRead) -> Result<(u16, Ends), NetError> {
+fn read_head(from: &mut impl BufRead) -> Result<(Head, Ends), NetError> {
     let mut most = MAX_HEAD;
     let first = line(from, &mut most)?;
     let (version, rest) = first.split_once(' ').ok_or(NetError::Garbled)?;
     let code = rest.split(' ').next().filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_digit()));
     let status = code.and_then(|c| c.parse().ok()).filter(|_| version.starts_with("HTTP/1.")).ok_or(NetError::Garbled)?;
+    let mut head = Head { status, ..Head::default() };
     let (mut length, mut chunked) = (None, false);
     for _ in 0..MAX_HEAD_LINES {
         let text = line(from, &mut most)?;
@@ -270,7 +309,7 @@ fn read_head(from: &mut impl BufRead) -> Result<(u16, Ends), NetError> {
                 Some(n) => Ends::After(n),
                 None => Ends::WithTheConnection,
             };
-            return Ok((status, ends));
+            return Ok((head, ends));
         }
         let (name, value) = text.split_once(':').ok_or(NetError::Garbled)?;
         let value = value.trim();
@@ -286,39 +325,62 @@ fn read_head(from: &mut impl BufRead) -> Result<(u16, Ends), NetError> {
                 return Err(NetError::Garbled);
             }
             chunked = true;
+        } else if name.eq_ignore_ascii_case("location") {
+            head.location = Some(value.to_owned());
+        } else if name.eq_ignore_ascii_case("content-range") {
+            head.content_range = Some(value.to_owned());
         }
     }
     Err(NetError::TooLong)
 }
 
-/// `n` more bytes into `body`, which holds `most` at most.
-fn take(from: &mut impl BufRead, n: u64, body: &mut Vec<u8>, most: usize) -> Result<(), NetError> {
-    if n > most.saturating_sub(body.len()) as u64 {
-        return Err(NetError::TooLong);
+/// At most `n` more bytes into `sink`, and how many there were.
+fn pass(from: &mut impl BufRead, n: u64, sink: &mut dyn Write) -> Result<u64, NetError> {
+    let mut left = n;
+    while left > 0 {
+        let some = match from.fill_buf() {
+            Ok(some) => some,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(lost(e)),
+        };
+        let some = some.get(..usize::try_from(left).unwrap_or(usize::MAX)).unwrap_or(some);
+        if some.is_empty() {
+            break;
+        }
+        sink.write_all(some).map_err(|_| NetError::Disk)?;
+        let took = some.len();
+        from.consume(took);
+        left = left.saturating_sub(took as u64);
     }
-    let read = from.take(n).read_to_end(body).map_err(lost)?;
-    if read as u64 == n { Ok(()) } else { Err(NetError::Garbled) }
+    Ok(n.saturating_sub(left))
 }
 
-fn read_reply(from: &mut impl BufRead, most: usize) -> Result<Reply, NetError> {
+/// `n` more bytes into `sink`, which may still have `room`.
+fn take(from: &mut impl BufRead, n: u64, sink: &mut dyn Write, room: &mut u64) -> Result<(), NetError> {
+    *room = room.checked_sub(n).ok_or(NetError::TooLong)?;
+    if pass(from, n, sink)? == n { Ok(()) } else { Err(NetError::Garbled) }
+}
+
+fn read_reply(from: &mut impl BufRead, most: u64, accept: &dyn Fn(&Head) -> bool, sink: &mut dyn Write) -> Result<Head, NetError> {
     let mut interim = 0;
-    let (status, ends) = loop {
-        let (status, ends) = read_head(from)?;
-        if status >= 200 {
-            break (status, ends);
+    let (head, ends) = loop {
+        let (head, ends) = read_head(from)?;
+        if head.status >= 200 {
+            break (head, ends);
         }
         interim += 1;
         if interim > MAX_INTERIM {
             return Err(NetError::Garbled);
         }
     };
-    let mut body = Vec::new();
+    if matches!(head.status, 204 | 304) || !accept(&head) {
+        return Ok(head);
+    }
+    let mut room = most;
     match ends {
-        _ if matches!(status, 204 | 304) => {}
-        Ends::After(n) => take(from, n, &mut body, most)?,
+        Ends::After(n) => take(from, n, sink, &mut room)?,
         Ends::WithTheConnection => {
-            from.take(most as u64 + 1).read_to_end(&mut body).map_err(lost)?;
-            if body.len() > most {
+            if pass(from, room, sink)? == room && !from.fill_buf().map_err(lost)?.is_empty() {
                 return Err(NetError::TooLong);
             }
         }
@@ -330,13 +392,13 @@ fn read_reply(from: &mut impl BufRead, most: usize) -> Result<Reply, NetError> {
             if n == 0 {
                 break;
             }
-            take(from, n, &mut body, most)?;
+            take(from, n, sink, &mut room)?;
             if !line(from, &mut 2)?.is_empty() {
                 return Err(NetError::Garbled);
             }
         },
     }
-    Ok(Reply { status, body })
+    Ok(head)
 }
 
 #[cfg(test)]
@@ -346,7 +408,9 @@ mod tests {
     use proptest::prelude::*;
 
     fn read(answer: &[u8]) -> Result<Reply, NetError> {
-        read_reply(&mut BufReader::new(answer), 20)
+        let mut body = Vec::new();
+        let head = read_reply(&mut BufReader::new(answer), 20, &|_| true, &mut body)?;
+        Ok(Reply { status: head.status, body })
     }
 
     #[test]
@@ -425,7 +489,7 @@ mod tests {
         });
         let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
         let started = Instant::now();
-        let asked = Request { method: "GET", headers: &[], body: None, patience: Duration::from_millis(400), max_body: 20 };
+        let asked = Request { method: "GET", headers: &[], body: None, patience: Duration::from_millis(400).into(), max_body: 20 };
         assert_eq!(request(&url, &asked), Err(NetError::TooSlow));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
@@ -433,7 +497,7 @@ mod tests {
     #[test]
     fn a_redirect_is_an_answer_and_not_followed() {
         let fake = FakeHttp::answering(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n".to_vec());
-        let asked = Request { method: "GET", headers: &[], body: None, patience: Duration::from_secs(5), max_body: 20 };
+        let asked = Request { method: "GET", headers: &[], body: None, patience: Duration::from_secs(5).into(), max_body: 20 };
         assert_eq!(request(&Url::parse(&fake.url("/")).unwrap(), &asked).unwrap().status, 302);
         assert_eq!(fake.asked(), 1);
     }

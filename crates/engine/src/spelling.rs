@@ -123,7 +123,7 @@ impl Session {
             .options
             .spelling
             .english()
-            .ok_or_else(|| CmdError::Params("spelling is off for this plan: choose a language in Project \u{25b8} Options to check it".into()))?;
+            .ok_or_else(|| CmdError::Params("spelling is off for this plan: choose a language in Project > Options to check it".into()))?;
         let mut speller = Speller::new(english).ok_or_else(|| CmdError::Io("the word lists can't be read".into()))?;
         let read = self.words.as_ref().map(OwnWords::read);
         // Without them the plan can still be checked.
