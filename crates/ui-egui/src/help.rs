@@ -162,7 +162,8 @@ impl App {
             ui.set_width(540.0_f32.min(size.x - 60.0));
             ui.heading(tl!("Report a Problem"));
             ui.add_space(4.0);
-            // The buttons stay in sight in a low window.
+            // The buttons stay in sight in a low window, and a bar says that there is more.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
             egui::ScrollArea::vertical().max_height((size.y - 190.0).max(80.0)).show(ui, |ui| {
                 ui.label(tl!("Describe it with a small invented example. Please leave out real names and costs."));
                 ui.add_space(6.0);

@@ -1,6 +1,6 @@
 # Threat model
 
-> **Last reviewed:** 2026-10-16 · **Last updated:** 2027-01-02 · **Change:** minor (spelling) · **Target:** Microsoft Project
+> **Last reviewed:** 2026-10-16 · **Last updated:** 2027-01-02 · **Change:** minor (problem reports) · **Target:** Microsoft Project
 
 What ProjectCraft protects, from whom, and how, with the code that does it. Rules for working in
 the code are in [`AGENTS.md`](../AGENTS.md); how to report a vulnerability is in
@@ -22,8 +22,10 @@ one.
 
 ## What ProjectCraft does not do
 
-- **No network.** ProjectCraft makes no connections: no update check, no telemetry, no fonts or
-  pictures from the web, no cloud storage. There is no HTTP or TLS library in the dependency tree.
+- **No connection its owner didn't ask for.** ProjectCraft connects for one thing: a problem report, when the owner
+  presses Send report (see "Problem reports"). No telemetry, no update check, no fonts or pictures from the
+  web, no cloud storage. One crate, `projectcraft-net`, makes every connection, and `cargo xtask layers` fails if
+  any other of ours depends on a TLS or HTTP library.
 - **The browser version sends nothing either.** It is a static site; its page may only connect to
   where it came from (a content security policy in `index.html`), and fetches only the program. Files
   picked are held in the page's memory, saves are downloads, and the recovery copy is in the
@@ -304,10 +306,24 @@ on this computer that finds the port.
 Once let in, messages are not encrypted: they stay on this computer. A program that runs as the owner
 can read the key, and the plan's file as well.
 
+### Problem reports
+
+A report goes from the owner's computer to the project's relay, which files it in a private repository. The
+wrong thing in it, or a hostile answer, is what there is to fear.
+
+- **Only what the window shows, on the owner's click.** The diagnostics are a fixed list (`engine::diagnostics`):
+  of a plan only how many tasks, resources and links it has, and of an internal error only the source file and
+  line, never its text. A test fills a plan with marked names and looks for them. No command sends a report.
+- **HTTPS only, checked by the system's own certificate verifier**, to the one address the build names. Redirects
+  aren't followed, nothing is sent twice by itself, and the request names neither the computer nor the owner.
+- **The answer is hostile.** At most 4 KB of it is read, in 20 seconds to connect and 20 more; only the relay's own
+  answers are understood, and nothing of one is shown but the report's number. Property tests read arbitrary bytes.
+- **Opening a page** passes only an `https://` address of the project to the system's opener, never through a shell.
+
 ### Other programs and users on the same computer
 
 A project file holds people's names (its resources), which is personal data. It is protected as
-the plan is: owner-only on Unix (below), never sent anywhere (no network), and its owner decides
+the plan is: owner-only on Unix (below), never sent anywhere, and its owner decides
 where it is kept and who it is shared with. Deleting a resource removes its name from the next
 save, but the `.bak` keeps the previous save until the one after.
 
@@ -404,3 +420,4 @@ A malicious or vulnerable dependency, GitHub Action or build step.
 | 2026-12-28 | minor | Dependency licences: MPL-2.0 allowed for the spelling checker's crate alone |
 | 2026-12-28 | minor | Levelling options kept in a plan are checked |
 | 2027-01-02 | minor | The spelling checker and the owner's words |
+| 2027-01-02 | minor | Problem reports: the first connection, and the one crate that makes it |

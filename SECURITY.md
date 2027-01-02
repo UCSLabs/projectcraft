@@ -33,7 +33,8 @@ Anything that breaks what ProjectCraft promises (see the threat model and the ru
 - a failed command or a failed save that leaves the project, or the file on disk, half changed;
 - a project file or import that makes ProjectCraft write outside the file the owner chose, or
   read or run anything else;
-- ProjectCraft reaching the network by itself (it makes no connections);
+- ProjectCraft connecting to anything its owner didn't ask it to ([`PRIVACY.md`](PRIVACY.md) lists what it
+  connects to and when), or sending anything of a plan;
 - the MCP server doing what its owner did not allow (`--allow`, `--files`), or the control channel
   accepting a command without its key, or listening anywhere but loopback;
 - anything in this repository's build or workflows that would let a pull request or a dependency
