@@ -1,7 +1,7 @@
 <!-- The next release's text on GitHub, as it is written here. Bring it up to date in the pull request that sets the version. -->
 ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD and the browser. It has the task sheet with its Gantt Chart, links, working calendars, the critical path, resources and costs, baselines and tracking, and it opens and exports Microsoft Project's files.
 
-**This is the first release: keep a copy of any plan you open with it.**
+**This is an early version: keep a copy of any plan you open with it.**
 
 ## Which file
 
@@ -28,6 +28,14 @@ ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD 
 
 ## Changed since 0.1.0
 
+- **Amounts with a decimal comma are refused.** 0.1.0 read `15,50` as 1,550.00, 100 times too high, without saying so; Number fields and CSV files too. If you typed or imported amounts that way, check them. Commas between thousands (`1,234.50`) are read as before, so `15,500` is still fifteen thousand five hundred.
+- A shared resource pool (Resource › Share Resources): several plans share one pool's resources, and each sees the work the others give them, in overallocation and levelling. The pool changes only when you update it.
+- The headings of a grouped task sheet show what their tasks add up to, on screen, in print and in PDFs.
+- Leveling Options are kept in the plan, and a plan can level itself after each edit, in the same undo step. That is off unless you turn it on.
+- Change Working Time takes several days or weekdays at once, and asks before it drops something typed and not applied.
+- Assign Resources can list resources by type, group, booking, overallocation or hours free, and opens Resource Graph. A resource can have a logon account, and a custom field can be set up as it is in another plan.
+- Dates typed run from 1984 to 2149, as in Microsoft Project. A plan that holds others still opens.
+- A formula keeps reading the built-in field it was written for when a custom field is given the same name. A plan where that had gone wrong can show different values when opened.
 - A report library: keep your reports for every plan, copy one from another plan, or share one as a file.
 - Reports have more to draw with: more shapes, freehand drawing, lines that follow what they join, fills between two colours, shadows, glows, reflections and other effects, radar, stock and surface charts, and charts with depth.
 - Reports of your own (Report › Custom): charts, tables, text, shapes and pictures (PNG and JPEG) on a page, saved with the plan. A picture can be linked to instead of stored; ProjectCraft asks before it reads one from outside the plan's folder, and never reads one from the web. Six of the built-in reports can be copied and changed. The Report tab's reports open in the window, with Print… there.
@@ -36,6 +44,7 @@ ProjectCraft is a project scheduling program for Windows, macOS, Linux, FreeBSD 
 
 ## Not there yet
 
+- Which pool a plan shares, and its Leveling Options, aren't in Microsoft Project files; the export says so.
 - Custom reports in `.mpp` files are neither read nor written.
 - Custom fields on assignments are read from `.mpp` files, but not written to them, and their flag fields (Flag1 to Flag20) aren't read, with no line to say so.
 - One currency for a whole plan, and English only.
