@@ -85,6 +85,8 @@ pub fn answer(status: u16, body: &[u8]) -> Result<u64, NotSent> {
         429 => Err(NotSent::RateLimited),
         503 if said("error") == Some("disabled") => Err(NotSent::Disabled),
         502 if said("error") == Some("failed") => Err(NotSent::Failed),
+        // Something between gave up waiting: the relay may still have filed it.
+        504 => Err(NotSent::TooSlow),
         500..=599 => Err(NotSent::Unavailable),
         _ => Err(NotSent::Garbled),
     }
