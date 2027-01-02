@@ -27,6 +27,21 @@ fn open(f: &Folders) -> Window {
     Window::open(f, Duration::from_secs(2)).unwrap()
 }
 
+/// Once the last one is known to have gone: a process that another test is starting holds a copy of its lock for
+/// a moment.
+fn open_alone(f: &Folders) -> Window {
+    let began = Instant::now();
+    loop {
+        let window = open(f);
+        if window.alone {
+            return window;
+        }
+        assert!(began.elapsed() < Duration::from_secs(5), "another window is open");
+        drop(window);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// A program that is an AppImage here, whose next version is ready.
 fn image(f: &Folders) -> (Way, PathBuf) {
     let program = f.0.join("ProjectCraft.AppImage");
@@ -182,11 +197,11 @@ fn a_version_that_fails_to_start_twice_offers_to_go_back() {
     record.write(&f).unwrap();
     fs::create_dir_all(f.previous()).unwrap();
     fs::write(f.previous().join(v("0.3.0").file_name(ending)), "").unwrap();
-    let start = || at_start(&f, &now, &open(&f), &way).go_back;
+    let start = || at_start(&f, &now, &open_alone(&f), &way).go_back;
     assert_eq!((start(), start()), (None, None));
     // Beside a window that is open, it works.
     let window = open(&f);
-    assert_eq!(start(), None);
+    assert_eq!(at_start(&f, &now, &open(&f), &way), Started::default());
     drop(window);
     assert_eq!(start(), Some(v("0.3.0")));
     settle(&f, &now);
