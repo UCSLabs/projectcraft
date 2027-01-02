@@ -5760,8 +5760,8 @@ mod tests {
     /// The plan `id` has something to do on.
     fn ready(id: &str) -> Session {
         let mut s = hostile_base();
+        s.let_check_for_updates(Some(true));
         if id == "spelling.addWord" {
-            s.let_check_for_updates(Some(true));
             s.set_words(Some(&std::env::temp_dir().join(format!("projectcraft-hostile-words-{}.txt", std::process::id()))));
         }
         if id == "chain.stop" {
