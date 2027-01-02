@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::details::{one_line, within};
-use crate::resource::{fixed_text, parse_fixed};
+use crate::resource::{fixed_text, parse_grouped};
 use crate::{Date, DurationUnit, MAX_MINUTES, MAX_MONEY, ModelError, Project, ResourceId, TaskId, duration_text, parse_duration};
 
 /// Most characters of a text value and of a field's own name.
@@ -236,9 +236,9 @@ impl FieldTable {
 
 /// A number with a sign, up to `digits` decimal places.
 fn signed(text: &str, digits: u32, most: i64) -> Option<i64> {
-    let t: String = text.trim().chars().filter(|c| *c != ',').collect();
-    let (minus, t) = t.strip_prefix('-').map_or((false, t.as_str()), |t| (true, t));
-    parse_fixed(t, digits, i64::MAX).filter(|n| *n <= most).map(|n| if minus { -n } else { n })
+    let t = text.trim();
+    let (minus, t) = t.strip_prefix('-').map_or((false, t), |t| (true, t));
+    parse_grouped(t, digits).filter(|n| *n <= most).map(|n| if minus { -n } else { n })
 }
 
 impl Project {
@@ -536,6 +536,9 @@ mod tests {
         for (field, bad) in [
             ("Number1", "1.23456"),
             ("Number1", "--1"),
+            ("Number1", "15,50"),
+            ("Number1", "-0,500"),
+            ("Cost1", "-15,50"),
             ("Number1", "9999999999999"),
             ("Flag1", "perhaps"),
             ("Cost1", "ten"),
