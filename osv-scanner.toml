@@ -16,8 +16,3 @@ reason = "zbus_names: unmaintained, not vulnerable; via accesskit_unix (zbus 5),
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0372"
 reason = "zvariant_derive: unmaintained, not vulnerable; via accesskit_unix (zbus 5), no fix upstream yet"
-
-# 2026-12-27: a vulnerability, accepted by the owner until there is a fix to take: see deny.toml.
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0724"
-reason = "zbus 5: a message with an unknown header field can cut the program off D-Bus (Linux and BSD); via accesskit_unix, no fix upstream yet"
