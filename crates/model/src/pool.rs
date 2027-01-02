@@ -147,7 +147,7 @@ fn own_usage(plan: &Project, usage: &Usage) -> Usage {
 }
 
 fn not_sharing() -> ModelError {
-    ModelError::Invalid("this plan shares no resource pool: choose one in Resource ▸ Share Resources first".into())
+    ModelError::Invalid("this plan shares no resource pool: choose one in Resource > Share Resources first".into())
 }
 
 impl Project {

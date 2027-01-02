@@ -165,6 +165,7 @@ impl Plan {
             "file.export" | "file.exportCheck" => s.export_report().map(|r| r.text()),
             "library.use" | "report.openFile" | "report.copyFrom" => s.brought().map(library::Brought::text).filter(|t| !t.is_empty()),
             "library.save" | "report.saveFile" => s.left_linked_text(),
+            "app.checkForUpdates" => Some("The window is checking, and tells its owner what it finds.".into()),
             "project.checkSpelling" => Some(s.misspelt_text()),
             "project.level" => s.level_report().map(|r| r.text(&s.project)),
             "chain.start" => Some(s.chain_text()),

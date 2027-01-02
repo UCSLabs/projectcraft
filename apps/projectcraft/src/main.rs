@@ -1,6 +1,7 @@
 //! ProjectCraft desktop app. `projectcraft [file.projectcraft | plan.mpp | plan.xml | plan.csv] [--sample]`;
 //! any file but a `.projectcraft` is imported as a new, untitled project.
 //! `--control=PORT` lets an AI assistant work on the plan open here ([`control`], docs/mcp.md).
+//! `--go-back` puts the version before the last update back, for one whose window doesn't open.
 //! `--version` prints the version (a released Windows build has no console to print it on:
 //! `projectcraft-cli --version` does).
 // A released build opens no console window beside its own.
@@ -15,7 +16,9 @@ mod control;
 mod dialogs;
 mod install;
 mod quit;
+mod self_update;
 mod settings;
+mod updates;
 mod web_page;
 
 struct Shell {
@@ -25,6 +28,7 @@ struct Shell {
     started: std::time::Instant,
     /// The assistant that works on the plan here, if the owner started the window with `--control`.
     control: Option<control::Control>,
+    updates: Option<updates::Updater>,
     /// The answer to the problem report that is on its way.
     report: Option<std::sync::mpsc::Receiver<Result<u64, NotSent>>>,
 }
@@ -76,6 +80,9 @@ impl eframe::App for Shell {
             eprintln!("couldn't start another window: {e}");
         }
         self.send_report(ui.ctx());
+        if let Some(updates) = &mut self.updates {
+            updates.tick(&mut self.app, ui.ctx(), self.started.elapsed());
+        }
         if let Some(page) = self.app.take_web_page()
             && let Err(e) = web_page::open(&page)
         {
@@ -119,6 +126,9 @@ fn main() {
         println!("projectcraft {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    if args.first().is_some_and(|a| a == self_update::FINISH) {
+        std::process::exit(updates::finish());
+    }
     projectcraft_engine::faults::watch();
     let policy = match control::options(&args) {
         Ok(p) => p,
@@ -126,6 +136,8 @@ fn main() {
     };
     let path = args.iter().find(|a| !a.starts_with("--")).map(std::path::PathBuf::from);
     let sample = args.iter().any(|a| a == "--sample");
+    let go_back = args.iter().any(|a| a == "--go-back");
+    let mut updates = updates::Updater::start(go_back).unwrap_or_else(|e| refuse(&e));
     // Another program's file is imported as a new, untitled project; the window opens on its report.
     let (import, path) = match path {
         Some(p) if projectcraft_ui_egui::is_import(&p) && !sample => (Some(p), None),
@@ -173,6 +185,10 @@ fn main() {
             refuse(&format!("{}: {}", p.display(), app.status()));
         }
     }
+    if let Some(updates) = &mut updates {
+        updates.tell(&mut app, sample);
+    }
+    let leaving = updates.as_ref().map(|u| u.leaving());
     let ran = eframe::run_native(
         "ProjectCraft",
         eframe::NativeOptions {
@@ -197,11 +213,16 @@ fn main() {
                 graphics: cc.wgpu_render_state.as_ref().map(|s| format!("{:?}", s.adapter.get_info().backend)).unwrap_or_default(),
             };
             app.set_about(about, projectcraft_net::report::relay().is_some());
-            Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now(), control, report: None }))
+            Ok(Box::new(Shell { app, dialogs: dialogs::Dialogs::default(), started: std::time::Instant::now(), control, updates, report: None }))
         }),
     );
     if let Err(e) = ran {
         refuse(&format!("ProjectCraft can't open its window: {e}"));
+    }
+    if let Some(leaving) = leaving
+        && let Err(e) = leaving.done()
+    {
+        eprintln!("{e}");
     }
 }
 

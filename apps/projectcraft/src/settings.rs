@@ -5,6 +5,8 @@
 use std::path::PathBuf;
 
 use projectcraft_engine::model::DateFormat;
+use projectcraft_engine::model::update::Version;
+use projectcraft_ui_egui::updates::{UpdateSetting, UpdateSettings};
 
 pub use projectcraft_mcp::{library_dir, recovery_dir, settings_dir, words_file};
 
@@ -124,6 +126,42 @@ pub fn load_start_screen() -> bool {
 
 pub fn save_start_screen(on: bool) {
     keep(START_SCREEN, on_off(on));
+}
+
+const UPDATE_CHECK: &str = "update-check.txt";
+const UPDATE_AUTOMATIC: &str = "update-automatic.txt";
+const UPDATE_CHECKED: &str = "update-checked.txt";
+const UPDATE_ASKED: &str = "update-asked.txt";
+const UPDATE_SKIPPED: &str = "update-skipped.txt";
+
+/// What the owner said about updates. Each is a file of its own, so that two windows don't undo each other's.
+pub fn load_updates() -> UpdateSettings {
+    let check = match read(UPDATE_CHECK).as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    };
+    UpdateSettings {
+        check,
+        automatic: is_on(UPDATE_AUTOMATIC),
+        checked: read(UPDATE_CHECKED).parse().unwrap_or(0),
+        asked: read(UPDATE_ASKED).parse().unwrap_or(0),
+        skipped: Version::parse(&read(UPDATE_SKIPPED)),
+    }
+}
+
+pub fn save_update(setting: UpdateSetting) {
+    match setting {
+        UpdateSetting::Check(on) => keep(UPDATE_CHECK, on_off(on)),
+        UpdateSetting::Automatic(on) => keep(UPDATE_AUTOMATIC, on_off(on)),
+        UpdateSetting::Checked(at) => keep(UPDATE_CHECKED, &at.to_string()),
+        UpdateSetting::Asked(n) => keep(UPDATE_ASKED, &n.to_string()),
+    }
+}
+
+/// A version never to install by itself again.
+pub fn skip_update(version: &Version) {
+    keep(UPDATE_SKIPPED, &version.to_string());
 }
 
 /// Whether the ribbon is folded to its tabs: `ribbon.txt` is `off` then.

@@ -63,6 +63,7 @@ mod status_bar;
 mod task_info;
 mod team_planner;
 mod timeline;
+pub mod updates;
 mod wbs_codes;
 mod windows;
 pub use files::{EXTENSION, FileRequest, IMPORT_EXTENSIONS, MAX_RECENT, is_import, parse_recent, push_recent, recent_text};

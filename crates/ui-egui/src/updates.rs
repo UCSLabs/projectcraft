@@ -160,8 +160,8 @@ impl Updates {
     fn answer(&mut self, yes: bool) {
         self.keep(UpdateSetting::Check(yes));
         self.note = match (yes, self.copy.as_ref().is_some_and(|c| c.installs)) {
-            (true, true) => tl!("New versions are now installed when you close ProjectCraft. Help ▸ About changes that.").to_owned(),
-            (true, false) => tl!("You will be told of new versions. Help ▸ About changes that.").to_owned(),
+            (true, true) => tl!("New versions are now installed when you close ProjectCraft. Help > About changes that.").to_owned(),
+            (true, false) => tl!("You will be told of new versions. Help > About changes that.").to_owned(),
             (false, _) => String::new(),
         };
     }
