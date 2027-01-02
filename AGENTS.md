@@ -45,6 +45,8 @@ Before every commit: `cargo xtask ci` (fmt, clippy -D warnings, tests, the relea
 ## Roadmap
 `ROADMAP.md` holds the milestones and the progress log. When work lands, update it and bump each touched doc's status line and revision history.
 
+`docs/ROADMAP.md` says what each feature is, with an id, and `docs/roadmap-state.json` how far each one is. A pull request that moves a feature updates both, and `updated_at`, in the same change. An id is never used again, and `done` needs evidence: a pull request, a release or a test result.
+
 Specs, plans, ADRs and the glossary are private: they live in plan/ (gitignored) and are never committed, nor quoted in commit messages, PR bodies, issues or release notes beyond a task id. ROADMAP.md shows the overall direction; each contributor keeps their own specs privately for clean-room work. Public docs say what the program does, not how the next step will be built.
 
 ## Session start — fast-forward first
