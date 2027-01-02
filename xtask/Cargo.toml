@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 serde_json = { workspace = true }
+# `cargo xtask release-key`, with the crate the program will check the release signature with.
+projectcraft-model = { workspace = true }
+ring = { workspace = true }

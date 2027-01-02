@@ -1,9 +1,10 @@
 //! Workspace tooling: `cargo xtask <command>`.
 //!
-//! Pure Rust (std + serde_json). `cargo` and `git` are invoked through `std::process::Command`.
+//! Pure Rust (std, serde_json, and ring for the release keys). `cargo` and `git` are invoked through `std::process::Command`.
 
 mod assets;
 mod layers;
+mod release_key;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -18,6 +19,8 @@ commands:
   deny     cargo deny check (advisories, licences, bans, sources; see deny.toml)
   perf     the speed gates, in release (200 tasks reschedule under 10 ms, bare and with 30 resources and 300 assignments; the staffed plan on ten base calendars under 20 ms; 2,000 with a baseline and half in progress under 10 ms; 2,000 untracked reported; Level All on the staffed plan under 2 s; Microsoft Project XML import of 2,000 tasks under 1 s; Microsoft Project XML and CSV export of 2,000 tasks under 1 s)
   ci       fmt --check, clippy -D warnings, test, perf, assets, layers, wasm, deny (stops at first failure)
+  release-key new <folder>   make the two keys of the release signature (docs/releasing.md)
+  release-key check <file>   read a private key back and print its public key
 ";
 
 fn main() -> ExitCode {
@@ -29,6 +32,7 @@ fn main() -> ExitCode {
         Some("deny") => cmd_deny(),
         Some("perf") => cmd_perf(),
         Some("ci") => cmd_ci(),
+        Some("release-key") => release_key::run(&args.iter().skip(1).map(String::as_str).collect::<Vec<_>>()),
         Some("-h" | "--help" | "help") | None => {
             print!("{USAGE}");
             Ok(())
