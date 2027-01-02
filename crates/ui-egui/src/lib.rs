@@ -569,6 +569,8 @@ pub struct App {
     spelling: Option<spelling_view::SpellForm>,
     help: help::Help,
     updates: updates::Updates,
+    /// The file of the owner's words, for every plan opened from here on.
+    words_file: Option<std::path::PathBuf>,
     comparison: Option<compare::Comparison>,
     records: Option<records::RecordsForm>,
     reports: report_view::ReportView,
@@ -712,6 +714,7 @@ impl App {
             spelling: None,
             help: help::Help::default(),
             updates: updates::Updates::default(),
+            words_file: None,
             comparison: None,
             records: None,
             reports: report_view::ReportView::default(),

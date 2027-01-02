@@ -148,8 +148,8 @@ fn main() {
     if let Some(folder) = settings::library_dir().filter(|_| !sample) {
         app.keep_library(folder);
     }
-    if let Some(file) = settings::words_file().filter(|_| !sample) {
-        app.keep_words(&file);
+    if let Some(file) = settings::words_file() {
+        app.keep_words(&file, sample);
     }
     app.recent = settings::load_recent();
     app.pools = settings::load_pools();

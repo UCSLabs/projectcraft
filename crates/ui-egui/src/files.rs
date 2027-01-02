@@ -262,7 +262,7 @@ impl App {
     fn replace_session(&mut self, mut session: Session) {
         session.take_clipboard(&mut self.session);
         session.set_library(self.session.library().cloned());
-        session.keep_words_of(&self.session);
+        session.set_words(self.words_file.as_deref());
         // A table of the other plan's own.
         if matches!(self.table, crate::tracking::Table::Own(_)) {
             self.table = Default::default();
