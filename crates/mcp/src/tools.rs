@@ -165,6 +165,7 @@ impl Plan {
             "file.export" | "file.exportCheck" => s.export_report().map(|r| r.text()),
             "library.use" | "report.openFile" | "report.copyFrom" => s.brought().map(library::Brought::text).filter(|t| !t.is_empty()),
             "library.save" | "report.saveFile" => s.left_linked_text(),
+            "project.checkSpelling" => Some(s.misspelt_text()),
             "project.level" => s.level_report().map(|r| r.text(&s.project)),
             "chain.start" => Some(s.chain_text()),
             "chain.simulate" => s.simulated().map(|r| r.text(&s.project)),
@@ -203,7 +204,7 @@ impl Plan {
                 _ => run(&files.existing(&given)?),
             }
         } else if effect == Effect::File && !id.starts_with("library.") {
-            Err(format!("{id} isn't for assistants"))
+            Err(format!("{id} isn't for assistants: the owner does it in the window"))
         } else {
             self.session.run(id, &params).map_err(|e| e.to_string())
         }

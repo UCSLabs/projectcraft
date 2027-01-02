@@ -217,6 +217,7 @@ impl App {
         match Session::open(&copy) {
             Ok(mut session) => {
                 session.set_library(self.session.library().cloned());
+                session.keep_words_of(&self.session);
                 self.session = session;
                 self.forget_chain();
                 self.plans_opened += 1;

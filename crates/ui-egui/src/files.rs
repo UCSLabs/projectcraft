@@ -262,6 +262,7 @@ impl App {
     fn replace_session(&mut self, mut session: Session) {
         session.take_clipboard(&mut self.session);
         session.set_library(self.session.library().cloned());
+        session.keep_words_of(&self.session);
         // A table of the other plan's own.
         if matches!(self.table, crate::tracking::Table::Own(_)) {
             self.table = Default::default();
@@ -272,7 +273,7 @@ impl App {
         self.reports = Default::default();
         (self.painter, self.column_drag, self.bar_pull, self.drawing, self.row_pull, self.adding) = (None, None, None, None, None, None);
         self.forget_chain();
-        self.pool_form = None;
+        (self.pool_form, self.spelling) = (None, None);
         self.plans_opened += 1;
     }
 

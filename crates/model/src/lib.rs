@@ -99,7 +99,9 @@ mod schedule;
 mod shape;
 mod shared;
 mod sheet;
+mod spelling;
 mod split;
+pub use spelling::{English, Misspelt, PlanSpelling, Speller, SpeltPart, SpeltParts, SpeltRow, SpeltText, respelt, spelling_key, words};
 pub use split::{MAX_SPLITS, Split};
 mod status_moves;
 mod task_type;
@@ -1212,6 +1214,7 @@ mod tests {
         soft_constraints: false,
         autolink: false,
         new_on_today: false,
+        spelling: crate::PlanSpelling::Automatic,
         standard_rate: 0,
         overtime_rate: 0,
         fixed_cost_accrual: crate::AccrueAt::Prorated,

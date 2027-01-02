@@ -72,6 +72,7 @@ fn open(args: &[String]) -> Result<(Session, usize), String> {
                 note!("{}", report.text());
             }
             s.set_library(library());
+            s.set_words(projectcraft_mcp::words_file().as_deref());
             s.set_locks(projectcraft_mcp::recovery_dir());
             Ok((s, 2))
         }
@@ -82,6 +83,7 @@ fn open(args: &[String]) -> Result<(Session, usize), String> {
 fn open_one(source: Option<&str>) -> Result<Session, String> {
     let mut s = open_plan(source)?;
     s.set_library(library());
+    s.set_words(projectcraft_mcp::words_file().as_deref());
     s.set_locks(projectcraft_mcp::recovery_dir());
     Ok(s)
 }
@@ -161,6 +163,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                             "project.shareResources" | "project.refreshPool" => s.pool_refresh().map(|r| r.text()),
                             "project.checkPool" | "project.updatePool" => s.pool_change().map(|c| c.text()),
                             "library.save" | "report.saveFile" => s.left_linked_text(),
+                            "project.checkSpelling" => Some(s.misspelt_text()),
                             "library.use" | "report.openFile" | "report.copyFrom" => s.brought().map(projectcraft_engine::library::Brought::text),
                             _ => None,
                         };
@@ -318,6 +321,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         file => Plan::open(std::path::Path::new(file), policy)?,
     };
     plan.set_library(library());
+    plan.set_words(projectcraft_mcp::words_file().as_deref());
     plan.session.set_locks(projectcraft_mcp::recovery_dir());
     written(Server::new(plan).serve(std::io::stdin().lock(), std::io::stdout().lock()))
 }

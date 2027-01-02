@@ -7,7 +7,9 @@
 
 use egui::RichText;
 use projectcraft_engine::WEEKDAYS;
-use projectcraft_engine::model::{AccrueAt, DurationUnit, Periods, Project, StatusMoves, SymbolPosition, TaskType, UnitLabels, UnitsFormat};
+use projectcraft_engine::model::{
+    AccrueAt, DurationUnit, Periods, PlanSpelling, Project, StatusMoves, SymbolPosition, TaskType, UnitLabels, UnitsFormat,
+};
 use serde_json::{Map, Value, json};
 
 use crate::App;
@@ -122,6 +124,7 @@ pub(crate) struct OptionsForm {
     soft_constraints: bool,
     autolink: bool,
     new_on_today: bool,
+    spelling: PlanSpelling,
     periods: Periods,
     position: SymbolPosition,
     /// New people's standard and overtime rates, as typed.
@@ -155,6 +158,7 @@ impl OptionsForm {
             soft_constraints: project.options.soft_constraints,
             autolink: project.options.autolink,
             new_on_today: project.options.new_on_today,
+            spelling: project.options.spelling,
             periods: project.options.periods,
             position: project.currency.position,
             rates: Self::rates(project),
@@ -208,6 +212,9 @@ impl OptionsForm {
             let mut labels: Map<String, Value> = now.each().into_iter().zip(UnitLabels::WORDS).filter_map(word).collect();
             labels.insert("Space".to_owned(), json!(self.labels.space));
             params.insert("unitLabels".to_owned(), Value::Object(labels));
+        }
+        if self.spelling != project.options.spelling {
+            params.insert("spelling".to_owned(), json!(self.spelling.name()));
         }
         if self.earned_baseline != project.options.earned_baseline {
             params.insert("earnedValueBaseline".to_owned(), json!(self.earned_baseline));
@@ -377,6 +384,19 @@ impl App {
                     });
                     ui.checkbox(&mut form.earned_physical, tl!("New tasks use physical % complete"));
                     let ui = right;
+                    ui.horizontal(|ui| {
+                        let label = ui.label(tl!("Spelling"));
+                        egui::ComboBox::from_id_salt("spelling")
+                            .selected_text(tl!(form.spelling.name()))
+                            .show_ui(ui, |ui| {
+                                for s in PlanSpelling::ALL {
+                                    ui.selectable_value(&mut form.spelling, s, tl!(s.name()));
+                                }
+                            })
+                            .response
+                            .labelled_by(label.id);
+                    });
+                    ui.add_space(10.0);
                     ui.label(RichText::new(tl!("Units")).strong());
                     ui.add_space(4.0);
                     egui::Grid::new("project_options_units").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {

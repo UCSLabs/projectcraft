@@ -19,6 +19,7 @@ pub mod locks;
 pub mod pictures;
 mod pool;
 pub mod reports;
+pub mod spelling;
 mod templates;
 
 use std::cell::{OnceCell, RefCell};
@@ -142,6 +143,9 @@ pub struct Session {
     found: std::collections::BTreeMap<String, std::path::PathBuf>,
     others: Others,
     links: pictures::Links,
+    words: Option<spelling::OwnWords>,
+    speller: Option<spelling::Loaded>,
+    misspelt: Vec<model::Misspelt>,
     library: Option<library::Library>,
     brought: Option<library::Brought>,
     left_linked: Vec<String>,
@@ -204,6 +208,9 @@ impl Session {
             own_file: None,
             others: Others::Any,
             links: pictures::Links::default(),
+            words: None,
+            speller: None,
+            misspelt: Vec::new(),
             library: None,
             brought: None,
             left_linked: Vec::new(),
@@ -413,6 +420,7 @@ impl Session {
             "file.exportCheck" => return self.export_command(params, false),
             "edit.copy" | "edit.cut" => return self.copy_command(id, params),
             "edit.paste" => return self.paste_command(params),
+            "project.checkSpelling" | "spelling.addWord" => return self.spelling_command(id, params),
             _ if id.starts_with("library.") || matches!(id, "report.saveFile" | "report.openFile" | "report.copyFrom") => {
                 return self.library_command(spec, params);
             }
@@ -1637,6 +1645,8 @@ const COMMANDS: &[CommandSpec] = &[
     CommandSpec { id: "report.set", label: "Report Settings", effect: Effect::Edit, schema: reports::set_schema, run: reports::set },
     CommandSpec { id: "report.delete", label: "Delete Report", effect: Effect::Destructive, schema: reports::delete_schema, run: reports::delete },
     CommandSpec { id: "report.addObjects", label: "Add to Report", effect: Effect::Edit, schema: reports::add_schema, run: reports::add },
+    CommandSpec { id: "project.checkSpelling", label: "Spelling", effect: Effect::Read, schema: spelling::check_schema, run: |_, _| Ok(()) },
+    CommandSpec { id: "spelling.addWord", label: "Add to Dictionary", effect: Effect::File, schema: spelling::add_schema, run: |_, _| Ok(()) },
     CommandSpec { id: "library.save", label: "Save to Library", effect: Effect::File, schema: library::save_schema, run: |_, _| Ok(()) },
     CommandSpec { id: "library.use", label: "Use Library Report", effect: Effect::Edit, schema: library::use_schema, run: |_, _| Ok(()) },
     CommandSpec { id: "library.rename", label: "Rename Library Report", effect: Effect::File, schema: library::rename_schema, run: |_, _| Ok(()) },
@@ -1735,6 +1745,7 @@ const COMMANDS: &[CommandSpec] = &[
                     "honourConstraints": {"type": "boolean", "description": "a task's constraint date wins over its links; default true. False: links win, and a date missed shows as negative slack"},
                     "autolink": {"type": "boolean", "description": "a task inserted or moved between two tasks linked Finish-to-Start joins the chain, and one moved or deleted leaves it joined up; default false"},
                     "newTasksStartToday": {"type": "boolean", "description": "new tasks start no earlier than today, where the program knows the date, not at the project's start; default false"},
+                    "spelling": {"type": "string", "enum": model::PlanSpelling::NAMES, "description": "the spelling its texts are checked for; Automatic, the default, is the program's own language, and Off is for a plan in another one"},
                     "weekStartsOn": {"type": "string", "enum": WEEKDAYS, "description": "the first day of the week in the views; default Mon"},
                     "fiscalYearStarts": {"type": "integer", "minimum": 1, "maximum": 12, "description": "the fiscal year's first month; default 1, January"},
                     "fiscalYearByStart": {"type": "boolean", "description": "a fiscal year is named after the year it starts in, not the one it ends in; default false"},
@@ -1787,6 +1798,9 @@ const COMMANDS: &[CommandSpec] = &[
                 if let Some(space) = labels.get("Space").and_then(Value::as_bool) {
                     o.labels.space = space;
                 }
+            }
+            if let Some(s) = v.get("spelling").and_then(Value::as_str).and_then(model::PlanSpelling::from_name) {
+                o.spelling = s;
             }
             if let Some(b) = v.get("earnedValueBaseline").and_then(Value::as_i64) {
                 o.earned_baseline = u8::try_from(b).map_err(|_| CmdError::Params("`earnedValueBaseline` must be between 0 and 10".into()))?;
@@ -5634,6 +5648,7 @@ mod tests {
                     json!({"format": "csv", "path": concat!(env!("CARGO_MANIFEST_DIR"), "/../interchange/tests/fixtures/kitchen-refit.csv")}),
                 ]
             }
+            "spelling.addWord" => vec![json!({"word": "Storytold"})],
             "library.save" => vec![json!({"report": "Weekly"}), json!({"report": "Weekly", "clash": "Replace", "includeLinks": true})],
             "library.use" => vec![json!({"name": "monthly"}), json!({"name": "Monthly", "clash": "Keep Both"})],
             "library.rename" => vec![json!({"name": "Monthly", "newName": "Yearly"})],
@@ -5703,6 +5718,9 @@ mod tests {
     /// The plan `id` has something to do on.
     fn ready(id: &str) -> Session {
         let mut s = hostile_base();
+        if id == "spelling.addWord" {
+            s.set_words(Some(&std::env::temp_dir().join(format!("projectcraft-hostile-words-{}.txt", std::process::id()))));
+        }
         if id == "chain.stop" {
             s.run("chain.start", &json!({})).unwrap();
         }
@@ -5913,6 +5931,11 @@ mod tests {
                         let there: Vec<String> = s.library().unwrap().list().reports.into_iter().map(|(n, _)| n).collect();
                         if s.project != before || there == ["Monthly"] {
                             shallow.push(format!("{} {valid} left the library as it was, or changed the project", c.id));
+                        }
+                    }
+                    Ok(()) if c.id == "project.checkSpelling" || c.id == "spelling.addWord" => {
+                        if s.project != before {
+                            shallow.push(format!("{} {valid} changed the project", c.id));
                         }
                     }
                     Ok(()) if c.id == "report.saveFile" => {

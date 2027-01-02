@@ -174,6 +174,9 @@ pub struct Options {
     /// New tasks start no earlier than the day they are made on, not the project's start.
     #[serde(skip_serializing_if = "is_false")]
     pub new_on_today: bool,
+    /// The spelling its texts are checked for.
+    #[serde(skip_serializing_if = "crate::PlanSpelling::is_automatic")]
+    pub spelling: crate::PlanSpelling,
     /// What a new work resource costs an hour, and an hour of overtime, in minor units.
     #[serde(skip_serializing_if = "is_no_money")]
     pub standard_rate: i64,
@@ -330,6 +333,7 @@ impl Default for Options {
             soft_constraints: false,
             autolink: false,
             new_on_today: false,
+            spelling: crate::PlanSpelling::Automatic,
             standard_rate: 0,
             overtime_rate: 0,
             fixed_cost_accrual: crate::AccrueAt::Prorated,

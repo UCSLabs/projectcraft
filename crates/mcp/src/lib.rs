@@ -93,6 +93,11 @@ pub fn recovery_dir() -> Option<PathBuf> {
     settings_dir().map(|d| d.join("recovery"))
 }
 
+/// The words the owner added to the spelling checker.
+pub fn words_file() -> Option<PathBuf> {
+    settings_dir().map(|d| d.join("words.txt"))
+}
+
 /// The folder of the owner's report library.
 pub fn library_dir() -> Option<PathBuf> {
     settings_dir().map(|d| d.join("reports"))
@@ -135,6 +140,10 @@ impl Plan {
     /// A plan of no file, such as the sample.
     pub fn set_library(&mut self, library: Option<projectcraft_engine::library::Library>) {
         self.session.set_library(library);
+    }
+
+    pub fn set_words(&mut self, file: Option<&Path>) {
+        self.session.set_words(file);
     }
 
     pub fn new(session: Session, policy: Policy) -> Plan {

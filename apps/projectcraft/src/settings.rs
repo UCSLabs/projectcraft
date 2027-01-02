@@ -1,12 +1,12 @@
 //! The app's settings folder and what's kept in it: the recent-files list (`recent-files.txt`, one
 //! path a line), where resource pools are (`pools.txt`, the same), the autosave switch (`autosave.txt`, `off` when turned off) and an untitled
-//! project's recovery copy (`recovery/`), and the report library (`reports/`).
+//! project's recovery copy (`recovery/`), the report library (`reports/`), and the words added to the spelling checker (`words.txt`).
 
 use std::path::PathBuf;
 
 use projectcraft_engine::model::DateFormat;
 
-pub use projectcraft_mcp::{library_dir, recovery_dir, settings_dir};
+pub use projectcraft_mcp::{library_dir, recovery_dir, settings_dir, words_file};
 
 fn recent_file() -> Option<PathBuf> {
     settings_dir().map(|d| d.join("recent-files.txt"))

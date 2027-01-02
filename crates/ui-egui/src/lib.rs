@@ -56,6 +56,7 @@ mod options;
 mod pool;
 mod print;
 mod recurring;
+mod spelling_view;
 mod start;
 mod status_bar;
 mod task_info;
@@ -564,6 +565,7 @@ pub struct App {
     statistics_open: bool,
     print_dialog: Option<print::PrintDialog>,
     find: Option<find::FindForm>,
+    spelling: Option<spelling_view::SpellForm>,
     comparison: Option<compare::Comparison>,
     records: Option<records::RecordsForm>,
     reports: report_view::ReportView,
@@ -704,6 +706,7 @@ impl App {
             statistics_open: false,
             print_dialog: None,
             find: None,
+            spelling: None,
             comparison: None,
             records: None,
             reports: report_view::ReportView::default(),
@@ -832,6 +835,10 @@ impl App {
         }
         if redo {
             self.run("edit.redo", json!({}));
+        }
+        // F7: Spelling, as in Microsoft Project.
+        if !self.modal() && ctx.input_mut(|i| i.consume_shortcut(&spelling_view::SPELLING)) {
+            self.open_spelling();
         }
         // Shift+F2: Task Information, as in Microsoft Project.
         if self.view.is_gantt() && ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::F2)) {
@@ -962,6 +969,7 @@ impl App {
         self.library_dialog(&ctx);
         self.external_dialog(&ctx);
         self.pool_dialog(&ctx);
+        self.spelling_dialog(&ctx);
         self.start_screen(&ctx);
         self.recurring_dialog(&ctx);
         self.interim_dialog(&ctx);
@@ -1011,6 +1019,7 @@ impl App {
             || self.reports.ask.is_some()
             || self.external.is_some()
             || self.pool_form.is_some()
+            || self.spelling.is_some()
             || self.start.open
             || self.recurring.is_some()
             || self.interim.is_some()

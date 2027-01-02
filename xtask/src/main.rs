@@ -5,6 +5,7 @@
 mod assets;
 mod layers;
 mod release_key;
+mod words;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -17,6 +18,7 @@ commands:
   layers   enforce the crate dependency layering (docs/architecture.md)
   wasm     cargo check --target wasm32-unknown-unknown for the wasm-safe crates
   deny     cargo deny check (advisories, licences, bans, sources; see deny.toml)
+  words    FOLDER: make the spelling checker's word lists from SCOWL's Hunspell dictionaries unpacked there
   perf     the speed gates, in release (200 tasks reschedule under 10 ms, bare and with 30 resources and 300 assignments; the staffed plan on ten base calendars under 20 ms; 2,000 with a baseline and half in progress under 10 ms; 2,000 untracked reported; Level All on the staffed plan under 2 s; Microsoft Project XML import of 2,000 tasks under 1 s; Microsoft Project XML and CSV export of 2,000 tasks under 1 s)
   ci       fmt --check, clippy -D warnings, test, perf, assets, layers, wasm, deny (stops at first failure)
   release-key new <folder>   make the two keys of the release signature (docs/releasing.md)
@@ -30,6 +32,10 @@ fn main() -> ExitCode {
         Some("layers") => cmd_layers(),
         Some("wasm") => cmd_wasm(),
         Some("deny") => cmd_deny(),
+        Some("words") => match args.get(1) {
+            Some(from) => words::run(&root(), Path::new(from)),
+            None => Err(format!("words needs the folder of the unpacked dictionaries\n\n{USAGE}")),
+        },
         Some("perf") => cmd_perf(),
         Some("ci") => cmd_ci(),
         Some("release-key") => release_key::run(&args.iter().skip(1).map(String::as_str).collect::<Vec<_>>()),
