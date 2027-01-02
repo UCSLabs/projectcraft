@@ -37,6 +37,8 @@ pub const TABLE: &[(&str, Class)] = &[
     ("model", Class::Layer(1)),
     // other programs' files: Microsoft Project XML (MSPDI) now; CSV and XER later
     ("interchange", Class::Layer(2)),
+    // every connection the program makes
+    ("net", Class::Layer(2)),
     ("engine", Class::Layer(4)),
     ("mcp", Class::Layer(5)),
     ("ui-egui", Class::Layer(6)),
@@ -64,6 +66,11 @@ fn intra_layer_allowed(from: &str, to: &str) -> bool {
 /// menu and quit (`apps/projectcraft/src/quit.rs`).
 pub const UI_CRATES: &[&str] = &["egui", "eframe", "winit", "egui_kittest", "rfd", "muda", "objc2-app-kit", "bevy*"];
 
+/// Crates that make connections: only [`NET`] may use one, the programs included.
+pub const NET_CRATES: &[&str] =
+    &["rustls*", "native-tls", "openssl", "hyper*", "reqwest", "ureq", "curl", "isahc", "attohttpc", "minreq", "tungstenite"];
+pub const NET: &str = "net";
+
 /// First layer allowed to use UI crates.
 pub const UI_MIN_LAYER: u8 = 6;
 
@@ -77,7 +84,12 @@ pub fn classify(pkg: &str) -> Option<Class> {
 }
 
 fn is_ui_crate(name: &str) -> bool {
-    UI_CRATES.iter().any(|p| match p.strip_suffix('*') {
+    listed(UI_CRATES, name)
+}
+
+/// Entries ending in `*` are prefixes.
+fn listed(crates: &[&str], name: &str) -> bool {
+    crates.iter().any(|p| match p.strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
         None => name == *p,
     })
@@ -111,6 +123,7 @@ pub enum Violation {
     StandaloneHasWorkspaceDep { krate: String, dep: String },
     TestkitAsNormalDep { krate: String },
     UiBelowL6 { krate: String, dep: String, layer: u8 },
+    Connects { krate: String, dep: String },
 }
 
 impl std::fmt::Display for Violation {
@@ -131,6 +144,7 @@ impl std::fmt::Display for Violation {
             Violation::UiBelowL6 { krate, dep, layer } => {
                 write!(f, "{krate} (L{layer}) depends on UI crate `{dep}`; UI toolkits are only allowed in L6+")
             }
+            Violation::Connects { krate, dep } => write!(f, "{krate} depends on `{dep}`: only projectcraft-net makes connections"),
         }
     }
 }
@@ -143,6 +157,10 @@ pub fn check(crates: &[Crate]) -> Vec<Violation> {
             out.push(Violation::Unregistered { krate: c.name.clone() });
             continue;
         };
+        if short_name(&c.name) != NET {
+            let connecting = c.deps.iter().filter(|d| listed(NET_CRATES, &d.name));
+            out.extend(connecting.map(|d| Violation::Connects { krate: c.name.clone(), dep: d.name.clone() }));
+        }
         if class == Class::Exempt {
             continue;
         }
@@ -284,6 +302,17 @@ mod tests {
         }
         assert!(check(&[c("projectcraft-engine", &[("egui_extras_not", Normal, false)])]).is_empty());
         assert!(!check(&[c("projectcraft-mcp", &[("winit", Normal, false)])]).is_empty());
+    }
+
+    #[test]
+    fn only_net_makes_connections() {
+        for dep in ["rustls", "rustls-platform-verifier", "ureq", "hyper-util"] {
+            assert!(check(&[c("projectcraft-net", &[(dep, Normal, false)])]).is_empty());
+            for other in ["projectcraft-engine", "projectcraft", "projectcraft-cli", "xtask"] {
+                let v = check(&[c(other, &[(dep, Normal, false)])]);
+                assert!(matches!(v[..], [Violation::Connects { .. }]), "{other} {dep}");
+            }
+        }
     }
 
     #[test]

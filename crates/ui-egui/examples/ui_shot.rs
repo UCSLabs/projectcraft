@@ -61,6 +61,13 @@ fn run() -> Result<(), String> {
         .with_pixels_per_point(number("scale", 2.0))
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(session, None));
+    let about = projectcraft_engine::diagnostics::About {
+        version: env!("CARGO_PKG_VERSION").into(),
+        platform: "linux x86_64".into(),
+        install: "AppImage".into(),
+        graphics: "Vulkan".into(),
+    };
+    harness.state_mut().set_about(about, true);
     harness.run_steps(4);
     for l in lines {
         if let Some(theme) = l.get("theme").and_then(Value::as_str) {

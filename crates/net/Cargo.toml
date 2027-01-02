@@ -1,0 +1,21 @@
+[package]
+name = "projectcraft-net"
+description = "Every connection ProjectCraft makes: a problem report its owner sends (empty on wasm)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+projectcraft-model.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

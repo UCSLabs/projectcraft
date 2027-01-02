@@ -16,6 +16,7 @@ repository = "https://github.com/UCSLabs/projectcraft"
 projectcraft-time = { path = "crates/time" }
 projectcraft-model = { path = "crates/model" }
 projectcraft-interchange = { path = "crates/interchange" }
+projectcraft-net = { path = "crates/net" }
 projectcraft-engine = { path = "crates/engine" }
 projectcraft-mcp = { path = "crates/mcp" }
 projectcraft-ui-egui = { path = "crates/ui-egui" }
@@ -42,6 +43,10 @@ spellbook = "0.4"
 
 # Random numbers and HMAC for the control channel (approved 2026-12-24), as MailCraft.
 ring = "0.17"
+
+# HTTPS for `projectcraft-net` alone (approved 2027-01-02), checked by the system's own certificate verifier. As MailCraft.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = { version = "0.7.1", default-features = false }
 
 # ui
 egui = "0.37"

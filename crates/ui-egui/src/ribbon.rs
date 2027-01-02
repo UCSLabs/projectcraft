@@ -25,13 +25,14 @@ pub(crate) enum Tab {
     Report,
     Project,
     View,
+    Help,
     Format,
 }
 
 type Group = (&'static str, fn(&mut App, &mut Ui));
 
 impl Tab {
-    pub(crate) const ALL: [Tab; 6] = [Tab::Task, Tab::Resource, Tab::Report, Tab::Project, Tab::View, Tab::Format];
+    pub(crate) const ALL: [Tab; 7] = [Tab::Task, Tab::Resource, Tab::Report, Tab::Project, Tab::View, Tab::Help, Tab::Format];
 
     fn name(self) -> &'static str {
         match self {
@@ -40,6 +41,7 @@ impl Tab {
             Tab::Report => "Report",
             Tab::Project => "Project",
             Tab::View => "View",
+            Tab::Help => "Help",
             Tab::Format => "Format",
         }
     }
@@ -75,6 +77,7 @@ impl Tab {
                 ("Zoom", App::zoom_group),
                 ("Show", App::show_group),
             ],
+            Tab::Help => &[("Help", App::help_group)],
             Tab::Format => &[("Bars", App::bars_group), ("Styles", App::styles_group), ("Path", App::path_group)],
         }
     }
@@ -760,6 +763,15 @@ impl App {
                 self.external = Some(external::ExternalForm::List(None));
             }
         });
+    }
+
+    fn help_group(&mut self, ui: &mut Ui) {
+        if button(ui, icons::PROBLEM, true, tl!("Report a Problem…"), tl!("Tell the ProjectCraft team what went wrong"), None) {
+            self.open_problem();
+        }
+        if button(ui, icons::ABOUT, true, tl!("About"), tl!("The version, the licence and the project's pages"), None) {
+            self.open_about();
+        }
     }
 
     fn proofing_group(&mut self, ui: &mut Ui) {

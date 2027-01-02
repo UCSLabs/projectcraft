@@ -48,6 +48,7 @@ mod field_list;
 mod files;
 mod find;
 mod formula;
+mod help;
 mod icons;
 mod import_report;
 mod indicator;
@@ -566,6 +567,7 @@ pub struct App {
     print_dialog: Option<print::PrintDialog>,
     find: Option<find::FindForm>,
     spelling: Option<spelling_view::SpellForm>,
+    help: help::Help,
     comparison: Option<compare::Comparison>,
     records: Option<records::RecordsForm>,
     reports: report_view::ReportView,
@@ -707,6 +709,7 @@ impl App {
             print_dialog: None,
             find: None,
             spelling: None,
+            help: help::Help::default(),
             comparison: None,
             records: None,
             reports: report_view::ReportView::default(),
@@ -970,6 +973,8 @@ impl App {
         self.external_dialog(&ctx);
         self.pool_dialog(&ctx);
         self.spelling_dialog(&ctx);
+        self.problem_dialog(&ctx);
+        self.about_dialog(&ctx);
         self.start_screen(&ctx);
         self.recurring_dialog(&ctx);
         self.interim_dialog(&ctx);
@@ -1020,6 +1025,7 @@ impl App {
             || self.external.is_some()
             || self.pool_form.is_some()
             || self.spelling.is_some()
+            || self.helping()
             || self.start.open
             || self.recurring.is_some()
             || self.interim.is_some()

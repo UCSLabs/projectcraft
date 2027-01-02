@@ -9,8 +9,10 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod atomic;
 mod calendars;
+pub mod diagnostics;
 pub mod disk;
 mod export;
+pub mod faults;
 mod file;
 mod import;
 mod inserted;

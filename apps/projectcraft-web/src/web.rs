@@ -273,6 +273,9 @@ impl Shell {
         let session = if sampled { sample() } else { Session::new(Project::new("New project", today())) };
         let mut app = App::new(session, None);
         app.today = Some(today());
+        let about =
+            projectcraft_engine::diagnostics::About { version: env!("CARGO_PKG_VERSION").into(), platform: "browser".into(), ..Default::default() };
+        app.set_about(about, false);
         fill_shelf();
         app.keep_library(PathBuf::from(SHELF));
         fill_words();
@@ -439,6 +442,9 @@ impl eframe::App for Shell {
             self.dropped = None;
         }
         self.hand_out(&ctx);
+        if let Some(page) = self.app.take_web_page() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+        }
         if let Some(folded) = self.app.take_ribbon_folded_changed() {
             set(RIBBON, folded);
         }
