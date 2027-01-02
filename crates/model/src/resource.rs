@@ -372,9 +372,13 @@ pub(crate) fn parse_fixed(text: &str, digits: u32, max: i64) -> Option<i64> {
 pub(crate) fn parse_grouped(text: &str, digits: u32) -> Option<i64> {
     let whole = text.split_once('.').map_or(text, |(whole, _)| whole);
     if let Some((rest, last)) = whole.rsplit_once(',') {
-        let mut groups = rest.split(',');
+        let mut groups = rest.split(',').map(str::len);
         let first = groups.next()?;
-        if last.len() != 3 || !(1..=3).contains(&first.len()) || first.starts_with('0') || !groups.all(|g| (2..=3).contains(&g.len())) {
+        // Between the first and the last, all threes, or all twos as in India.
+        let middle: Vec<usize> = groups.collect();
+        let western = first <= 3 && middle.iter().all(|n| *n == 3);
+        let indian = first <= 2 && middle.iter().all(|n| *n == 2);
+        if last.len() != 3 || first == 0 || rest.starts_with('0') || !(western || indian) {
             return None;
         }
         let bare = format!("{}{}", whole.replace(',', ""), text.get(whole.len()..)?);
@@ -1016,7 +1020,21 @@ mod tests {
             assert!(parse_money(bad, "£", 2).is_err(), "{bad}");
         }
         // A comma anywhere but between thousands: a decimal comma, never an amount 100 times over.
-        for bad in ["15,50", "£15,50", "15,5", "0,500", "1.234,50", "1,234,50", "1234,567", ",500", "1,,234", "1,234,", "1.5,000"] {
+        for bad in [
+            "15,50",
+            "£15,50",
+            "15,5",
+            "0,500",
+            "1.234,50",
+            "1,234,50",
+            "1234,567",
+            ",500",
+            "1,,234",
+            "1,234,",
+            "1.5,000",
+            "1,234,56,789",
+            "123,45,678",
+        ] {
             assert!(parse_money(bad, "£", 2).is_err(), "{bad}");
             assert!(parse_money(bad, "£", 3).is_err(), "{bad}");
         }
