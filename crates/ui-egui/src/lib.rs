@@ -568,6 +568,8 @@ pub struct App {
     find: Option<find::FindForm>,
     spelling: Option<spelling_view::SpellForm>,
     help: help::Help,
+    /// The file of the owner's words, for every plan opened from here on.
+    words_file: Option<std::path::PathBuf>,
     comparison: Option<compare::Comparison>,
     records: Option<records::RecordsForm>,
     reports: report_view::ReportView,
@@ -710,6 +712,7 @@ impl App {
             find: None,
             spelling: None,
             help: help::Help::default(),
+            words_file: None,
             comparison: None,
             records: None,
             reports: report_view::ReportView::default(),

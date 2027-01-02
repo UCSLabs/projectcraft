@@ -83,9 +83,14 @@ fn open(args: &[String]) -> Result<(Session, usize), String> {
 fn open_one(source: Option<&str>) -> Result<Session, String> {
     let mut s = open_plan(source)?;
     s.set_library(library());
-    s.set_words(projectcraft_mcp::words_file().as_deref());
+    s.set_words(words_file(source).as_deref());
     s.set_locks(projectcraft_mcp::recovery_dir());
     Ok(s)
+}
+
+/// The owner's words, except for the sample, which keeps nothing.
+fn words_file(source: Option<&str>) -> Option<std::path::PathBuf> {
+    projectcraft_mcp::words_file().filter(|_| source != Some("--sample"))
 }
 
 /// The owner's report library: the window's.
@@ -321,7 +326,7 @@ fn serve_mcp(args: &[String]) -> Result<(), String> {
         file => Plan::open(std::path::Path::new(file), policy)?,
     };
     plan.set_library(library());
-    plan.set_words(projectcraft_mcp::words_file().as_deref());
+    plan.set_words(words_file(Some(source)).as_deref());
     plan.session.set_locks(projectcraft_mcp::recovery_dir());
     written(Server::new(plan).serve(std::io::stdin().lock(), std::io::stdout().lock()))
 }
